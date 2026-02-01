@@ -6,10 +6,6 @@
  */
 
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
-import initSqlJs, { type Database } from 'sql.js'
-
-// sql.js instance (loaded once)
-let SQL: Awaited<ReturnType<typeof initSqlJs>>
 
 // =============================================================================
 // Mock EventEmitter
@@ -185,21 +181,8 @@ class MockCDCCollection<T extends Record<string, unknown>> {
 }
 
 // =============================================================================
-// Mock DurableRPC Context
+// In-Memory Collection for Testing
 // =============================================================================
-
-// Schema for _collections table
-const COLLECTIONS_SCHEMA = `
-  CREATE TABLE IF NOT EXISTS _collections (
-    collection TEXT NOT NULL,
-    id TEXT NOT NULL,
-    data TEXT NOT NULL,
-    created_at INTEGER NOT NULL DEFAULT (unixepoch() * 1000),
-    updated_at INTEGER NOT NULL DEFAULT (unixepoch() * 1000),
-    PRIMARY KEY (collection, id)
-  );
-  CREATE INDEX IF NOT EXISTS _collections_collection ON _collections(collection);
-`
 
 /**
  * Simple in-memory collection for testing

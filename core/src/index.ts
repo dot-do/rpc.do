@@ -77,6 +77,46 @@ import { RpcInterface, SKIP_PROPS_EXTENDED } from './rpc-interface.js'
 export { RpcTarget, RpcSession, type RpcTransport, type RpcSessionOptions }
 export { HibernatableWebSocketTransport, TransportRegistry }
 
+// ============================================================================
+// WebSocket State Machine
+// ============================================================================
+
+/**
+ * Explicit state tracking for WebSocket hibernation.
+ *
+ * State transitions:
+ * ```
+ *   [connecting] ──accept──> [active] ──hibernate──> [hibernated]
+ *        │                      │                         │
+ *        │                      │                         │
+ *        │                      ▼                         │
+ *        │                   [closed] <─────close─────────┤
+ *        │                      ▲                         │
+ *        └───────error──────────┴────────error────────────┘
+ * ```
+ *
+ * - connecting: WebSocket pair created, waiting for acceptance
+ * - active: WebSocket accepted and actively processing messages
+ * - hibernated: DO hibernated, WebSocket maintained by runtime (will wake on message)
+ * - closed: WebSocket closed (terminal state)
+ */
+export type WebSocketState = 'connecting' | 'active' | 'hibernated' | 'closed'
+
+/**
+ * WebSocket attachment data that survives hibernation.
+ * Stored via ws.serializeAttachment() and retrieved via ws.deserializeAttachment()
+ */
+export interface WebSocketAttachment {
+  /** Transport ID for capnweb session recovery */
+  transportId: string
+  /** Current WebSocket state */
+  state: WebSocketState
+  /** Timestamp when connection was established */
+  connectedAt: number
+  /** Timestamp of last state transition */
+  lastTransition: number
+}
+
 // Re-export colo.do/tiny for convenience (minimal bundle)
 export {
   getColo,
@@ -185,6 +225,68 @@ export class DurableRPC extends DurableObject {
 
   /** Map of WebSocket -> RpcSession for active sessions */
   private _sessions = new Map<WebSocket, RpcSession>()
+
+  // ==========================================================================
+  // WebSocket State Machine Helpers
+  // ==========================================================================
+
+  /**
+   * Create initial WebSocket attachment with 'connecting' state
+   */
+  private createWebSocketAttachment(transportId: string): WebSocketAttachment {
+    const now = Date.now()
+    return {
+      transportId,
+      state: 'connecting',
+      connectedAt: now,
+      lastTransition: now,
+    }
+  }
+
+  /**
+   * Transition WebSocket to a new state.
+   * Updates the attachment and logs the transition for debugging.
+   *
+   * @param ws - The WebSocket to update
+   * @param attachment - Current attachment data
+   * @param newState - Target state
+   * @param reason - Optional reason for the transition (for debugging)
+   */
+  private transitionWebSocketState(
+    ws: WebSocket,
+    attachment: WebSocketAttachment,
+    newState: WebSocketState,
+    reason?: string
+  ): void {
+    const oldState = attachment.state
+    attachment.state = newState
+    attachment.lastTransition = Date.now()
+
+    // Persist the updated state (survives hibernation)
+    ws.serializeAttachment(attachment)
+
+    // Debug logging for state transitions
+    console.debug(
+      `[DurableRPC] WebSocket state: ${oldState} -> ${newState}` +
+        (reason ? ` (${reason})` : '')
+    )
+  }
+
+  /**
+   * Get WebSocket attachment with type safety.
+   * Returns null if attachment is missing or invalid.
+   */
+  private getWebSocketAttachment(ws: WebSocket): WebSocketAttachment | null {
+    try {
+      const attachment = ws.deserializeAttachment() as WebSocketAttachment | null
+      if (attachment && typeof attachment.state === 'string' && typeof attachment.transportId === 'string') {
+        return attachment
+      }
+    } catch (error) {
+      console.debug('[DurableRPC] Failed to deserialize WebSocket attachment:', error)
+    }
+    return null
+  }
 
   /** RPC interface wrapper for capnweb */
   private _rpcInterface?: RpcInterface<DurableRPC>
@@ -548,17 +650,36 @@ export class DurableRPC extends DurableObject {
   // WebSocket Hibernation with capnweb
   // ==========================================================================
 
+  /**
+   * Handle WebSocket upgrade request.
+   *
+   * State transition: -> connecting -> active
+   *
+   * This creates the WebSocket pair, accepts the server socket with the
+   * hibernation API, and sets up the RPC session. The WebSocket starts
+   * in 'connecting' state and immediately transitions to 'active'.
+   */
   private handleWebSocketUpgrade(request: Request): Response {
     const pair = new WebSocketPair()
     const client = pair[0]
     const server = pair[1]
 
-    // Use hibernation API
-    this.ctx.acceptWebSocket(server)
-
     // Create transport for this WebSocket
     const transport = new HibernatableWebSocketTransport(server)
     this._transportRegistry.register(transport)
+
+    // STATE: connecting
+    // Create attachment with initial 'connecting' state
+    const attachment = this.createWebSocketAttachment(transport.id)
+    server.serializeAttachment(attachment)
+
+    // Use hibernation API to accept the WebSocket
+    // This allows the DO to hibernate while keeping the connection open
+    this.ctx.acceptWebSocket(server)
+
+    // STATE: connecting -> active
+    // WebSocket is now accepted and ready to process messages
+    this.transitionWebSocketState(server, attachment, 'active', 'WebSocket accepted')
 
     // Create capnweb RpcSession with the transport
     const session = new RpcSession(
@@ -567,18 +688,23 @@ export class DurableRPC extends DurableObject {
       this.getRpcSessionOptions()
     )
 
-    // Store session reference
+    // Store session reference (in-memory, will be recreated after hibernation)
     this._sessions.set(server, session)
-
-    // Store transport ID in WebSocket attachment for hibernation recovery
-    server.serializeAttachment({ transportId: transport.id })
 
     return new Response(null, { status: 101, webSocket: client })
   }
 
   /**
-   * Called when a hibernated WebSocket receives a message
-   * (Part of the Hibernation API)
+   * Called when a WebSocket receives a message.
+   * (Part of the Hibernation API - also called for non-hibernated sockets)
+   *
+   * State transitions:
+   * - hibernated -> active (DO woke from hibernation to process message)
+   * - active -> active (no change, already processing)
+   *
+   * When the DO hibernates, in-memory state (transport registry, sessions) is lost.
+   * The WebSocket attachment survives and contains the previous state.
+   * On wake, we detect 'hibernated' state and recreate the necessary objects.
    */
   override async webSocketMessage(ws: WebSocket, message: string | ArrayBuffer): Promise<void> {
     if (typeof message !== 'string') {
@@ -586,19 +712,16 @@ export class DurableRPC extends DurableObject {
       return
     }
 
-    // Get transport from attachment (survives hibernation)
+    // Get attachment from WebSocket (survives hibernation)
+    let attachment = this.getWebSocketAttachment(ws)
     let transport: HibernatableWebSocketTransport | undefined
 
-    try {
-      const attachment = ws.deserializeAttachment() as { transportId?: string } | null
-      if (attachment?.transportId) {
-        transport = this._transportRegistry.get(attachment.transportId)
-      }
-    } catch (error) {
-      console.debug('[DurableRPC] Failed to deserialize WebSocket attachment:', error)
+    if (attachment?.transportId) {
+      transport = this._transportRegistry.get(attachment.transportId)
     }
 
-    // If transport not found, we need to recreate it (DO woke from hibernation)
+    // If transport not found, the DO woke from hibernation
+    // In-memory transport registry was cleared, need to recreate
     if (!transport) {
       transport = new HibernatableWebSocketTransport(ws)
       this._transportRegistry.register(transport)
@@ -611,33 +734,56 @@ export class DurableRPC extends DurableObject {
       )
       this._sessions.set(ws, session)
 
-      // Update attachment with new transport ID
-      ws.serializeAttachment({ transportId: transport.id })
+      if (attachment) {
+        // STATE: hibernated -> active
+        // DO woke from hibernation, restore session and mark as active
+        attachment.transportId = transport.id
+        this.transitionWebSocketState(ws, attachment, 'active', 'woke from hibernation')
+      } else {
+        // No existing attachment - create new one (unusual case, possibly error recovery)
+        attachment = this.createWebSocketAttachment(transport.id)
+        attachment.state = 'active'
+        ws.serializeAttachment(attachment)
+        console.debug('[DurableRPC] WebSocket state: (unknown) -> active (created new attachment)')
+      }
     }
+    // If transport exists and state is active, no state change needed
 
     // Feed message to transport -> capnweb session will process it
     transport.enqueueMessage(message)
   }
 
   /**
-   * Called when a hibernated WebSocket is closed
+   * Called when a WebSocket is closed.
+   * (Part of the Hibernation API)
+   *
+   * State transition: active|hibernated -> closed
+   *
+   * The 'closed' state is terminal. We clean up all associated resources:
+   * - Remove transport from registry
+   * - Remove session from sessions map
+   * - Mark state as closed in attachment (for debugging)
    */
   override async webSocketClose(ws: WebSocket, code: number, reason: string, wasClean: boolean): Promise<void> {
-    // Get transport and clean up
-    try {
-      const attachment = ws.deserializeAttachment() as { transportId?: string } | null
-      if (attachment?.transportId) {
-        const transport = this._transportRegistry.get(attachment.transportId)
-        if (transport) {
-          transport.handleClose(code, reason)
-          this._transportRegistry.remove(attachment.transportId)
-        }
+    const attachment = this.getWebSocketAttachment(ws)
+
+    // STATE: * -> closed
+    // Terminal state - clean up all resources
+    if (attachment) {
+      const closeReason = `code=${code}, reason=${reason || 'none'}, wasClean=${wasClean}`
+      this.transitionWebSocketState(ws, attachment, 'closed', closeReason)
+
+      // Clean up transport
+      const transport = this._transportRegistry.get(attachment.transportId)
+      if (transport) {
+        transport.handleClose(code, reason)
+        this._transportRegistry.remove(attachment.transportId)
       }
-    } catch {
-      // Ignore cleanup errors
+    } else {
+      console.debug('[DurableRPC] WebSocket closed without attachment (code=' + code + ')')
     }
 
-    // Remove session
+    // Remove session from in-memory map
     this._sessions.delete(ws)
   }
 
@@ -959,6 +1105,14 @@ export interface RpcSchema {
 }
 
 /**
+ * Escape a SQLite identifier (table/column/index name) to prevent SQL injection.
+ * Doubles any internal double-quotes and wraps in double-quotes.
+ */
+function escapeSqlIdentifier(name: string): string {
+  return `"${name.replace(/"/g, '""')}"`
+}
+
+/**
  * Introspect SQLite database schema
  */
 function introspectDatabase(sql: SqlStorage): DatabaseSchema {
@@ -979,7 +1133,7 @@ function introspectDatabase(sql: SqlStorage): DatabaseSchema {
         notnull: number
         pk: number
         dflt_value: string | null
-      }>(`PRAGMA table_info('${tableName}')`).toArray()
+      }>(`PRAGMA table_info(${escapeSqlIdentifier(tableName)})`).toArray()
 
       for (const col of columnRows) {
         const columnSchema: ColumnSchema = {
@@ -997,14 +1151,14 @@ function introspectDatabase(sql: SqlStorage): DatabaseSchema {
       // Get indexes
       const indexes: IndexSchema[] = []
       const indexRows = sql.exec<{ name: string; unique: number }>(
-        `PRAGMA index_list('${tableName}')`
+        `PRAGMA index_list(${escapeSqlIdentifier(tableName)})`
       ).toArray()
 
       for (const idx of indexRows) {
         if (idx.name.startsWith('sqlite_')) continue
 
         const indexCols = sql.exec<{ name: string }>(
-          `PRAGMA index_info('${idx.name}')`
+          `PRAGMA index_info(${escapeSqlIdentifier(idx.name)})`
         ).toArray()
 
         indexes.push({

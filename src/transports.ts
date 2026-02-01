@@ -40,7 +40,7 @@ export function isServerMessage(data: unknown): data is ServerMessage {
   const msg = data as Record<string, unknown>
   // Must have either result or error (but not both as valid data)
   const hasResult = 'result' in msg
-  const hasError = 'error' in msg && typeof msg.error === 'object' && msg.error !== null
+  const hasError = 'error' in msg && typeof msg['error'] === 'object' && msg['error'] !== null
   return hasResult || hasError
 }
 
@@ -103,25 +103,38 @@ export function http(url: string, authOrOptions?: string | AuthProvider | HttpTr
 
   // Note: capnweb is a dynamically imported external library with its own type system.
   // We use 'unknown' for the session and navigate it dynamically.
+  // Session is keyed by auth token - when token changes, we recreate the session.
   let session: unknown = null
+  let currentAuthToken: string | null | undefined = null
 
   return {
     async call(method: string, args: unknown[]) {
-      if (!session) {
+      // Get auth token for this call
+      const token = await getAuth()
+
+      // Create or recreate session if auth token changed
+      // Note: capnweb's HTTP batch sessions include headers from the initial Request,
+      // so we must recreate the session when the auth token changes
+      if (!session || token !== currentAuthToken) {
         // Dynamic import capnweb (optional dependency)
         // eslint-disable-next-line @typescript-eslint/no-explicit-any
         const capnwebModule: Record<string, unknown> = await import('@dotdo/capnweb')
 
-        const createSession = capnwebModule.newHttpBatchRpcSession as ((url: string) => unknown) | undefined
+        const createSession = capnwebModule['newHttpBatchRpcSession'] as ((urlOrRequest: string | Request) => unknown) | undefined
         if (!createSession) throw new RPCError('capnweb.newHttpBatchRpcSession not found', 'MODULE_ERROR')
-        session = createSession(url)
-      }
 
-      // Get auth token for this call (for future use with capnweb auth)
-      const token = await getAuth()
-      // Note: capnweb handles auth internally via the session
-      // TODO: Pass auth token to capnweb session when supported
-      void token // Suppress unused variable warning for now
+        // Create session with Authorization header if token is provided
+        // capnweb's newHttpBatchRpcSession accepts a Request object with custom headers
+        if (token) {
+          const request = new Request(url, {
+            headers: { 'Authorization': `Bearer ${token}` }
+          })
+          session = createSession(request)
+        } else {
+          session = createSession(url)
+        }
+        currentAuthToken = token
+      }
 
       // Set up timeout handling
       let timeoutId: ReturnType<typeof setTimeout> | undefined
@@ -189,11 +202,11 @@ export function binding(b: unknown): Transport {
         if (typeof target !== 'object' || target === null) {
           throw new RPCError(`Unknown namespace: ${parts.slice(0, i + 1).join('.')}`, 'UNKNOWN_NAMESPACE')
         }
-        target = (target as Record<string, unknown>)[parts[i]]
+        target = (target as Record<string, unknown>)[parts[i]!]
         if (!target) throw new RPCError(`Unknown namespace: ${parts.slice(0, i + 1).join('.')}`, 'UNKNOWN_NAMESPACE')
       }
 
-      const methodName = parts[parts.length - 1]
+      const methodName = parts[parts.length - 1]!
       if (typeof target !== 'object' || target === null) {
         throw new RPCError(`Unknown method: ${method}`, 'UNKNOWN_METHOD')
       }
@@ -334,11 +347,11 @@ export function capnweb(
 
         if (useWebSocket) {
           const wsUrl = url.replace(/^http/, 'ws')
-          const createSession = capnwebModule.newWebSocketRpcSession as ((url: string) => unknown) | undefined
+          const createSession = capnwebModule['newWebSocketRpcSession'] as ((url: string) => unknown) | undefined
           if (!createSession) throw new RPCError('capnweb.newWebSocketRpcSession not found', 'MODULE_ERROR')
           session = createSession(wsUrl)
         } else {
-          const createSession = capnwebModule.newHttpBatchRpcSession as ((url: string) => unknown) | undefined
+          const createSession = capnwebModule['newHttpBatchRpcSession'] as ((url: string) => unknown) | undefined
           if (!createSession) throw new RPCError('capnweb.newHttpBatchRpcSession not found', 'MODULE_ERROR')
           session = createSession(url)
         }
@@ -404,11 +417,13 @@ function createReconnectingCapnwebTransport(
           ? () => options.auth as string
           : undefined
 
-        const reconnectTransport = new ReconnectingWebSocketTransport(wsUrl, {
-          auth: authProvider,
-          allowInsecureAuth: options?.allowInsecureAuth,
+        // Build options object, only adding defined values to satisfy exactOptionalPropertyTypes
+        const reconnectOpts: ReconnectingWebSocketOptions = {
           ...options?.reconnectOptions,
-        })
+        }
+        if (authProvider !== undefined) reconnectOpts.auth = authProvider
+        if (options?.allowInsecureAuth !== undefined) reconnectOpts.allowInsecureAuth = options.allowInsecureAuth
+        const reconnectTransport = new ReconnectingWebSocketTransport(wsUrl, reconnectOpts)
 
         transport = reconnectTransport
 

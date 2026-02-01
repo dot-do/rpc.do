@@ -75,6 +75,12 @@ export interface ExposeMultiOptions<Env> {
 const SKIP_PROPS = new Set([
   'constructor', 'toString', 'valueOf', 'toJSON',
   'then', 'catch', 'finally', // prevent thenable confusion
+  // Dangerous prototype pollution properties
+  '__proto__',
+  '__defineGetter__',
+  '__defineSetter__',
+  '__lookupGetter__',
+  '__lookupSetter__',
 ])
 
 /**
@@ -117,7 +123,11 @@ function wrapAsTarget(obj: object, seen: WeakSet<object>): RpcTarget {
       let value: unknown
       try {
         value = (obj as Record<string, unknown>)[key]
-      } catch {
+      } catch (err) {
+        // Debug logging for property access errors (usually getters that throw)
+        if (typeof process !== 'undefined' && process.env?.DEBUG) {
+          console.debug(`[rpc.do] Failed to access property '${key}':`, err)
+        }
         continue
       }
 
@@ -147,7 +157,7 @@ function wrapAsTarget(obj: object, seen: WeakSet<object>): RpcTarget {
     Object.defineProperty(DynamicTarget.prototype, key, {
       value: fn,
       enumerable: true,
-      configurable: true,
+      configurable: false,
       writable: true,
     })
   }
@@ -156,7 +166,7 @@ function wrapAsTarget(obj: object, seen: WeakSet<object>): RpcTarget {
     Object.defineProperty(DynamicTarget.prototype, key, {
       get() { return subTarget },
       enumerable: true,
-      configurable: true,
+      configurable: false,
     })
   }
 
@@ -190,7 +200,7 @@ function createMultiTarget(
     Object.defineProperty(MultiTarget.prototype, name, {
       get() { return subTarget },
       enumerable: true,
-      configurable: true,
+      configurable: false,
     })
   }
 
@@ -200,7 +210,7 @@ function createMultiTarget(
       Object.defineProperty(MultiTarget.prototype, name, {
         value: (method as Function).bind(ctx),
         enumerable: true,
-        configurable: true,
+        configurable: false,
         writable: true,
       })
     }
@@ -231,7 +241,11 @@ function createSingleTarget(
       let value: unknown
       try {
         value = (sdk as Record<string, unknown>)[key]
-      } catch {
+      } catch (err) {
+        // Debug logging for property access errors (usually getters that throw)
+        if (typeof process !== 'undefined' && process.env?.DEBUG) {
+          console.debug(`[rpc.do] Failed to access property '${key}':`, err)
+        }
         continue
       }
 
@@ -260,7 +274,7 @@ function createSingleTarget(
     Object.defineProperty(SingleTarget.prototype, key, {
       value: fn,
       enumerable: true,
-      configurable: true,
+      configurable: false,
       writable: true,
     })
   }
@@ -269,7 +283,7 @@ function createSingleTarget(
     Object.defineProperty(SingleTarget.prototype, key, {
       get() { return subTarget },
       enumerable: true,
-      configurable: true,
+      configurable: false,
     })
   }
 
@@ -279,7 +293,7 @@ function createSingleTarget(
       Object.defineProperty(SingleTarget.prototype, name, {
         value: (method as Function).bind(ctx),
         enumerable: true,
-        configurable: true,
+        configurable: false,
         writable: true,
       })
     }

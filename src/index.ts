@@ -193,6 +193,173 @@ export type RPCInput<T> = T extends (input: infer I) => any ? I : never
 // ============================================================================
 
 /**
+ * Cache configuration options
+ */
+export interface CacheOptions {
+  /** Cache TTL in milliseconds */
+  ttl: number
+  /** Maximum number of cache entries (default: 1000) */
+  maxSize?: number
+}
+
+// ============================================================================
+// Request Deduplication and Caching
+// ============================================================================
+
+/**
+ * Create a hash key from method and args for deduplication/caching
+ */
+function createRequestKey(method: string, args: unknown[]): string {
+  return `${method}:${JSON.stringify(args)}`
+}
+
+/**
+ * Cache entry with expiration
+ */
+interface CacheEntry<T = unknown> {
+  value: T
+  expiresAt: number
+}
+
+/**
+ * Simple Map-based cache with TTL and max size support
+ */
+class RequestCache {
+  private cache = new Map<string, CacheEntry>()
+  private ttl: number
+  private maxSize: number
+
+  constructor(options: CacheOptions) {
+    this.ttl = options.ttl
+    this.maxSize = options.maxSize ?? 1000
+  }
+
+  get<T>(key: string): T | undefined {
+    const entry = this.cache.get(key)
+    if (!entry) return undefined
+
+    // Check if expired
+    if (Date.now() > entry.expiresAt) {
+      this.cache.delete(key)
+      return undefined
+    }
+
+    return entry.value as T
+  }
+
+  set<T>(key: string, value: T): void {
+    // Evict oldest entries if at max size
+    if (this.cache.size >= this.maxSize && !this.cache.has(key)) {
+      // Delete the first (oldest) entry
+      const firstKey = this.cache.keys().next().value
+      if (firstKey) {
+        this.cache.delete(firstKey)
+      }
+    }
+
+    this.cache.set(key, {
+      value,
+      expiresAt: Date.now() + this.ttl,
+    })
+  }
+
+  clear(): void {
+    this.cache.clear()
+  }
+
+  get size(): number {
+    return this.cache.size
+  }
+}
+
+/**
+ * In-flight request tracker for deduplication
+ */
+class RequestDeduplicator {
+  private inFlight = new Map<string, Promise<unknown>>()
+
+  /**
+   * Get or create a deduplicated request
+   * If a request with the same key is already in-flight, return that promise
+   * Otherwise, execute the factory and track it
+   */
+  async dedupe<T>(key: string, factory: () => Promise<T>): Promise<T> {
+    const existing = this.inFlight.get(key)
+    if (existing) {
+      return existing as Promise<T>
+    }
+
+    const promise = factory().finally(() => {
+      this.inFlight.delete(key)
+    })
+
+    this.inFlight.set(key, promise)
+    return promise
+  }
+
+  clear(): void {
+    this.inFlight.clear()
+  }
+
+  get size(): number {
+    return this.inFlight.size
+  }
+}
+
+/**
+ * Create a wrapped transport with deduplication and/or caching
+ */
+function wrapTransportWithCaching(
+  transport: Transport,
+  options: { dedupe?: boolean; cache?: CacheOptions }
+): Transport & { _cache?: RequestCache; _deduplicator?: RequestDeduplicator } {
+  const cache = options.cache ? new RequestCache(options.cache) : undefined
+  const deduplicator = options.dedupe ? new RequestDeduplicator() : undefined
+
+  const wrappedTransport: Transport & { _cache?: RequestCache; _deduplicator?: RequestDeduplicator } = {
+    async call(method: string, args: unknown[]): Promise<unknown> {
+      const key = createRequestKey(method, args)
+
+      // Check cache first
+      if (cache) {
+        const cached = cache.get(key)
+        if (cached !== undefined) {
+          return cached
+        }
+      }
+
+      // Factory to make the actual call
+      const makeCall = async (): Promise<unknown> => {
+        const result = await transport.call(method, args)
+        // Cache the result if caching is enabled
+        if (cache) {
+          cache.set(key, result)
+        }
+        return result
+      }
+
+      // If deduplication is enabled, use it
+      if (deduplicator) {
+        return deduplicator.dedupe(key, makeCall)
+      }
+
+      return makeCall()
+    },
+    close() {
+      // Clear cache and deduplicator on close
+      cache?.clear()
+      deduplicator?.clear()
+      transport.close?.()
+    },
+    // Expose for testing
+    _cache: cache,
+    _deduplicator: deduplicator,
+  }
+
+  return wrappedTransport
+}
+
+/**
  * Options for RPC client
  */
 export interface RPCOptions {
@@ -202,6 +369,10 @@ export interface RPCOptions {
   timeout?: number
   /** Enable WebSocket reconnection (default: true for ws/wss URLs) */
   reconnect?: boolean
+  /** Deduplicate identical in-flight requests */
+  dedupe?: boolean
+  /** Cache configuration for caching responses */
+  cache?: CacheOptions
 }
 
 /**
@@ -258,6 +429,20 @@ export function RPC<T = any>(
     }
   } else {
     transport = urlOrTransport
+  }
+
+  // Wrap transport with caching/deduplication if enabled
+  if (options?.dedupe || options?.cache) {
+    // For factory transports, we need to wrap them after creation
+    if (typeof transport === 'function') {
+      const factory = transport
+      transport = async () => {
+        const t = await factory()
+        return wrapTransportWithCaching(t, { dedupe: options.dedupe, cache: options.cache })
+      }
+    } else {
+      transport = wrapTransportWithCaching(transport, { dedupe: options.dedupe, cache: options.cache })
+    }
   }
 
   // Use DOClient which has sql, storage, collection built in

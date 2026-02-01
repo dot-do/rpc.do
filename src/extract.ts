@@ -122,9 +122,10 @@ export async function extractTypes(sourcePath: string): Promise<ExtractedSchema[
           results.push(schema)
         }
       }
-    } catch (err: any) {
+    } catch (err: unknown) {
       // Re-throw with context
-      throw new Error(`Error extracting from ${filePath}: ${err.message}`)
+      const message = err instanceof Error ? err.message : String(err)
+      throw new Error(`Error extracting from ${filePath}: ${message}`)
     }
   }
 
@@ -172,9 +173,10 @@ async function extractFromFile(project: Project, filePath: string): Promise<Extr
   let sourceFile: SourceFile
   try {
     sourceFile = project.addSourceFileAtPath(filePath)
-  } catch (err: any) {
-    if (err.message.includes('Diagnostic')) {
-      throw new Error(`TypeScript syntax error in ${filePath}: ${err.message}`)
+  } catch (err: unknown) {
+    const message = err instanceof Error ? err.message : String(err)
+    if (message.includes('Diagnostic')) {
+      throw new Error(`TypeScript syntax error in ${filePath}: ${message}`)
     }
     throw err
   }
@@ -195,9 +197,11 @@ async function extractFromFile(project: Project, filePath: string): Promise<Extr
   })
   if (syntaxDiagnostics.length > 0) {
     const firstError = syntaxDiagnostics[0]
-    const messageText = firstError.getMessageText()
-    const message = typeof messageText === 'string' ? messageText : messageText.getMessageText()
-    throw new Error(`TypeScript syntax error in ${filePath}: ${message}`)
+    if (firstError) {
+      const messageText = firstError.getMessageText()
+      const message = typeof messageText === 'string' ? messageText : messageText.getMessageText()
+      throw new Error(`TypeScript syntax error in ${filePath}: ${message}`)
+    }
   }
 
   const results: ExtractedSchema[] = []
@@ -233,7 +237,7 @@ async function extractFromFile(project: Project, filePath: string): Promise<Extr
     throw new Error(`No DurableObject class found in ${filePath}. Expected a class extending DurableObject, DurableRPC, or DigitalObject.`)
   }
 
-  return results.length === 1 ? results[0] : results
+  return results.length === 1 ? results[0] ?? null : results
 }
 
 /**
@@ -740,28 +744,35 @@ function extractNamespaceFromType(name: string, type: Type, annotatedTypeName?: 
     const callSignatures = propType.getCallSignatures()
     if (callSignatures.length > 0) {
       const sig = callSignatures[0]
+      if (sig) {
+        const parameters: ExtractedParameter[] = sig.getParameters().map((param) => {
+          const paramDecl = param.getValueDeclaration()
+          const paramDeclarations = param.getDeclarations()
+          if (!paramDecl && (!paramDeclarations || paramDeclarations.length === 0)) {
+            return { name: param.getName(), type: 'unknown', optional: false }
+          }
+          const firstParamDecl = paramDeclarations?.[0]
+          return {
+            name: param.getName(),
+            type: getTypeText(paramDecl?.getType() || (firstParamDecl ? param.getTypeAtLocation(firstParamDecl) : undefined), undefined),
+            optional: (paramDecl && 'hasQuestionToken' in paramDecl) ? (paramDecl as any).hasQuestionToken() : false,
+          }
+        })
 
-      const parameters: ExtractedParameter[] = sig.getParameters().map((param) => {
-        const paramDecl = param.getValueDeclaration()
-        const paramDeclarations = param.getDeclarations()
-        if (!paramDecl && (!paramDeclarations || paramDeclarations.length === 0)) {
-          return { name: param.getName(), type: 'unknown', optional: false }
-        }
-        return {
-          name: param.getName(),
-          type: getTypeText(paramDecl?.getType() || param.getTypeAtLocation(paramDeclarations![0]!), undefined),
-          optional: (paramDecl && 'hasQuestionToken' in paramDecl) ? (paramDecl as any).hasQuestionToken() : false,
-        }
-      })
+        const returnType = getTypeText(sig.getReturnType(), undefined)
 
-      const returnType = getTypeText(sig.getReturnType(), undefined)
-
-      methods.push({ name: prop.getName(), parameters, returnType })
+        methods.push({ name: prop.getName(), parameters, returnType })
+      }
     }
   }
 
   if (methods.length > 0) {
-    return { name, methods, typeName: annotatedTypeName }
+    // Only include typeName if it's defined
+    const result: ExtractedNamespace = { name, methods }
+    if (annotatedTypeName !== undefined) {
+      result.typeName = annotatedTypeName
+    }
+    return result
   }
 
   return null

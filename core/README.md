@@ -1,6 +1,39 @@
 # @dotdo/rpc
 
-Durable Object RPC server with capnweb, WebSocket hibernation, and MongoDB-style collections.
+Abstract core library for Durable Object RPC servers with capnweb, WebSocket hibernation, and MongoDB-style collections.
+
+> **Package Relationship**: `@dotdo/rpc` is the abstract DO server library. For the managed client implementation, see [`rpc.do`](../README.md).
+
+## Package Entry Points
+
+| Entry Point | Description | Use Case |
+|-------------|-------------|----------|
+| `@dotdo/rpc` | Full DurableRPC with collections, colo awareness | Production DO implementations |
+| `@dotdo/rpc/lite` | Minimal DurableRPC (no colo, no collections) | Smallest bundle size |
+| `@dotdo/rpc/collections` | MongoDB-style collections on SQLite | Standalone collection usage |
+| `@dotdo/rpc/do-collections` | Digital Object semantics | Nouns/Verbs/Things/Actions patterns |
+| `@dotdo/rpc/events` | Event/CDC integration | Analytics, change data capture |
+
+### Decision Tree: Which Entry Point?
+
+```
+Building a Durable Object with RPC?
+  |
+  +-> Need collections + colo awareness?
+  |     -> Use `@dotdo/rpc` (full)
+  |
+  +-> Need smallest bundle size?
+  |     -> Use `@dotdo/rpc/lite`
+  |
+  +-> Need standalone collections (no DO)?
+  |     -> Use `@dotdo/rpc/collections`
+  |
+  +-> Need semantic data modeling (Nouns/Verbs)?
+  |     -> Use `@dotdo/rpc/do-collections`
+  |
+  +-> Need event streaming / CDC?
+        -> Use `@dotdo/rpc/events`
+```
 
 ## Features
 

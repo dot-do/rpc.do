@@ -205,7 +205,7 @@ export class ProtocolVersionError extends Error {
    */
   private static getMajorVersion(version: string): number {
     const match = version.match(/^(\d+)/)
-    return match ? parseInt(match[1], 10) : 0
+    return match?.[1] ? parseInt(match[1], 10) : 0
   }
 
   /**
@@ -237,7 +237,7 @@ export class ProtocolVersionError extends Error {
  * ```
  */
 export class AuthenticationError extends Error {
-  readonly name = 'AuthenticationError'
+  override readonly name = 'AuthenticationError'
   readonly status = 401
 
   constructor(message: string = 'Authentication failed') {
@@ -272,7 +272,7 @@ export class AuthenticationError extends Error {
  * ```
  */
 export class RateLimitError extends Error {
-  readonly name = 'RateLimitError'
+  override readonly name = 'RateLimitError'
   readonly status = 429
 
   constructor(

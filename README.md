@@ -2,9 +2,42 @@
 
 ![CI](https://github.com/dot-do/rpc.do/actions/workflows/ci.yml/badge.svg)
 
-Lightweight transport-agnostic RPC proxy.
+Lightweight transport-agnostic RPC proxy - the managed client for Cloudflare Workers RPC.
 
 **New to rpc.do?** Check out the [Getting Started Guide](docs/GETTING_STARTED.md) for a beginner-friendly introduction.
+
+> **Package Relationship**: `rpc.do` is the client/managed implementation. For the abstract DO server library, see [`@dotdo/rpc`](./core/README.md).
+
+## Package Entry Points
+
+| Entry Point | Description | Use Case |
+|-------------|-------------|----------|
+| `rpc.do` | Client RPC proxy + type utilities | Creating RPC clients in browser/Node.js |
+| `rpc.do/server` | Server utilities (`createTarget`, `createHandler`) | Exposing any SDK/object as RPC endpoint |
+| `rpc.do/expose` | `WorkerEntrypoint` wrapper | Exposing SDKs via Cloudflare service bindings |
+| `rpc.do/transports` | Transport implementations | Advanced transport configuration |
+| `rpc.do/auth` | oauth.do integration | Authentication providers |
+| `rpc.do/errors` | Error classes | Type-safe error handling |
+
+### Decision Tree: Which Entry Point?
+
+```
+Need to call remote RPC methods?
+  -> Use `rpc.do` (default export)
+
+Need to expose an SDK as an RPC endpoint?
+  -> Via HTTP/WebSocket: Use `rpc.do/server`
+  -> Via service binding: Use `rpc.do/expose`
+
+Need oauth.do authentication?
+  -> Use `rpc.do/auth`
+
+Need custom transport behavior?
+  -> Use `rpc.do/transports`
+
+Need to handle RPC errors?
+  -> Use `rpc.do/errors`
+```
 
 ## Why rpc.do?
 
@@ -331,6 +364,180 @@ try {
 - `RECONNECT_FAILED` - All reconnection attempts exhausted
 - `HEARTBEAT_TIMEOUT` - Server not responding to heartbeats
 - `INSECURE_CONNECTION` - Token sent over non-TLS connection
+
+## Entry Points Reference
+
+### `rpc.do` - Client Proxy
+
+The main entry point for creating RPC clients. Provides a Proxy-based API that accumulates method paths.
+
+```typescript
+import $, { RPC, RPCProxy, RPCResult, RPCInput } from 'rpc.do'
+
+// Pre-configured client (anonymous)
+await $.ai.generate({ prompt: 'hello' })
+
+// Custom client with URL
+const rpc = RPC('https://my-do.workers.dev')
+await rpc.users.create({ name: 'John' })
+
+// Typed client
+interface API {
+  users: { get: (id: string) => User }
+}
+const typed = RPC<API>('https://api.example.com')
+const user = await typed.users.get('123')  // User type
+```
+
+**Exports**: `$`, `RPC`, `createRPCClient`, `createDOClient`, `connectDO`, type utilities (`RPCProxy`, `RPCResult`, `RPCInput`, `RPCFunction`, `RPCPromise`), transport functions (`http`, `capnweb`, `binding`, `composite`)
+
+### `rpc.do/server` - Server Utilities
+
+Wrap any object/SDK as a capnweb RpcTarget for serving over HTTP/WebSocket.
+
+```typescript
+import { createTarget, createHandler, RpcTarget } from 'rpc.do/server'
+import esbuild from 'esbuild'
+
+// Wrap SDK as RpcTarget
+const target = createTarget(esbuild)
+
+// Create fetch handler
+export default { fetch: createHandler(target) }
+
+// Or use RpcTarget directly
+class MyTarget extends RpcTarget {
+  greet(name: string) { return `Hello, ${name}!` }
+}
+```
+
+**Exports**: `createTarget`, `createHandler`, `RpcTarget`, `RpcSession`, `RpcStub`, `newWorkersRpcResponse`, `newHttpBatchRpcResponse`, `HibernatableWebSocketTransport`, `TransportRegistry`, `serialize`, `deserialize`
+
+### `rpc.do/expose` - WorkerEntrypoint Wrapper
+
+Expose SDKs via Cloudflare service bindings with full capnweb pipelining support.
+
+```typescript
+import { expose } from 'rpc.do/expose'
+import { Cloudflare } from 'cloudflare'
+
+// Simple: expose a single SDK
+export default expose((env) => new Cloudflare({ apiToken: env.CF_TOKEN }))
+
+// With custom methods
+export default expose({
+  sdk: (env) => new Stripe(env.STRIPE_KEY),
+  methods: {
+    async createCheckout(amount: number) {
+      return this.sdk.checkout.sessions.create({ ... })
+    }
+  }
+})
+
+// Multiple SDKs
+export default expose({
+  sdks: {
+    cf: (env) => new Cloudflare({ apiToken: env.CF_TOKEN }),
+    gh: (env) => new Octokit({ auth: env.GH_TOKEN }),
+  }
+})
+```
+
+**Exports**: `expose`
+
+### `rpc.do/transports` - Transport Implementations
+
+Advanced transport configuration with reconnection, heartbeat, and more.
+
+```typescript
+import {
+  http, capnweb, binding, composite,
+  ReconnectingWebSocketTransport, reconnectingWs, createRpcSession
+} from 'rpc.do/transports'
+
+// HTTP with timeout
+const transport = http('https://api.example.com', { timeout: 30000 })
+
+// Capnweb with reconnection
+const wsTransport = capnweb('wss://api.example.com', {
+  reconnect: true,
+  reconnectOptions: {
+    onConnect: () => console.log('Connected'),
+    onReconnecting: (attempt) => console.log('Reconnecting...', attempt),
+  }
+})
+
+// Service binding (zero-latency in Workers)
+const bindingTransport = binding(env.MY_SERVICE)
+
+// Fallback chain
+const fallback = composite(wsTransport, transport)
+```
+
+**Exports**: `http`, `capnweb`, `binding`, `composite`, `ReconnectingWebSocketTransport`, `reconnectingWs`, `createRpcSession`
+
+### `rpc.do/auth` - Authentication
+
+Integration with oauth.do and flexible auth providers.
+
+```typescript
+import {
+  auth, oauthProvider, cachedAuth, staticAuth, compositeAuth, getToken
+} from 'rpc.do/auth'
+
+// Basic auth (checks globals, env vars, oauth.do)
+const rpc = RPC(http('https://api.example.com', auth()))
+
+// oauth.do provider with caching
+const rpc = RPC(http('https://api.example.com', oauthProvider({
+  ttl: 60000,  // 1 minute cache
+  fallbackToken: process.env.API_TOKEN
+})))
+
+// Composite auth (try multiple sources)
+const authFn = compositeAuth([
+  oauthProvider(),
+  staticAuth(() => process.env.API_TOKEN),
+])
+```
+
+**Exports**: `auth`, `oauthProvider`, `cachedAuth`, `staticAuth`, `compositeAuth`, `getToken`
+
+### `rpc.do/errors` - Error Classes
+
+Typed error classes for connection, protocol, and RPC errors.
+
+```typescript
+import {
+  ConnectionError, RPCError, ProtocolVersionError,
+  AuthenticationError, RateLimitError
+} from 'rpc.do/errors'
+
+try {
+  await rpc.some.method()
+} catch (error) {
+  if (error instanceof ConnectionError) {
+    console.log(`Code: ${error.code}, Retryable: ${error.retryable}`)
+  } else if (error instanceof RPCError) {
+    console.log(`RPC error: ${error.code}`, error.data)
+  } else if (error instanceof RateLimitError) {
+    if (error.retryAfter) {
+      await delay(error.retryAfter * 1000)
+    }
+  }
+}
+```
+
+**Exports**: `ConnectionError`, `RPCError`, `ProtocolVersionError`, `AuthenticationError`, `RateLimitError`
+
+## Related Packages
+
+| Package | Description |
+|---------|-------------|
+| [`@dotdo/rpc`](./core/README.md) | Abstract DO server library (DurableRPC base class) |
+| [`@dotdo/capnweb`](https://github.com/dot-do/capnweb) | Capnproto-style RPC protocol |
+| [`oauth.do`](https://github.com/dot-do/oauth.do) | OAuth authentication |
+| [`colo.do`](https://github.com/dot-do/colo.do) | Cloudflare colo location data |
 
 ## License
 

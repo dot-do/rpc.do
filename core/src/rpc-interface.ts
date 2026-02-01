@@ -40,6 +40,12 @@ export const SKIP_PROPS_BASE = new Set([
   'handleHttpRpc',
   'getRpcInterface',
   'getRpcSessionOptions',
+  // Dangerous prototype pollution properties
+  '__proto__',
+  '__defineGetter__',
+  '__defineSetter__',
+  '__lookupGetter__',
+  '__lookupSetter__',
 ])
 
 /**
@@ -142,7 +148,11 @@ export class RpcInterface<T extends RpcWrappable> extends RpcTarget {
           let value: unknown
           try {
             value = (instance as Record<string, unknown>)[key]
-          } catch {
+          } catch (err) {
+            // Debug logging for property access errors (usually getters that throw)
+            if (typeof process !== 'undefined' && process.env?.DEBUG) {
+              console.debug(`[rpc.do] Failed to access property '${key}':`, err)
+            }
             continue
           }
 
@@ -151,7 +161,7 @@ export class RpcInterface<T extends RpcWrappable> extends RpcTarget {
             Object.defineProperty(this, key, {
               value: (value as (...args: unknown[]) => unknown).bind(instance),
               enumerable: true,
-              configurable: true,
+              configurable: false,
             })
           } else if (value && typeof value === 'object' && !Array.isArray(value)) {
             // Check if it's a namespace (object with function properties)
@@ -168,7 +178,7 @@ export class RpcInterface<T extends RpcWrappable> extends RpcTarget {
               Object.defineProperty(this, key, {
                 value: namespace,
                 enumerable: true,
-                configurable: true,
+                configurable: false,
               })
             }
           }
