@@ -181,7 +181,8 @@ Feature: Resume a buyer-requested follow-up after a deployment
 | PLAN-1 · Request the card, then open one article twice concurrently | No body generation for the card. One authorized generation for the two opens. Preserve each legitimate read separately from delivery retries. |
 | PLAN-2–4 · Send both branches and a false predicate | Only the false arm runs. A recorder that tests a truthy proxy and always executes the first arm fails. An unsupported instruction produces zero calls. |
 | RUN-1–2 · O7 stays eligible and the worker dies after the write | One task and one logical receipt after recovery. An unconfirmed external outcome with no reconciliation mechanism stays uncertain. |
-| RUN-3–4 · Exhaust the budget, restore a checkpoint, then replay | No extra allowance or provider calls. Removing the original plan reader must block recovery explicitly. |
+| RUN-3 · Exhaust the budget, restore the checkpoint and attempt another billable step | The restored balance remains zero. The runtime stops before dispatch. The provider sees no call. |
+| RUN-4 · Replay the history, then repeat with the original plan reader unavailable | Replay makes no provider calls. The second attempt reports the missing reader and stops. |
 
 ## What the experiments established
 
