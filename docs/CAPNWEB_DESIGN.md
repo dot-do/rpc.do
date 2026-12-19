@@ -2,6 +2,8 @@
 
 This document explains how rpc.do implements capnweb principles to provide efficient, capability-oriented RPC over Cloudflare Durable Objects.
 
+For proposed support for graph discovery, conditional execution and workflows that survive a session, see [Durable RPC programs](DURABLE_PROGRAMS.md).
+
 ---
 
 ## Table of Contents
