@@ -1,5 +1,7 @@
 # Will a buyer request survive a 394-day wait?
 
+**Start with the [managed integration](managed/README.md)** for authenticated RPC, dotdo v4 storage, competing schedulers and a process kill before registration. The original Bun experiment below remains a smaller regression suite.
+
 This offline experiment exercises the proposed [durable Program](../../docs/DURABLE_PROGRAMS.md#how-a-run-survives-a-year) through the existing RPC client. Three submissions in one batch should recover Action A7. If opportunity O7 is still eligible when the wait expires, the owner should record one review task. Otherwise the owner should suppress it.
 
 ## Run locally
@@ -23,6 +25,6 @@ The 13 tests use synthetic requests and a virtual clock. They need no credential
 
 ## Limits
 
-This branch includes its own narrow compiler so it can run independently of the original experiment. The reader accepts one trusted fixture with one occurrence of each operation. The two Program revisions differ only by label. The tests use a single owner, simulated grants, a deterministic judgment and manually delivered wakes. The instruction counter bounds one interpreter pass. The charge reconciliation check runs separately from the RPC target.
+The standalone Bun experiment uses a narrow compiler so it can run independently of the original experiment. The reader accepts one trusted fixture with one occurrence of each operation. The two Program revisions differ only by label. The tests use a single owner, simulated grants, a deterministic judgment and manually delivered wakes. The instruction counter bounds one interpreter pass. The charge reconciliation check runs separately from the RPC target.
 
-The experiment adds no client API or automatic recovery to existing applications. A managed implementation still needs authenticated admission, durable scheduling, safe recovery across competing workers and evidence from an independent provider. The next check is to stop after persisting the wait and let a replacement scheduler discover and register it without a supplied wake.
+The experiment adds no client API or automatic recovery to existing applications. The [managed test](managed/follow-up.node.mjs) exercises the missing timer registration and independent billing checks separately.
