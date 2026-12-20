@@ -10,19 +10,22 @@ import { createDispatch, protocol } from './coexistence.mjs'
 const root = process.env.COEXISTENCE_INPUTS
 if (!root) throw Error('Run through run-coexistence.sh to resolve pinned inputs')
 const load = (file) => import(pathToFileURL(resolve(root, file)))
-const { lowerValues, runValues } = await load('portable-values.mjs')
-const { compileStaticGraph, runStaticGraph } = await load('static-esm-graph.mjs')
+const { lowerValues: lowerValuesV1, runValues: runValuesV1 } = await load('portable-values-v1.mjs')
+const { lowerValues, runValues: runValuesV2 } = await load('portable-values-v2.mjs')
+const { compileStaticGraph, runStaticGraph, runAsyncGraph } = await load('static-esm-graph.mjs')
 const { compileTypeScriptFixture } = await load('portable-ts.mjs')
 const { runLinkedFixture } = await load('portable-esm.mjs')
 const { admitEsm } = await load('esm-profile.mjs')
 const copy = (value) => JSON.parse(JSON.stringify(value))
-const values = 'portable-values/1'
+const valuesV1 = 'portable-values/1'
+const values = 'portable-values/2'
 const modules = 'portable-esm-static-graph/1'
+const asyncModules = 'portable-esm-one-await-dag/1'
 const typescript = 'portable-esm-live-binding/1'
 const observation = (scope, value) => ['observe', scope, ['number', String(value)]]
 
-test('one negotiated Cap’n Web batch transports pinned values, static ESM and erased TypeScript plans', async () => {
-  const mux = createDispatch({ runValues, runStaticGraph, admitEsm, runLinkedFixture })
+test('one negotiated Cap’n Web batch transports pinned values, sync/async ESM and erased TypeScript plans', async () => {
+  const mux = createDispatch({ runValuesV1, runValuesV2, runStaticGraph, runAsyncGraph, admitEsm, runLinkedFixture })
   const observed = []
   class Endpoint extends RpcTarget {
     capabilities() { return mux.capabilities() }
@@ -41,36 +44,73 @@ test('one negotiated Cap’n Web batch transports pinned values, static ESM and 
     return newHttpBatchRpcResponse(new Request(url, init), server)
   }
   try {
+    const asyncGraph = (pauseMode) => compileStaticGraph({
+      './a.js': 'observe(1); await pause(' + pauseMode + '); export const a = 2; observe(a);',
+      './b.js': 'export const b = 3; observe(b);',
+      './c.js': "import { a } from './a.js'; import { b } from './b.js'; observe(a); observe(b);",
+    }, './c.js', { asyncDag: true })
+    const source = {
+      './types.ts': 'export type Count = number;',
+      './state.ts': 'import type { Count } from "./types.js"; export type * from "./types.js"; export let count: Count = 1; export function set(n: Count): void { count = n; }',
+      './entry.ts': 'import { type Count, count as value, set as mutate } from "./state.js"; declare function observe(n: Count): void; export function run(): void { observe(value); mutate(7); observe(value); }',
+    }
+    const typed = compileTypeScriptFixture(source)
+    assert.deepEqual(typed.emittedEdges, [
+      { from: './entry.js', specifier: './state.js', syntax: 'import', kind: 'value' },
+    ])
+    assert.throws(() => compileTypeScriptFixture({ ...source, './entry.ts': source['./entry.ts'].replace('mutate(7)', 'mutate(') }),
+      (error) => error.phase === 'syntax')
+    assert.throws(() => compileTypeScriptFixture({ ...source, './entry.ts': source['./entry.ts'].replace('mutate(7)', 'mutate("x")') }),
+      (error) => error.phase === 'typecheck')
+    assert.throws(() => compileTypeScriptFixture({ ...source, './entry.ts': source['./entry.ts'].replace('mutate(7)', 'mutate(3 + 4)') }),
+      (error) => error.phase === 'runtime-profile')
+    const resolved = [observation('./a.js', 1), observation('./b.js', 3), observation('./a.js', 2), observation('./c.js', 2), observation('./c.js', 3)]
+    const rejected = resolved.slice(0, 2)
     const positive = [
-      [values, lowerValues('export function run() { return 0 / (0 - 1); }'), { completion: ['return', ['number', '-0']], trace: [] }],
+      [values, lowerValues('export function run() { let cell = 1; const add = () => { cell = cell + 6; }; add(); return cell; }'),
+        { completion: ['return', ['number', '7']], trace: [] }],
+      [values, lowerValues('export function run() { const f = () => { return missing; }; try { return f(); } catch (e) { return undefined; } }'),
+        { completion: ['return', ['undefined']], trace: [] }],
+      [asyncModules, asyncGraph(1), { completion: ['ok', ['undefined']], trace: resolved }],
+      [asyncModules, asyncGraph(0), { completion: ['FixtureRejection', ['undefined']], trace: rejected }],
+      [valuesV1, lowerValuesV1('export function run() { return 0 / (0 - 1); }'), { completion: ['return', ['number', '-0']], trace: [] }],
       [values, lowerValues('export function run() { return 0 / 0; }'), { completion: ['return', ['number', 'NaN']], trace: [] }],
       [values, lowerValues('export function run() { throw 4; }'), { completion: ['throw', ['number', '4']], trace: [] }],
       [modules, compileStaticGraph({
         './entry.js': 'import { count as n } from "./state.js"; observe(n);',
         './state.js': 'export let count = 4; observe(count); count = 9;',
       }, './entry.js'), { completion: ['ok', ['undefined']], trace: [observation('./state.js', 4), observation('./entry.js', 9)] }],
-      [typescript, compileTypeScriptFixture({
-        './types.ts': 'export type Count = number;',
-        './state.ts': 'import type { Count } from "./types.js"; export let count: Count = 1; export function set(n: Count): void { count = n; }',
-        './entry.ts': 'import { count as value, set as mutate } from "./state.js"; declare function observe(n: number): void; export function run(): void { observe(value); mutate(7); observe(value); }',
-      }).plan, { completion: ['ok', ['undefined']], trace: [observation('./entry.js', 1), observation('./entry.js', 7)] }],
+      [typescript, typed.plan, { completion: ['ok', ['undefined']], trace: [observation('./entry.js', 1), observation('./entry.js', 7)] }],
     ]
     assert.equal(batches, 0)
     assert.deepEqual(observed, [])
     for (const [profile, plan, expected] of positive) assert.deepEqual(mux.run(protocol, profile, copy(plan)), expected)
 
     const rpc = RPC(http('https://fixture.invalid/coexistence'))
-    assert.deepEqual(await rpc.capabilities(), { protocol, profiles: [values, modules, typescript] })
-    const malformed = copy(positive[3][1])
+    assert.deepEqual(await rpc.capabilities(), { protocol, profiles: [valuesV1, values, modules, asyncModules, typescript] })
+    const staticPlan = positive.find(([profile]) => profile === modules)[1]
+    const v2Plan = positive.find(([profile]) => profile === values)[1]
+    await assert.rejects(async () => rpc.run(protocol, valuesV1, v2Plan), /profile mismatch/)
+    const malformed = copy(staticPlan)
     malformed.modules.at(-1).steps.push(['unsupported'])
     await assert.rejects(async () => rpc.run(protocol, modules, malformed))
-    await assert.rejects(async () => rpc.run('portable-program-dispatch/2', modules, positive[3][1]), /unsupported dispatch/)
-    await assert.rejects(async () => rpc.run(protocol, values, positive[3][1]), /profile mismatch/)
+    await assert.rejects(async () => rpc.run('portable-program-dispatch/2', modules, staticPlan), /unsupported dispatch/)
+    await assert.rejects(async () => rpc.run(protocol, values, staticPlan), /profile mismatch/)
     assert.deepEqual(observed, [])
     const before = batches
-    const results = await Promise.all(positive.map(([profile, plan]) => rpc.run(protocol, profile, copy(plan))))
-    assert.deepEqual(results, positive.map(([, , expected]) => expected))
+    const brokenAsync = copy(positive.find(([profile]) => profile === asyncModules)[1])
+    brokenAsync.modules.at(-1).steps.push(['unsupported'])
+    assert.throws(() => mux.run(protocol, asyncModules, brokenAsync))
+    const pending = positive.map(([profile, plan]) => rpc.run(protocol, profile, copy(plan)))
+    pending.splice(3, 0, rpc.run(protocol, asyncModules, brokenAsync))
+    const results = await Promise.allSettled(pending)
+    const [failed] = results.splice(3, 1)
+    assert.equal(failed.status, 'rejected')
+    assert.deepEqual(results, positive.map(([, , expected]) => ({ status: 'fulfilled', value: expected })))
     assert.equal(batches - before, 1)
-    assert.equal(observed.length, 4)
+    // A rejected invalid artifact publishes zero observations and doesn't poison
+    // its siblings. A modeled language rejection keeps its own trace prefix.
+    assert.deepEqual(observed, positive.flatMap(([, , expected]) => expected.trace))
+
   } finally { globalThis.fetch = oldFetch }
 })

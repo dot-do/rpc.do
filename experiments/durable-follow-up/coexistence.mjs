@@ -12,16 +12,17 @@ function atom(value) {
   throw Error('unsupported observation value')
 }
 
-export function createDispatch({ runValues, runStaticGraph, admitEsm, runLinkedFixture }) {
+export function createDispatch({ runValuesV1, runValuesV2, runStaticGraph, runAsyncGraph, admitEsm, runLinkedFixture }) {
+  const observeModules = (result) => ({
+    completion: [result.status, atom(undefined)],
+    trace: result.trace.map(([scope, value]) => ['observe', scope, atom(value)]),
+  })
+  const observeValues = (result) => ({ completion: [result.kind, atom(result.value)], trace: [] })
   const handlers = new Map([
-    ['portable-values/1', (plan) => {
-      const result = runValues(plan)
-      return { completion: [result.kind, atom(result.value)], trace: [] }
-    }],
-    ['portable-esm-static-graph/1', (plan) => {
-      const result = runStaticGraph(plan)
-      return { completion: [result.status, atom(undefined)], trace: result.trace.map(([scope, value]) => ['observe', scope, atom(value)]) }
-    }],
+    ['portable-values/1', (plan) => observeValues(runValuesV1(plan))],
+    ['portable-values/2', (plan) => observeValues(runValuesV2(plan))],
+    ['portable-esm-static-graph/1', (plan) => observeModules(runStaticGraph(plan))],
+    ['portable-esm-one-await-dag/1', (plan) => observeModules(runAsyncGraph(plan))],
     ['portable-esm-live-binding/1', (plan) => {
       const trace = []
       runLinkedFixture(admitEsm(plan), (value) => trace.push(['observe', './entry.js', atom(value)]))
