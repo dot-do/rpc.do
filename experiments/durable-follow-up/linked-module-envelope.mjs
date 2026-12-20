@@ -94,11 +94,23 @@ function admit(envelope) {
     }
     assert(initialization.size === own.size, 'Missing linked initialization')
   }
-  return { modules, cells }
+  return { modules, cells, scope: reachable.get(envelope.entry) }
 }
 
-export function runLinkedModuleEnvelope(envelope) {
-  const { modules, cells } = admit(envelope)
+export function runLinkedModuleEnvelope(envelope, options = undefined) {
+  const { modules, cells, scope } = admit(envelope)
+  let exportRead
+  if (options !== undefined) {
+    assert(shape(options, 'exportRead') && shape(options.exportRead, 'cell,export,module,type'), 'Invalid export read descriptor')
+    const spec = options.exportRead
+    assert(moduleId(spec.module) && (spec.export === 'default' || name(spec.export)) &&
+      typeof spec.cell === 'string' && (spec.type === 'number' || spec.type === 'boolean'), 'Invalid export read descriptor')
+    assert(scope.has(spec.module), 'Export read module outside entry scope')
+    const binding = modules.get(spec.module).m.exports.find(([n]) => n === spec.export)
+    assert(binding, 'Export missing or unresolved')
+    assert(binding[1] === spec.cell, 'Export read cell provenance mismatch')
+    exportRead = { module: spec.module, export: spec.export, cell: spec.cell, type: spec.type }
+  }
   const trace = [], states = new Map(), pending = [], waits = new Map()
   for (const url of modules.keys()) states.set(url, { phase: 'unstarted', pc: 0 })
   let sequence = 0
@@ -164,5 +176,8 @@ export function runLinkedModuleEnvelope(envelope) {
   }
   const { phase } = states.get(envelope.entry)
   assert(phase === 'ok' || phase === 'FixtureRejection' || phase === 'ReferenceError', 'Incomplete linked evaluation')
-  return { status: phase, trace }
+  if (phase !== 'ok' || !exportRead) return { status: phase, trace }
+  const value = read(exportRead.cell)
+  assert(typeof value === exportRead.type, 'Export read scalar type mismatch')
+  return { status: phase, trace, output: { ...exportRead, value } }
 }

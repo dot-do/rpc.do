@@ -50,7 +50,7 @@ test('legacy reader migrates await/live-alias cross-section to one canonical lin
     assert.equal(requests, 0)
     assert.deepEqual(observed, [])
     assert.deepEqual(old.map(runAsyncGraph), expected)
-    assert.deepEqual(plans.map(runLinkedModuleEnvelope), expected)
+    assert.deepEqual(plans.map((plan) => runLinkedModuleEnvelope(plan)), expected)
     const nativePath = fileURLToPath(new URL('./async-namespace-fixtures/native.mjs', import.meta.url))
     const native = fixtures.map((fixture) => JSON.parse(execFileSync('node',
       ['--max-old-space-size=32', nativePath, fixture],
@@ -88,4 +88,68 @@ test('pinned TypeScript emitter artifact links without rewrite', () => {
   }
   assert.deepEqual(runAsyncGraph(old), expected)
   assert.deepEqual(runLinkedModuleEnvelope(linked), expected)
+})
+
+test('export read returns typed live cell provenance, not the last observation', async () => {
+  const descriptor = { module: './barrel.js', export: 'live', cell: './core.js:count', type: 'number' }
+  const fixtureRoot = new URL('./async-namespace-fixtures/', import.meta.url)
+  const fixture = (name) => Object.fromEntries(['core.js', 'barrel.js', 'sibling.js', 'c.js'].map((file) => [
+    './' + file, readFileSync(new URL(name + '/' + file, fixtureRoot), 'utf8'),
+  ]))
+  const compile = (src) => lowerLinkedModuleEnvelope(compileStaticGraph(src, './c.js',
+    { asyncDag: 'queued', namespaces: true }))
+  const valid = compile(fixture('resolve'))
+  const failure = compile(fixture('reject'))
+  const good = runLinkedModuleEnvelope(valid, { exportRead: descriptor })
+  assert.deepEqual(good.output, { ...descriptor, value: 8 })
+  assert.equal(good.trace.at(-1)[1], 3)
+  assert.equal(Object.hasOwn(runLinkedModuleEnvelope(failure, { exportRead: descriptor }), 'output'), false)
+  for (const [spec, reason] of [
+    [{ ...descriptor, cell: './core.js:default' }, /provenance mismatch/],
+    [{ ...descriptor, export: 'count' }, /missing or unresolved/],
+    [{ ...descriptor, type: 'boolean' }, /scalar type mismatch/],
+    [{ ...descriptor, type: 'object' }, /Invalid export read/],
+    [{ ...descriptor, field: 'value' }, /Invalid export read/],
+    [{ ...descriptor, module: './absent.js' }, /outside entry scope/],
+  ]) assert.throws(() => runLinkedModuleEnvelope(valid, { exportRead: spec }), reason)
+  const other = compile({ ...fixture('resolve'), './unused.js': 'export const count = 9;' })
+  assert.throws(() => runLinkedModuleEnvelope(other, {
+    exportRead: { ...descriptor, module: './unused.js', export: 'count', cell: './unused.js:count' },
+  }), /outside entry scope/)
+  const ambiguous = compile({
+    ...fixture('resolve'),
+    './barrel.js': "export * from './core.js'; export * from './conflict.js';",
+    './conflict.js': 'export const count = 99;',
+    './c.js': "import * as family from './barrel.js'; observe('count' in family);",
+  })
+  assert.throws(() => runLinkedModuleEnvelope(ambiguous, {
+    exportRead: { ...descriptor, export: 'count' },
+  }), /missing or unresolved/)
+
+  const nativePath = fileURLToPath(new URL('./export-read-native.mjs', import.meta.url))
+  const native = JSON.parse(execFileSync('node', ['--max-old-space-size=32', nativePath],
+    { timeout: 2000, maxBuffer: 8192, env: { PATH: process.env.PATH } }))
+  assert.deepEqual(native, { live: good.output.value, observed: good.trace.map(([, value]) => value) })
+
+  const saved = globalThis.fetch
+  const successful = []
+  class Endpoint extends RpcTarget {
+    run(envelope, spec) {
+      const result = runLinkedModuleEnvelope(envelope, { exportRead: spec })
+      successful.push(result.output)
+      return result
+    }
+  }
+  const endpoint = new Endpoint()
+  globalThis.fetch = (url, init) => {
+    assert.equal(String(url), 'https://fixture.invalid/export-read')
+    return newHttpBatchRpcResponse(new Request(url, init), endpoint)
+  }
+  try {
+    const rpc = RPC(http('https://fixture.invalid/export-read'))
+    await assert.rejects(async () => rpc.run(valid, { ...descriptor, cell: './core.js:default' }), /provenance mismatch/)
+    assert.deepEqual(successful, [])
+    assert.deepEqual(await rpc.run(valid, descriptor), good)
+    assert.deepEqual(successful, [good.output])
+  } finally { globalThis.fetch = saved }
 })

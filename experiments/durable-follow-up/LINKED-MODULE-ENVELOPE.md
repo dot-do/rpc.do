@@ -28,3 +28,22 @@ that a structurally valid artifact was truly derived from a particular
 source: a translation certificate or pinned compiler attestation remains
 a separate boundary. Sorted module/name tables stabilize identity;
 the recorded request sequence retains semantics and is not sorted.
+
+## Optional exported scalar read
+
+`runLinkedModuleEnvelope(envelope, { exportRead: { module, export, cell,
+type } })` accepts one explicit descriptor. The module must be reachable
+from entry and the named export must resolve to the exact claimed defining
+cell in the linked artifact. Unexported, ambiguous, missing, foreign,
+or stale binding descriptors cannot grant access. The scalar must have
+the requested runtime type (`number` or `boolean`). Read runs only after
+successful evaluation, and adds a distinct `output` record with the four
+descriptor fields and `value`; failures produce no output. The fixture
+matches native Node's final live export (8) even though its last trace
+observation is different (3).
+
+This checks provenance relative to the supplied admitted envelope. It is
+not a source-translation attestation or an authorization to access a
+different artifact. A caller requiring provenance across deploy revisions
+must independently pin the expected envelope revision. No array or object
+projection, host I/O, or stale cache read is introduced.
