@@ -171,10 +171,10 @@ test('a nested paused helper retains caller operands and the captured cell', asy
 
 test('sync and paused Functions share the scalar completion and buffered observation boundary', async () => {
   const { lowerValues, runValuesFunction } = await import('./portable-values.mjs')
-  const asyncSource = "export async function run(cell){ try { observe(cell); cell = cell + await pause('delta'); return cell * 1; } finally { observe(cell); } }"
-  // The pause fixture accepts only addition/subtraction; multiplication fails at admission.
+  const asyncSource = "export async function run(cell){ try { observe(cell); cell = cell + await pause('delta'); return cell ** 1; } finally { observe(cell); } }"
+  // The pause fixture does not admit exponentiation.
   assert.throws(() => lowerPause(asyncSource, { functionPort: true }), /Outside/)
-  const plan = roundTrip(lowerPause(asyncSource.replace('cell * 1', 'cell'), { functionPort: true }))
+  const plan = roundTrip(lowerPause(asyncSource.replace('cell ** 1', 'cell'), { functionPort: true }))
   const stopped = startPauseFunction(plan, 4)
   assert.equal(stopped.label, 'delta')
   assert(!Object.hasOwn(stopped, 'observations'))
@@ -364,4 +364,30 @@ test('one completion algebra catches language throws but never converts host abo
   assert.throws(() => runValuesFunction(corruptTree, 4), /Outside/)
   assert.throws(() => afterCleanup(completion('throw', 5), { kind: 'host-abort' }), /Expected language/)
   assert.throws(() => afterCleanup(completion('return', 5), { kind: 'pause' }), /Expected language/)
+})
+
+test('shared eager semantics preserve numeric specials, scalar coercion and operand order', async () => {
+  const { lowerValues, runValuesFunction } = await import('./portable-values.mjs')
+  const { runStackFunction } = await import('./portable-pause.mjs')
+  const source = 'export function run(cell) { try { observe((0 / 0) === (0 / 0)); observe(1 / (0 * (0 - 1)) < 0); observe(true + 1); return (cell = cell + 1) * (cell = cell + 2); } finally { observe(cell); } }'
+  const stack = roundTrip(lowerPause(source, { functionPort: true, sync: true }))
+  const tree = roundTrip(lowerValues(source, { functionPort: true }))
+  const observations = []
+  const observe = (v) => observations.push(v)
+  const native = (cell) => {
+    try {
+      observe((0 / 0) === (0 / 0));
+      observe(1 / (0 * (0 - 1)) < 0); observe(true + 1)
+      return (cell = cell + 1) * (cell = cell + 2)
+    } finally { observe(cell) }
+  }
+  const expected = { result: { kind: 'return', value: native(4) }, observations }
+  assert.deepEqual(expected, { result: { kind: 'return', value: 35 }, observations: [false, true, 2, 7] })
+  assert.deepEqual(runStackFunction(stack, 4), expected)
+  assert.deepEqual(runValuesFunction(tree, 4), expected)
+  for (const expression of ['0 / 0', '0 * (0 - 1)', '1 / 0']) {
+    const invalidResult = 'export function run(cell) { return ' + expression + '; }'
+    assert.throws(() => runStackFunction(lowerPause(invalidResult, { functionPort: true, sync: true }), 4), /Outside/)
+    assert.throws(() => runValuesFunction(lowerValues(invalidResult, { functionPort: true }), 4), /Outside/)
+  }
 })

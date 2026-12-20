@@ -180,3 +180,12 @@ operation. An authored native control checks the same source in both
 engines through observation, caught throw, return and cleanup. The
 suspended-helper tests exercise the same transitions after replay.
 This does not unify lexical, heap, frame or evaluation implementations.
+
+The Function stack overlap and tree evaluator share pure eager operator
+transitions for arithmetic, comparison, and strict equality. Evaluators
+retain operand order and their own admission policy. The stack overlap
+supports bounded numbers and Booleans, not string or object coercion.
+NaN, infinities, and signed zero may affect internal operations but are
+rejected at the shared scalar output port. Native controls compare these
+distinctions and operand-order effects. The legacy paused fixture remains
+addition/subtraction only.

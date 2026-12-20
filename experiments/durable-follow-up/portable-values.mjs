@@ -1,9 +1,11 @@
 import ts from 'typescript'
+import { isEagerOperator, applyEagerOperator } from './portable-operators.mjs'
 import { completion, handlerAccepts, afterCleanup } from './portable-completion.mjs'
 import { isPortScalar, observeScalar, finishFunction } from './portable-function-port.mjs'
 
 // Closed experimental ECMAScript subset: no host effects, dynamic access or native eval.
-const ops = new Set(['+', '-', '*', '/', '%', '===', '!==', '<', '<=', '>', '>=', '&&', '||', '??'])
+const lazy = new Set(['&&', '||', '??'])
+const isBinary = (op) => isEagerOperator(op) || lazy.has(op)
 const id = /^[a-z][a-z0-9]{0,15}$/
 const keyword = new Set('await break case catch class const continue debugger default delete do else enum export extends false finally for function if implements import in instanceof interface let new null package private protected public return static super switch this throw true try typeof var void while with yield eval arguments'.split(' '))
 const validId = (n) => typeof n === 'string' && id.test(n) && !keyword.has(n)
@@ -85,7 +87,7 @@ export function lowerValues(source, { functionPort = false } = {}) {
         }
         return ['assign', name(n.left), expr(n.right, d + 1)]
       }
-      need(ops.has(operator))
+      need(isBinary(operator))
       // JS prohibits mixing bare ?? with && or ||, even on a skipped branch.
       const bare = (x) => ts.isBinaryExpression(x) && x.operatorToken.getText()
       const nested = [bare(n.left), bare(n.right)]
@@ -166,7 +168,7 @@ function validate(plan, functionPort = false) {
     else if (op === 'get') need(v.length === 2 && validId(a))
     else if (op === 'assign') { need(v.length === 3 && validId(a)); e(b, d + 1) }
     else if (op === 'select' && functionPort) { need(v.length === 4); e(a, d + 1); e(b, d + 1); e(c, d + 1) }
-    else if (op === 'binary') { need(v.length === 4 && ops.has(a)); e(b, d + 1); e(c, d + 1) }
+    else if (op === 'binary') { need(v.length === 4 && isBinary(a)); e(b, d + 1); e(c, d + 1) }
     else if (op === 'closure') {
       need(v.length === 3 && Array.isArray(a) && a.length <= 2 && a.every(validId) && new Set(a).size === a.length)
       blockCheck(b, d + 1, a)
@@ -335,25 +337,9 @@ function executeValues(plan, functionPort, input, observations) {
     if (a === '||') return x || evaluate(r, scopes)
     if (a === '??') return x ?? evaluate(r, scopes)
     const y = evaluate(r, scopes)
-    // Identity and truthiness need no object-to-primitive coercion.
-    need(a === '===' || a === '!==' || !(opaque(x) || opaque(y)))
-    switch (a) {
-      case '+': {
-        const value = x + y
-        need(typeof value !== 'string' || value.length <= 4096)
-        return value
-      }
-      case '-': return x - y
-      case '*': return x * y
-      case '/': return x / y
-      case '%': return x % y
-      case '===': return x === y
-      case '!==': return x !== y
-      case '<': return x < y
-      case '<=': return x <= y
-      case '>': return x > y
-      case '>=': return x >= y
-    }
+    const result = applyEagerOperator(a, x, y, need)
+    need(typeof result !== 'string' || result.length <= 4096)
+    return result
   }
   function body(code, outer, parameters = []) {
     const inner = new Map()

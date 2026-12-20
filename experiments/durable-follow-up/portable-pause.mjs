@@ -1,4 +1,5 @@
 import ts from 'typescript'
+import { isEagerOperator, applyEagerOperator } from './portable-operators.mjs'
 import { completion, handlerAccepts, afterCleanup } from './portable-completion.mjs'
 import { observeScalar, finishFunction } from './portable-function-port.mjs'
 
@@ -8,7 +9,7 @@ const need = (ok) => { if (!ok) throw Error('Outside the portable await profile'
 const numeric = (v) => Number.isSafeInteger(v) && Math.abs(v) <= 1_000_000 && !Object.is(v, -0)
 const validLabel = (v) => typeof v === 'string' && /^[a-z][a-z0-9-]{0,15}$/.test(v)
 const unary = new Set(['push', 'await'])
-const binary = new Set(['+', '-'])
+const isBinary = (op, functionPort) => functionPort ? isEagerOperator(op) : op === '+' || op === '-'
 const shortCircuit = new Set(['&&', '||'])
 
 export function lowerPause(source, { functionPort = false, sync = false } = {}) {
@@ -86,7 +87,7 @@ export function lowerPause(source, { functionPort = false, sync = false } = {}) 
         instructions.push(['setCell'])
         return
       }
-      need(binary.has(op) || shortCircuit.has(op))
+      need(isBinary(op, functionPort) || shortCircuit.has(op))
       emit(instructions, n.left, depth + 1)
       if (shortCircuit.has(op)) {
         const branch = [op, -1]
@@ -198,7 +199,7 @@ function validatePlan(plan, functionPort = false) {
         next(depth - 1)
       } else if (functionPort && op === 'jump') {
         target(depth)
-      } else if (binary.has(op)) {
+      } else if (isBinary(op, functionPort)) {
         need(row.length === 1 && depth >= 2)
         next(depth - 1)
       } else if (op === 'drop' || functionPort && op === 'observe') {
@@ -266,11 +267,16 @@ function drive(plan, replies, input, tape) {
         const lhs = stack.at(-1)
         if (op === '&&' ? !lhs : lhs) pc = arg - 1
         else stack.pop()
-      } else if (binary.has(op)) {
+      } else if (isBinary(op, plan.format === pauseFunctionFormat)) {
         const right = stack.pop()
         const left = stack.pop()
-        const value = op === '+' ? left + right : left - right
-        need(numeric(value))
+        const value = applyEagerOperator(op, left, right, need)
+        if (plan.format === pauseFunctionFormat) {
+          // Numeric specials may be inspected internally but cannot cross
+          // the result or observation port. Arithmetic bounds still apply.
+          need(typeof value === 'boolean' || typeof value === 'number' &&
+            (!Number.isFinite(value) || Math.abs(value) <= 1_000_000))
+        } else need(numeric(value))
         stack.push(value)
       } else if (op === 'drop') stack.pop()
       else if (op === 'observe') observeScalar(tape, stack.pop(), need)
