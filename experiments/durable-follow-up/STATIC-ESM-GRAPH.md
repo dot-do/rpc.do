@@ -78,3 +78,21 @@ zero observation on ambiguity. Missing exports, unresolved cyclic aliases,
 and malformed request tables are additionally checked. No default or
 namespace imports/exports, dynamic import, namespace enumeration, or
 formal proof is claimed. Resolution depth and module sets are bounded.
+
+## Bounded default and namespace reads
+
+`portable-esm-static-namespace/1` additionally supports a default expression
+initialized at its declaration, aliases explicitly exported as default,
+default and namespace imports, and named forwarding of default. It models
+a namespace as the set of unambiguous exports, each referring to its
+defining binding cell. Default is not forwarded by a star. Namespace member
+reads preserve the live cell; they cannot materialize the namespace as
+a general object. Literal `in` on a namespace is supported to distinguish
+omitted members. Reading an absent member (normally undefined) remains
+outside the profile, as do dynamic keys, reflection, exporting namespace
+objects, writes and async combinations.
+
+The native comparison distinguishes captured default (1), live default
+alias and live namespace value (8), and omitted ambiguous and star-default
+names. A forged artifact attempting to read an omitted member is rejected
+before evaluation. No formal proof or broader object semantics are claimed.

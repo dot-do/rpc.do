@@ -1,0 +1,10 @@
+import snapshot, * as ns from './core.js';
+import live from './live.js';
+import * as mixed from './barrel.js';
+observe(snapshot);
+observe(ns.default);
+observe(ns.count);
+observe(live);
+observe('count' in mixed);
+observe('default' in mixed);
+observe(mixed.extra);

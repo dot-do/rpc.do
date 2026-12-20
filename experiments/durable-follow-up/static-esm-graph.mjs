@@ -1,5 +1,6 @@
 import ts from 'typescript'
 
+export const namespaceGraphFormat = 'portable-esm-static-namespace/1'
 export const reexportGraphFormat = 'portable-esm-static-reexports/1'
 export const staticGraphFormat = 'portable-esm-static-graph/1'
 export const asyncGraphFormat = 'portable-esm-one-await-dag/1'
@@ -13,8 +14,17 @@ const number = (n) => Number.isInteger(n) && n >= 0 && n <= 9999
 const key = (module, local) => module + ':' + local
 const kind = (node, k) => node?.kind === ts.SyntaxKind[k]
 const id = (node) => { check(ts.isIdentifier(node) && name(node.text)); return node.text }
-function value(node) {
+const exportedName = (s) => s === 'default' || name(s)
+const moduleName = (node, defaults) => defaults && kind(node, 'Identifier') && node.text === 'default' ? 'default' : id(node)
+function value(node, namespaces = false) {
   check(node)
+  if (namespaces && ts.isPropertyAccessExpression(node) && !node.questionDotToken) {
+    return ['namespace-get', id(node.expression), moduleName(node.name, true)]
+  }
+  if (namespaces && ts.isBinaryExpression(node) && kind(node.operatorToken, 'InKeyword')) {
+    check(ts.isStringLiteral(node.left) && exportedName(node.left.text))
+    return ['namespace-has', id(node.right), node.left.text]
+  }
   if (ts.isNumericLiteral(node)) {
     check(/^(0|[1-9][0-9]{0,3})$/.test(node.getText()))
     return ['number', Number(node.text)]
@@ -22,7 +32,9 @@ function value(node) {
   return ['binding', id(node)]
 }
 
-export function compileStaticGraph(sources, entry, { asyncDag = false, reexports = false } = {}) {
+export function compileStaticGraph(sources, entry, { asyncDag = false, reexports = false, namespaces = false } = {}) {
+  check(typeof namespaces === 'boolean' && !(namespaces && asyncDag), 'Namespace profile is synchronous')
+  if (namespaces) reexports = true
   check(typeof reexports === 'boolean' && !(reexports && asyncDag), 'Re-exports require synchronous profile')
   const entries = Object.entries(sources)
   check(asyncDag === false || asyncDag === true || asyncDag === 'queued', 'Unknown async profile')
@@ -31,18 +43,33 @@ export function compileStaticGraph(sources, entry, { asyncDag = false, reexports
     check(path(url) && typeof source === 'string' && source.length <= 4096, 'Invalid module source')
     const file = ts.createSourceFile(url, source, ts.ScriptTarget.ESNext, true, ts.ScriptKind.JS)
     check(!file.parseDiagnostics.length && file.statements.length <= 64)
-    const imports = [], bindings = [], steps = [], exports = [], requests = []
+    const imports = [], bindings = [], steps = [], exports = [], requests = [], namespaceImports = []
     const request = (url) => { if (!requests.includes(url)) requests.push(url) }
     for (const stmt of file.statements) {
       if (ts.isImportDeclaration(stmt)) {
         const c = stmt.importClause
         check(!stmt.attributes && kind(stmt.moduleSpecifier, 'StringLiteral') && path(stmt.moduleSpecifier.text) &&
-          c && !c.name && !c.isTypeOnly && kind(c.namedBindings, 'NamedImports') && c.namedBindings.elements.length)
-        request(stmt.moduleSpecifier.text)
-        for (const e of c.namedBindings.elements) {
-          check(!e.isTypeOnly)
-          imports.push([stmt.moduleSpecifier.text, id(e.propertyName ?? e.name), id(e.name)])
+          c && !c.isTypeOnly)
+        const dep = stmt.moduleSpecifier.text
+        request(dep)
+        if (c.name) {
+          check(namespaces)
+          imports.push([dep, 'default', id(c.name)])
         }
+        if (kind(c.namedBindings, 'NamespaceImport')) {
+          check(namespaces)
+          namespaceImports.push([dep, id(c.namedBindings.name)])
+        } else if (c.namedBindings) {
+          check(kind(c.namedBindings, 'NamedImports') && c.namedBindings.elements.length)
+          for (const e of c.namedBindings.elements) {
+            check(!e.isTypeOnly)
+            imports.push([dep, moduleName(e.propertyName ?? e.name, namespaces), id(e.name)])
+          }
+        } else check(c.name)
+      } else if (namespaces && ts.isExportAssignment(stmt)) {
+        check(!stmt.isExportEquals)
+        bindings.push(['default', false, true])
+        steps.push(['init', 'default', value(stmt.expression, namespaces)])
       } else if (reexports && ts.isExportDeclaration(stmt)) {
         check(!stmt.attributes && !stmt.isTypeOnly)
         const dep = stmt.moduleSpecifier
@@ -58,8 +85,8 @@ export function compileStaticGraph(sources, entry, { asyncDag = false, reexports
           check(kind(clause, 'NamedExports') && clause.elements.length)
           for (const e of clause.elements) {
             check(!e.isTypeOnly)
-            const original = id(e.propertyName ?? e.name)
-            const exposed = id(e.name)
+            const original = dep ? moduleName(e.propertyName ?? e.name, namespaces) : id(e.propertyName ?? e.name)
+            const exposed = moduleName(e.name, namespaces)
             exports.push(dep ? ['indirect', exposed, dep.text, original] : ['local', exposed, original])
           }
         }
@@ -73,7 +100,7 @@ export function compileStaticGraph(sources, entry, { asyncDag = false, reexports
           check(!item.type && !item.exclamationToken && item.initializer)
           const n = id(item.name)
           bindings.push([n, lexical === ts.NodeFlags.Let, modifiers.length !== 0])
-          steps.push(['init', n, value(item.initializer)])
+          steps.push(['init', n, value(item.initializer, namespaces)])
         }
       } else {
         check(ts.isExpressionStatement(stmt))
@@ -86,17 +113,17 @@ export function compileStaticGraph(sources, entry, { asyncDag = false, reexports
           check(operand[0] === 'number' && (operand[1] === 0 || operand[1] === 1), 'Invalid pause outcome')
           steps.push(['pause', operand[1]])
         } else if (ts.isBinaryExpression(e) && kind(e.operatorToken, 'EqualsToken')) {
-          steps.push(['write', id(e.left), value(e.right)])
+          steps.push(['write', id(e.left), value(e.right, namespaces)])
         } else {
           check(ts.isCallExpression(e) && kind(e.expression, 'Identifier') && e.expression.text === 'observe' &&
             !e.questionDotToken && !e.typeArguments && e.arguments.length === 1)
-          steps.push(['observe', value(e.arguments[0])])
+          steps.push(['observe', value(e.arguments[0], namespaces)])
         }
       }
     }
-    return { url, imports, bindings, steps, ...(reexports ? { exports, requests } : {}) }
+    return { url, imports, bindings, steps, ...(reexports ? { exports, requests } : {}), ...(namespaces ? { namespaceImports } : {}) }
   })
-  const plan = { format: reexports ? reexportGraphFormat : asyncDag === 'queued' ? queuedGraphFormat : asyncDag ? asyncGraphFormat : staticGraphFormat, entry, modules }
+  const plan = { format: namespaces ? namespaceGraphFormat : reexports ? reexportGraphFormat : asyncDag === 'queued' ? queuedGraphFormat : asyncDag ? asyncGraphFormat : staticGraphFormat, entry, modules }
   link(plan)
   return plan
 }
@@ -104,7 +131,9 @@ export function compileStaticGraph(sources, entry, { asyncDag = false, reexports
 const tuple = (a, len) => Array.isArray(a) && a.length === len
 const bounded = (a) => Array.isArray(a) && a.length <= 128
 function link(plan) {
-  const reexports = plan?.format === reexportGraphFormat
+  const namespaces = plan?.format === namespaceGraphFormat
+  const reexports = namespaces || plan?.format === reexportGraphFormat
+  const isExport = namespaces ? exportedName : name
   const queued = plan?.format === queuedGraphFormat
   const asynchronous = queued || plan?.format === asyncGraphFormat
   check((reexports || asynchronous || plan?.format === staticGraphFormat) && path(plan.entry) && Array.isArray(plan.modules) &&
@@ -113,9 +142,9 @@ function link(plan) {
   for (const m of plan.modules) {
     check(path(m?.url) && !graph.has(m.url) && bounded(m.imports) && bounded(m.bindings) && bounded(m.steps), 'Invalid module')
     const local = new Map()
-    graph.set(m.url, { m, local, aliases: new Map(), explicit: new Map(), stars: [] })
+    graph.set(m.url, { m, local, aliases: new Map(), explicit: new Map(), stars: [], ns: new Map() })
     for (const b of m.bindings) {
-      check(tuple(b, 3) && name(b[0]) && typeof b[1] === 'boolean' && typeof b[2] === 'boolean' &&
+      check(tuple(b, 3) && (name(b[0]) || (namespaces && b[0] === 'default' && b[1] === false && b[2] === true)) && typeof b[1] === 'boolean' && typeof b[2] === 'boolean' &&
         !reserved(b[0]) && !local.has(b[0]), 'Invalid or duplicate binding')
       const cell = { mutable: b[1], exported: b[2], initialized: false, value: undefined }
       local.set(b[0], { cell, own: true })
@@ -125,14 +154,23 @@ function link(plan) {
   // First enumerate every local declaration and dependency. Resolve names in
   // the complete graph before evaluating any module body.
   let pauses = 0
-  for (const { m, local, aliases, explicit, stars } of graph.values()) {
+  for (const { m, local, aliases, explicit, stars, ns } of graph.values()) {
     const deps = new Set()
     for (const i of m.imports) {
-      check(tuple(i, 3) && path(i[0]) && graph.has(i[0]) && name(i[1]) && name(i[2]) &&
+      check(tuple(i, 3) && path(i[0]) && graph.has(i[0]) && isExport(i[1]) && name(i[2]) &&
         !reserved(i[2]) && !local.has(i[2]) && !aliases.has(i[2]), 'Invalid or duplicate import')
       aliases.set(i[2], [i[0], i[1]])
       deps.add(i[0])
     }
+    if (namespaces) {
+      check(bounded(m.namespaceImports), 'Missing namespace table')
+      for (const i of m.namespaceImports) {
+        check(tuple(i, 2) && path(i[0]) && graph.has(i[0]) && name(i[1]) && !reserved(i[1]) &&
+          !local.has(i[1]) && !aliases.has(i[1]) && !ns.has(i[1]), 'Invalid namespace import')
+        ns.set(i[1], i[0])
+        deps.add(i[0])
+      }
+    } else check(!Object.hasOwn(m, 'namespaceImports'), 'Wrong namespace profile')
     for (const [n, , exported] of m.bindings) {
       if (exported) explicit.set(n, ['local', n])
     }
@@ -147,12 +185,12 @@ function link(plan) {
           deps.add(n)
           continue
         }
-        check(name(n) && !explicit.has(n), 'Duplicate explicit export')
+        check(isExport(n) && !explicit.has(n), 'Duplicate explicit export')
         if (kind === 'local') {
           check(tuple(e, 3) && name(from) && (local.has(from) || aliases.has(from)), 'Missing local export')
           explicit.set(n, ['local', from])
         } else {
-          check(kind === 'indirect' && tuple(e, 4) && path(from) && graph.has(from) && name(target), 'Invalid indirect export')
+          check(kind === 'indirect' && tuple(e, 4) && path(from) && graph.has(from) && isExport(target), 'Invalid indirect export')
           explicit.set(n, ['indirect', from, target])
           deps.add(from)
         }
@@ -176,6 +214,7 @@ function link(plan) {
       const alias = aliases.get(e[1])
       return alias ? resolveExport(alias[0], alias[1], visited, depth + 1) : local.get(e[1]).cell
     }
+    if (name === 'default') return null
     let result = null
     for (const dep of stars) {
       const next = resolveExport(dep, name, visited, depth + 1)
@@ -190,12 +229,36 @@ function link(plan) {
     check(cell, 'Missing named export')
     return cell
   }
-  for (const { m, local, aliases, explicit } of graph.values()) {
+  function namespaceBindings(url) {
+    const names = new Set(), visited = new Set()
+    function collect(module, throughStar) {
+      if (visited.has(module)) return
+      visited.add(module)
+      const { explicit, stars } = graph.get(module)
+      for (const n of explicit.keys()) if (!throughStar || n !== 'default') names.add(n)
+      for (const dep of stars) collect(dep, true)
+    }
+    collect(url, false)
+    const members = new Map()
+    for (const n of names) {
+      const cell = resolveExport(url, n)
+      if (cell && cell !== ambiguous) members.set(n, cell)
+    }
+    return members
+  }
+
+  for (const { m, local, aliases, explicit, ns } of graph.values()) {
     for (const [n, e] of explicit) {
       if (e[0] === 'indirect') resolveRequired(m.url, n)
     }
     for (const [n, [dep, from]] of aliases) local.set(n, { cell: resolveRequired(dep, from), own: false })
+    for (const [alias, url] of ns) ns.set(alias, namespaceBindings(url))
     const checkValue = (v) => {
+      if (namespaces && tuple(v, 3) && (v[0] === 'namespace-get' || v[0] === 'namespace-has')) {
+        check(name(v[1]) && exportedName(v[2]) && ns.has(v[1]), 'Invalid namespace operand')
+        check(v[0] !== 'namespace-get' || ns.get(v[1]).has(v[2]), 'Absent namespace member read unsupported')
+        return
+      }
       check(tuple(v, 2) && ((v[0] === 'number' && number(v[1])) ||
         (v[0] === 'binding' && name(v[1]) && local.has(v[1]))), 'Invalid module operand')
     }
@@ -209,7 +272,7 @@ function link(plan) {
         check(tuple(op, 2))
         checkValue(op[1])
       } else {
-        check(tuple(op, 3) && name(op[1]) && local.get(op[1])?.own, 'Invalid assignment target')
+        check(tuple(op, 3) && (name(op[1]) || (namespaces && op[0] === 'init' && op[1] === 'default')) && local.get(op[1])?.own, 'Invalid assignment target')
         if (op[0] === 'init') {
           check(!init.has(op[1]), 'Duplicate initialization')
           init.add(op[1])
@@ -237,7 +300,7 @@ function link(plan) {
 }
 
 export function runStaticGraph(plan) {
-  check(plan?.format === staticGraphFormat || plan?.format === reexportGraphFormat, 'Expected synchronous artifact')
+  check(plan?.format === staticGraphFormat || (plan?.format === reexportGraphFormat || plan?.format === namespaceGraphFormat), 'Expected synchronous artifact')
   const graph = link(plan)
   const visiting = new Set(), evaluated = new Set(), trace = []
   const read = (cell) => {
@@ -247,9 +310,13 @@ export function runStaticGraph(plan) {
   const run = (url) => {
     if (evaluated.has(url) || visiting.has(url)) return
     visiting.add(url)
-    const { m, local } = graph.get(url)
+    const { m, local, ns } = graph.get(url)
     for (const dep of m.requests ?? m.imports.map(([source]) => source)) run(dep)
-    const evaluate = ([tag, x]) => tag === 'number' ? x : read(local.get(x).cell)
+    const evaluate = ([tag, x, member]) => {
+      if (tag === 'namespace-has') return ns.get(x).has(member)
+      if (tag === 'namespace-get') return read(ns.get(x).get(member))
+      return tag === 'number' ? x : read(local.get(x).cell)
+    }
     for (const [tag, a, b] of m.steps) {
       if (tag === 'observe') trace.push([url, evaluate(a)])
       else {
