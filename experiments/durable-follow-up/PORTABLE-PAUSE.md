@@ -303,14 +303,16 @@ catch, multiple protected statements, or loop jumps from cleanup.
 Native controls cover preserving continue/break and overriding with
 return/throw; no general try nesting, labels, or job scheduling is claimed.
 
-The while profile now admits two levels of lexical loop nesting. Before
-admission, paired guard/back-edge operands define ordered noncrossing
-loop intervals. A local break, continue, or protected cleanup target is
-checked against the innermost containing interval, not the adjacent
-instruction or outer loop. Third-level nesting and labeled jumps remain
-unsupported. The native test distinguishes inner break from an outer
-exit, checks continued inner iterations, and compares restoration across
-five visits to one inner pause site. The occurrence representation is
-static site plus validated site-visit ordinal along the nested execution,
-not a tuple of loop counters. Previous-visit replies are rejected, and
-the full plan pin still includes every nested instruction.
+The while profile admits up to eight lexical loop levels, still within
+the existing instruction and execution budgets. Each guard/back-edge pair
+forms an interval. The admission scan maintains a stack of enclosing
+intervals: it pops completed siblings and requires each new interval to
+start after its immediate parent's guard and end inside its body. By
+induction the full ancestry is noncrossing. A forward sweep assigns each
+instruction its innermost owner; local jumps may continue at that owner's
+header or break to its exit, never to an ancestor target. Labels remain
+unsupported. Two- and three-level native controls exercise multiple
+visits to the same pause site. Each reply identity is the static site
+plus its validated visit ordinal, not a tuple of loop counters. Replayed
+checkpoints reject stale replies; both runners reject forged ancestor
+targets and ninth-level plans before execution.

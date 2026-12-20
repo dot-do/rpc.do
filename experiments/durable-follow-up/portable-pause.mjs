@@ -1,5 +1,5 @@
 import ts from 'typescript'
-import { admitLoops, executionStepLimit, pauseOccurrence } from './portable-loop-shape.mjs'
+import { admitLoops, executionStepLimit, loopNestingLimit, pauseOccurrence } from './portable-loop-shape.mjs'
 import { helperOffset } from './portable-helper-location.mjs'
 import { lowerEagerTerm } from './portable-eager-lowering.mjs'
 import { isEagerOperator, applyEagerOperator } from './portable-operators.mjs'
@@ -146,7 +146,7 @@ export function lowerPause(source, { functionPort = false, sync = false } = {}) 
       }
     }
     function loop(stmt, level) {
-      need(level <= 2 && ts.isBlock(stmt.statement) &&
+      need(level <= loopNestingLimit && ts.isBlock(stmt.statement) &&
         stmt.statement.statements.length > 0 && stmt.statement.statements.length <= 8)
       const condition = code.length
       emit(code, stmt.expression, 0)
