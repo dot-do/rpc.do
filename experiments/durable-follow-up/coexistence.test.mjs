@@ -1400,3 +1400,109 @@ test('negotiated Function instruction steps restore JSON state without accepting
     assert.deepEqual(published, [expected])
   } finally { globalThis.fetch = saved }
 })
+
+test('owner-stepped Module jobs hand a declared output to the reducer-driven Function', async () => {
+  const { compileStaticGraph: compile } = await load('step-linked/static-esm-graph.mjs')
+  const { lowerLinkedModuleEnvelope, createLinkedModuleStepper, runLinkedModuleEnvelope,
+    linkedEvaluationRecordFormat } = await load('step-linked/linked-module-envelope.mjs')
+  const { lowerPause, startPauseFunction, resumePauseFunction } = await load('stepped-function/portable-pause.mjs')
+  const { startSteppedPauseFunction, resumeSteppedPauseFunction } = await load('stepped-function/portable-step-state.mjs')
+  const moduleCap = 'fixture-module-job-step/1', functionCap = 'fixture-stepped-function-edge/1'
+  const exportRead = { module: './a.js', export: 'a', cell: './a.js:a', type: 'number' }
+  const graph = lowerLinkedModuleEnvelope(compile({
+    './a.js': 'observe(1); await pause(1); observe(2); await pause(1); export const a = 6; observe(a);',
+    './b.js': 'observe(3); await pause(1); export const b = 4; observe(b);',
+    './c.js': "import { a } from './a.js'; import { b } from './b.js'; observe(a); observe(b);",
+  }, './c.js', { asyncDag: 'queued' }))
+  const plan = lowerPause("export async function run(cell){ try { return cell && await pause('selected'); } finally { observe(cell); cell = await pause('cleanup'); observe(cell); } }", { functionPort: true })
+  const direct = createLinkedModuleStepper(graph, { exportRead })
+  const expectedSteps = []
+  for (let step = direct.step(); step; step = direct.step()) expectedSteps.push(copy(step))
+  const full = runLinkedModuleEnvelope(graph, { exportRead })
+  assert.deepEqual(direct.result(), full)
+  assert.deepEqual(expectedSteps.flatMap((j) => j.signals.filter((s) => s.kind === 'observe')
+    .map(({ module, value }) => [module, value.value])), full.trace)
+  assert.deepEqual(full.trace, [['./a.js', 1], ['./b.js', 3], ['./a.js', 2], ['./b.js', 4], ['./a.js', 6], ['./c.js', 6], ['./c.js', 4]])
+  assert.equal(full.output.value, 6)
+
+  let machine, moduleResult, current, finished = false
+  let published = []
+  class Endpoint extends RpcTarget {
+    capabilities() { return [moduleCap, functionCap] }
+    startModule(version, envelope) {
+      assert.equal(version, moduleCap)
+      assert(!machine)
+      assert.deepEqual(envelope, graph, 'graph is not admitted')
+      machine = createLinkedModuleStepper(envelope, { exportRead })
+      return machine.snapshot()
+    }
+    stepModule(version, ...supplied) {
+      assert.equal(version, moduleCap)
+      assert.equal(supplied.length, 0, 'module record is inspection only')
+      assert(machine && !moduleResult, 'no live module machine')
+      const job = machine.step()
+      if (job) return { job }
+      moduleResult = machine.result()
+      published.push(['module', moduleResult.trace])
+      return { result: moduleResult }
+    }
+    startFunction(version, ...supplied) {
+      assert.equal(version, functionCap)
+      assert.equal(supplied.length, 0, 'function input is supplied by declared module output')
+      assert(moduleResult && !current && !finished, 'module output not available')
+      assert.deepEqual(moduleResult.output, { ...exportRead, value: 6 })
+      current = startSteppedPauseFunction(plan, moduleResult.output.value)
+      return copy(current)
+    }
+    resumeFunction(version, checkpoint, reply) {
+      assert.equal(version, functionCap)
+      assert(current?.kind === 'pause' && !finished, 'no live function checkpoint')
+      assert.deepEqual(checkpoint, current.checkpoint, 'wrong function checkpoint')
+      const result = resumeSteppedPauseFunction(plan, checkpoint, reply)
+      current = result
+      if (result.kind !== 'pause') {
+        finished = true
+        published.push(['function', result.observations])
+      }
+      return copy(result)
+    }
+  }
+  const endpoint = new Endpoint(), saved = globalThis.fetch
+  globalThis.fetch = (url, init) => {
+    assert.equal(String(url), 'https://fixture.invalid/module-function-step')
+    return newHttpBatchRpcResponse(new Request(url, init), endpoint)
+  }
+  try {
+    const rpc = RPC(http('https://fixture.invalid/module-function-step'))
+    assert.deepEqual(await rpc.capabilities(), [moduleCap, functionCap])
+    await assert.rejects(async () => rpc.startModule(functionCap, graph))
+    const forgedGraph = copy(graph)
+    forgedGraph.format = 'portable-linked-module/99'
+    await assert.rejects(async () => rpc.startModule(moduleCap, forgedGraph), /graph is not admitted/)
+    assert.deepEqual(published, [])
+    const initial = await rpc.startModule(moduleCap, copy(graph))
+    assert.equal(initial.format, linkedEvaluationRecordFormat)
+    await assert.rejects(async () => rpc.stepModule(moduleCap, initial), /inspection only/)
+    await assert.rejects(async () => rpc.startFunction(functionCap), /not available/)
+    for (const job of expectedSteps) assert.deepEqual(await rpc.stepModule(moduleCap), { job })
+    assert.deepEqual(await rpc.stepModule(moduleCap), { result: full })
+    await assert.rejects(async () => rpc.startFunction(functionCap, 1), /declared module output/)
+    let stepped = await rpc.startFunction(functionCap)
+    let old = startPauseFunction(plan, full.output.value)
+    await assert.rejects(async () => rpc.resumeFunction(moduleCap, stepped.checkpoint, {}))
+    await assert.rejects(async () => rpc.resumeFunction(functionCap, initial, {}), /wrong function checkpoint/)
+    assert.deepEqual(published, [['module', full.trace]])
+    const chronology = []
+    while (stepped.kind === 'pause' && chronology.length < 4) {
+      assert.deepEqual([stepped.step, stepped.label], [old.step, old.label])
+      chronology.push(stepped.label)
+      const reply = { kind: 'resolve', step: stepped.step, value: stepped.label === 'selected' ? 7 : 9 }
+      old = resumePauseFunction(plan, old.checkpoint, reply)
+      stepped = await rpc.resumeFunction(functionCap, copy(stepped.checkpoint), reply)
+    }
+    assert.deepEqual(chronology, ['selected', 'cleanup'])
+    assert.deepEqual(stepped, old)
+    assert.deepEqual(stepped, { result: { kind: 'return', value: 7 }, observations: [6, 9] })
+    assert.deepEqual(published, [['module', full.trace], ['function', [6, 9]]])
+  } finally { globalThis.fetch = saved }
+})

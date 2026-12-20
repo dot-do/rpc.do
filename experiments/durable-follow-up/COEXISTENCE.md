@@ -251,3 +251,16 @@ The endpoint owns one exact fixture state. It exposes diagnostic internals,
 not a public delegation token. There is no durable checkpoint authority,
 cross-process recovery, or Module step claim. The separately versioned gate
 leaves the forthcoming Module step pin and typed-source integration open.
+
+### Owner-stepped Module → Function
+
+A negotiated Module job capability exposes each step record, checked
+against the pinned direct stepper and full evaluation. The endpoint owns
+the Module machine; it accepts no Module snapshot as resumption input.
+After exhaustion, the declared live output cell (6, not the last observed
+4) becomes the reducer-driven Function argument. A separate Function
+capability takes only its current checkpoint and supplied reply and agrees
+with the pinned predecessor on selected/cleanup chronology, result 7
+and tape [6, 9]. Wrong capability/profile, an attempted Module record
+restore and caller-supplied argument are refused. An owner-bound fixture
+checkpoint is not a grant of authority or evidence of durable recovery.
