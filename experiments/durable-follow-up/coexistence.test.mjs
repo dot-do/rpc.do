@@ -1211,7 +1211,7 @@ test('deferred bundle await and selected helper catch keep separate observations
     assert.equal(badFn.status, 'rejected')
     assert.match(String(badFn.reason), /Outside/)
     assert.equal(badModule.status, 'rejected')
-    assert.match(String(badModule.reason), /acyclic requests/)
+    assert.match(String(badModule.reason), /Linked paired SCC must be reachable/)
     assert.deepEqual(module.value, moduleOutcome)
     assert.deepEqual(unselected.value, { result: unused.result, observations: unused.observations })
     assert.deepEqual([started.value.label], selected.labels)
@@ -1223,5 +1223,98 @@ test('deferred bundle await and selected helper catch keep separate observations
     assert.deepEqual(final, resumePauseFunction(fn, direct.checkpoint, answer))
     assert.deepEqual(final, { result: selected.result, observations: selected.observations })
     assert.deepEqual(publish, [['module', moduleOutcome.trace], ['function', [30]], ['function', [1, 11, 31]]])
+  } finally { globalThis.fetch = saved }
+})
+
+test('canonical paired SCC and shared completion algebra distinguish language from admission failure', async () => {
+  const { compileStaticGraph: compile, runAsyncGraph: runLegacy } = await load('linked/static-esm-graph.mjs')
+  const { lowerLinkedModuleEnvelope, requiredLinkedEnvelopeCapability, runLinkedModuleEnvelope,
+    linkedEnvelopePairedCapability } = await load('linked/linked-module-envelope.mjs')
+  const { lowerPause, runStackFunction } = await load('queued-function/portable-pause.mjs')
+  const { lowerValues, runValuesFunction } = await load('queued-function/portable-values.mjs')
+  const { completion, afterCleanup } = await load('queued-function/portable-completion.mjs')
+  const fnCap = 'fixture-sync-completion/1'
+  const parts = {
+    './core.js': "import { pair } from './peer.js'; export let count = 1; observe(count); await pause(1); count = 8; observe(count);",
+    './peer.js': "import { count } from './core.js'; export const pair = 2; observe(pair);",
+    './watcher.js': "import { pair } from './peer.js'; observe(pair);",
+    './sibling.js': 'export const ready = 4; observe(ready);',
+    './c.js': "import { count } from './core.js'; import * as view from './watcher.js'; import { ready } from './sibling.js'; observe(count);",
+  }
+  const fixtures = [parts, { ...parts, './peer.js': parts['./peer.js'] + 'observe(count);' }]
+  const descriptor = { module: './core.js', export: 'count', cell: './core.js:count', type: 'number' }
+  const legacy = fixtures.map((src) => compile(src, './c.js', { asyncDag: 'paired-cycle', namespaces: true }))
+  const canon = legacy.map(lowerLinkedModuleEnvelope)
+  assert(canon.every((p) => requiredLinkedEnvelopeCapability(p) === linkedEnvelopePairedCapability))
+  const good = { status: 'ok', trace: [['./peer.js', 2], ['./core.js', 1], ['./sibling.js', 4],
+    ['./core.js', 8], ['./watcher.js', 2], ['./c.js', 8]] }
+  const natural = { status: 'ReferenceError', trace: [['./peer.js', 2]] }
+  const canonicalResults = [{ ...good, output: { ...descriptor, value: 8 } }, natural]
+  assert.deepEqual(legacy.map(runLegacy), [good, natural])
+  assert.deepEqual(canon.map((p) => runLinkedModuleEnvelope(p, { exportRead: descriptor })), canonicalResults)
+  const malformed = copy(canon[0])
+  malformed.modules.find(({ url }) => url === './core.js').requests.push('./sibling.js')
+  assert.throws(() => runLinkedModuleEnvelope(malformed, { exportRead: descriptor }), /closed two-module SCC/)
+
+  const source = 'export function run(cell) { try { observe(cell); throw cell + 1; } catch { observe(cell + 2); return cell + 3; } finally { observe(cell + 4); } }'
+  const stack = lowerPause(source, { functionPort: true, sync: true })
+  const tree = lowerValues(source, { functionPort: true })
+  const nativeTape = []
+  const observe = (v) => nativeTape.push(v)
+  const native = (cell) => {
+    try { observe(cell); throw cell + 1 }
+    catch { observe(cell + 2); return cell + 3 }
+    finally { observe(cell + 4) }
+  }
+  const caught = { result: { kind: 'return', value: native(4) }, observations: nativeTape }
+  assert.deepEqual(runStackFunction(stack, 4), caught)
+  assert.deepEqual(runValuesFunction(tree, 4), caught)
+  assert.throws(() => afterCleanup(completion('throw', 5), { kind: 'host-abort' }), /Expected language/)
+  const exceeds = lowerPause(
+    'export function run(cell) { try { observe(cell); throw 999999 + cell; } catch { return 7; } finally { return 8; } }',
+    { functionPort: true, sync: true },
+  )
+  assert.throws(() => runStackFunction(exceeds, 10), /Outside/)
+
+  const emitted = []
+  class Endpoint extends RpcTarget {
+    capabilities() { return [linkedEnvelopePairedCapability, fnCap] }
+    run(version, plan, input) {
+      let result
+      if (version === linkedEnvelopePairedCapability) {
+        assert.equal(requiredLinkedEnvelopeCapability(plan), version)
+        result = runLinkedModuleEnvelope(plan, { exportRead: descriptor })
+      } else {
+        assert.equal(version, fnCap)
+        result = runStackFunction(plan, input)
+      }
+      emitted.push([version, result.trace ?? result.observations])
+      return result
+    }
+  }
+  const endpoint = new Endpoint(), saved = globalThis.fetch
+  let batches = 0
+  globalThis.fetch = (url, init) => {
+    assert.equal(String(url), 'https://fixture.invalid/canonical-scc-and-completion')
+    batches++
+    return newHttpBatchRpcResponse(new Request(url, init), endpoint)
+  }
+  try {
+    const rpc = RPC(http('https://fixture.invalid/canonical-scc-and-completion'))
+    assert.deepEqual(await rpc.capabilities(), [linkedEnvelopePairedCapability, fnCap])
+    const outcomes = await Promise.allSettled([
+      rpc.run(linkedEnvelopePairedCapability, canon[0]), rpc.run(fnCap, exceeds, 10),
+      rpc.run(fnCap, stack, 4), rpc.run(linkedEnvelopePairedCapability, malformed),
+      rpc.run(linkedEnvelopePairedCapability, canon[1]),
+    ])
+    assert.equal(batches, 2)
+    assert.deepEqual(outcomes.map((r) => r.status), ['fulfilled', 'rejected', 'fulfilled', 'rejected', 'fulfilled'])
+    assert.deepEqual(outcomes.filter((r) => r.status === 'fulfilled').map((r) => r.value), [
+      canonicalResults[0], caught, canonicalResults[1],
+    ])
+    assert.match(String(outcomes[1].reason), /Outside/)
+    assert.match(String(outcomes[3].reason), /closed two-module SCC/)
+    assert.deepEqual(emitted, [[linkedEnvelopePairedCapability, good.trace], [fnCap, [4, 6, 8]],
+      [linkedEnvelopePairedCapability, natural.trace]])
   } finally { globalThis.fetch = saved }
 })

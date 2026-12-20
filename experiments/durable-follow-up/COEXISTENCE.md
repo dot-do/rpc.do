@@ -206,6 +206,19 @@ observations. The two admitted programs keep independent traces; this
 does not implement arbitrary dynamic-resolution authority or external
 checkpoint recovery.
 
+### Canonical paired SCC and completion boundary
+
+The canonical paired-SCC capability preserves the predecessor's success
+and natural TDZ failure traces and adds the successful live-cell output.
+A synchronous stack Function using the pinned common completion algebra
+agrees with the tree interpreter and an authored native control on a
+caught language throw and finally observations. These travel in one
+batch with two independent failures: an arithmetic limit stops before
+catch/finally, and an open SCC artifact fails admission. Neither failure
+publishes its observations, while the naturally failing SCC retains its
+own pre-failure trace as a modeled outcome. This does not establish a
+general JS exception, module cycle, or host-effect proof.
+
 ## Offline reproduction
 
 Use a local RPC checkout with Bun 1.3+, its installed TypeScript 5.9.3 and
