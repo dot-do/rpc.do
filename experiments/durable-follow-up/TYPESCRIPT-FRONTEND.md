@@ -183,3 +183,24 @@ pre-await state observation runs. Both artifacts match the pinned local
 runner and a shared in-process Cap’n Web batch. A mistyped pause flag fails
 type checking; a synchronous linker rejects the actual emitted await.
 No emitted source is executed by a native JavaScript engine.
+
+### Literal dynamic requests and checker-only absence
+
+Opt in to `typed-entry-literal-imports/1` to package the existing state
+module behind an awaited literal entry-level dynamic import, without adding a
+static edge or evaluating it. The emitter preserves both `await import(...)`
+and namespace property/identity expressions. A separate dynamic request
+manifest records whether the bytes are bundled. Computed specifiers,
+external targets and other dynamic shapes are outside this profile; the
+default refuses a dynamic request instead of silently omitting its module.
+
+An import of the named missing fixture without declarations fails type
+checking (TS2307). Supplying only the approved `missing.d.mts` contract lets
+the checker resolve its type, not its runtime implementation. The declaration
+has no emitted module and cannot authorize a static value/effect dependency.
+The pinned `898f870` dynamic linker therefore reports `ModuleNotFound` at
+runtime after the first observation, leaving the later import untouched.
+The successful fixture establishes deferred evaluation, the live value, and
+the same namespace object on a second import. Both serialized artifacts match
+the pinned local interpreter and one simulated Cap’n Web batch. No arbitrary
+specifier lookup, external load, or native evaluation of emitted source.

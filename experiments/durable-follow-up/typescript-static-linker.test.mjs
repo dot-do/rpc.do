@@ -7,7 +7,7 @@ import { test } from 'node:test'
 import { RpcTarget, newHttpBatchRpcResponse } from 'capnweb'
 import { RPC } from '../../src/index.ts'
 import { http } from '../../src/transports.ts'
-import { checkAndEraseTypeScriptFixture } from './portable-ts.mjs'
+import { checkAndEraseTypeScriptFixture, dynamicImportProfile, explicitEmitProfile } from './portable-ts.mjs'
 
 const linkerCommit = '0fdb9e83f577b1b4b5798150ef252cc93f0996b9'
 const linkerPath = 'experiments/durable-follow-up/static-esm-graph.mjs'
@@ -171,6 +171,89 @@ test('typed top-level await reaches the pinned async linker without a runtime he
     }
     const rpc = RPC(http('https://fixture.invalid/typed-await'))
     assert.deepEqual(await Promise.all(payloads.map((bytes) => rpc.run(bytes))), expected)
+    assert.equal(batches, 1)
+  } finally {
+    globalThis.fetch = saved
+    rmSync(scratch, { recursive: true, force: true })
+  }
+})
+
+test('typed literal dynamic imports distinguish an unresolved type from an absent runtime module', async () => {
+  const revision = '898f87019739fa81fdcae8fdc0373293f385430d'
+  const pinned = execFileSync('git', ['--no-replace-objects', 'show', revision + ':' + linkerPath],
+    { cwd: repository, timeout: 2000, maxBuffer: 65536 })
+  const scratch = mkdtempSync(join(repository, '.static-linker-'))
+  const saved = globalThis.fetch
+  try {
+    globalThis.fetch = () => { throw Error('Unexpected transport before runtime') }
+    const file = join(scratch, 'linker.mjs')
+    writeFileSync(file, pinned, { flag: 'wx' })
+    const { compileStaticGraph, runDynamicGraph, dynamicGraphFormat } = await import(pathToFileURL(file))
+    const options = { dynamicProfile: dynamicImportProfile }
+    const typed = (first) => ({
+      './types.mts': 'export type Count = number; export type Observation = number | boolean;',
+      './state.mts': 'import type { Count } from "./types.mjs"; declare function observe(n: Count): void; ' +
+        'export let value: Count = 2; observe(value); value = 8;',
+      './entry.mts': 'import type { Observation } from "./types.mjs"; ' +
+        'declare function observe(value: Observation): void; observe(3); ' +
+        'const first: { readonly value: number } = await import("' + first + '"); observe(first.value); ' +
+        'const second: typeof first = await import("./state.mjs"); observe(first === second); observe(second.value);',
+    })
+    assert.throws(() => checkAndEraseTypeScriptFixture(typed('./state.mjs')),
+      (error) => error.phase === 'runtime-profile' && /explicit literal/.test(error.message))
+    const success = checkAndEraseTypeScriptFixture(typed('./state.mjs'), options)
+    const unresolved = typed('./missing.mjs')
+    assert.throws(() => checkAndEraseTypeScriptFixture(unresolved, options),
+      (error) => error.phase === 'typecheck' && error.codes.includes(2307))
+    const declarations = { ...unresolved, './missing.d.mts': 'export declare const value: number;' }
+    const absent = checkAndEraseTypeScriptFixture(declarations, options)
+    const wholeProgram = checkAndEraseTypeScriptFixture(declarations,
+      { ...options, emitProfile: explicitEmitProfile })
+    assert.deepEqual(wholeProgram.dynamicEdges, absent.dynamicEdges)
+    assert.match(wholeProgram.javascript['./entry.mjs'], /await import\("\.\/missing\.mjs"\)/)
+    for (const [checked, target] of [[success, './state.mjs'], [absent, './missing.mjs']]) {
+      assert.match(checked.javascript['./entry.mjs'], new RegExp('const first = await import\\("' + target.replaceAll('.', '\\.') + '"\\);'))
+      assert.match(checked.javascript['./entry.mjs'], /observe\(first\.value\);/)
+      assert.match(checked.javascript['./entry.mjs'], /observe\(first === second\);/)
+      assert.deepEqual(Object.keys(checked.javascript).sort(), ['./entry.mjs', './state.mjs'])
+    }
+    assert.deepEqual(absent.dynamicEdges, [
+      { from: './entry.mjs', specifier: './missing.mjs', bundled: false, checkerOnly: true },
+      { from: './entry.mjs', specifier: './state.mjs', bundled: true, checkerOnly: false },
+    ])
+    assert.ok(absent.semanticInputs.virtualSources.includes('./missing.d.mts'))
+    assert.throws(() => checkAndEraseTypeScriptFixture({
+      ...declarations, './entry.mts': 'import { value } from "./missing.mjs"; observe(value); ' + declarations['./entry.mts'],
+    }, options), (error) => error.phase === 'runtime-profile' && /static runtime dependency/.test(error.message))
+    assert.throws(() => checkAndEraseTypeScriptFixture({
+      ...typed('./state.mjs'), './entry.mts': typed('./state.mjs')['./entry.mts'].replace(
+        'import("./state.mjs")', 'import("./" + "state.mjs")'
+      ),
+    }, options), (error) => error.phase === 'runtime-profile')
+    const artifacts = [success, absent].map(({ javascript, entry }) =>
+      JSON.stringify(compileStaticGraph(javascript, entry, { dynamic: true })))
+    const expected = [
+      { status: 'ok', trace: [['./entry.mjs', 3], ['./state.mjs', 2], ['./entry.mjs', 8],
+        ['./entry.mjs', true], ['./entry.mjs', 8]] },
+      { status: 'ModuleNotFound', trace: [['./entry.mjs', 3]] },
+    ]
+    assert.deepEqual(artifacts.map((bytes) => runDynamicGraph(JSON.parse(bytes))), expected)
+    class Endpoint extends RpcTarget {
+      run(bytes) {
+        const plan = JSON.parse(bytes)
+        assert.equal(plan.format, dynamicGraphFormat)
+        return runDynamicGraph(plan)
+      }
+    }
+    const endpoint = new Endpoint()
+    let batches = 0
+    globalThis.fetch = (url, init) => {
+      assert.equal(String(url), 'https://fixture.invalid/typed-dynamic')
+      batches++
+      return newHttpBatchRpcResponse(new Request(url, init), endpoint)
+    }
+    const rpc = RPC(http('https://fixture.invalid/typed-dynamic'))
+    assert.deepEqual(await Promise.all(artifacts.map((bytes) => rpc.run(bytes))), expected)
     assert.equal(batches, 1)
   } finally {
     globalThis.fetch = saved

@@ -29,13 +29,18 @@ function diagnostics(phase, items) {
  * type declarations. Runtime linking still belongs to the independent ESM
  * lowerer. No file URL, user tsconfig, plugin, transform or JS evaluation.
  */
+export const dynamicImportProfile = 'typed-entry-literal-imports/1'
 export const explicitEmitProfile = 'ts-5.9.3-program-emit/1'
 
-export function checkAndEraseTypeScriptFixture(sources, { emitProfile } = {}) {
+export function checkAndEraseTypeScriptFixture(sources, { emitProfile, dynamicProfile } = {}) {
   if (emitProfile !== undefined && emitProfile !== explicitEmitProfile) {
     throw new FrontendError('compiler-input', 'Unknown TypeScript emit profile')
   }
   const programEmit = emitProfile === explicitEmitProfile
+  if (dynamicProfile !== undefined && dynamicProfile !== dynamicImportProfile) {
+    throw new FrontendError('compiler-input', 'Unknown dynamic import profile')
+  }
+  const includeDynamic = dynamicProfile === dynamicImportProfile
   if (ts.version !== TS_VERSION) {
     throw new FrontendError('compiler-configuration', 'Expected TypeScript ' + TS_VERSION)
   }
@@ -48,9 +53,12 @@ export function checkAndEraseTypeScriptFixture(sources, { emitProfile } = {}) {
   const entry = toJavaScript(methods[0])
   const typeOutput = toJavaScript(typeModule)
   const outputNames = [...methods, typeModule].map(toJavaScript)
+  const missingTarget = toJavaScript('./missing.' + extension)
+  const declaration = './missing.d.' + extension
+  const sourceNames = includeDynamic ? [...methods, typeModule, declaration] : [...methods, typeModule]
   if (!sources || !methods.every((name) => Object.hasOwn(sources, name)) ||
     !Object.entries(sources).every(([name, value]) =>
-      [...methods, typeModule].includes(name) && typeof value === 'string' && value.length <= 2048)) {
+      sourceNames.includes(name) && typeof value === 'string' && value.length <= 2048)) {
     throw new FrontendError('compiler-input', 'Expected a same-extension bounded .ts or .mts fixture graph')
   }
   if (Object.values(sources).some((source) => /@ts-(?:nocheck|ignore|expect-error)|^\s*\/\/\/\s*</m.test(source))) {
@@ -104,7 +112,13 @@ export function checkAndEraseTypeScriptFixture(sources, { emitProfile } = {}) {
     writeFile: () => { throw Error('Unexpected typecheck emit') },
     resolveTypeReferenceDirectives: (names) => names.map(() => undefined),
     resolveModuleNames: (names, owner) => names.map((name) => {
-      if (!files.has(owner) || !outputNames.includes(name)) return undefined
+      if (!files.has(owner)) return undefined
+      if (includeDynamic && name === missingTarget && files.has(toPath(declaration))) {
+        return { resolvedFileName: toPath(declaration),
+          extension: extension === 'mts' ? ts.Extension.Dmts : ts.Extension.Dts,
+          isExternalLibraryImport: false }
+      }
+      if (!outputNames.includes(name)) return undefined
       const resolvedFileName = toPath(toTypeScript(name))
       if (!files.has(resolvedFileName)) return undefined
       return { resolvedFileName, extension: extension === 'mts' ? ts.Extension.Mts : ts.Extension.Ts,
@@ -125,6 +139,9 @@ export function checkAndEraseTypeScriptFixture(sources, { emitProfile } = {}) {
   const program = ts.createProgram([...files.keys()], options, host)
   diagnostics('syntax', program.getSyntacticDiagnostics())
   diagnostics('typecheck', ts.getPreEmitDiagnostics(program))
+  if (includeDynamic && sourceEdges.some((e) => e.specifier === missingTarget && e.kind !== 'type-declaration')) {
+    throw new FrontendError('runtime-profile', 'A checker-only missing module cannot be a static runtime dependency')
+  }
   const emitted = new Map()
   const sourceMaps = new Map()
   const capture = (file, output) => {
@@ -146,6 +163,7 @@ export function checkAndEraseTypeScriptFixture(sources, { emitProfile } = {}) {
     if (result.emitSkipped) throw new FrontendError('emit', 'TypeScript skipped program emit')
   } else {
     for (const [file, source] of files) {
+      if (file === toPath(declaration)) continue
       const result = ts.transpileModule(source, {
         fileName: file,
         compilerOptions: { ...options, noEmit: false },
@@ -187,6 +205,7 @@ export function checkAndEraseTypeScriptFixture(sources, { emitProfile } = {}) {
   // is distinct from importing a value from it.
   const reachable = new Set()
   const emittedEdges = []
+  const dynamicEdges = []
   const visit = (name) => {
     if (reachable.has(name) || !emitted.has(name)) return
     reachable.add(name)
@@ -194,10 +213,21 @@ export function checkAndEraseTypeScriptFixture(sources, { emitProfile } = {}) {
       emittedEdges.push({ ...edge, from: name })
       visit(edge.specifier)
     }
+    for (const specifier of dynamicRequests(name, emitted.get(name))) {
+      if (!includeDynamic) {
+        throw new FrontendError('runtime-profile', 'Dynamic requests require the explicit literal import profile')
+      }
+      if (name !== entry || ![toJavaScript(methods[1]), missingTarget].includes(specifier)) {
+        throw new FrontendError('runtime-profile', 'Unsupported literal dynamic module request')
+      }
+      dynamicEdges.push({ from: name, specifier, bundled: emitted.has(specifier),
+        checkerOnly: specifier === missingTarget && files.has(toPath(declaration)) })
+      visit(specifier)
+    }
   }
   visit(entry)
   const javascript = Object.fromEntries([...emitted].filter(([name]) => reachable.has(name)))
-  return { entry, javascript, sourceMaps: Object.fromEntries(sourceMaps), sourceEdges, emittedEdges,
+  return { entry, javascript, sourceMaps: Object.fromEntries(sourceMaps), sourceEdges, emittedEdges, dynamicEdges,
     semanticInputs: { virtualSources: [...files.keys()].map((file) => './' + file.slice(virtualRoot.length)).sort(),
       bundledDeclarations: [...bundledDeclarationReads].sort() },
     emitProfile: emitProfile ?? 'ts-5.9.3-erasable/1' }
@@ -277,4 +307,29 @@ function staticEdges(file, source, kind) {
         ? 'effect-only' : 'value'
     return [{ specifier: decl.moduleSpecifier.text, syntax: isImport ? 'import' : 'export', kind: label }]
   })
+}
+
+// Enumerate only the bounded entry-level request form, without executing code
+// or evaluating computed specifiers.
+function dynamicRequests(file, source) {
+  const tree = ts.createSourceFile(file, source, ts.ScriptTarget.ESNext, true, ts.ScriptKind.JS)
+  const requests = []
+  function visit(node) {
+    if (ts.isCallExpression(node) && node.expression.kind === ts.SyntaxKind.ImportKeyword) {
+      const awaiting = node.parent
+      const decl = awaiting?.parent
+      const list = decl?.parent
+      if (node.arguments.length !== 1 || !ts.isStringLiteral(node.arguments[0]) ||
+          !awaiting || !ts.isAwaitExpression(awaiting) ||
+          !decl || !ts.isVariableDeclaration(decl) || decl.initializer !== awaiting ||
+          !list || !ts.isVariableDeclarationList(list) || !(list.flags & ts.NodeFlags.Const) ||
+          !list.parent || !ts.isVariableStatement(list.parent) || list.parent.parent !== tree) {
+        throw new FrontendError('runtime-profile', 'Expected an awaited literal entry-level dynamic import')
+      }
+      requests.push(node.arguments[0].text)
+    }
+    ts.forEachChild(node, visit)
+  }
+  visit(tree)
+  return requests
 }
