@@ -141,3 +141,24 @@ nonroot await rejection, and an early cyclic TDZ. A chord and a larger
 ring reject during admission. The existing paired capability remains
 separate and its endpoint declines the new specialization. All use the
 same envelope shape and typed export-read contract.
+
+## Data-only evaluation records
+
+`createLinkedModuleStepper(envelope, options)` admits one immutable bounded
+copy of the linked artifact. The initial job is explicit; `step()` runs
+one admitted scheduler job plus the resulting ready modules and returns
+`{job, signals, after}` (or null when drained). The ordinary executor uses
+this same stepping path. Each `portable-linked-evaluation-record/1`
+snapshot records module status, PC, scheduler DFS index, CycleRoot, raw
+and scheduled dependencies, outstanding dependency count, typed cell
+contents, namespace identities, waiting importer, and pending job queue.
+The observation, write/init, state and enqueue signals are emitted by the
+actual transitions. Uninitialized and undefined are distinct.
+
+The versioned record is a read-only outcome/witness interface, not a
+checkpoint accepted back from an untrusted caller. Replay, recovery, and
+an independently checked transition proof are not implemented here. A
+module job granularity is distinct from a language VM instruction step.
+Tests compare returned records and signal-derived traces over Cap'n Web
+with known DAG, paired/ring SCC and literal deferred fixtures, and compare
+final observation/status against the same hand-authored native controls.

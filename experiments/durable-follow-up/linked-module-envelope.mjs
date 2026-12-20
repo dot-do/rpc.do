@@ -2,6 +2,7 @@ import { describeLinkedModuleOverlap } from './static-esm-graph.mjs'
 
 export const linkedEnvelopeFormat = 'portable-linked-module/1'
 export const linkedEnvelopeRingCapability = linkedEnvelopeFormat + '+ring-scc'
+export const linkedEvaluationRecordFormat = 'portable-linked-evaluation-record/1'
 export const linkedEnvelopePairedCapability = linkedEnvelopeFormat + '+paired-scc'
 export const linkedEnvelopeDynamicAwaitCapability = linkedEnvelopeFormat + '+bundle-import-await'
 export const linkedEnvelopeDynamicCapability = linkedEnvelopeFormat + '+bundle-import'
@@ -177,7 +178,7 @@ function admit(envelope) {
       assert(!m.requests.includes(envelope.entry), 'Deferred profile forbids static dependencies on entry')
     }
   }
-  return { modules, cells, scope: lineage(envelope.entry), imports, pauses, scheduled, sccSize: ring.size }
+  return { modules, cells, scope: lineage(envelope.entry), imports, pauses, scheduled, sccSize: ring.size, cycleRoot: new Map([...modules.keys()].map((url) => [url, ring.has(url) ? root : url])) }
 }
 
 export function requiredLinkedEnvelopeCapability(envelope) {
@@ -188,8 +189,15 @@ export function requiredLinkedEnvelopeCapability(envelope) {
   return pauses > 1 ? linkedEnvelopeQueuedCapability : linkedEnvelopeFormat
 }
 
-export function runLinkedModuleEnvelope(envelope, options = undefined) {
-  const { modules, cells, scope, scheduled } = admit(envelope)
+export function createLinkedModuleStepper(envelope, options = undefined) {
+  const { modules, cells, scope, scheduled, cycleRoot } = admit(envelope)
+  const entry = envelope.entry
+  // Do not retain arrays owned by the caller across step boundaries. Only
+  // admitted, bounded module records are copied into machine-owned state.
+  for (const [url, record] of modules) {
+    record.m = structuredClone(record.m)
+    scheduled.set(url, [...scheduled.get(url)])
+  }
   let exportRead
   if (options !== undefined) {
     assert(shape(options, 'exportRead') && shape(options.exportRead, 'cell,export,module,type'), 'Invalid export read descriptor')
@@ -202,9 +210,20 @@ export function runLinkedModuleEnvelope(envelope, options = undefined) {
     assert(binding[1] === spec.cell, 'Export read cell provenance mismatch')
     exportRead = { module: spec.module, export: spec.export, cell: spec.cell, type: spec.type }
   }
-  const trace = [], namespaces = new Map(), states = new Map(), pending = [], waits = new Map()
-  for (const url of modules.keys()) states.set(url, { phase: 'unstarted', pc: 0 })
-  let sequence = 0, waitingImport
+  const trace = [], signals = [], namespaces = new Map(), namespaceTargets = new Map(),
+    states = new Map(), pending = [{ kind: 'start', url: entry }], waits = new Map()
+  for (const url of modules.keys()) states.set(url, { phase: 'unstarted', pc: 0, dfsIndex: null })
+  let sequence = 0, dfs = 0, stepIndex = 0, waitingImport
+  const scalar = (value) => value === undefined ? { kind: 'undefined' } : { kind: typeof value, value }
+  const phase = (url, next) => {
+    const state = states.get(url)
+    signals.push({ kind: 'phase', module: url, from: state.phase, to: next, pc: state.pc })
+    state.phase = next
+  }
+  const enqueue = (job) => {
+    signals.push({ kind: 'enqueue', job: { ...job } })
+    pending.push(job)
+  }
   const read = (id) => {
     const cell = cells.get(id)
     if (!cell.ready) throw new ReferenceError('TDZ')
@@ -228,34 +247,40 @@ export function runLinkedModuleEnvelope(envelope, options = undefined) {
   function evaluate(url) {
     const state = states.get(url)
     const { m } = modules.get(url)
+    phase(url, 'evaluating')
     try {
       while (state.pc < m.steps.length) {
         const [tag, dest, src] = m.steps[state.pc++]
         if (tag === 'pause') {
-          state.phase = 'paused'
-          pending.push({ kind: 'pause', url, fulfilled: dest })
+          phase(url, 'paused')
+          enqueue({ kind: 'pause', url, fulfilled: dest })
           return
         }
         if (tag === 'deferred-import') {
           // Existence is checked only when this instruction runs. Keep
           // the next program counter, but resume through the same job queue
           // rather than continuing the importer inside target evaluation.
-          state.phase = 'import-wait'
+          phase(url, 'import-wait')
           waitingImport = { url, alias: dest, target: src }
           if (modules.has(src)) start(src)
           return
-        } else if (tag === 'observe') trace.push([url, evalOperand(dest)])
+        } else if (tag === 'observe') {
+          const value = evalOperand(dest)
+          trace.push([url, value])
+          signals.push({ kind: 'observe', module: url, value: scalar(value) })
+        }
         else {
           const next = evalOperand(src), cell = cells.get(dest)
           if (tag === 'write') read(dest)
           cell.value = next
           cell.ready = true
+          signals.push({ kind: tag, module: url, cell: dest, value: scalar(next) })
         }
       }
-      state.phase = 'ok'
+      phase(url, 'ok')
     } catch (error) {
       if (!(error instanceof ReferenceError) || error.message !== 'TDZ') throw error
-      state.phase = 'ReferenceError'
+      phase(url, 'ReferenceError')
     }
   }
   function ready(url) {
@@ -263,19 +288,20 @@ export function runLinkedModuleEnvelope(envelope, options = undefined) {
     if (state.phase !== 'waiting') return false
     const statuses = scheduled.get(url).map((dep) => states.get(dep).phase)
     const failed = statuses.find((s) => s === 'ReferenceError' || s === 'FixtureRejection')
-    if (failed) { state.phase = failed; return true }
+    if (failed) { phase(url, failed); return true }
     if (statuses.every((s) => s === 'ok')) { evaluate(url); return true }
     return false
   }
   function start(url) {
     const state = states.get(url)
     if (state.phase !== 'unstarted') return
-    state.phase = 'starting'
+    state.dfsIndex = dfs++
+    phase(url, 'starting')
     for (const dep of scheduled.get(url)) {
       start(dep)
-      if (states.get(dep).phase === 'ReferenceError') { state.phase = 'ReferenceError'; return }
+      if (states.get(dep).phase === 'ReferenceError') { phase(url, 'ReferenceError'); return }
     }
-    state.phase = 'waiting'
+    phase(url, 'waiting')
     if (!ready(url)) waits.set(sequence++, url)
   }
   function notifyImporter() {
@@ -283,30 +309,68 @@ export function runLinkedModuleEnvelope(envelope, options = undefined) {
     const { target } = waitingImport
     const outcome = states.get(target)?.phase ?? 'ModuleNotFound'
     if (outcome === 'ok' || outcome === 'ReferenceError' || outcome === 'FixtureRejection' || outcome === 'ModuleNotFound') {
-      pending.push({ kind: 'import-complete', ...waitingImport, outcome })
+      enqueue({ kind: 'import-complete', ...waitingImport, outcome })
       waitingImport = undefined
     }
   }
-  start(envelope.entry)
-  notifyImporter()
-  for (const job of pending) {
+  function snapshot() {
+    return {
+      format: linkedEvaluationRecordFormat,
+      entry,
+      step: stepIndex,
+      modules: [...states].map(([url, state]) => ({
+        url, status: state.phase, pc: state.pc, dfsIndex: state.dfsIndex, cycleRoot: cycleRoot.get(url),
+        requested: [...modules.get(url).m.requests],
+        scheduled: [...scheduled.get(url)],
+        pendingDependencies: scheduled.get(url).filter((dep) =>
+          !['ok', 'ReferenceError', 'FixtureRejection', 'ModuleNotFound'].includes(states.get(dep).phase)).length,
+      })),
+      cells: [...cells].map(([id, cell]) => ({ id, mutable: cell.mutable,
+        contents: cell.ready ? scalar(cell.value) : { kind: 'uninitialized' } })),
+      namespaces: [...namespaceTargets].map(([alias, module]) => ({ alias, module })),
+      waiting: [...waits.values()],
+      importContinuation: waitingImport ? { ...waitingImport } : null,
+      queue: pending.map((job) => ({ ...job })),
+      observationCount: trace.length,
+    }
+  }
+  function step() {
+    const job = pending.shift()
+    if (!job) return null
+    const before = signals.length
     const { url } = job
-    if (job.kind === 'pause') {
+    if (job.kind === 'start') start(url)
+    else if (job.kind === 'pause') {
       if (job.fulfilled) evaluate(url)
-      else states.get(url).phase = 'FixtureRejection'
+      else phase(url, 'FixtureRejection')
     } else if (job.outcome === 'ok') {
       if (!namespaceCache.has(job.target)) namespaceCache.set(job.target, new Map(modules.get(job.target).m.exports))
       namespaces.set(job.alias, namespaceCache.get(job.target))
+      namespaceTargets.set(job.alias, job.target)
+      signals.push({ kind: 'namespace-ready', module: url, alias: job.alias, target: job.target })
       evaluate(url)
-    } else states.get(url).phase = job.outcome
-    // DFS insertion order models ready ancestors of the admitted DAG.
+    } else phase(url, job.outcome)
+    // DFS insertion order models ready ancestors of the admitted DAG/ring.
     for (const [order, waiting] of waits) if (ready(waiting)) waits.delete(order)
     notifyImporter()
+    stepIndex++
+    return { job: { ...job }, signals: structuredClone(signals.slice(before)), after: snapshot() }
   }
-  const { phase } = states.get(envelope.entry)
-  assert(phase === 'ok' || phase === 'FixtureRejection' || phase === 'ReferenceError' || phase === 'ModuleNotFound', 'Incomplete linked evaluation')
-  if (phase !== 'ok' || !exportRead) return { status: phase, trace }
-  const value = read(exportRead.cell)
-  assert(typeof value === exportRead.type, 'Export read scalar type mismatch')
-  return { status: phase, trace, output: { ...exportRead, value } }
+  function result() {
+    assert(!pending.length && stepIndex > 0, 'Linked evaluation still has queued jobs')
+    const { phase } = states.get(entry)
+    assert(phase === 'ok' || phase === 'FixtureRejection' || phase === 'ReferenceError' || phase === 'ModuleNotFound', 'Incomplete linked evaluation')
+    const result = { status: phase, trace: trace.map((row) => [...row]) }
+    if (phase !== 'ok' || !exportRead) return result
+    const value = read(exportRead.cell)
+    assert(typeof value === exportRead.type, 'Export read scalar type mismatch')
+    return { ...result, output: { ...exportRead, value } }
+  }
+  return { snapshot, step, result }
+}
+
+export function runLinkedModuleEnvelope(envelope, options = undefined) {
+  const machine = createLinkedModuleStepper(envelope, options)
+  while (machine.step() !== null) { /* drain exactly the explicit jobs */ }
+  return machine.result()
 }
