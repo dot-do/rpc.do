@@ -49,7 +49,8 @@ export function helperDefaultPrefix(body, arity, need) {
   while (body[pc]?.[0] === 'defaultHelperParam') {
     const [, index, kind, value] = body[pc]
     need(body[pc].length === 4 && Number.isInteger(index) && index > last && index < arity &&
-      (kind === 'value' || kind === 'throw') && scalar(value))
+      ((kind === 'value' || kind === 'throw') && scalar(value) || kind === 'capture' && value === null ||
+        kind === 'parameter' && Number.isInteger(value) && value >= 0 && value < index))
     defaults |= 1 << index
     last = index
     pc++
@@ -57,17 +58,20 @@ export function helperDefaultPrefix(body, arity, need) {
   return { pc, defaults }
 }
 
-export function bindHelperParameters(stack, row, body, need) {
+export function bindHelperParameters(stack, row, body, capture, need) {
   const { arity, mask, count } = helperCallShape(row, true, body, need)
   const { pc } = helperDefaultPrefix(body, arity, need)
   const supplied = stack.splice(stack.length - count, count)
-  const parameters = Array(arity)
-  for (let i = 0, n = 0; i < arity; i++) if (mask & (1 << i)) parameters[i] = supplied[n++]
-  for (let i = 0; i < pc; i++) {
-    const [, index, kind, value] = body[i]
-    if (mask & (1 << index)) continue
+  const parameters = []
+  let nextDefault = 0
+  let nextSupplied = 0
+  for (let i = 0; i < arity; i++) {
+    const fallback = nextDefault < pc && body[nextDefault][1] === i ? body[nextDefault++] : null
+    if (mask & (1 << i)) { parameters.push(supplied[nextSupplied++]); continue }
+    need(fallback)
+    const [, , kind, value] = fallback
     if (kind === 'throw') return { error: completion('throw', value) }
-    parameters[index] = value
+    parameters.push(kind === 'parameter' ? parameters[value] : kind === 'capture' ? capture : value)
   }
   return { parameters, pc }
 }

@@ -759,7 +759,7 @@ test('static helper defaults distinguish undefined from null and finish argument
   assert.deepEqual(resumeSteppedPauseFunction(plan, clone(a.checkpoint), reply), expected)
   assert.deepEqual(resumePauseFunction(plan, clone(b.checkpoint), reply), expected)
   assert.deepEqual(expected, {result: {kind: 'throw', value: 13}, observations: [5]})
-  for (const extra of ['a', 'b', 'cell', '7 + 1', '(() => { observe(1); throw 13; })()']) {
+  for (const extra of ['a', 'b', '7 + 1', '(() => { observe(1); throw 13; })()']) {
     assert.throws(() => lowerPause(failureSource.replace('(() => { throw 13; })()', extra), {functionPort: true}), /Outside/)
   }
   for (const mutate of [
@@ -783,5 +783,48 @@ test('default parameters initialize left to right, skipping a supplied first def
     try { native(value) } catch (error) { thrown = error }
     const plan = clone(lowerPause(source(first), {functionPort: true}))
     assert.deepEqual(startPauseFunction(plan, 0), {result: {kind: 'throw', value: thrown}, observations: []})
+  }
+})
+
+test('defaults read initialized earlier bindings and capture after all argument effects', async () => {
+  const { startSteppedPauseFunction, resumeSteppedPauseFunction } = await import('./portable-step-state.mjs')
+  for (const [actual, initial, observeExpected] of [
+    ['', 4, [4, 4, 4]],
+    ['null', 4, [null, null, 4]],
+    ['undefined, cell = cell + 3', 4, [7, 7, 7]],
+  ]) {
+    const source = "export async function run(cell){const helper = async (a = cell, b = a) => { observe(a); observe(b); observe(cell); return await pause('body'); };return await helper(" + actual + ");}"
+    const observations = []
+    const observe = (value) => observations.push(value)
+    const pause = async () => 15
+    const native = async (cell) => {
+      const helper = async (a = cell, b = a) => { observe(a); observe(b); observe(cell); return await pause() }
+      if (!actual) return await helper()
+      if (actual === 'null') return await helper(null)
+      return await helper(undefined, cell = cell + 3)
+    }
+    const expected = { result: {kind: 'return', value: await native(initial)}, observations }
+    const plan = clone(lowerPause(source, {functionPort: true}))
+    const a = startSteppedPauseFunction(plan, initial)
+    const b = startPauseFunction(plan, initial)
+    assert.deepEqual([a.label, a.step], [b.label, b.step])
+    assert.deepEqual(a.checkpoint.frame.parameters, observeExpected.slice(0, 2))
+    const forged = clone(a.checkpoint)
+    forged.frame.parameters[1] = 111
+    const reply = {kind: 'resolve', value: 15, step: a.step}
+    assert.throws(() => resumeSteppedPauseFunction(plan, forged, reply), /Outside/)
+    assert.deepEqual(resumeSteppedPauseFunction(plan, clone(a.checkpoint), reply), expected)
+    assert.deepEqual(resumePauseFunction(plan, clone(b.checkpoint), reply), expected)
+    assert.deepEqual(expected.observations, observeExpected)
+    for (const index of [1, 2, -1]) {
+      const invalid = clone(plan)
+      invalid.helper.find(([, , kind]) => kind === 'parameter')[3] = index
+      assert.throws(() => startPauseFunction(invalid, initial), /Outside/)
+      assert.throws(() => startSteppedPauseFunction(invalid, initial), /Outside/)
+    }
+    for (const init of ['b', 'await pause("bad")', 'missing', 'cell = 5']) {
+      assert.throws(() => lowerPause(source.replace('b = a', 'b = ' + init), {functionPort: true}), /Outside/)
+    }
+    assert.throws(() => lowerPause(source.replace('a = cell', 'a = b'), {functionPort: true}), /Outside/)
   }
 })

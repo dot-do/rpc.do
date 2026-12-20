@@ -175,7 +175,7 @@ function advance(plan, state, reply) {
     else if (op === 'drop') operands.pop()
     else if (op === 'callHelper') {
       need(state.caller === null)
-      const entry = bindHelperParameters(operands, rows[pc], plan.helper, need)
+      const entry = bindHelperParameters(operands, rows[pc], plan.helper, state.cells.entry, need)
       if (entry.error) leave(plan, state, entry.error)
       else {
         state.caller = state.frame

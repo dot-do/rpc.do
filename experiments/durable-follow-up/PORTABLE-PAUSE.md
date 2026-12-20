@@ -357,7 +357,10 @@ Argument masks keep omitted and explicitly undefined arguments distinct
 from explicit null. All argument expressions run first, then defaults
 initialize left to right at callee entry; a thrown default prevents
 body entry. Admission validates mask coverage and the ordered initializer
-prefix, and snapshots pin both and replay initialized values. General
-undefined values, arbitrary initializer expressions, parameter references
-(including self/forward references), and non-defaulted omissions are not
-part of this profile.
+prefix, and snapshots pin both and replay initialized values. A default
+may also directly read a strictly earlier initialized parameter or the
+captured cell as it stands after argument evaluation. Each slot is
+initialized in order, and admission requires a reference index below its
+own slot. Self/forward reads are rejected rather than simulating the
+temporal dead zone. General undefined values, arbitrary initializer
+expressions, and non-defaulted omissions remain outside this profile.

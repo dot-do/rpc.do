@@ -80,10 +80,21 @@ export function lowerPause(source, { functionPort = false, sync = false } = {}) 
           kind = 'throw'
           literal = arrow.body.statements[0].expression
         }
-        const value = literal.kind === ts.SyntaxKind.NullKeyword ? null :
-          literal.kind === ts.SyntaxKind.TrueKeyword ? true :
-          literal.kind === ts.SyntaxKind.FalseKeyword ? false :
-          ts.isNumericLiteral(literal) && /^(0|[1-9][0-9]{0,5})$/.test(literal.getText()) ? Number(literal.text) : undefined
+        let value
+        if (kind === 'value' && ts.isIdentifier(literal)) {
+          if (literal.text === cellName) { kind = 'capture'; value = null }
+          else {
+            const index = helperParameters.indexOf(literal.text)
+            need(index >= 0)
+            kind = 'parameter'
+            value = index
+          }
+        } else {
+          value = literal.kind === ts.SyntaxKind.NullKeyword ? null :
+            literal.kind === ts.SyntaxKind.TrueKeyword ? true :
+            literal.kind === ts.SyntaxKind.FalseKeyword ? false :
+            ts.isNumericLiteral(literal) && /^(0|[1-9][0-9]{0,5})$/.test(literal.getText()) ? Number(literal.text) : undefined
+        }
         need(value !== undefined)
         helperDefaults.push(['defaultHelperParam', helperParameters.length, kind, value])
       }
@@ -445,7 +456,7 @@ function drive(plan, replies, input, tape) {
       } else if (op === 'callHelper') {
         // The caller's operand stack remains live while the bounded nested
         // frame steps. Pure replay reconstructs both from the reply journal.
-        const entry = bindHelperParameters(stack, rows[pc], plan.helper, need)
+        const entry = bindHelperParameters(stack, rows[pc], plan.helper, cell, need)
         if (entry.error) return entry.error
         const resolved = runBlock(plan.helper, helperOffset(plan, phase, pc), 'helper', entry.parameters, entry.pc)
         if (resolved.kind !== 'return') return resolved
