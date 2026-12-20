@@ -1,6 +1,6 @@
 import ts from 'typescript'
 import { admitLoops, executionStepLimit, loopNestingLimit, makeLoopPending, pauseOccurrence, validLoopLabel } from './portable-loop-shape.mjs'
-import { bindHelperParameters, helperCallShape, helperDefaultPrefix, helperOffset } from './portable-helper-location.mjs'
+import { bindHelperParameters, helperCallShape, helperDefaultPrefix, helperOffset, isHelperDefaultOperator } from './portable-helper-location.mjs'
 import { lowerEagerTerm } from './portable-eager-lowering.mjs'
 import { isEagerOperator, applyEagerOperator } from './portable-operators.mjs'
 import { completion, handlerAccepts, afterCleanup } from './portable-completion.mjs'
@@ -50,6 +50,29 @@ export function lowerPause(source, { functionPort = false, sync = false } = {}) 
   let helperBody
   const helperParameters = []
   const helperDefaults = []
+  const defaultLiteral = (node) => node.kind === ts.SyntaxKind.NullKeyword ? null :
+    node.kind === ts.SyntaxKind.TrueKeyword ? true :
+    node.kind === ts.SyntaxKind.FalseKeyword ? false :
+    ts.isNumericLiteral(node) && /^(0|[1-9][0-9]{0,5})$/.test(node.getText()) ? Number(node.text) : undefined
+
+  function lowerDefaultExpression(node, depth = 0) {
+    need(depth <= 8)
+    if (ts.isParenthesizedExpression(node)) return lowerDefaultExpression(node.expression, depth + 1)
+    const literal = defaultLiteral(node)
+    if (literal !== undefined) return ['value', literal]
+    if (ts.isIdentifier(node)) {
+      const slot = helperParameters.indexOf(node.text)
+      if (slot >= 0) return ['parameter', slot]
+      need(node.text === cellName)
+      return ['capture']
+    }
+    const lower = (operand) => lowerDefaultExpression(operand, depth + 1)
+    if (ts.isConditionalExpression(node))
+      return ['choose', lower(node.condition), lower(node.whenTrue), lower(node.whenFalse)]
+    const eager = lowerEagerTerm(node, lower, isHelperDefaultOperator)
+    need(eager)
+    return ['eager', eager.operator, eager.left, eager.right]
+  }
   let loweringHelper = false
   if (all.length === (functionPort ? 2 : 3)) {
     const decl = all[functionPort ? 0 : 1]
@@ -86,19 +109,12 @@ export function lowerPause(source, { functionPort = false, sync = false } = {}) 
           literal = arrow.body.statements[0].expression
         }
         let value
-        if (kind === 'value' && ts.isIdentifier(literal)) {
-          const slot = helperParameters.indexOf(literal.text)
-          if (slot >= 0) { kind = 'parameter'; value = slot }
-          else {
-            need(literal.text === cellName)
-            kind = 'capture'
-            value = null
-          }
-        } else {
-          value = literal.kind === ts.SyntaxKind.NullKeyword ? null :
-            literal.kind === ts.SyntaxKind.TrueKeyword ? true :
-            literal.kind === ts.SyntaxKind.FalseKeyword ? false :
-            ts.isNumericLiteral(literal) && /^(0|[1-9][0-9]{0,5})$/.test(literal.getText()) ? Number(literal.text) : undefined
+        if (kind === 'throw') value = defaultLiteral(literal)
+        else {
+          const [op, data, ...rest] = lowerDefaultExpression(literal)
+          if (op === 'capture') { kind = op; value = null }
+          else if (op === 'parameter' || op === 'value') { kind = op; value = data }
+          else { kind = 'expression'; value = [op, data, ...rest] }
         }
         need(value !== undefined)
         helperDefaults.push(['defaultHelperParam', index, kind, value])

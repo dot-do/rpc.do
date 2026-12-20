@@ -367,5 +367,15 @@ when the later argument has already been evaluated. This is a stable
 error tag, not a general JavaScript Error object or message contract.
 Malformed references outside the formal slot list remain admission
 failures, not source exceptions. General undefined values, arbitrary
-initializer expressions, and non-defaulted omissions remain outside
+initializer execution, and non-defaulted omissions remain outside
 this profile.
+
+The default initializer can also carry a bounded scalar expression tree
+(24 nodes, depth six). It supports the common portable eager operators
+`+`, `-`, `*`, `%`, `<`, and `===`, plus conditional expressions.
+Operators use the existing common semantics, with eager operands
+evaluated left to right; a conditional evaluates only its chosen arm.
+Admission validates both arms even when one cannot run. Default TDZ
+reads still become language throws. Out-of-profile numeric values are
+host boundary failures, not catchable exceptions. Calls, assignment,
+await, and other effects are not admitted inside these trees.

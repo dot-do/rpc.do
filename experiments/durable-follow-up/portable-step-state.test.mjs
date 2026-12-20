@@ -759,7 +759,7 @@ test('static helper defaults distinguish undefined from null and finish argument
   assert.deepEqual(resumeSteppedPauseFunction(plan, clone(a.checkpoint), reply), expected)
   assert.deepEqual(resumePauseFunction(plan, clone(b.checkpoint), reply), expected)
   assert.deepEqual(expected, {result: {kind: 'throw', value: 13}, observations: [5]})
-  for (const extra of ['7 + 1', '(() => { observe(1); throw 13; })()']) {
+  for (const extra of ['(() => { observe(1); throw 13; })()']) {
     assert.throws(() => lowerPause(failureSource.replace('(() => { throw 13; })()', extra), {functionPort: true}), /Outside/)
   }
   for (const mutate of [
@@ -897,4 +897,54 @@ test('uncaught default TDZ survives a finally pause as a distinct error completi
   const c = startSteppedPauseFunction(supplied, 42)
   assert.deepEqual(resumeSteppedPauseFunction(supplied, c.checkpoint, {...reply, step: c.step}),
     {result: {kind: 'return', value: 6}, observations: [6, 8]})
+})
+
+test('default expressions share eager semantics and only read the selected conditional arm', async () => {
+  const { startSteppedPauseFunction, resumeSteppedPauseFunction } = await import('./portable-step-state.mjs')
+  const source = "export async function run(cell){const helper = async (a = (cell < 2 ? cell + 3 : b + 1), b = a * 2) => {observe(b); return await pause('body');}; try {return await helper();} catch {observe(cell); return 51;} finally {observe(12);} }"
+  const plan = clone(lowerPause(source, {functionPort: true}))
+  for (const input of [1, 2]) {
+    const tape = []
+    const labels = []
+    const observe = (v) => tape.push(v)
+    const pause = async (label) => { labels.push(label); return 7 }
+    const native = async (cell) => {
+      const helper = async (a = (cell < 2 ? cell + 3 : b + 1), b = a * 2) => { observe(b); return await pause('body') }
+      try { return await helper() }
+      catch (error) { assert.equal(error.name, 'ReferenceError'); observe(cell); return 51 }
+      finally { observe(12) }
+    }
+    const expected = {result: {kind: 'return', value: await native(input)}, observations: tape}
+    let a = startSteppedPauseFunction(plan, input)
+    let b = startPauseFunction(plan, input)
+    if (labels.length) {
+      assert.deepEqual(a.checkpoint.frame.parameters, [4, 8])
+      assert.deepEqual([a.label, a.step], [labels[0], b.step])
+      const reply = {kind: 'resolve', value: 7, step: a.step}
+      const forged = clone(a.checkpoint)
+      forged.frame.parameters[1] = 10
+      assert.throws(() => resumeSteppedPauseFunction(plan, forged, reply), /Outside/)
+      a = resumeSteppedPauseFunction(plan, clone(a.checkpoint), reply)
+      b = resumePauseFunction(plan, clone(b.checkpoint), reply)
+    }
+    assert.deepEqual(a, expected)
+    assert.deepEqual(b, expected)
+  }
+  for (const expr of ["cell < 2 ? 3 : pause('hidden')", 'cell + unknown', '(cell = 5) + 1', 'cell / 2']) {
+    assert.throws(() => lowerPause(source.replace('(cell < 2 ? cell + 3 : b + 1)', expr), {functionPort: true}), /Outside/)
+  }
+  const overBudgetValue = lowerPause(source.replace('(cell < 2 ? cell + 3 : b + 1)', '999999 * 999999'),
+    {functionPort: true})
+  for (const start of [startPauseFunction, startSteppedPauseFunction])
+    assert.throws(() => start(overBudgetValue, 1), /Outside/)
+  for (const alter of [
+    (expr) => { expr[2][1] = '/' },
+    (expr) => { expr[3][2][1] = 2 },  // invalid formal slot in unselected arm
+    (expr) => { expr[3][0] = 'eval' },
+  ]) {
+    const invalid = clone(plan)
+    alter(invalid.helper[0][3])
+    assert.throws(() => startSteppedPauseFunction(invalid, 1), /Outside/)
+    assert.throws(() => startPauseFunction(invalid, 1), /Outside/)
+  }
 })

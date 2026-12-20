@@ -1,4 +1,5 @@
 import { completion } from './portable-completion.mjs'
+import { applyEagerOperator, isEagerOperator } from './portable-operators.mjs'
 
 // One statically linked helper body; each admitted caller site gets a
 // disjoint instruction range. Existing first-site step IDs are unchanged.
@@ -42,6 +43,53 @@ export function helperCallShape(row, functionPort, body, need) {
   return { arity, mask, count: countBits(mask) }
 }
 
+const defaultOperators = new Set(['+', '-', '*', '%', '<', '==='])
+export const isHelperDefaultOperator = (op) => defaultOperators.has(op) && isEagerOperator(op)
+
+function validateDefaultExpression(node, arity, need) {
+  let fuel = 24
+  function visit(term, depth) {
+    need(--fuel >= 0 && depth <= 6 && Array.isArray(term))
+    const [op, arg, left, right] = term
+    if (op === 'value') need(term.length === 2 && scalar(arg))
+    else if (op === 'capture') need(term.length === 1)
+    else if (op === 'parameter') need(term.length === 2 && Number.isInteger(arg) && arg >= 0 && arg < arity)
+    else if (op === 'eager' || op === 'choose') {
+      need(term.length === 4)
+      if (op === 'choose') visit(arg, depth + 1)
+      else need(isHelperDefaultOperator(arg))
+      visit(left, depth + 1)
+      visit(right, depth + 1)
+    } else need(false)
+  }
+  visit(node, 0)
+}
+
+const tdz = () => ({ error: { ...completion('throw', null), error: 'ReferenceError' } })
+function readDefaultParameter(parameters, index) {
+  return index < parameters.length ? { value: parameters[index] } : tdz()
+}
+
+function evaluateDefaultExpression([op, arg, left, right], parameters, capture, need) {
+  if (op === 'value') return { value: arg }
+  if (op === 'capture') return { value: capture }
+  if (op === 'parameter') return readDefaultParameter(parameters, arg)
+  const evaluate = (operand) => evaluateDefaultExpression(operand, parameters, capture, need)
+  if (op === 'choose') {
+    const condition = evaluate(arg)
+    return condition.error ? condition : evaluate(condition.value ? left : right)
+  }
+  const lhs = evaluate(left)
+  if (lhs.error) return lhs
+  const rhs = evaluate(right)
+  if (rhs.error) return rhs
+  const value = applyEagerOperator(arg, lhs.value, rhs.value, need)
+  // Remain in the common, JSON-safe numeric subset of both stack engines.
+  need(typeof value === 'boolean' ||
+    Number.isSafeInteger(value) && Math.abs(value) <= 1_000_000 && !Object.is(value, -0))
+  return { value }
+}
+
 export function helperDefaultPrefix(body, arity, need) {
   let pc = 0
   let defaults = 0
@@ -50,7 +98,8 @@ export function helperDefaultPrefix(body, arity, need) {
     const [, index, kind, value] = body[pc]
     need(body[pc].length === 4 && Number.isInteger(index) && index > last && index < arity &&
       ((kind === 'value' || kind === 'throw') && scalar(value) || kind === 'capture' && value === null ||
-        kind === 'parameter' && Number.isInteger(value) && value >= 0 && value < arity))
+        kind === 'parameter' && Number.isInteger(value) && value >= 0 && value < arity || kind === 'expression'))
+    if (kind === 'expression') validateDefaultExpression(value, arity, need)
     defaults |= 1 << index
     last = index
     pc++
@@ -71,9 +120,10 @@ export function bindHelperParameters(stack, row, body, capture, need) {
     need(fallback)
     const [, , kind, value] = fallback
     if (kind === 'throw') return { error: completion('throw', value) }
-    if (kind === 'parameter' && value >= parameters.length)
-      return { error: { ...completion('throw', null), error: 'ReferenceError' } }
-    parameters.push(kind === 'parameter' ? parameters[value] : kind === 'capture' ? capture : value)
+    const result = kind === 'expression' ? evaluateDefaultExpression(value, parameters, capture, need) :
+      kind === 'parameter' ? readDefaultParameter(parameters, value) : { value: kind === 'capture' ? capture : value }
+    if (result.error) return result
+    parameters.push(result.value)
   }
   return { parameters, pc }
 }
