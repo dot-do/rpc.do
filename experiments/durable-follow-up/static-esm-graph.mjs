@@ -1,5 +1,6 @@
 import ts from 'typescript'
 
+export const reexportGraphFormat = 'portable-esm-static-reexports/1'
 export const staticGraphFormat = 'portable-esm-static-graph/1'
 export const asyncGraphFormat = 'portable-esm-one-await-dag/1'
 export const queuedGraphFormat = 'portable-esm-queued-await-dag/1'
@@ -21,7 +22,8 @@ function value(node) {
   return ['binding', id(node)]
 }
 
-export function compileStaticGraph(sources, entry, { asyncDag = false } = {}) {
+export function compileStaticGraph(sources, entry, { asyncDag = false, reexports = false } = {}) {
+  check(typeof reexports === 'boolean' && !(reexports && asyncDag), 'Re-exports require synchronous profile')
   const entries = Object.entries(sources)
   check(asyncDag === false || asyncDag === true || asyncDag === 'queued', 'Unknown async profile')
   check(entries.length > 0 && entries.length <= 16 && path(entry), 'Invalid module graph')
@@ -29,15 +31,37 @@ export function compileStaticGraph(sources, entry, { asyncDag = false } = {}) {
     check(path(url) && typeof source === 'string' && source.length <= 4096, 'Invalid module source')
     const file = ts.createSourceFile(url, source, ts.ScriptTarget.ESNext, true, ts.ScriptKind.JS)
     check(!file.parseDiagnostics.length && file.statements.length <= 64)
-    const imports = [], bindings = [], steps = []
+    const imports = [], bindings = [], steps = [], exports = [], requests = []
+    const request = (url) => { if (!requests.includes(url)) requests.push(url) }
     for (const stmt of file.statements) {
       if (ts.isImportDeclaration(stmt)) {
         const c = stmt.importClause
         check(!stmt.attributes && kind(stmt.moduleSpecifier, 'StringLiteral') && path(stmt.moduleSpecifier.text) &&
           c && !c.name && !c.isTypeOnly && kind(c.namedBindings, 'NamedImports') && c.namedBindings.elements.length)
+        request(stmt.moduleSpecifier.text)
         for (const e of c.namedBindings.elements) {
           check(!e.isTypeOnly)
           imports.push([stmt.moduleSpecifier.text, id(e.propertyName ?? e.name), id(e.name)])
+        }
+      } else if (reexports && ts.isExportDeclaration(stmt)) {
+        check(!stmt.attributes && !stmt.isTypeOnly)
+        const dep = stmt.moduleSpecifier
+        if (dep) {
+          check(kind(dep, 'StringLiteral') && path(dep.text))
+          request(dep.text)
+        }
+        const clause = stmt.exportClause
+        if (!clause) {
+          check(dep)
+          exports.push(['star', dep.text])
+        } else {
+          check(kind(clause, 'NamedExports') && clause.elements.length)
+          for (const e of clause.elements) {
+            check(!e.isTypeOnly)
+            const original = id(e.propertyName ?? e.name)
+            const exposed = id(e.name)
+            exports.push(dep ? ['indirect', exposed, dep.text, original] : ['local', exposed, original])
+          }
         }
       } else if (ts.isVariableStatement(stmt)) {
         const d = stmt.declarationList
@@ -70,9 +94,9 @@ export function compileStaticGraph(sources, entry, { asyncDag = false } = {}) {
         }
       }
     }
-    return { url, imports, bindings, steps }
+    return { url, imports, bindings, steps, ...(reexports ? { exports, requests } : {}) }
   })
-  const plan = { format: asyncDag === 'queued' ? queuedGraphFormat : asyncDag ? asyncGraphFormat : staticGraphFormat, entry, modules }
+  const plan = { format: reexports ? reexportGraphFormat : asyncDag === 'queued' ? queuedGraphFormat : asyncDag ? asyncGraphFormat : staticGraphFormat, entry, modules }
   link(plan)
   return plan
 }
@@ -80,33 +104,97 @@ export function compileStaticGraph(sources, entry, { asyncDag = false } = {}) {
 const tuple = (a, len) => Array.isArray(a) && a.length === len
 const bounded = (a) => Array.isArray(a) && a.length <= 128
 function link(plan) {
+  const reexports = plan?.format === reexportGraphFormat
   const queued = plan?.format === queuedGraphFormat
   const asynchronous = queued || plan?.format === asyncGraphFormat
-  check((asynchronous || plan?.format === staticGraphFormat) && path(plan.entry) && Array.isArray(plan.modules) &&
+  check((reexports || asynchronous || plan?.format === staticGraphFormat) && path(plan.entry) && Array.isArray(plan.modules) &&
     plan.modules.length > 0 && plan.modules.length <= 16, 'Invalid artifact')
-  const graph = new Map(), cells = new Map()
+  const graph = new Map()
   for (const m of plan.modules) {
     check(path(m?.url) && !graph.has(m.url) && bounded(m.imports) && bounded(m.bindings) && bounded(m.steps), 'Invalid module')
     const local = new Map()
-    graph.set(m.url, { m, local })
+    graph.set(m.url, { m, local, aliases: new Map(), explicit: new Map(), stars: [] })
     for (const b of m.bindings) {
       check(tuple(b, 3) && name(b[0]) && typeof b[1] === 'boolean' && typeof b[2] === 'boolean' &&
         !reserved(b[0]) && !local.has(b[0]), 'Invalid or duplicate binding')
       const cell = { mutable: b[1], exported: b[2], initialized: false, value: undefined }
-      cells.set(key(m.url, b[0]), cell)
       local.set(b[0], { cell, own: true })
     }
   }
   check(graph.has(plan.entry), 'Missing entry')
+  // First enumerate every local declaration and dependency. Resolve names in
+  // the complete graph before evaluating any module body.
   let pauses = 0
-  for (const { m, local } of graph.values()) {
+  for (const { m, local, aliases, explicit, stars } of graph.values()) {
+    const deps = new Set()
     for (const i of m.imports) {
-      check(tuple(i, 3) && path(i[0]) && name(i[1]) && name(i[2]) && !reserved(i[2]) && !local.has(i[2]),
-        'Invalid or duplicate import')
-      const cell = cells.get(key(i[0], i[1]))
-      check(cell?.exported, 'Missing named export')
-      local.set(i[2], { cell, own: false })
+      check(tuple(i, 3) && path(i[0]) && graph.has(i[0]) && name(i[1]) && name(i[2]) &&
+        !reserved(i[2]) && !local.has(i[2]) && !aliases.has(i[2]), 'Invalid or duplicate import')
+      aliases.set(i[2], [i[0], i[1]])
+      deps.add(i[0])
     }
+    for (const [n, , exported] of m.bindings) {
+      if (exported) explicit.set(n, ['local', n])
+    }
+    if (reexports) {
+      check(bounded(m.exports) && bounded(m.requests), 'Missing re-export tables')
+      for (const e of m.exports) {
+        check(Array.isArray(e), 'Invalid export')
+        const [kind, n, from, target] = e
+        if (kind === 'star') {
+          check(tuple(e, 2) && path(n) && graph.has(n), 'Invalid star export')
+          stars.push(n)
+          deps.add(n)
+          continue
+        }
+        check(name(n) && !explicit.has(n), 'Duplicate explicit export')
+        if (kind === 'local') {
+          check(tuple(e, 3) && name(from) && (local.has(from) || aliases.has(from)), 'Missing local export')
+          explicit.set(n, ['local', from])
+        } else {
+          check(kind === 'indirect' && tuple(e, 4) && path(from) && graph.has(from) && name(target), 'Invalid indirect export')
+          explicit.set(n, ['indirect', from, target])
+          deps.add(from)
+        }
+      }
+      check(m.requests.length === deps.size && m.requests.every((url) => deps.delete(url)), 'Invalid request list')
+    } else {
+      check(!Object.hasOwn(m, 'exports') && !Object.hasOwn(m, 'requests'), 'Wrong re-export profile')
+    }
+  }
+
+  const ambiguous = Symbol('ambiguous')
+  function resolveExport(url, name, visited = new Set(), depth = 0) {
+    check(depth <= 128, 'Export resolution exceeds bounded depth')
+    const marker = key(url, name)
+    if (visited.has(marker)) return null
+    visited.add(marker)
+    const { local, aliases, explicit, stars } = graph.get(url)
+    const e = explicit.get(name)
+    if (e?.[0] === 'indirect') return resolveExport(e[1], e[2], visited, depth + 1)
+    if (e?.[0] === 'local') {
+      const alias = aliases.get(e[1])
+      return alias ? resolveExport(alias[0], alias[1], visited, depth + 1) : local.get(e[1]).cell
+    }
+    let result = null
+    for (const dep of stars) {
+      const next = resolveExport(dep, name, visited, depth + 1)
+      if (next === ambiguous || (next && result && next !== result)) return ambiguous
+      if (next) result = next
+    }
+    return result
+  }
+  const resolveRequired = (url, name) => {
+    const cell = resolveExport(url, name)
+    check(cell !== ambiguous, 'Ambiguous named export')
+    check(cell, 'Missing named export')
+    return cell
+  }
+  for (const { m, local, aliases, explicit } of graph.values()) {
+    for (const [n, e] of explicit) {
+      if (e[0] === 'indirect') resolveRequired(m.url, n)
+    }
+    for (const [n, [dep, from]] of aliases) local.set(n, { cell: resolveRequired(dep, from), own: false })
     const checkValue = (v) => {
       check(tuple(v, 2) && ((v[0] === 'number' && number(v[1])) ||
         (v[0] === 'binding' && name(v[1]) && local.has(v[1]))), 'Invalid module operand')
@@ -149,7 +237,7 @@ function link(plan) {
 }
 
 export function runStaticGraph(plan) {
-  check(plan?.format === staticGraphFormat, 'Expected synchronous artifact')
+  check(plan?.format === staticGraphFormat || plan?.format === reexportGraphFormat, 'Expected synchronous artifact')
   const graph = link(plan)
   const visiting = new Set(), evaluated = new Set(), trace = []
   const read = (cell) => {
@@ -160,7 +248,7 @@ export function runStaticGraph(plan) {
     if (evaluated.has(url) || visiting.has(url)) return
     visiting.add(url)
     const { m, local } = graph.get(url)
-    for (const [dep] of m.imports) run(dep)
+    for (const dep of m.requests ?? m.imports.map(([source]) => source)) run(dep)
     const evaluate = ([tag, x]) => tag === 'number' ? x : read(local.get(x).cell)
     for (const [tag, a, b] of m.steps) {
       if (tag === 'observe') trace.push([url, evaluate(a)])

@@ -57,3 +57,24 @@ and general scheduling parity are not supported or proved.
 compares both ordered traces through the portable endpoint against the fixed
 inert native Node fixtures, and rejects forged over-budget artifacts before
 runtime observation. The one-await format and semantics remain distinct.
+
+## Bounded synchronous re-export profile
+
+`portable-esm-static-reexports/1` adds explicit local and forwarding
+exports and star export resolution. The linker validates the complete
+candidate graph before evaluating its entry, tracks visited (module,name)
+pairs for cycle termination, and compares defining cells rather than
+wrapper modules. An explicit export takes precedence. Two star routes to
+one cell are unambiguous; two to different cells are ambiguous and block a
+required named import before evaluation. An ambiguous unrequested star name
+is not itself an error. Module requests are deduplicated in source order,
+independent of export resolution. The existing async profiles are unchanged
+and reject cycles; combining them with re-exports is not implemented.
+
+`bun test experiments/durable-follow-up/reexport-esm.test.mjs` compares
+hand-authored native controls and Cap'n Web traces for a cyclic re-export
+diamond and explicit precedence, and verifies native SyntaxError plus
+zero observation on ambiguity. Missing exports, unresolved cyclic aliases,
+and malformed request tables are additionally checked. No default or
+namespace imports/exports, dynamic import, namespace enumeration, or
+formal proof is claimed. Resolution depth and module sets are bounded.
