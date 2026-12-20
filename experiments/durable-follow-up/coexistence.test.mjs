@@ -5,7 +5,7 @@ import { test } from 'node:test'
 import { RpcTarget, newHttpBatchRpcResponse } from 'capnweb'
 import { RPC } from '../../src/index.ts'
 import { http } from '../../src/transports.ts'
-import { createDispatch, createPauseDispatch, protocol, pauseProfile, pauseProtocol } from './coexistence.mjs'
+import { createDispatch, createPauseDispatch, protocol, pauseProfile, pauseProtocol, cleanupPauseProfile, cleanupPauseProtocol } from './coexistence.mjs'
 
 const root = process.env.COEXISTENCE_INPUTS
 if (!root) throw Error('Run through run-coexistence.sh to resolve pinned inputs')
@@ -18,6 +18,7 @@ const { checkAndEraseTypeScriptFixture, compileTypeScriptFixture, explicitEmitPr
 const { runLinkedFixture } = await load('portable-esm.mjs')
 const { admitEsm } = await load('esm-profile.mjs')
 const { lowerPause, startPause, resumePause } = await load('portable-pause.mjs')
+const { lowerPause: lowerCleanup, startPause: startCleanup, resumePause: resumeCleanup } = await load('portable-cleanup-pause.mjs')
 const copy = (value) => JSON.parse(JSON.stringify(value))
 const valuesV1 = 'portable-values/1'
 const values = 'portable-values/2'
@@ -27,8 +28,16 @@ const reexports = 'portable-esm-static-reexports/1'
 const modules = 'portable-esm-static-graph/1'
 const asyncModules = 'portable-esm-one-await-dag/1'
 const queuedModules = 'portable-esm-queued-await-dag/1'
+const asyncNamespaces = 'portable-esm-queued-namespace-dag/1'
 const typescript = 'portable-esm-live-binding/1'
 const observation = (scope, value) => ['observe', scope, ['number', String(value)]]
+
+const asyncNamespaceGraph = (pauseMode) => compileStaticGraph({
+    './core.js': 'export let count = 1; export default count; observe(count); await pause(' + pauseMode + '); count = 8; observe(count);',
+    './barrel.js': "export { count as live, default } from './core.js'; observe(2);",
+    './sibling.js': 'export const ready = 3; observe(ready);',
+    './c.js': "import snapshot, * as ns from './barrel.js'; import { ready } from './sibling.js'; observe(snapshot); observe(ns.live); observe(ready);",
+  }, './c.js', { asyncDag: 'queued', namespaces: true })
 
 test('one negotiated Cap’n Web batch transports pinned values, sync/async ESM and erased TypeScript plans', async () => {
   const admissions = []
@@ -115,6 +124,7 @@ test('one negotiated Cap’n Web batch transports pinned values, sync/async ESM 
       './live.js': "import { count as value } from './core.js'; export { value as default };",
       './entry.js': "import snapshot, * as ns from './core.js'; import live from './live.js'; import * as mixed from './barrel.js'; observe(snapshot); observe(ns.default); observe(ns.count); observe(live); observe('count' in mixed); observe('default' in mixed); observe(mixed.extra);",
     }, './entry.js', { namespaces: true })
+    const asyncNamespaceRejection = [observation('./core.js', 1), observation('./sibling.js', 3)]
     const resolved = [observation('./a.js', 1), observation('./b.js', 3), observation('./a.js', 2), observation('./c.js', 2), observation('./c.js', 3)]
     const rejected = resolved.slice(0, 2)
     const positive = [
@@ -147,6 +157,11 @@ test('one negotiated Cap’n Web batch transports pinned values, sync/async ESM 
         observation('./core.js', 8),
         ...[1, 1, 8, 8, false, false, 7].map((v) => ['observe', './entry.js', [typeof v, typeof v === 'number' ? String(v) : v]]),
       ] }],
+      [asyncNamespaces, asyncNamespaceGraph(1), { completion: ['ok', ['undefined']], trace: [
+        ...asyncNamespaceRejection, observation('./core.js', 8), observation('./barrel.js', 2),
+        observation('./c.js', 1), observation('./c.js', 8), observation('./c.js', 3),
+      ] }],
+      [asyncNamespaces, asyncNamespaceGraph(0), { completion: ['FixtureRejection', ['undefined']], trace: asyncNamespaceRejection }],
       [valuesV1, lowerValuesV1('export function run() { return 0 / (0 - 1); }'), { completion: ['return', ['number', '-0']], trace: [] }],
       [values, lowerValues('export function run() { return 0 / 0; }'), { completion: ['return', ['number', 'NaN']], trace: [] }],
       [values, lowerValues('export function run() { throw 4; }'), { completion: ['throw', ['number', '4']], trace: [] }],
@@ -161,7 +176,7 @@ test('one negotiated Cap’n Web batch transports pinned values, sync/async ESM 
     for (const [profile, plan, expected] of positive) assert.deepEqual(mux.run(protocol, profile, copy(plan)), expected)
 
     const rpc = RPC(http('https://fixture.invalid/coexistence'))
-    assert.deepEqual(await rpc.capabilities(), { protocol, profiles: [valuesV1, values, latestValues, modules, reexports, namespaces, asyncModules, queuedModules, typescript] })
+    assert.deepEqual(await rpc.capabilities(), { protocol, profiles: [valuesV1, values, latestValues, modules, reexports, namespaces, asyncModules, queuedModules, asyncNamespaces, typescript] })
     const staticPlan = positive.find(([profile]) => profile === modules)[1]
     const v2Plan = positive.find(([profile]) => profile === values)[1]
     const beforeDenied = admissions.length
@@ -187,6 +202,12 @@ test('one negotiated Cap’n Web batch transports pinned values, sync/async ESM 
     cases.splice(1, 0, { profile: latestValues, plan: budget, error: /Outside portable values profile/ })
     cases.splice(5, 0, { profile: queuedModules, plan: brokenAsync, error: /Unsupported|Invalid/ })
     cases.splice(10, 0, { profile: reexports, plan: wrongProvenance, error: /Invalid request list/ })
+    const cyclicAsync = copy(asyncNamespaceGraph(1))
+    const core = cyclicAsync.modules.find(({ url }) => url === './core.js')
+    core.requests.push('./barrel.js')
+    core.exports.push(['star', './barrel.js'])
+    assert.throws(() => mux.run(protocol, asyncNamespaces, cyclicAsync), /Async cycles unsupported/)
+    cases.splice(12, 0, { profile: asyncNamespaces, plan: cyclicAsync, error: /Async cycles unsupported/ })
     const results = await Promise.allSettled(cases.map(({ profile, plan }) => rpc.run(protocol, profile, copy(plan))))
     for (const [i, { expected, error }] of cases.entries()) {
       if (error) {
@@ -278,5 +299,106 @@ test('pause/start and resume preserve ordered steps and JSON checkpoints over Ca
     // Explicit negative control: replay is allowed in this stateless fixture.
     assert.deepEqual(await rpc.resume(...fixtureArgs, second.checkpoint, answerTwo), directFinal)
     assert.equal(published.length, 5)
+  } finally { globalThis.fetch = oldFetch }
+})
+
+test('paused finally preserves or replaces pending completion across versioned transport', async () => {
+  const dispatch1 = createPauseDispatch({ startPause, resumePause })
+  const dispatch2 = createPauseDispatch({ startPause: startCleanup, resumePause: resumeCleanup }, {
+    protocol: cleanupPauseProtocol, profile: cleanupPauseProfile,
+  })
+  const completed = []
+  const moduleObservations = []
+  const moduleMux = createDispatch({ runValuesV1, runValuesV2, runValuesV5, runStaticGraph, runAsyncGraph, admitEsm, runLinkedFixture })
+  const route = (version) => {
+    if (version === pauseProtocol) return dispatch1
+    if (version === cleanupPauseProtocol) return dispatch2
+    throw Error('unsupported pause capability')
+  }
+  class Endpoint extends RpcTarget {
+    capabilities() { return [dispatch1.capabilities(), dispatch2.capabilities(), moduleMux.capabilities()] }
+    run(version, profile, plan) {
+      const result = moduleMux.run(version, profile, plan)
+      moduleObservations.push(...result.trace)
+      return result
+    }
+    start(version, ...args) { return route(version).start(version, ...args) }
+    resume(version, ...args) {
+      const result = route(version).resume(version, ...args)
+      if (result.kind !== 'pause') completed.push(result)
+      return result
+    }
+  }
+  const server = new Endpoint()
+  const oldFetch = globalThis.fetch
+  let requests = 0
+  globalThis.fetch = (url, init) => {
+    assert.equal(String(url), 'https://fixture.invalid/cleanup')
+    requests++
+    return newHttpBatchRpcResponse(new Request(url, init), server)
+  }
+  try {
+    const cases = [
+      { body: "return 1 + await pause('body');", cleanup: "await pause('clean');", expected: { kind: 'return', value: 5 } },
+      { body: "throw await pause('body');", cleanup: "await pause('clean');", expected: { kind: 'throw', value: 4 } },
+      { body: "throw await pause('body');", cleanup: "return await pause('clean');", expected: { kind: 'return', value: 99 } },
+      { body: "return await pause('body');", cleanup: "await pause('clean');", rejected: true, expected: { kind: 'throw', value: 'cleanup rejected' } },
+    ].map((fixture) => ({
+      ...fixture,
+      plan: copy(lowerCleanup('export async function run() { try { ' + fixture.body + ' } finally { ' + fixture.cleanup + ' } }')),
+    }))
+    assert.equal(requests, 0)
+    const rpc = RPC(http('https://fixture.invalid/cleanup'))
+    assert.deepEqual(await rpc.capabilities(), [
+      { protocol: pauseProtocol, profile: pauseProfile, checkpoint: 'json/1' },
+      { protocol: cleanupPauseProtocol, profile: cleanupPauseProfile, checkpoint: 'json/1' },
+      moduleMux.capabilities(),
+    ])
+    const prefix = [cleanupPauseProtocol, cleanupPauseProfile]
+    const directBodies = cases.map(({ plan }) => startCleanup(plan))
+    const beforeStarts = requests
+    const bodies = await Promise.all(cases.map(({ plan }) => rpc.start(...prefix, plan)))
+    assert.equal(requests - beforeStarts, 1)
+    for (const [i, body] of bodies.entries()) {
+      assert.deepEqual(JSON.parse(body.checkpoint), directBodies[i].checkpoint)
+      assert.equal(body.label, 'body')
+    }
+    const answered = (pause, kind, value) => ({ step: pause.step, kind, value })
+    const beforeBodies = requests
+    const cleanups = await Promise.all(cases.map(({ plan }, i) =>
+      rpc.resume(...prefix, plan, bodies[i].checkpoint, answered(bodies[i], 'resolve', 4))))
+    assert.equal(requests - beforeBodies, 1)
+    for (const [i, cleanup] of cleanups.entries()) {
+      const { plan, rejected, expected } = cases[i]
+      const clean = resumeCleanup(plan, directBodies[i].checkpoint, answered(directBodies[i], 'resolve', 4))
+      assert.equal(cleanup.label, 'clean')
+      assert.equal(cleanup.step, clean.step)
+      assert.deepEqual(JSON.parse(cleanup.checkpoint), clean.checkpoint)
+      assert.deepEqual(resumeCleanup(plan, copy(clean.checkpoint),
+        answered(clean, rejected ? 'reject' : 'resolve', rejected ? 'cleanup rejected' : 99)), expected)
+    }
+    assert.deepEqual(completed, [])
+    const beforeCleanups = requests
+    const pending = cases.map(({ plan, rejected }, i) => rpc.resume(...prefix, plan, cleanups[i].checkpoint,
+      answered(cleanups[i], rejected ? 'reject' : 'resolve', rejected ? 'cleanup rejected' : 99)))
+    const v1plan = lowerPause("export async function run() { return await pause('older'); }")
+    const invalid = [
+      rpc.resume(pauseProtocol, pauseProfile, v1plan, cleanups[0].checkpoint, answered(cleanups[0], 'resolve', 99)),
+      rpc.resume(...prefix, cases[0].plan, cleanups[0].checkpoint, answered(bodies[0], 'resolve', 99)),
+      rpc.start(...prefix, v1plan),
+    ]
+    // The same wire batch handles a module's legal rejection independently of
+    // continuation replies, including old-version and bad-step rejections.
+    const moduleRejection = rpc.run(protocol, asyncNamespaces, asyncNamespaceGraph(0))
+    const settled = await Promise.allSettled([...pending, ...invalid, moduleRejection])
+    assert.equal(requests - beforeCleanups, 1)
+    assert.deepEqual(settled.slice(0, cases.length), cases.map(({ expected }) => ({ status: 'fulfilled', value: expected })))
+    assert.deepEqual(settled.slice(cases.length, -1).map((result) => result.status), ['rejected', 'rejected', 'rejected'])
+    const moduleTrace = [observation('./core.js', 1), observation('./sibling.js', 3)]
+    assert.deepEqual(settled.at(-1), { status: 'fulfilled', value: {
+      completion: ['FixtureRejection', ['undefined']], trace: moduleTrace,
+    } })
+    assert.deepEqual(moduleObservations, moduleTrace)
+    assert.deepEqual(completed, cases.map(({ expected }) => expected))
   } finally { globalThis.fetch = oldFetch }
 })

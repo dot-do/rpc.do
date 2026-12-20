@@ -3,6 +3,8 @@
 export const protocol = 'portable-program-dispatch/1'
 export const pauseProtocol = 'portable-program-pause/1'
 export const pauseProfile = 'portable-await-fixture/1'
+export const cleanupPauseProtocol = 'portable-program-pause/2'
+export const cleanupPauseProfile = 'portable-await-fixture/2'
 
 function atom(value) {
   if (value === undefined) return ['undefined']
@@ -29,6 +31,7 @@ export function createDispatch({ runValuesV1, runValuesV2, runValuesV5, runStati
     ['portable-esm-static-namespace/1', (plan) => observeModules(runStaticGraph(plan))],
     ['portable-esm-one-await-dag/1', (plan) => observeModules(runAsyncGraph(plan))],
     ['portable-esm-queued-await-dag/1', (plan) => observeModules(runAsyncGraph(plan))],
+    ['portable-esm-queued-namespace-dag/1', (plan) => observeModules(runAsyncGraph(plan))],
     ['portable-esm-live-binding/1', (plan) => {
       const trace = []
       runLinkedFixture(admitEsm(plan), (value) => trace.push(['observe', './entry.js', atom(value)]))
@@ -47,13 +50,15 @@ export function createDispatch({ runValuesV1, runValuesV2, runValuesV5, runStati
 
 // Checkpoint transport, not authority. Replies and snapshots remain untrusted
 // JSON data; this closed fixture hosts no effects and persists no state.
-export function createPauseDispatch({ startPause, resumePause }) {
-  const check = (version, profile, plan) => {
-    if (version !== pauseProtocol || profile !== pauseProfile) throw Error('unsupported pause capability')
+export function createPauseDispatch({ startPause, resumePause }, {
+  protocol = pauseProtocol, profile = pauseProfile,
+} = {}) {
+  const check = (version, requestedProfile, plan) => {
+    if (version !== protocol || requestedProfile !== profile) throw Error('unsupported pause capability')
     if (!plan || plan.format !== profile) throw Error('pause profile mismatch')
   }
   return {
-    capabilities: () => ({ protocol: pauseProtocol, profile: pauseProfile, checkpoint: 'json/1' }),
+    capabilities: () => ({ protocol, profile, checkpoint: 'json/1' }),
     start(version, profile, plan) {
       check(version, profile, plan)
       return encodeCheckpoint(startPause(plan))

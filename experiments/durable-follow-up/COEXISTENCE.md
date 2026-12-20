@@ -1,12 +1,12 @@
 # Portable-program coexistence checkpoint
 
-One Cap’n Web HTTP batch carries twenty independently dispatched calls through
-`portable-program-dispatch/1`: seventeen modeled outcomes and three admission or resource failures. The nine pinned
+One Cap’n Web HTTP batch carries twenty-three independently dispatched calls through
+`portable-program-dispatch/1`: nineteen modeled outcomes and four admission or resource failures. The ten pinned
 profiles remain distinct: `portable-values/1`, `portable-values/2`, `portable-values/5`,
 `portable-esm-static-graph/1`, `portable-esm-static-reexports/1`,
 `portable-esm-static-namespace/1`,
 `portable-esm-one-await-dag/1`,
-`portable-esm-queued-await-dag/1`, and
+`portable-esm-queued-await-dag/1`, `portable-esm-queued-namespace-dag/1`, and
 `portable-esm-live-binding/1` (the last includes TypeScript after typecheck
 and erasure). A second typed fixture passes its emitted value module graph to
 the pinned static linker itself; it exercises the phase handoff, not a new
@@ -52,6 +52,15 @@ checkpoint deliberately returns the same result again. Neither stale
 checkpoint detection, continuation authority, exactly-once delivery nor
 crash/deploy recovery follows from these observations. Those require an
 owner-held receipt/checkpoint and explicit replay policy outside this test.
+
+The separate `portable-program-pause/2` capability is bound to
+`portable-await-fixture/2` with paused cleanup. One mixed wire batch
+compares normal cleanup (preserves pending return and throw), abrupt
+cleanup (replaces it by a return or rejection), and legal queued namespace
+module rejection alongside cross-version and wrong-step failures. Namespace
+module evaluation has its own trace and provides no observations to the
+continuation calls. The same fixture intentionally rejects async cycles;
+there is no claim of cyclic top-level-await parity.
 
 ## Offline reproduction
 
