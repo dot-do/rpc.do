@@ -213,3 +213,18 @@ normalized queue already implements them. See ECMA-262
 [InnerModuleEvaluation](https://tc39.es/ecma262/16.0/#sec-innermoduleevaluation)
 and
 [AsyncModuleExecutionFulfilled](https://tc39.es/ecma262/16.0/#sec-async-module-execution-fulfilled).
+
+`reference-scc.mjs` is an independent scheduling oracle for already resolved
+module IDs, inert integer observations, and zero or one deterministic modeled
+await. It carries a DFS stack, SCC roots, actual async-parent records, and
+ordered ancestor release or rejection. It never calls the canonical scheduler.
+The chord controls check native observation order and the exact parent edges—
+the chord is not a wait, and the outside watcher waits for the settled root.
+Pair/ring controls establish overlap with the previously admitted shape.
+
+This oracle models execution order, not source linking: hand-authored records
+do not model binding reads, TDZ, parse/link failures, namespace identity,
+general promises, or dispatch. It does not change canonical admission. Before
+using it for dispatch, independently check its transitions with the canonical
+live-cell body and abrupt-completion behavior; pin how source-ordered requests
+and future async host jobs enter the common record.
