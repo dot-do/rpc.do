@@ -1,4 +1,4 @@
-import { runSccTransitions } from './reference-scc.mjs'
+import { createSccTransitionStepper } from './reference-scc.mjs'
 import { chordGraphFormat, describeLinkedModuleOverlap } from './static-esm-graph.mjs'
 
 export const linkedChordFormat = 'portable-linked-module-chord/1'
@@ -210,7 +210,7 @@ export function requiredLinkedEnvelopeCapability(envelope) {
 }
 
 export function createLinkedModuleStepper(envelope, options = undefined) {
-  assert(envelope?.format !== linkedChordFormat, 'Chord profile has no linked Job Stepper')
+  if (envelope?.format === linkedChordFormat) return createChordStepper(envelope, options)
   const { modules, cells, scope, scheduled, cycleRoot } = admit(envelope)
   const entry = envelope.entry
   // Do not retain arrays owned by the caller across step boundaries. Only
@@ -391,7 +391,6 @@ export function createLinkedModuleStepper(envelope, options = undefined) {
 }
 
 export function runLinkedModuleEnvelope(envelope, options = undefined) {
-  if (envelope?.format === linkedChordFormat) return runChordEnvelope(envelope, options)
   const machine = createLinkedModuleStepper(envelope, options)
   while (machine.step() !== null) { /* drain exactly the explicit jobs */ }
   return machine.result()
@@ -432,35 +431,59 @@ export function replayLinkedModulePrefix(envelope, witness, options = undefined)
   return { snapshot, observations, next, result: next === null ? machine.result() : null }
 }
 
-function runChordEnvelope(envelope, options) {
+function createChordStepper(envelope, options) {
   const { modules, cells, scope } = admit(envelope)
+  for (const record of modules.values()) record.m = structuredClone(record.m)
   let descriptor
   if (options !== undefined) {
     assert(shape(options, 'exportRead') && shape(options.exportRead, 'cell,export,module,type'), 'Invalid export read descriptor')
-    descriptor = options.exportRead
+    descriptor = { ...options.exportRead }
     assert(scope.has(descriptor.module) && ['number', 'boolean'].includes(descriptor.type) &&
       modules.get(descriptor.module).m.exports.some(([n, id]) => n === descriptor.export && id === descriptor.cell),
     'Invalid chord export read provenance')
   }
-  const trace = []
+  const trace = [], effects = []
+  const scalar = (value) => ({ kind: typeof value, value })
   const records = [...modules].map(([id, { m }]) => ({
     id, requests: m.requests, body: m.steps.map(([tag, v], i) => tag === 'pause' ? ['await', v === 1] : ['step', i]),
   }))
   const read = ([kind, value]) => kind === 'cell' ? cells.get(value) : { ready: true, value }
-  const { status } = runSccTransitions(envelope.entry, records, (id, index) => {
+  const entry = envelope.entry
+  const scheduler = createSccTransitionStepper(entry, records, (id, index) => {
     const [tag, dest, src] = modules.get(id).m.steps[index]
     const value = read(tag === 'observe' ? dest : src)
     if (!value.ready) return 'ReferenceError'
-    if (tag === 'observe') trace.push([id, value.value])
-    else {
+    if (tag === 'observe') {
+      trace.push([id, value.value])
+      effects.push({ kind: 'observe', module: id, value: scalar(value.value) })
+    } else {
       const target = cells.get(dest)
       if (tag === 'write' && !target.ready) return 'ReferenceError'
       target.ready = true
       target.value = value.value
+      effects.push({ kind: tag, module: id, cell: dest, value: scalar(value.value) })
     }
   })
-  if (status !== 'ok' || !descriptor) return { status, trace }
-  const value = cells.get(descriptor.cell)
-  assert(value.ready && typeof value.value === descriptor.type, 'Chord export read scalar type mismatch')
-  return { status, trace, output: { ...descriptor, value: value.value } }
+  function snapshot() {
+    return { format: 'portable-linked-chord-evaluation-record/1', entry,
+      ...scheduler.snapshot(), observationCount: trace.length,
+      cells: [...cells].map(([id, cell]) => ({ id, mutable: cell.mutable,
+        contents: cell.ready ? scalar(cell.value) : { kind: 'uninitialized' } })),
+    }
+  }
+  function step() {
+    effects.length = 0
+    const job = scheduler.step()
+    if (!job) return null
+    return { ...job, signals: structuredClone(effects), after: snapshot() }
+  }
+  function result() {
+    const { status } = scheduler.result()
+    const base = { status, trace: trace.map((row) => [...row]) }
+    if (status !== 'ok' || !descriptor) return base
+    const value = cells.get(descriptor.cell)
+    assert(value.ready && typeof value.value === descriptor.type, 'Chord export read scalar type mismatch')
+    return { ...base, output: { ...descriptor, value: value.value } }
+  }
+  return { snapshot, step, result }
 }

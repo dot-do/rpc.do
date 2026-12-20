@@ -234,10 +234,19 @@ oracle to the canonical defining-cell model. It admits exactly one closed
 reachable SCC of 3–4 modules with one extra internal request, at most 16
 steps/module, exactly one modeled await within the SCC, and no deferred
 import. Clients must negotiate this exact profile. Existing ring admission
-remains unchanged; linked job stepping/replay is not implemented for the
+remains unchanged. See below for stepping of the
 chord profile. The executor runs the stored body against its actual cells.
 Only an entry that settles successfully can expose the designated export;
 its descriptor checks the export-to-defining-cell provenance. The native
 TDZ control exposed that a failure in the TLA body before its first await
 still rejects asynchronously: unrelated sibling 9 executes, and no dependent
 body runs. This is a bounded differential control, not full SCC parity.
+
+The chord profile's stepper and checked-prefix replay now use the same
+scheduler as direct evaluation. Its distinct inspection record
+`portable-linked-chord-evaluation-record/1` exposes SCC roots and pending
+parents, body PCs, real cell updates, and queued jobs. Start advances the
+source-order DFS start job; settle advances exactly one modeled promise
+reaction (including dependent-body release or rejection within that job).
+A snapshot is not resume state or authority: replay starts from the admitted
+envelope, reproduces each job using actual cells, then compares the witness.

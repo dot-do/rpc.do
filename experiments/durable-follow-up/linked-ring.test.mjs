@@ -8,7 +8,8 @@ import { RPC } from '../../src/index.ts'
 import { http } from '../../src/transports.ts'
 import { compileStaticGraph, runAsyncGraph } from './static-esm-graph.mjs'
 import { linkedEnvelopeFormat, linkedEnvelopeRingCapability, linkedEnvelopeBoundedRingCapability, linkedChordFormat, lowerLinkedModuleEnvelope,
-  requiredLinkedEnvelopeCapability, runLinkedModuleEnvelope } from './linked-module-envelope.mjs'
+  requiredLinkedEnvelopeCapability, runLinkedModuleEnvelope, createLinkedModuleStepper,
+  replayLinkedModulePrefix, linkedReplayWitnessFormat } from './linked-module-envelope.mjs'
 
 test('three-module closed SCC cuts only its back edge and gates outside dependents', async () => {
   const fixtures = ['resolve', 'reject', 'tdz']
@@ -171,7 +172,31 @@ test('negotiated live-cell chord dispatch matches native success, reject and TDZ
         fileURLToPath(new URL('./ring-esm-fixtures/native.mjs', import.meta.url)), fixture],
       { timeout: 2000, maxBuffer: 8192, env: { PATH: process.env.PATH } }))
       assert.deepEqual(native, { status, observed })
-      assert.deepEqual(results[i], runLinkedModuleEnvelope(plans[i], { exportRead: output }))
+      const options = { exportRead: output }
+      const plan = plans[i]
+      assert.deepEqual(results[i], runLinkedModuleEnvelope(plan, options))
+      const machine = createLinkedModuleStepper(plan, options)
+      const fresh = machine.snapshot()
+      assert.deepEqual(fresh.queue, [{ kind: 'start', url: './c.js' }])
+      assert.throws(() => machine.result(), /still has queued jobs/)
+      const start = machine.step()
+      assert.equal(start.job.kind, 'start')
+      assert.equal(start.after.queue.length, 1)
+      assert.equal(start.after.cells.find(({ id }) => id === './m3.js:val').contents.kind,
+        fixture === 'chord-tdz' ? 'uninitialized' : 'number')
+      assert.throws(() => machine.result(), /still has queued jobs/)
+      const settle = machine.step()
+      assert.equal(settle.job.kind, 'settle')
+      assert.equal(settle.after.queue.length, 0)
+      assert.equal(machine.step(), null)
+      assert.deepEqual(machine.result(), results[i])
+      const witness = (prefix) => ({ format: linkedReplayWitnessFormat, envelope: plan, prefix })
+      assert.deepEqual(replayLinkedModulePrefix(plan, witness([]), options).next, start)
+      assert.deepEqual(replayLinkedModulePrefix(plan, witness([start]), options).next, settle)
+      assert.deepEqual(replayLinkedModulePrefix(plan, witness([start, settle]), options).result, results[i])
+      const poisoned = structuredClone(start)
+      poisoned.after.cells[0].contents = { kind: 'number', value: 999 }
+      assert.throws(() => replayLinkedModulePrefix(plan, witness([poisoned]), options), /prefix mismatch/)
       assert.deepEqual({ status: results[i].status, observed: results[i].trace.map(([, n]) => n) }, native)
     }
     assert.deepEqual(results[0].output, { ...output, value: 8 })

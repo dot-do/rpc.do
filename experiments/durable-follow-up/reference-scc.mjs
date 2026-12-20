@@ -6,6 +6,12 @@ export function referenceScc(entry, records) {
 
 // Optional local body driver; never populated from a serialized program.
 export function runSccTransitions(entry, records, execute) {
+  const machine = createSccTransitionStepper(entry, records, execute)
+  while (machine.step()) { /* drain the same scheduler jobs */ }
+  return machine.result()
+}
+
+export function createSccTransitionStepper(entry, records, execute) {
   if (!Array.isArray(records) || !records.length || records.length > 16) throw Error('Invalid reference records')
   const map = new Map()
   let awaits = 0
@@ -95,16 +101,39 @@ export function runSccTransitions(entry, records, execute) {
       body(parent)
     }
   }
-  visit(map.get(entry))
-  while (jobs.length) {
-    const [m, ok] = jobs.shift()
-    if (ok === true) fulfill(m)
-    else reject(m, ok === false ? 'FixtureRejection' : ok)
-  }
-  const status = map.get(entry).phase
-  if (status !== 'ok' && status !== 'FixtureRejection' && status !== 'ReferenceError') throw Error('Stalled reference scheduler')
-  return { status, trace, transitions, records: [...map.values()].map((m) => ({
+  const snapshotRecords = () => [...map.values()].map((m) => ({
     id: m.id, phase: m.phase, index: m.index, low: m.low, root: m.root?.id ?? null,
-    order: m.order, pending: m.pending, parents: m.parents.map(({ id }) => id),
-  })) }
+    pc: m.pc, order: m.order, pending: m.pending, parents: m.parents.map(({ id }) => id),
+  }))
+  let started = false, stepIndex = 0
+  const describeJob = ([m, outcome]) => ({ kind: 'settle', url: m.id, outcome })
+  function snapshot() {
+    return { step: stepIndex, records: snapshotRecords(),
+      queue: started ? jobs.map(describeJob) : [{ kind: 'start', url: entry }] }
+  }
+  function step() {
+    const before = transitions.length
+    let job
+    if (!started) {
+      started = true
+      job = { kind: 'start', url: entry }
+      visit(map.get(entry))
+    } else if (jobs.length) {
+      const queued = jobs.shift()
+      job = describeJob(queued)
+      const [m, ok] = queued
+      if (ok === true) fulfill(m)
+      else reject(m, ok === false ? 'FixtureRejection' : ok)
+    } else return null
+    stepIndex++
+    return { job, transitions: transitions.slice(before).map((row) => [...row]) }
+  }
+  function result() {
+    if (!started || jobs.length) throw Error('Reference scheduler still has queued jobs')
+    const status = map.get(entry).phase
+    if (status !== 'ok' && status !== 'FixtureRejection' && status !== 'ReferenceError') throw Error('Stalled reference scheduler')
+    return { status, trace: trace.map((row) => [...row]),
+      transitions: transitions.map((row) => [...row]), records: snapshotRecords() }
+  }
+  return { step, snapshot, result }
 }
