@@ -1229,7 +1229,7 @@ test('intrinsic then and await are separate internal reactions and do not consum
   assert.deepEqual(resumeSteppedPauseFunction(plan, clone(edge.checkpoint), reply), expected)
   assert.throws(() => startPauseFunction(plan, 3), /Outside/)
   for (const callback of ['x => cell + 2', 'x => x + x', 'x => x + {}', 'async x => x + 2',
-    'function(x){return x + 2}', 'x => x + 2, x => x + 3', 'x => { return x + 2; }']) {
+    'function(x){return x + 2}', 'x => { return x + 2; }']) {
     assert.throws(() => lowerPause(source.replace('x => x + 2', callback), options), /Outside/)
   }
   for (const change of [
@@ -1240,4 +1240,57 @@ test('intrinsic then and await are separate internal reactions and do not consum
   const broken = clone(plan)
   broken.instructions.find(([op]) => op === 'awaitThenSettled')[2].op = '*'
   assert.throws(() => startSteppedPauseFunction(broken, 3), /Outside/)
+})
+
+test('intrinsic then and catch select only an owned handler and recover before cleanup', async () => {
+  const { startSteppedPauseFunction, resumeSteppedPauseFunction } = await import('./portable-step-state.mjs')
+  const options = {functionPort: true, settledAwait: true}
+  const cases = [
+    ['Promise.resolve(2).then(x => x + 3, x => x + 999999)', () => Promise.resolve(2).then(x => x + 3, x => x + 999999)],
+    ['Promise.reject(2).then(x => x + 999999, x => x + 3)', () => Promise.reject(2).then(x => x + 999999, x => x + 3)],
+    ['Promise.reject(null).catch(x => 5)', () => Promise.reject(null).catch(x => 5)],
+    ['Promise.resolve(5).catch(x => 6)', () => Promise.resolve(5).catch(x => 6)],
+    ['Promise.resolve(5).then(undefined, x => 6)', () => Promise.resolve(5).then(undefined, x => 6)],
+    ['Promise.reject(5).then(null, x => x + 1)', () => Promise.reject(5).then(null, x => x + 1)],
+    ['Promise.reject(5).then(x => 6)', () => Promise.reject(5).then(x => 6)],
+    ['Promise.resolve(3).then(x => {throw 6;}, x => x + 7)', () => Promise.resolve(3).then(x => {throw 6}, x => x + 7)],
+    ['Promise.reject(5).catch(x => {throw x;})', () => Promise.reject(5).catch(x => {throw x})],
+  ]
+  for (const [expression, chain] of cases) {
+    const source = 'export async function run(cell){try { cell = await ' + expression +
+      "; observe(cell); return cell; } catch { observe(31); return 32; } finally { observe(await pause('cleanup')); }}"
+    const plan = clone(lowerPause(source, options))
+    const tape = []
+    const native = async (cell) => {
+      try { cell = await chain(); tape.push(cell); return cell }
+      catch { tape.push(31); return 32 }
+      finally { tape.push(8) }
+    }
+    const expected = {result: {kind:'return', value: await native(0)}, observations:tape}
+    const edge = startSteppedPauseFunction(plan, 0)
+    assert.equal(edge.label, 'cleanup')
+    assert.deepEqual(edge.checkpoint.tape, tape.slice(0, -1))
+    assert.deepEqual(edge.checkpoint.replies, [])
+    const reply = {kind:'resolve', value:8, step:edge.step}
+    assert.deepEqual(resumeSteppedPauseFunction(plan, clone(edge.checkpoint), reply), expected)
+  }
+  for (const [chain, value] of [
+    ['Promise.reject(5).catch(x => {throw x;})', 5],
+    ['Promise.resolve(3).then(x => {throw 6;}, x => x + 7)', 6],
+  ]) {
+    const plan = lowerPause('export async function run(cell){return await ' + chain + ';}', options)
+    assert.deepEqual(startSteppedPauseFunction(plan, 0), {result:{kind:'throw',value},observations:[]})
+  }
+  const source = (chain) => 'export async function run(cell){try{return await ' + chain + ';}catch{return 44;}}'
+  const hostFault = lowerPause(source('Promise.reject(2).catch(x => x + 999999)'), options)
+  assert.throws(() => startSteppedPauseFunction(hostFault, 0), /Outside/)
+  const good = clone(lowerPause(source('Promise.reject(2).then(x => x + 1, x => x + 2)'), options))
+  const chain = good.instructions.find(([op]) => op === 'awaitThenSettled')
+  chain[3].op = 'external'
+  assert.throws(() => startSteppedPauseFunction(good, 0), /Outside/)
+  for (const bad of ['Promise.reject(2).catch(x => cell + 1)', 'Promise.reject(2).catch?.(x => 4)',
+    'Promise.reject(2).catch(x => await pause("host"))', 'Promise.reject(2).then(x => 4, x => unknown)',
+    'Promise.reject(2).then(x => 4, x => 5, x => 6)', 'Promise.reject(2).catch(x => {observe(3); throw x;})']) {
+    assert.throws(() => lowerPause(source(bad), options), /Outside/)
+  }
 })

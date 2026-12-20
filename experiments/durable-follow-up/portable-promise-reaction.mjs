@@ -3,26 +3,43 @@ import { applyEagerOperator } from './portable-operators.mjs'
 const integer = (value) => Number.isSafeInteger(value) && Math.abs(value) <= 1_000_000 && !Object.is(value, -0)
 export const isSettledAwait = (op) => op === 'awaitSettled' || op === 'awaitThenSettled'
 
+function admitCallback(callback, need) {
+  need(callback && typeof callback === 'object' && Object.keys(callback).sort().join() === 'literal,op')
+  const numericLiteral = integer(callback.literal) && callback.literal >= 0 && callback.literal <= 999999
+  const scalarLiteral = numericLiteral || callback.literal === null || typeof callback.literal === 'boolean'
+  need(callback.op === '+' && numericLiteral || (callback.op === 'value' || callback.op === 'throw') && scalarLiteral ||
+    callback.op === 'throw-input' && callback.literal === null)
+}
+
 export function admitSettledAwait(row, need) {
-  const [op, kind, callback] = row
+  const [op, kind, fulfilled, rejected] = row
   need(kind === 'resolve' || kind === 'reject')
   if (op === 'awaitSettled') need(row.length === 2)
-  else need(row.length === 3 && callback && Object.keys(callback).sort().join() === 'literal,op' &&
-    callback.op === '+' && integer(callback.literal) && callback.literal >= 0 && callback.literal <= 999999)
+  else {
+    need(row.length === 3 || row.length === 4)
+    if (fulfilled !== null || row.length === 3) admitCallback(fulfilled, need)
+    if (row.length === 4) admitCallback(rejected, need)
+  }
 }
 
-export function makeAwaitReaction([op, kind, callback], pc, value, need) {
+export function makeAwaitReaction([op, kind, fulfilled, rejected], pc, value, need) {
   need(value === null || typeof value === 'boolean' || integer(value))
   const settled = { kind, value }
-  return op === 'awaitThenSettled' ? { kind: 'then', pc, settled, callback: { ...callback } } :
-    { kind: 'resume-await', pc, settled }
+  return op === 'awaitThenSettled' ? {
+    kind: 'then', pc, settled, callback: fulfilled === null ? null : { ...fulfilled },
+    ...(rejected === undefined ? {} : { onRejected: { ...rejected } }),
+  } : { kind: 'resume-await', pc, settled }
 }
 
-export function runThenReaction({ pc, settled, callback }, need) {
-  // A fulfillment-only handler does not run when the input was rejected.
-  if (settled.kind === 'reject') return { kind: 'resume-await', pc, settled }
+export function runThenReaction({ pc, settled, callback, onRejected }, need) {
+  const selected = settled.kind === 'resolve' ? callback : onRejected
+  if (!selected) return { kind: 'resume-await', pc, settled }
+  if (selected.op === 'value') return { kind: 'resume-await', pc, settled: { kind: 'resolve', value: selected.literal } }
+  if (selected.op === 'throw' || selected.op === 'throw-input') return {
+    kind: 'resume-await', pc, settled: { kind: 'reject', value: selected.op === 'throw-input' ? settled.value : selected.literal },
+  }
   need(integer(settled.value))
-  const value = applyEagerOperator(callback.op, settled.value, callback.literal, need)
+  const value = applyEagerOperator(selected.op, settled.value, selected.literal, need)
   need(integer(value))
   return { kind: 'resume-await', pc, settled: { kind: 'resolve', value } }
 }

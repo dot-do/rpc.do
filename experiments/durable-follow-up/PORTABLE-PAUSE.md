@@ -425,5 +425,17 @@ host value. The owned `then` reaction applies the existing shared
 arithmetic semantics to fulfillment or passes rejection through unchanged;
 it then schedules a distinct `resume-await` reaction. Neither job takes
 an external reply. Replay recreates both jobs and their values. Captured
-callbacks, custom or optional methods, multiple callback arguments,
-other callback bodies, and general Promise chains remain unsupported.
+callbacks, custom or optional methods, additional callback arguments,
+custom callback bodies, and general Promise chains remain unsupported.
+
+One intrinsic chain can also supply both `.then(onFulfilled, onRejected)`
+handlers or use `.catch(onRejected)`. A missing fulfillment handler
+(`null` or `undefined` in the two-argument form) passes fulfillment
+through. The owned reaction chooses exactly one handler; an absent
+handler preserves the original settlement. Besides shared integer
+addition, the callbacks can return a literal scalar or have one
+statement that throws that scalar or the callback parameter. Recovery
+fulfills the downstream reaction. Throwing re-rejects it and is
+catchable at await, whereas an out-of-profile arithmetic result
+terminates outside language catch. Neither case invokes arbitrary
+source or introduces an external reply boundary.

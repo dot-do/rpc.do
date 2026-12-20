@@ -274,30 +274,51 @@ export function lowerPause(source, { functionPort = false, sync = false, settled
       if (settledAwait && ts.isCallExpression(call) && !call.questionDotToken && !call.typeArguments) {
         const member = (expr) => ts.isPropertyAccessExpression(expr) && !expr.questionDotToken ? expr : null
         const method = member(call.expression)
-        const chained = method?.name.text === 'then'
+        const chained = method && (method.name.text === 'then' || method.name.text === 'catch')
         const base = chained ? method.expression : call
         const intrinsic = ts.isCallExpression(base) && !base.questionDotToken && !base.typeArguments ? member(base.expression) : null
         if (intrinsic && ts.isIdentifier(intrinsic.expression) && intrinsic.expression.text === 'Promise' &&
             (intrinsic.name.text === 'resolve' || intrinsic.name.text === 'reject')) {
           need(base.arguments.length === 1)
-          let callback
-          if (chained) {
-            need(call.arguments.length === 1)
-            const [arrow] = call.arguments
+          let callbacks
+          function lowerCallback(arrow) {
             need(ts.isArrowFunction(arrow) && !arrow.modifiers?.length && !arrow.type && !arrow.typeParameters &&
-              arrow.parameters.length === 1 && ts.isBinaryExpression(arrow.body))
+              arrow.parameters.length === 1)
             const [param] = arrow.parameters
-            const { left, operatorToken, right } = arrow.body
             need(ts.isIdentifier(param.name) && /^(?:[a-z]|arg[0-9]?)$/.test(param.name.text) &&
-              !param.type && !param.initializer && !param.dotDotDotToken && !param.questionToken && !param.modifiers?.length &&
-              ts.isIdentifier(left) && left.text === param.name.text && operatorToken.kind === ts.SyntaxKind.PlusToken &&
+              !param.type && !param.initializer && !param.dotDotDotToken && !param.questionToken && !param.modifiers?.length)
+            if (ts.isBlock(arrow.body)) {
+              need(arrow.body.statements.length === 1 && ts.isThrowStatement(arrow.body.statements[0]))
+              const { expression } = arrow.body.statements[0]
+              if (ts.isIdentifier(expression) && expression.text === param.name.text)
+                return { op: 'throw-input', literal: null }
+              const literal = defaultLiteral(expression)
+              need(literal !== undefined)
+              return { op: 'throw', literal }
+            }
+            const constant = defaultLiteral(arrow.body)
+            if (constant !== undefined) return { op: 'value', literal: constant }
+            need(ts.isBinaryExpression(arrow.body))
+            const { left, operatorToken, right } = arrow.body
+            need(ts.isIdentifier(left) && left.text === param.name.text && operatorToken.kind === ts.SyntaxKind.PlusToken &&
               ts.isNumericLiteral(right))
             const literal = defaultLiteral(right)
             need(literal !== undefined)
-            callback = { op: '+', literal }
+            return { op: '+', literal }
+          }
+          if (chained && method.name.text === 'catch') {
+            need(call.arguments.length === 1)
+            callbacks = [null, lowerCallback(call.arguments[0])]
+          } else if (chained) {
+            need(call.arguments.length === 1 || call.arguments.length === 2)
+            const [first, second] = call.arguments
+            const skippedFirst = second && (first.kind === ts.SyntaxKind.NullKeyword ||
+              ts.isIdentifier(first) && first.text === 'undefined')
+            callbacks = [skippedFirst ? null : lowerCallback(first)]
+            if (second) callbacks.push(lowerCallback(second))
           }
           emit(instructions, base.arguments[0], depth + 1)
-          instructions.push(chained ? ['awaitThenSettled', intrinsic.name.text, callback] : ['awaitSettled', intrinsic.name.text])
+          instructions.push(chained ? ['awaitThenSettled', intrinsic.name.text, ...callbacks] : ['awaitSettled', intrinsic.name.text])
           return
         }
       }
@@ -460,7 +481,7 @@ function validatePlan(plan, functionPort = false, settledAwait = false) {
     }
     for (const [i, row] of rows.entries()) {
       if (i < prefix) continue
-      need(depths.has(i) && Array.isArray(row) && (row.length === 1 || row.length === 2 || row.length === 3 && ['loopFalse', 'loopBreak', 'loopContinue', 'callHelper', 'awaitThenSettled'].includes(row[0]) || row[0] === 'loopProtect' && (row.length === 4 || row.length === 5) || row[0] === 'callHelper' && (row.length === 4 || row.length === 5)))
+      need(depths.has(i) && Array.isArray(row) && (row.length === 1 || row.length === 2 || row.length === 3 && ['loopFalse', 'loopBreak', 'loopContinue', 'callHelper', 'awaitThenSettled'].includes(row[0]) || row[0] === 'loopProtect' && (row.length === 4 || row.length === 5) || row[0] === 'callHelper' && (row.length === 4 || row.length === 5) || row[0] === 'awaitThenSettled' && row.length === 4))
       const depth = depths.get(i)
       const [op, arg] = row
       const next = (d) => edge(i + 1, d)
