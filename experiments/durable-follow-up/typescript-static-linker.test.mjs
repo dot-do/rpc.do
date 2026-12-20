@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import { execFileSync } from 'node:child_process'
-import { mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
 import { test } from 'node:test'
@@ -254,6 +254,45 @@ test('typed literal dynamic imports distinguish an unresolved type from an absen
     }
     const rpc = RPC(http('https://fixture.invalid/typed-dynamic'))
     assert.deepEqual(await Promise.all(artifacts.map((bytes) => rpc.run(bytes))), expected)
+    assert.equal(batches, 1)
+  } finally {
+    globalThis.fetch = saved
+    rmSync(scratch, { recursive: true, force: true })
+  }
+})
+
+test('checked-in typed convergence bytes are stable through the pinned async namespace interpreter', async () => {
+  const revision = 'a9bc6ddce0f4fa600d8b5b80b1bf54ce2b721669'
+  const pinned = execFileSync('git', ['--no-replace-objects', 'show', revision + ':' + linkerPath],
+    { cwd: repository, timeout: 2000, maxBuffer: 65536 })
+  const scratch = mkdtempSync(join(repository, '.static-linker-'))
+  const saved = globalThis.fetch
+  try {
+    globalThis.fetch = () => { throw Error('Unexpected transport before runtime') }
+    const { emitTypedLinkedFixture } = await import('./typed-linked-fixture-source.mjs')
+    const bytes = readFileSync(new URL('./typed-linked-fixture.json', import.meta.url), 'utf8')
+    assert.equal(JSON.stringify(emitTypedLinkedFixture(), null, 2) + '\n', bytes)
+    const { entry, javascript } = JSON.parse(bytes)
+    assert.deepEqual(Object.keys(javascript).sort(), ['./entry.js', './sibling.js', './state.js'])
+    const file = join(scratch, 'linker.mjs')
+    writeFileSync(file, pinned, { flag: 'wx' })
+    const { compileStaticGraph, runAsyncGraph, asyncNamespaceGraphFormat } = await import(pathToFileURL(file))
+    const plan = compileStaticGraph(javascript, entry, { asyncDag: 'queued', namespaces: true })
+    assert.equal(plan.format, asyncNamespaceGraphFormat)
+    const expected = { status: 'ok', trace: [['./state.js', 1], ['./sibling.js', 3], ['./state.js', 8],
+      ['./entry.js', 8], ['./entry.js', 8], ['./entry.js', 3]] }
+    assert.deepEqual(runAsyncGraph(plan), expected)
+    class Endpoint extends RpcTarget {
+      run(bytes) { return runAsyncGraph(JSON.parse(bytes)) }
+    }
+    const endpoint = new Endpoint()
+    let batches = 0
+    globalThis.fetch = (url, init) => {
+      assert.equal(String(url), 'https://fixture.invalid/typed-convergence')
+      batches++
+      return newHttpBatchRpcResponse(new Request(url, init), endpoint)
+    }
+    assert.deepEqual(await RPC(http('https://fixture.invalid/typed-convergence')).run(JSON.stringify(plan)), expected)
     assert.equal(batches, 1)
   } finally {
     globalThis.fetch = saved

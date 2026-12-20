@@ -6,7 +6,7 @@ const TS_VERSION = '5.9.3'
 const virtualRoot = '/portable-esm-fixture/'
 const toJavaScript = (file) => file.replace(/(\.m?)ts$/, '$1js')
 const toTypeScript = (file) => file.replace(/(\.m?)js$/, '$1ts')
-const entryPattern = /^\.\/(?:entry|state|types)\.m?js$/
+const entryPattern = /^\.\/(?:entry|state|sibling|types)\.m?js$/
 const toPath = (name) => virtualRoot + name.slice(2)
 
 export class FrontendError extends Error {
@@ -50,12 +50,14 @@ export function checkAndEraseTypeScriptFixture(sources, { emitProfile, dynamicPr
   const extension = sources && Object.hasOwn(sources, './entry.mts') ? 'mts' : 'ts'
   const methods = ['entry', 'state'].map((name) => './' + name + '.' + extension)
   const typeModule = './types.' + extension
+  const siblingModule = './sibling.' + extension
   const entry = toJavaScript(methods[0])
   const typeOutput = toJavaScript(typeModule)
-  const outputNames = [...methods, typeModule].map(toJavaScript)
+  const outputNames = [...methods, siblingModule, typeModule].map(toJavaScript)
   const missingTarget = toJavaScript('./missing.' + extension)
   const declaration = './missing.d.' + extension
-  const sourceNames = includeDynamic ? [...methods, typeModule, declaration] : [...methods, typeModule]
+  const sourceNames = includeDynamic ? [...methods, siblingModule, typeModule, declaration]
+    : [...methods, siblingModule, typeModule]
   if (!sources || !methods.every((name) => Object.hasOwn(sources, name)) ||
     !Object.entries(sources).every(([name, value]) =>
       sourceNames.includes(name) && typeof value === 'string' && value.length <= 2048)) {

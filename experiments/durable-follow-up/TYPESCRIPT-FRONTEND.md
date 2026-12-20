@@ -204,3 +204,18 @@ The successful fixture establishes deferred evaluation, the live value, and
 the same namespace object on a second import. Both serialized artifacts match
 the pinned local interpreter and one simulated Cap’n Web batch. No arbitrary
 specifier lookup, external load, or native evaluation of emitted source.
+
+### Convergence input
+
+`typed-linked-fixture.json` is the pinned `{ entry, javascript }` input
+for independent linked-module envelope work. Its source is
+`typed-linked-fixture-source.mjs`; the test requires byte-for-byte
+reproduction under the strict TypeScript 5.9.3 profile. It retains a
+mutable exported `count`, one module await, its mutation, two reads
+of the same live alias, and a separate sibling that runs while the
+dependency is suspended. No TS-specific behavior is added to the runtime.
+The canonical baseline is linker `a9bc6dd` with
+`{asyncDag: 'queued', namespaces: true}`. Expected raw trace:
+`state:1, sibling:3, state:8, entry:8, entry:8, entry:3`.
+Local and in-process Cap’n Web baseline agree. The types companion is
+checker-only, and input source-map sidecar contents are not in the fixture.

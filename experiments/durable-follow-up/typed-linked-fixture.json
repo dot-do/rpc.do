@@ -1,0 +1,8 @@
+{
+  "entry": "./entry.js",
+  "javascript": {
+    "./state.js": "export let count = 1;\nobserve(count);\nawait pause(1);\ncount = 8;\nobserve(count);\n//# sourceMappingURL=state.js.map",
+    "./sibling.js": "export const ready = 3;\nobserve(ready);\n//# sourceMappingURL=sibling.js.map",
+    "./entry.js": "import { count as live } from \"./state.js\";\nimport { ready } from \"./sibling.js\";\nobserve(live);\nobserve(live);\nobserve(ready);\n//# sourceMappingURL=entry.js.map"
+  }
+}
