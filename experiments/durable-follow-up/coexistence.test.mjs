@@ -1728,3 +1728,86 @@ test('canonical chord negotiation exposes a live cell only on successful evaluat
     assert.deepEqual(actual.map((r) => r.output), [{ ...exportRead, value: 8 }, undefined, undefined])
   } finally { globalThis.fetch = saved }
 })
+
+test('two serial chord settlements coexist with independently scoped labeled Function control', async () => {
+  const { compileStaticGraph: compile } = await load('chord-linked/static-esm-graph.mjs')
+  const { linkedChordFormat, linkedChordTwoAwaitFormat: two, requiredLinkedEnvelopeCapability,
+    lowerLinkedModuleEnvelope: lower, runLinkedModuleEnvelope: run, createLinkedModuleStepper: stepper } =
+    await load('chord-linked/linked-module-envelope.mjs')
+  const { lowerPause } = await load('stepped-function/portable-pause.mjs')
+  const { startSteppedPauseFunction: start, resumeSteppedPauseFunction: resume } =
+    await load('stepped-function/portable-step-state.mjs')
+  const source = "export async function run(cell){try{outer:while(cell < 5){ inner:while(true){ cell = cell + 1; await pause('nested'); if(cell < 2){continue outer;} if(cell < 3){break;} break outer; } observe(cell); } return cell;}finally{observe(cell + 10);}}"
+  const fn = lowerPause(source, { functionPort: true })
+  const wrong = copy(fn)
+  wrong.instructions.find(([op,, label]) => op === 'loopBreak' && label === 'outer')[2] = 'inner'
+  const plans = ['two-both', 'two-early', 'two-late'].map((dir) => {
+    const src = Object.fromEntries(['c', 'watch', 'sibling', 'm0', 'm1', 'm2', 'm3'].map((m) =>
+      ['./' + m + '.js', readFileSync(resolve(root, 'chord-linked/ring-esm-fixtures', dir, m + '.js'), 'utf8')]))
+    return lower(compile(src, './c.js', { asyncDag: 'chord-cycle', namespaces: true }))
+  })
+  const tape = []
+  let requests = 0
+  class Endpoint extends RpcTarget {
+    capabilities() { return [linkedChordFormat, two] }
+    run(version, plan) {
+      assert.equal(requiredLinkedEnvelopeCapability(plan), version)
+      const machine = stepper(plan)
+      const urls = []
+      for (let step = machine.step(); step; step = machine.step()) urls.push(step.job.url)
+      const result = machine.result()
+      tape.push(['module', result.trace])
+      return { urls, result }
+    }
+    runLabels(plan) {
+      let state = start(plan, 0)
+      const labels = [], steps = []
+      while (state.kind === 'pause' && steps.length < 3) {
+        labels.push(state.label)
+        steps.push(state.step)
+        state = resume(plan, copy(state.checkpoint), { kind: 'resolve', step: state.step, value: 0 })
+      }
+      assert.equal(state.result.kind, 'return')
+      tape.push(['function', state.observations])
+      return { state, labels, uniqueSteps: new Set(steps).size }
+    }
+    sibling() { return 17 }
+  }
+  const saved = globalThis.fetch, endpoint = new Endpoint()
+  globalThis.fetch = (url, init) => {
+    requests++
+    return newHttpBatchRpcResponse(new Request(url, init), endpoint)
+  }
+  try {
+    const rpc = RPC(http('https://fixture.invalid/serial-chord-and-labels'))
+    assert.deepEqual(await rpc.capabilities(), [linkedChordFormat, two])
+    await assert.rejects(async () => rpc.run(linkedChordFormat, plans[0]))
+    const dir = 'chord-ok'
+    const olderSource = Object.fromEntries(['c', 'watch', 'sibling', 'm0', 'm1', 'm2', 'm3'].map((m) =>
+      ['./' + m + '.js', readFileSync(resolve(root, 'chord-linked/ring-esm-fixtures', dir, m + '.js'), 'utf8')]))
+    const older = lower(compile(olderSource, './c.js', { asyncDag: 'chord-cycle', namespaces: true }))
+    await assert.rejects(async () => rpc.run(two, older))
+    const [bad, unaffected] = await Promise.allSettled([rpc.runLabels(wrong), rpc.sibling()])
+    assert.equal(unaffected.value, 17)
+    assert.equal(bad.status, 'rejected')
+    assert.match(bad.reason.message, /Outside/)
+    assert.deepEqual(tape, [])
+    const before = requests
+    const [success, labels, early, late, sibling] = await Promise.all([
+      rpc.run(two, plans[0]), rpc.runLabels(fn), rpc.run(two, plans[1]), rpc.run(two, plans[2]), rpc.sibling(),
+    ])
+    assert.equal(requests - before, 1)
+    assert.equal(sibling, 17)
+    assert.deepEqual(labels, { state: { result: { kind: 'return', value: 3 }, observations: [2, 13] },
+      labels: ['nested', 'nested', 'nested'], uniqueSteps: 3 })
+    assert.deepEqual([success, early, late].map(({ urls, result }) =>
+      [urls, result.status, result.trace.map(([, value]) => value)]), [
+      [['./c.js', './m3.js', './m0.js'], 'ok', [3, 9, 8, 2, 1, 0, 7, 2, 7]],
+      [['./c.js', './m3.js'], 'FixtureRejection', [3, 9]],
+      [['./c.js', './m3.js', './m0.js'], 'FixtureRejection', [3, 9, 8, 2, 1, 0]],
+    ])
+    assert.deepEqual([success, early, late].map((r) => r.result), plans.map((p) => run(p)))
+    assert.deepEqual(tape, [['module', success.result.trace], ['function', [2, 13]],
+      ['module', early.result.trace], ['module', late.result.trace]])
+  } finally { globalThis.fetch = saved }
+})

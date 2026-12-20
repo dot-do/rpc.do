@@ -306,3 +306,11 @@ fixture matches the result and terminal tape. Retargeting a jump to an
 ancestor and submitting a nine-level plan both reject without Function
 publication. Eight levels were admitted and reached the first pause only;
 complete native/transport execution was checked at depth three.
+
+One mixed batch covers the distinct serial-two-await chord capability and
+the labeled Function fixture. Successful Module settlement order is entry,
+m3, m0. Early rejection skips m0; either rejection suppresses watcher output.
+Wrong capabilities cannot execute either profile. The valid labeled ancestor
+jump retains the pinned expected tape, while a label/target mismatch rejects
+without publication beside a successful sibling. This is serial SCC coverage,
+not support for parallel TLA inside a component.
