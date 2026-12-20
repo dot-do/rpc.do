@@ -299,3 +299,10 @@ The newer chord pin adds reconstructive step inspection, not resumed authority.
 The wire replay reports the exact settlement job and live-cell update; it can
 reconstruct a complete result without recording any owner publication. A
 modified witness rejects and a reconstructed snapshot is refused by full run.
+
+The declared Module value also drives a three-level lexical loop fixture.
+Three same-label pauses resume as distinct occurrences, and the native
+fixture matches the result and terminal tape. Retargeting a jump to an
+ancestor and submitting a nine-level plan both reject without Function
+publication. Eight levels were admitted and reached the first pause only;
+complete native/transport execution was checked at depth three.

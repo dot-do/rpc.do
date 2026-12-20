@@ -1402,8 +1402,8 @@ test('negotiated Function instruction steps restore JSON state without accepting
   } finally { globalThis.fetch = saved }
 })
 
-for (const mode of ['helpers', 'loop', 'jump', 'return', 'throw']) test(`owner-stepped Module output feeds Function: ${mode}`, async () => {
-  const loop = mode === 'loop', jump = mode === 'jump', override = ['return', 'throw'].includes(mode)
+for (const mode of ['helpers', 'loop', 'jump', 'return', 'throw', 'nested']) test(`owner-stepped Module output feeds Function: ${mode}`, async () => {
+  const nested = mode === 'nested', loop = mode === 'loop', jump = mode === 'jump', override = ['return', 'throw'].includes(mode)
   const { compileStaticGraph: compile } = await load('step-linked/static-esm-graph.mjs')
   const { lowerLinkedModuleEnvelope, createLinkedModuleStepper, runLinkedModuleEnvelope,
     linkedEvaluationRecordFormat, replayLinkedModulePrefix, linkedReplayWitnessFormat } = await load('step-linked/linked-module-envelope.mjs')
@@ -1416,8 +1416,10 @@ for (const mode of ['helpers', 'loop', 'jump', 'return', 'throw']) test(`owner-s
     './b.js': 'observe(3); await pause(1); export const b = 4; observe(b);',
     './c.js': "import { a } from './a.js'; import { b } from './b.js'; observe(a); observe(b);",
   }, './c.js', { asyncDag: 'queued' }))
-  const repliesFor = loop ? [1, 1, 2] : jump ? [7, 8] : override ? [9] : [4, 6]
-  const plan = lowerPause(jump
+  const repliesFor = nested ? [0, 0, 0] : loop ? [1, 1, 2] : jump ? [7, 8] : override ? [9] : [4, 6]
+  const plan = lowerPause(nested
+    ? "export async function run(cell){ try { while(cell < 11){ while(cell < 10){ while(cell){ cell = cell + 1; await pause('deep'); if(cell < 9){continue;} break; } cell = cell + 2; break; } observe(cell); } return cell; } finally { observe(cell); } }"
+    : jump
     ? "export async function run(cell){ try { while (cell < 9) { cell = cell + 1; if (cell < 8) { try { continue; } finally { observe(await pause('continue')); } } try { break; } finally { observe(await pause('break')); } } return cell; } finally { observe(cell + 20); } }"
     : override ? "export async function run(cell){ try { while (cell < 8) { try { continue; } finally { " + mode + " await pause('override'); } } return cell; } finally { observe(cell + 10); } }"
     : loop
@@ -1458,6 +1460,11 @@ for (const mode of ['helpers', 'loop', 'jump', 'return', 'throw']) test(`owner-s
       moduleResult = machine.result()
       published.push(['module', moduleResult.trace])
       return { result: moduleResult }
+    }
+    inspectNestedAdmission(version, candidate) {
+      assert.equal(version, functionCap)
+      assert(nested && moduleResult && !current, 'no nested inspection context')
+      return startSteppedPauseFunction(candidate, moduleResult.output.value).label
     }
     startFunction(version, ...supplied) {
       assert.equal(version, functionCap)
@@ -1509,6 +1516,27 @@ for (const mode of ['helpers', 'loop', 'jump', 'return', 'throw']) test(`owner-s
     for (const job of expectedSteps) assert.deepEqual(await rpc.stepModule(moduleCap), { job })
     assert.deepEqual(await rpc.stepModule(moduleCap), { result: full })
     await assert.rejects(async () => rpc.startFunction(functionCap, 1), /declared module output/)
+    if (nested) {
+      const forged = copy(plan)
+      const ancestorExit = plan.instructions.find(([op]) => op === 'loopFalse')[1]
+      forged.instructions.find(([op]) => op === 'loopBreak')[1] = ancestorExit
+      await assert.rejects(async () => rpc.inspectNestedAdmission(functionCap, forged), /Outside/)
+      const depth = (n) => {
+        const body = [['await', 'deep'], ['drop']]
+        for (let i = n - 1; i >= 0; i--) {
+          body.unshift(['getCell'], ['loopFalse', i * 2 + body.length + 3])
+          body.push(['loopBack', i * 2])
+        }
+        return [...body, ['getCell'], ['return']]
+      }
+      const boundary = lowerPause('export async function run(cell){try{' +
+        'while(cell){'.repeat(8) + "await pause('deep');" + '}'.repeat(8) +
+        'return cell;}finally{observe(cell);}}', { functionPort: true })
+      assert.deepEqual(boundary.instructions, depth(8))
+      assert.equal(await rpc.inspectNestedAdmission(functionCap, boundary), 'deep')
+      await assert.rejects(async () => rpc.inspectNestedAdmission(functionCap, { ...boundary, instructions: depth(9) }), /Outside/)
+      assert.deepEqual(published, [['module', full.trace]])
+    }
     let stepped = await rpc.startFunction(functionCap)
     let old = startPauseFunction(plan, full.output.value)
     await assert.rejects(async () => rpc.resumeFunction(moduleCap, stepped.checkpoint, {}))
@@ -1537,8 +1565,32 @@ for (const mode of ['helpers', 'loop', 'jump', 'return', 'throw']) test(`owner-s
       old = resumePauseFunction(plan, old.checkpoint, reply)
       stepped = await rpc.resumeFunction(functionCap, copy(stepped.checkpoint), reply)
     }
-    assert.deepEqual(chronology, jump ? ['continue', 'break'] : override ? ['override'] : repliesFor.map(() => 'delta'))
+    assert.deepEqual(chronology, jump ? ['continue', 'break'] : override ? ['override'] : nested ? ['deep', 'deep', 'deep'] : repliesFor.map(() => 'delta'))
     assert.deepEqual(stepped, old)
+    if (nested) {
+      let value = full.output.value
+      const tape = [], labels = []
+      const pause = async () => { labels.push('deep') }
+      while (value < 11) {
+        while (value < 10) {
+          while (value) {
+            value++
+            await pause()
+            if (value < 9) continue
+            break
+          }
+          value += 2
+          break
+        }
+        tape.push(value)
+      }
+      tape.push(value)
+      assert.deepEqual(chronology, labels)
+      assert.deepEqual(stepped, { result: { kind: 'return', value }, observations: tape })
+      assert.deepEqual(stepped, { result: { kind: 'return', value: 11 }, observations: [11, 11] })
+      assert.deepEqual(published, [['module', full.trace], ['function', tape]])
+      return
+    }
     if (jump || override) {
       const observations = jump ? [7, 8, 28] : [16]
       assert.deepEqual(stepped, { result: { kind: mode === 'throw' ? 'throw' : 'return', value: jump ? 8 : 9 }, observations })
