@@ -96,3 +96,16 @@ The native comparison distinguishes captured default (1), live default
 alias and live namespace value (8), and omitted ambiguous and star-default
 names. A forged artifact attempting to read an omitted member is rejected
 before evaluation. No formal proof or broader object semantics are claimed.
+
+## Queued async namespace composition
+
+`portable-esm-queued-namespace-dag/1` combines prior versioned namespace/
+re-export resolution and bounded queued awaits. Cycle admission, evaluation
+ordering, and ready-parent checks use the same source-ordered dependency
+list including indirect and namespace imports. Native-backed fixtures
+show an independent sibling completing while a source is paused, then
+a forwarding module and importer seeing the updated cell (8) and the
+original default snapshot (1). A source rejection suppresses forwarding
+and importer evaluation; a re-export cycle is rejected without effects.
+The original profiles still work separately. General async SCCs, host
+module loading, and general Promise scheduling remain unsupported.

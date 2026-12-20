@@ -1,5 +1,6 @@
 import ts from 'typescript'
 
+export const asyncNamespaceGraphFormat = 'portable-esm-queued-namespace-dag/1'
 export const namespaceGraphFormat = 'portable-esm-static-namespace/1'
 export const reexportGraphFormat = 'portable-esm-static-reexports/1'
 export const staticGraphFormat = 'portable-esm-static-graph/1'
@@ -12,6 +13,7 @@ const name = (s) => typeof s === 'string' && /^[a-z][a-z0-9]{0,23}$/.test(s) &&
 const path = (s) => typeof s === 'string' && /^\.\/[a-z][a-z0-9]{0,23}\.js$/.test(s)
 const number = (n) => Number.isInteger(n) && n >= 0 && n <= 9999
 const key = (module, local) => module + ':' + local
+const dependencies = (m) => m.requests ?? m.imports.map(([source]) => source)
 const kind = (node, k) => node?.kind === ts.SyntaxKind[k]
 const id = (node) => { check(ts.isIdentifier(node) && name(node.text)); return node.text }
 const exportedName = (s) => s === 'default' || name(s)
@@ -33,9 +35,9 @@ function value(node, namespaces = false) {
 }
 
 export function compileStaticGraph(sources, entry, { asyncDag = false, reexports = false, namespaces = false } = {}) {
-  check(typeof namespaces === 'boolean' && !(namespaces && asyncDag), 'Namespace profile is synchronous')
+  check(typeof namespaces === 'boolean' && (!namespaces || !asyncDag || asyncDag === 'queued'), 'Unknown namespace profile')
   if (namespaces) reexports = true
-  check(typeof reexports === 'boolean' && !(reexports && asyncDag), 'Re-exports require synchronous profile')
+  check(typeof reexports === 'boolean' && (!reexports || !asyncDag || namespaces), 'Async re-exports require the queued namespace profile')
   const entries = Object.entries(sources)
   check(asyncDag === false || asyncDag === true || asyncDag === 'queued', 'Unknown async profile')
   check(entries.length > 0 && entries.length <= 16 && path(entry), 'Invalid module graph')
@@ -123,7 +125,12 @@ export function compileStaticGraph(sources, entry, { asyncDag = false, reexports
     }
     return { url, imports, bindings, steps, ...(reexports ? { exports, requests } : {}), ...(namespaces ? { namespaceImports } : {}) }
   })
-  const plan = { format: namespaces ? namespaceGraphFormat : reexports ? reexportGraphFormat : asyncDag === 'queued' ? queuedGraphFormat : asyncDag ? asyncGraphFormat : staticGraphFormat, entry, modules }
+  const format = namespaces
+    ? (asyncDag ? asyncNamespaceGraphFormat : namespaceGraphFormat)
+    : reexports ? reexportGraphFormat
+      : asyncDag === 'queued' ? queuedGraphFormat
+        : asyncDag ? asyncGraphFormat : staticGraphFormat
+  const plan = { format, entry, modules }
   link(plan)
   return plan
 }
@@ -131,10 +138,11 @@ export function compileStaticGraph(sources, entry, { asyncDag = false, reexports
 const tuple = (a, len) => Array.isArray(a) && a.length === len
 const bounded = (a) => Array.isArray(a) && a.length <= 128
 function link(plan) {
-  const namespaces = plan?.format === namespaceGraphFormat
+  const asyncNamespace = plan?.format === asyncNamespaceGraphFormat
+  const namespaces = plan?.format === namespaceGraphFormat || asyncNamespace
   const reexports = namespaces || plan?.format === reexportGraphFormat
   const isExport = namespaces ? exportedName : name
-  const queued = plan?.format === queuedGraphFormat
+  const queued = plan?.format === queuedGraphFormat || asyncNamespace
   const asynchronous = queued || plan?.format === asyncGraphFormat
   check((reexports || asynchronous || plan?.format === staticGraphFormat) && path(plan.entry) && Array.isArray(plan.modules) &&
     plan.modules.length > 0 && plan.modules.length <= 16, 'Invalid artifact')
@@ -290,7 +298,7 @@ function link(plan) {
       check(!active.has(url), 'Async cycles unsupported')
       if (done.has(url)) return
       active.add(url)
-      for (const [dep] of graph.get(url).m.imports) dfs(dep)
+      for (const dep of dependencies(graph.get(url).m)) dfs(dep)
       active.delete(url)
       done.add(url)
     }
@@ -311,7 +319,7 @@ export function runStaticGraph(plan) {
     if (evaluated.has(url) || visiting.has(url)) return
     visiting.add(url)
     const { m, local, ns } = graph.get(url)
-    for (const dep of m.requests ?? m.imports.map(([source]) => source)) run(dep)
+    for (const dep of dependencies(m)) run(dep)
     const evaluate = ([tag, x, member]) => {
       if (tag === 'namespace-has') return ns.get(x).has(member)
       if (tag === 'namespace-get') return read(ns.get(x).get(member))
@@ -343,7 +351,7 @@ export function runStaticGraph(plan) {
 // start in requested order; ready synchronous siblings still run. No actual
 // host job loading, Promise assimilation, or untrusted code is performed.
 export function runAsyncGraph(plan) {
-  check(plan?.format === asyncGraphFormat || plan?.format === queuedGraphFormat, 'Expected async DAG artifact')
+  check(plan?.format === asyncGraphFormat || plan?.format === queuedGraphFormat || plan?.format === asyncNamespaceGraphFormat, 'Expected async DAG artifact')
   const graph = link(plan)
   const modules = new Map(), jobs = [], trace = [], ready = new Set()
   let order = 0, inJob = false
@@ -359,8 +367,12 @@ export function runAsyncGraph(plan) {
   }
   function execute(url) {
     const state = modules.get(url)
-    const { m, local } = graph.get(url)
-    const evaluate = ([tag, value]) => tag === 'number' ? value : read(local.get(value).cell)
+    const { m, local, ns } = graph.get(url)
+    const evaluate = ([tag, value, member]) => {
+      if (tag === 'namespace-has') return ns.get(value).has(member)
+      if (tag === 'namespace-get') return read(ns.get(value).get(member))
+      return tag === 'number' ? value : read(local.get(value).cell)
+    }
     try {
       while (state.next < m.steps.length) {
         const [tag, a, b] = m.steps[state.next++]
@@ -388,10 +400,10 @@ export function runAsyncGraph(plan) {
   function advance(url) {
     const state = modules.get(url)
     if (state.status !== 'waiting') return
-    const dependencies = graph.get(url).m.imports.map(([dep]) => modules.get(dep).status)
-    const error = dependencies.find((s) => s === 'FixtureRejection' || s === 'ReferenceError')
+    const statuses = dependencies(graph.get(url).m).map((dep) => modules.get(dep).status)
+    const error = statuses.find((s) => s === 'FixtureRejection' || s === 'ReferenceError')
     if (error) finish(url, error)
-    else if (dependencies.every((s) => s === 'ok')) {
+    else if (statuses.every((s) => s === 'ok')) {
       if (inJob) ready.add(url)
       else execute(url)
     }
@@ -400,7 +412,7 @@ export function runAsyncGraph(plan) {
     const state = modules.get(url)
     if (state.status !== 'new') return
     state.status = 'starting'
-    for (const dep of new Set(graph.get(url).m.imports.map(([source]) => source))) {
+    for (const dep of new Set(dependencies(graph.get(url).m))) {
       modules.get(dep).parents.push(url)
       start(dep)
       // A synchronous abrupt completion aborts dependency traversal; an
