@@ -243,3 +243,47 @@ test('explicit .mts compiles to an unchanged ESM .mjs graph and preserves source
     }), (error) => error.phase === 'typecheck' && error.codes.includes(2307))
   }
 })
+
+test('only virtual graph and bundled ES2022 declarations participate in type checking', () => {
+  const result = compileTypeScriptFixture(fixture)
+  assert.deepEqual(result.semanticInputs.virtualSources, ['./entry.ts', './state.ts', './types.ts'])
+  assert.ok(result.semanticInputs.bundledDeclarations.includes('lib.es2022.d.ts'))
+  for (const lib of ['lib.dom.d.ts', 'lib.webworker.d.ts', 'lib.esnext.disposable.d.ts']) {
+    assert.ok(!result.semanticInputs.bundledDeclarations.includes(lib))
+  }
+  assert.ok(result.semanticInputs.bundledDeclarations.every((name) => /^lib\.[a-z0-9.]+\.d\.ts$/.test(name)))
+  assert.deepEqual(Object.keys(result.javascript).sort(), ['./entry.js', './state.js'])
+  assert.doesNotMatch(JSON.stringify(result.plan), /(?:types\.ts|lib\.es2022)/)
+
+  for (const directive of [
+    '/// <reference lib="dom" />',
+    '/// <reference lib="esnext.disposable" />',
+    '/// <reference path="../state.ts" />',
+    '/// <reference types="node" />',
+  ]) rejects({ './entry.ts': directive + '\n' + fixture['./entry.ts'] }, 'compiler-input')
+  for (const specifier of ['../state.js', './nested/../state.js', '/portable-esm-fixture/state.ts',
+    './state.ts', 'typescript', 'node:fs', 'https://fixture.invalid/state.js']) {
+    rejects({ './entry.ts': fixture['./entry.ts'].replace('./state.js', specifier) }, 'typecheck', 2307)
+  }
+  rejects({ './entry.ts': 'type Unavailable = URL; ' + fixture['./entry.ts'] }, 'typecheck', 2304)
+  rejects({ './types.ts': fixture['./types.ts'].replace('Count = number', 'Count = string') }, 'typecheck', 2322)
+})
+
+test('a constrained generic setter erases into the same portable operation', () => {
+  const constrained = { ...fixture,
+    './state.ts': fixture['./state.ts'].replace('set(n: Count)', 'set<T extends Count>(n: T)'),
+  }
+  const typed = compileTypeScriptFixture(constrained)
+  assert.doesNotMatch(typed.javascript['./state.js'], /extends Count|: T/)
+  assert.deepEqual(typed.plan, compileTypeScriptFixture(fixture).plan)
+  assert.deepEqual(esmReference(typed.plan), [['read', 1], ['read', 7], ['read', 0]])
+  rejects({ './state.ts': constrained['./state.ts'].replace('extends Count', 'extends string') }, 'typecheck', 2322)
+
+  // A type-narrowing branch remains real JS control flow; it is not erased.
+  const narrowing = fixture['./entry.ts'].replace('run()', 'run(input: number | string = value)')
+    .replace('mutate(7)', 'if (typeof input === "number") mutate(input)')
+  assert.match(checkAndEraseTypeScriptFixture({ ...fixture, './entry.ts': narrowing }).javascript['./entry.js'],
+    /if \(typeof input === "number"\)/)
+  rejects({ './entry.ts': narrowing.replace('if (typeof input === "number") ', '') }, 'typecheck', 2345)
+  rejects({ './entry.ts': narrowing }, 'runtime-profile')
+})

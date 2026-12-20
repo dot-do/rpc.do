@@ -61,6 +61,8 @@ export function checkAndEraseTypeScriptFixture(sources, { emitProfile } = {}) {
     strict: true,
     noEmit: !programEmit,
     types: [],
+    lib: ['lib.es2022.d.ts'],
+    libReplacement: false,
     target: ts.ScriptTarget.ES2022,
     module: ts.ModuleKind.ESNext,
     moduleResolution: ts.ModuleResolutionKind.Bundler,
@@ -73,14 +75,24 @@ export function checkAndEraseTypeScriptFixture(sources, { emitProfile } = {}) {
     inlineSources: true,
     noUncheckedSideEffectImports: true,
   }
-  const lib = dirname(ts.getDefaultLibFilePath(options))
-  const readFile = (file) => files.get(file) ??
-    (dirname(file) === lib && /^lib\.[a-z0-9.]+\.d\.ts$/.test(file.slice(lib.length + 1))
-      ? ts.sys.readFile(file) : undefined)
+  const defaultLib = ts.getDefaultLibFilePath(options)
+  const lib = dirname(defaultLib)
+  const bundledDeclarationReads = new Set()
+  const readFile = (file) => {
+    if (files.has(file)) return files.get(file)
+    const name = file.slice(lib.length + 1)
+    if (dirname(file) !== lib || !/^lib\.[a-z0-9.]+\.d\.ts$/.test(name)) return undefined
+    const result = ts.sys.readFile(file)
+    if (result !== undefined) bundledDeclarationReads.add(name)
+    return result
+  }
   const host = {
-    ...ts.createCompilerHost(options),
+    getDefaultLibFileName: () => defaultLib,
+    getDefaultLibLocation: () => lib,
     getCurrentDirectory: () => virtualRoot,
-    realpath: (file) => file,
+    getCanonicalFileName: (name) => name,
+    useCaseSensitiveFileNames: () => true,
+    getNewLine: () => '\n',
     directoryExists: (dir) => dir === virtualRoot.slice(0, -1) || dir === virtualRoot || dir === lib,
     getDirectories: () => [],
     fileExists: (file) => readFile(file) !== undefined,
@@ -90,9 +102,13 @@ export function checkAndEraseTypeScriptFixture(sources, { emitProfile } = {}) {
       return source === undefined ? undefined : ts.createSourceFile(name, source, target, true)
     },
     writeFile: () => { throw Error('Unexpected typecheck emit') },
+    resolveTypeReferenceDirectives: (names) => names.map(() => undefined),
     resolveModuleNames: (names, owner) => names.map((name) => {
-      if (!outputNames.includes(name)) return undefined
-      return ts.resolveModuleName(name, owner, options, host).resolvedModule
+      if (!files.has(owner) || !outputNames.includes(name)) return undefined
+      const resolvedFileName = toPath(toTypeScript(name))
+      if (!files.has(resolvedFileName)) return undefined
+      return { resolvedFileName, extension: extension === 'mts' ? ts.Extension.Mts : ts.Extension.Ts,
+        isExternalLibraryImport: false }
     }),
   }
   const sourceEdges = []
@@ -181,7 +197,10 @@ export function checkAndEraseTypeScriptFixture(sources, { emitProfile } = {}) {
   }
   visit(entry)
   const javascript = Object.fromEntries([...emitted].filter(([name]) => reachable.has(name)))
-  return { entry, javascript, sourceMaps: Object.fromEntries(sourceMaps), sourceEdges, emittedEdges, emitProfile: emitProfile ?? 'ts-5.9.3-erasable/1' }
+  return { entry, javascript, sourceMaps: Object.fromEntries(sourceMaps), sourceEdges, emittedEdges,
+    semanticInputs: { virtualSources: [...files.keys()].map((file) => './' + file.slice(virtualRoot.length)).sort(),
+      bundledDeclarations: [...bundledDeclarationReads].sort() },
+    emitProfile: emitProfile ?? 'ts-5.9.3-erasable/1' }
 }
 
 export function compileTypeScriptFixture(sources, options) {

@@ -126,3 +126,22 @@ rewriting. The pinned sibling graph linker at `0fdb9e8` admits only `.js`
 URLs; the integration test passes unchanged `.mjs` output to it and confirms
 rejection, not fallback or suffix rewriting. The unchanged `.js` path remains
 fully linked and transported.
+
+### Hermetic resolution and semantic inputs
+
+Both profiles select bundled ES2022 declarations explicitly, without DOM,
+ambient @types discovery, or package replacements. The host has no default
+directory, package, URL or wildcard module resolver. Exact admitted relative
+specifiers map to supplied virtual source entries; all other module requests
+return unresolved. Source triple-slash path/lib/types requests are rejected
+before checking. Only the pinned TypeScript installation can supply its nested
+standard declaration files. Frontend metadata separates the observed bundled
+declaration reads and checked virtual source files from the reachable emitted
+JavaScript; none of those checker-only inputs is part of the portable plan.
+This is an executable boundary check of this virtual host, not a sandbox claim
+for TypeScript in general.
+
+A constrained generic setter erases to exactly the original Program.
+A separately typed-valid union narrowing retains its default parameter and
+runtime guard in emitted JavaScript; the portable profile explicitly rejects
+them instead of treating type narrowing as runtime erasure.
