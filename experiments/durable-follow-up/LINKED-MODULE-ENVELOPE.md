@@ -369,3 +369,15 @@ success. Native success and second-await rejection confirm the sibling's
 earlier work, the absence of replayed initialization, and gated live output.
 The job prefix is reproducible from the admitted envelope, not resumable
 from an untrusted snapshot.
+
+New lowering uses one `portable-linked-module-closed-scc-two-await-plan/1`
+envelope for both distributions of two modeled awaits. The common module
+descriptor carries the actual owner modules and occurrence counts, initial
+ready owners in DFS queue order, and whether the single body resuspends.
+Admission derives readiness using inert await markers (no code or cell
+effects), so initial readiness is a structural requirement description,
+not a guarantee an actual body cannot throw before suspension. The
+receiver recomputes it and rejects discrepancies before execution. The
+previous distinct-owner and same-owner formats remain readable with their
+original, disjoint admission rules. No graph, await-count, or host behavior
+bounds changed.

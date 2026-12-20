@@ -7,7 +7,7 @@ import { RpcTarget, newHttpBatchRpcResponse } from 'capnweb'
 import { RPC } from '../../src/index.ts'
 import { http } from '../../src/transports.ts'
 import { compileStaticGraph, runAsyncGraph } from './static-esm-graph.mjs'
-import { linkedEnvelopeFormat, linkedEnvelopeRingCapability, linkedEnvelopeBoundedRingCapability, linkedChordFormat, linkedChordTwoAwaitFormat, linkedChordParallelFormat, linkedTwoChordFormat, linkedFigureEightFormat, linkedStructuralSccFormat, linkedStructuralTwoAwaitFormat, linkedStructuralSequentialAwaitFormat, describeLinkedModuleCapability, lowerLinkedModuleEnvelope,
+import { linkedEnvelopeFormat, linkedEnvelopeRingCapability, linkedEnvelopeBoundedRingCapability, linkedChordFormat, linkedChordTwoAwaitFormat, linkedChordParallelFormat, linkedTwoChordFormat, linkedFigureEightFormat, linkedStructuralSccFormat, linkedStructuralTwoAwaitFormat, linkedStructuralSequentialAwaitFormat, linkedStructuralTwoAwaitUnifiedFormat, describeLinkedModuleCapability, runLinkedModuleDispatch, lowerLinkedModuleEnvelope,
   requiredLinkedEnvelopeCapability, runLinkedModuleEnvelope, createLinkedModuleStepper,
   replayLinkedModulePrefix, linkedReplayWitnessFormat } from './linked-module-envelope.mjs'
 
@@ -459,7 +459,19 @@ test('two-await structural SCC derives parallel or cross-branch serial ownership
     ]))
     const plan = lowerLinkedModuleEnvelope(compileStaticGraph(src, './c.js', { asyncDag: 'closed-scc', namespaces: true }))
     const advertised = describeLinkedModuleCapability(plan)
-    assert.equal(advertised.capability, linkedStructuralTwoAwaitFormat)
+    assert.equal(advertised.capability, linkedStructuralTwoAwaitUnifiedFormat)
+    assert.deepEqual(advertised.awaitPlan, {
+      owners: [{ module: './m1.js', occurrences: 1 }, { module: './m2.js', occurrences: 1 }],
+      initiallyReady: topology === 'parallel' ? ['./m1.js', './m2.js'] : ['./m1.js'],
+      resuspends: false,
+    })
+    assert.equal(describeLinkedModuleCapability({ ...plan, format: linkedStructuralTwoAwaitFormat }).awaitPlan, undefined)
+    const forged = structuredClone(advertised)
+    forged.awaitPlan.initiallyReady.reverse()
+    if (topology === 'serial') forged.awaitPlan.initiallyReady.push('./m2.js')
+    assert.throws(() => runLinkedModuleDispatch({ envelope: plan, descriptor: forged }), /descriptor mismatch/)
+    assert.deepEqual(runLinkedModuleDispatch({ envelope: plan, descriptor: advertised }),
+      runLinkedModuleEnvelope({ ...plan, format: linkedStructuralTwoAwaitFormat }))
     assert.equal(advertised.topology, 'bounded-closed-scc-' + topology)
     assert.equal(advertised.reactions, 'split')
     const machine = createLinkedModuleStepper(plan)
@@ -488,7 +500,8 @@ test('two-await structural SCC derives parallel or cross-branch serial ownership
     sameBody.modules.find(({ url }) => url === './m2.js').steps =
       sameBody.modules.find(({ url }) => url === './m2.js').steps.filter(([tag]) => tag !== 'pause')
     sameBody.modules.find(({ url }) => url === './m1.js').steps.push(['pause', 1])
-    assert.throws(() => createLinkedModuleStepper(sameBody), /await profile mismatch/)
+    assert.throws(() => createLinkedModuleStepper({ ...sameBody, format: linkedStructuralTwoAwaitFormat }), /await profile mismatch/)
+    assert.equal(describeLinkedModuleCapability(sameBody).awaitPlan.resuspends, true)
   }
 })
 
@@ -498,7 +511,15 @@ test('same-body sequential awaits retain one module settlement and real program 
       './' + m + '.js', readFileSync(new URL('./ring-esm-fixtures/' + fixture + '/' + m + '.js', import.meta.url), 'utf8'),
     ]))
     const plan = lowerLinkedModuleEnvelope(compileStaticGraph(src, './c.js', { asyncDag: 'closed-scc', namespaces: true }))
-    assert.equal(describeLinkedModuleCapability(plan).capability, linkedStructuralSequentialAwaitFormat)
+    const descriptor = describeLinkedModuleCapability(plan)
+    assert.equal(descriptor.capability, linkedStructuralTwoAwaitUnifiedFormat)
+    assert.deepEqual(descriptor.awaitPlan, { owners: [{ module: './m1.js', occurrences: 2 }],
+      initiallyReady: ['./m1.js'], resuspends: true })
+    assert.deepEqual(runLinkedModuleDispatch({ envelope: plan, descriptor }),
+      runLinkedModuleEnvelope({ ...plan, format: linkedStructuralSequentialAwaitFormat }))
+    assert.throws(() => runLinkedModuleDispatch({ envelope: plan, descriptor: {
+      ...descriptor, awaitPlan: { ...descriptor.awaitPlan, resuspends: false },
+    } }), /descriptor mismatch/)
     assert.throws(() => requiredLinkedEnvelopeCapability({ ...plan, format: linkedStructuralTwoAwaitFormat }), /await profile mismatch/)
     const port = { module: './c.js', export: 'latest', cell: './m1.js:val', type: 'number' }
     const options = { exportRead: port }

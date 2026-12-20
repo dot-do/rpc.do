@@ -1,6 +1,7 @@
 import { createSccTransitionStepper } from './reference-scc.mjs'
 import { chordGraphFormat, parallelChordGraphFormat, twoChordGraphFormat, figureEightGraphFormat, structuralSccGraphFormat, describeLinkedModuleOverlap } from './static-esm-graph.mjs'
 
+export const linkedStructuralTwoAwaitUnifiedFormat = 'portable-linked-module-closed-scc-two-await-plan/1'
 export const linkedStructuralSequentialAwaitFormat = 'portable-linked-module-closed-scc-sequential-await/1'
 export const linkedStructuralTwoAwaitFormat = 'portable-linked-module-closed-scc-two-await/1'
 export const linkedStructuralSccFormat = 'portable-linked-module-closed-scc/1'
@@ -29,10 +30,9 @@ const ordered = (list, key) => list.every((item, i) => i === 0 || key(list[i - 1
 
 export function lowerLinkedModuleEnvelope(plan) {
   const modules = describeLinkedModuleOverlap(plan)
-  const awaitOwners = modules.filter((m) => m.steps.some(([tag]) => tag === 'pause')).length
   const awaits = modules.reduce((n, m) => n + m.steps.filter(([tag]) => tag === 'pause').length, 0)
   const format = plan.format === structuralSccGraphFormat
-    ? (awaits === 2 ? (awaitOwners === 1 ? linkedStructuralSequentialAwaitFormat : linkedStructuralTwoAwaitFormat) : linkedStructuralSccFormat) : plan.format === figureEightGraphFormat ? linkedFigureEightFormat : plan.format === twoChordGraphFormat ? linkedTwoChordFormat : plan.format === parallelChordGraphFormat ? linkedChordParallelFormat : plan.format !== chordGraphFormat ? linkedEnvelopeFormat :
+    ? (awaits === 2 ? linkedStructuralTwoAwaitUnifiedFormat : linkedStructuralSccFormat) : plan.format === figureEightGraphFormat ? linkedFigureEightFormat : plan.format === twoChordGraphFormat ? linkedTwoChordFormat : plan.format === parallelChordGraphFormat ? linkedChordParallelFormat : plan.format !== chordGraphFormat ? linkedEnvelopeFormat :
     awaits === 2
       ? linkedChordTwoAwaitFormat : linkedChordFormat
   const envelope = { format, entry: plan.entry, modules }
@@ -47,7 +47,8 @@ function admit(envelope) {
   const figureEight = envelope?.format === linkedFigureEightFormat
   const structuralTwo = envelope?.format === linkedStructuralTwoAwaitFormat
   const sequential = envelope?.format === linkedStructuralSequentialAwaitFormat
-  const structural = sequential || structuralTwo || envelope?.format === linkedStructuralSccFormat
+  const unifiedTwo = envelope?.format === linkedStructuralTwoAwaitUnifiedFormat
+  const structural = unifiedTwo || sequential || structuralTwo || envelope?.format === linkedStructuralSccFormat
   const chord = structural || figureEight || twoChords || two || envelope?.format === linkedChordFormat
   assert(shape(envelope, 'entry,format,modules') && (envelope.format === linkedEnvelopeFormat || chord) &&
     moduleId(envelope.entry) && bounded(envelope.modules, 16) && envelope.modules.length, 'Invalid linked envelope')
@@ -231,13 +232,14 @@ function admit(envelope) {
     }
     assert(initialization.size === own.size, 'Missing linked initialization')
   }
+  let awaitPlan = null
   let chordTopology = sequential ? 'bounded-closed-scc-single-await-owner' : structural ? 'bounded-closed-scc' : figureEight ? 'figure-eight' : twoChords ? 'spanning-cycle-two-chords' : chord ? 'single-tla' : null
   if (chord) assert(root && [...modules.values()].every(({ m }) => m.steps.length <= 16), 'Expected reachable bounded chord SCC')
   if (root) {
-    const required = two || structuralTwo || sequential ? 2 : 1
-    assert(!imports && pauses === required && pausedModules.size === (sequential ? 1 : required) &&
+    const required = two || structuralTwo || sequential || unifiedTwo ? 2 : 1
+    assert(!imports && pauses === required && (unifiedTwo ? pausedModules.size >= 1 && pausedModules.size <= 2 : pausedModules.size === (sequential ? 1 : required)) &&
       [...pausedModules].every((url) => ring.has(url)), 'Linked SCC await profile mismatch')
-    if (structuralTwo) {
+    if (structuralTwo || unifiedTwo) {
       // This structural probe has no module bodies, cells or effects. It
       // runs just the source-order DFS start job with inert await markers
       // to derive which TLA bodies can start before settlement.
@@ -245,9 +247,18 @@ function admit(envelope) {
         id, requests: m.requests, body: pausedModules.has(id) ? [['await', true]] : [],
       })), undefined, true)
       topology.step()
-      const starts = topology.snapshot().queue.length
-      assert(starts === 1 || starts === 2, 'Closed SCC requires reachable await jobs')
-      chordTopology = starts === 1 ? 'bounded-closed-scc-serial' : 'bounded-closed-scc-parallel'
+      const initiallyReady = topology.snapshot().queue.map(({ url }) => url)
+      assert(initiallyReady.length >= 1 && initiallyReady.length <= pausedModules.size, 'Closed SCC requires reachable await jobs')
+      const resuspends = pausedModules.size === 1
+      chordTopology = resuspends ? 'bounded-closed-scc-single-await-owner' :
+        initiallyReady.length === 1 ? 'bounded-closed-scc-serial' : 'bounded-closed-scc-parallel'
+      if (unifiedTwo) awaitPlan = {
+        owners: [...pausedModules].sort().map((module) => ({
+          module, occurrences: modules.get(module).m.steps.filter(([op]) => op === 'pause').length,
+        })),
+        initiallyReady,
+        resuspends,
+      }
     }
     if (two) {
       // Compute topology from the original source-order request walk, not
@@ -282,7 +293,7 @@ function admit(envelope) {
       assert(!m.requests.includes(envelope.entry), 'Deferred profile forbids static dependencies on entry')
     }
   }
-  return { modules, cells, scope: lineage(envelope.entry), imports, pauses, scheduled, chordTopology, sccSize: ring.size, cycleRoot: new Map([...modules.keys()].map((url) => [url, ring.has(url) ? root : url])) }
+  return { modules, cells, scope: lineage(envelope.entry), imports, pauses, scheduled, chordTopology, awaitPlan, sccSize: ring.size, cycleRoot: new Map([...modules.keys()].map((url) => [url, ring.has(url) ? root : url])) }
 }
 
 export function requiredLinkedEnvelopeCapability(envelope) {
@@ -291,7 +302,7 @@ export function requiredLinkedEnvelopeCapability(envelope) {
 }
 
 function capabilityFor(format, { imports, pauses, sccSize }) {
-  if (format === linkedChordFormat || format === linkedChordTwoAwaitFormat || format === linkedChordParallelFormat || format === linkedTwoChordFormat || format === linkedFigureEightFormat || format === linkedStructuralSccFormat || format === linkedStructuralTwoAwaitFormat || format === linkedStructuralSequentialAwaitFormat) return format
+  if (Object.hasOwn(chordModes, format)) return format
   if (sccSize >= 4) return linkedEnvelopeBoundedRingCapability
   if (sccSize === 3) return linkedEnvelopeRingCapability
   if (sccSize === 2) return linkedEnvelopePairedCapability
@@ -300,7 +311,7 @@ function capabilityFor(format, { imports, pauses, sccSize }) {
 }
 
 export function createLinkedModuleStepper(envelope, options = undefined) {
-  if (envelope?.format === linkedChordFormat || envelope?.format === linkedChordTwoAwaitFormat || envelope?.format === linkedChordParallelFormat || envelope?.format === linkedTwoChordFormat || envelope?.format === linkedFigureEightFormat || envelope?.format === linkedStructuralSccFormat || envelope?.format === linkedStructuralTwoAwaitFormat || envelope?.format === linkedStructuralSequentialAwaitFormat) return createChordStepper(envelope, options)
+  if (Object.hasOwn(chordModes, envelope?.format)) return createChordStepper(envelope, options)
   const { modules, cells, scope, scheduled, cycleRoot } = admit(envelope)
   const entry = envelope.entry
   // Do not retain arrays owned by the caller across step boundaries. Only
@@ -553,7 +564,7 @@ function createChordStepper(envelope, options) {
       target.value = value.value
       effects.push({ kind: tag, module: id, cell: dest, value: scalar(value.value) })
     }
-  }, envelope.format === linkedChordParallelFormat || envelope.format === linkedStructuralTwoAwaitFormat || envelope.format === linkedStructuralSequentialAwaitFormat)
+  }, chordModes[envelope.format].reactions === 'split')
   function snapshot() {
     return { format: 'portable-linked-chord-evaluation-record/1', entry,
       ...scheduler.snapshot(), observationCount: trace.length,
@@ -582,9 +593,10 @@ function createChordStepper(envelope, options) {
 // and capability identifiers; the wrapper is opt-in and has no authority.
 export const linkedChordDispatchFormat = 'portable-linked-module-chord-dispatch/1'
 const chordModes = Object.freeze({
-  [linkedStructuralSequentialAwaitFormat]: Object.freeze({ awaits: 2, topology: 'bounded-closed-scc-single-await-owner', reactions: 'split' }),
-  [linkedStructuralTwoAwaitFormat]: Object.freeze({ awaits: 2, topology: null, reactions: 'split' }),
-  [linkedStructuralSccFormat]: Object.freeze({ awaits: 1, topology: 'bounded-closed-scc', reactions: 'combined' }),
+  [linkedStructuralTwoAwaitUnifiedFormat]: Object.freeze({ family: 'closed-scc', awaits: 2, topology: null, reactions: 'split' }),
+  [linkedStructuralSequentialAwaitFormat]: Object.freeze({ family: 'closed-scc', awaits: 2, topology: 'bounded-closed-scc-single-await-owner', reactions: 'split' }),
+  [linkedStructuralTwoAwaitFormat]: Object.freeze({ family: 'closed-scc', awaits: 2, topology: null, reactions: 'split' }),
+  [linkedStructuralSccFormat]: Object.freeze({ family: 'closed-scc', awaits: 1, topology: 'bounded-closed-scc', reactions: 'combined' }),
   [linkedFigureEightFormat]: Object.freeze({ awaits: 1, topology: 'figure-eight', reactions: 'combined' }),
   [linkedTwoChordFormat]: Object.freeze({ awaits: 1, topology: 'spanning-cycle-two-chords', reactions: 'combined' }),
   [linkedChordFormat]: Object.freeze({ awaits: 1, topology: 'single-tla', reactions: 'combined' }),
@@ -613,19 +625,20 @@ export function runLinkedChordDispatch(request, options = undefined) {
 export const linkedModuleDispatchFormat = 'portable-linked-module-dispatch/1'
 export function describeLinkedModuleCapability(envelope) {
   const admission = admit(envelope)
-  const { imports, pauses, sccSize, chordTopology } = admission
+  const { imports, pauses, sccSize, chordTopology, awaitPlan } = admission
   const capability = capabilityFor(envelope.format, admission)
   const mode = Object.hasOwn(chordModes, capability) ? chordModes[capability] : null
   if (mode) assert(pauses === mode.awaits && (mode.topology === null || chordTopology === mode.topology), 'Chord matrix admission mismatch')
   return {
     format: linkedModuleDispatchFormat,
     capability,
-    family: capability === linkedStructuralSccFormat || capability === linkedStructuralTwoAwaitFormat || capability === linkedStructuralSequentialAwaitFormat ? 'closed-scc' : mode ? 'chord-scc' : sccSize ? 'closed-ring-scc' : imports ? 'bundle-import' : 'static-dag',
+    family: mode ? (mode.family ?? 'chord-scc') : sccSize ? 'closed-ring-scc' : imports ? 'bundle-import' : 'static-dag',
     topology: mode ? chordTopology : sccSize ? 'closed-directed-ring' : imports ? 'deferred-bundle' : 'acyclic-static',
     reactions: mode?.reactions ?? (imports || pauses > 1 ? 'queued' : pauses ? 'single' : 'none'),
     awaits: pauses,
     deferredImports: imports,
     sccWidth: sccSize,
+    ...(awaitPlan ? { awaitPlan } : {}),
   }
 }
 
