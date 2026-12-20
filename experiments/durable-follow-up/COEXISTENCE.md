@@ -381,3 +381,9 @@ rejection agree with controlled native traces; invalid owners and duplicate
 replies are refused. These inputs are fixture controls, not host outcome
 authority. Present undefined, explicit null, and absent rest positions are
 separate across paused Function frames and terminal observations.
+
+The same-owner fixture adapter binds replies to distinct suspension
+occurrences. A stale occurrence is refused before publication, and native
+controls confirm both pending and terminal traces. Dense literal spread
+keeps explicit undefined in the rest frame; rejecting the spread pause
+never enters the helper. No general iterable or host authority is implied.

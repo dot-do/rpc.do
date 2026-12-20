@@ -2081,6 +2081,8 @@ test('structural closed SCC dispatcher admits held-out rosettes and retains lega
   const presence = ['', 'undefined, null','null'].map((actual) => lowerPause(
     "export async function run(cell){const helper = async (...r) => {observe(r.length); observe(0 in r); observe(1 in r); observe(r[0] === undefined); observe(r[1] === undefined); return await pause('body');}; return await helper(" + actual + ");}", {functionPort:true}))
   const replies = (ok) => [{owner:'./m2.js',fulfilled:true},{owner:'./m1.js',fulfilled:ok}]
+  const sequentialReplies = (ok) => [{owner:'./m1.js', occurrence:1, fulfilled:true},{owner:'./m1.js',occurrence:2,fulfilled:ok}]
+  const spread = lowerPause("export async function run(cell){const helper = async (a = 9, ...r) => {observe(a); observe(r[0] === undefined); observe(0 in r); observe(r[1]); observe(r[2]); return r.length + await pause('body');}; return await helper(cell = await pause('first'), ...[undefined, cell = cell + await pause('spread')], cell = cell * 2);}", {functionPort:true})
   const published = []
   class Endpoint extends RpcTarget {
     capabilities() { return [linkedStructuralSccFormat,linkedStructuralTwoAwaitFormat,linkedStructuralSequentialAwaitFormat,linkedStructuralTwoAwaitUnifiedFormat,linkedEnvelopeBoundedRingCapability] }
@@ -2095,6 +2097,19 @@ test('structural closed SCC dispatcher admits held-out rosettes and retains lega
       const result = resume(plan,copy(first.checkpoint),{kind:'resolve',step:first.step,value:6})
       published.push(['presence',result])
       return {rest:first.checkpoint.frame.rest,result}
+    }
+    spread(plan, rejects) {
+      let state=start(plan,0), labels=[], rest
+      for (const value of [2,3,4]) {
+        if(state.kind!=='pause') break
+        labels.push(state.label)
+        if(state.label==='body') rest=state.checkpoint.frame.rest
+        else assert.equal(state.checkpoint.caller,null)
+        const reject=rejects&&state.label==='spread'
+        state=resume(plan,copy(state.checkpoint),{kind:reject?'reject':'resolve',step:state.step,value:reject?'stop':value})
+      }
+      published.push(['spread',state])
+      return {labels,rest:rest??null,state}
     }
     fixtureReplies(request, script) {
       const options = {fixtureReplies:script}
@@ -2184,12 +2199,17 @@ test('structural closed SCC dispatcher admits held-out rosettes and retains lega
     }
     await assert.rejects(async()=>rpc.rest(forgedRest,requests[7]),/Outside/)
     for(const script of [[replies(true)[0],replies(true)[0]],[{owner:'./watch.js',fulfilled:true},replies(true)[1]]])
-      await assert.rejects(async()=>rpc.fixtureReplies(requests[4],script),/Invalid fixture reply sequence/)
+      await assert.rejects(async()=>rpc.fixtureReplies(requests[4],script),/Invalid fixture reply (?:occurrence )?sequence/)
+    const stale = sequentialReplies(true)
+    stale[1].occurrence=1
+    await assert.rejects(async()=>rpc.fixtureReplies(requests[7],stale),/occurrence sequence/)
     assert.deepEqual(published,[])
     const all=await Promise.all([...requests.slice(0,4).map((r)=>rpc.run(r)),
       ...requests.slice(4,7).map((r)=>rpc.jobs(r)), ...requests.slice(7).map((r)=>rpc.sequential(r)),
       rpc.defaults(fn), rpc.expression(expr,1), rpc.expression(expr,2), rpc.rest(rest,requests[7]),
-      ...[true,false].map((ok)=>rpc.fixtureReplies(requests[4],replies(ok))), ...presence.map((p)=>rpc.presence(p))])
+      ...[true,false].map((ok)=>rpc.fixtureReplies(requests[4],replies(ok))), ...presence.map((p)=>rpc.presence(p)),
+      ...[true,false].map((ok)=>rpc.fixtureReplies(requests[7],sequentialReplies(ok))),
+      ...[false,true].map((bad)=>rpc.spread(spread,bad))])
     const orders = all.slice(4,7).map((r)=>r.order)
     const parallel = ['start:c','resume:m1','resume:m2','settle:m1','settle:m2']
     assert.deepEqual(orders,[parallel,parallel,['start:c','resume:m1','settle:m1','resume:m2','settle:m2']])
@@ -2242,6 +2262,26 @@ test('structural closed SCC dispatcher admits held-out rosettes and retains lega
       assert.deepEqual(all[15+i],{rest:values.map((v)=>v===undefined?{kind:'portable-rest-undefined'}:v),
         result:{result:{kind:'return',value:6},observations:native(...values)}})
     }
+    for(const [i,{jobs,result}] of all.slice(18,20).entries()) {
+      assert.deepEqual(jobs.map(({job})=>[job.kind,job.occurrence]),[['start',undefined],['resume',1],['resume',2],['settle',undefined]])
+      assert.equal(jobs[1].after.queue[0].occurrence,2)
+      const observed=({signals})=>signals.filter(({kind})=>kind==='observe').map(({value})=>value.value)
+      const native=JSON.parse(execFileSync('node',['--max-old-space-size=32',
+        resolve(root,'two-chord/ring-esm-fixtures/manual-sequential-replies.mjs'),i===0?'success':'reject'],{
+        timeout:2000,maxBuffer:8192,env:{PATH:process.env.PATH},
+      }))
+      assert.deepEqual({status:result.status,observed:result.trace.map(([,n])=>n),
+        firstPending:observed(jobs[0]),secondPending:[...observed(jobs[0]),...observed(jobs[1])]},native)
+    }
+    for(const [i,bad] of [false,true].entries()) {
+      let cell=0
+      const labels=[], observations=[]
+      const pause=async(label)=>{labels.push(label);if(bad&&label==='spread')throw 'stop';return [2,3,4][labels.length-1]}
+      const helper=async(a,...r)=>{observations.push(a,r[0]===undefined,0 in r,r[1],r[2]);return r.length+await pause('body')}
+      const native=async()=>await helper(cell=await pause('first'),...[undefined,cell=cell+await pause('spread')],cell=cell*2)
+      const result=await native().then(value=>({kind:'return',value}),value=>({kind:'throw',value}))
+      assert.deepEqual(all[20+i],{labels,rest:bad?null:[{kind:'portable-rest-undefined'},5,10],state:{result,observations}})
+    }
     const results = [...all.slice(0,4),...all.slice(4,9).map((r)=>r.result)]
     assert.deepEqual(results[2],results[3])
     for (const [i,{status,trace}] of results.entries()) {
@@ -2254,6 +2294,8 @@ test('structural closed SCC dispatcher admits held-out rosettes and retains lega
     assert.deepEqual(published,[...results.map(({status,trace},i)=>[requests[i].descriptor.capability,status,trace]),
       ['default',all[9].result],['expression',all[10].result],['expression',all[11].result],['rest',all[12].state],
       ...all.slice(13,15).map(({result})=>['fixture-replies',result.status,result.trace]),
-      ...all.slice(15).map(({result})=>['presence',result])])
+      ...all.slice(15,18).map(({result})=>['presence',result]),
+      ...all.slice(18,20).map(({result})=>['fixture-replies',result.status,result.trace]),
+      ...all.slice(20).map(({state})=>['spread',state])])
   } finally { globalThis.fetch = saved }
 })
