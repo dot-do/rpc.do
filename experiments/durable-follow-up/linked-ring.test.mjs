@@ -7,7 +7,7 @@ import { RpcTarget, newHttpBatchRpcResponse } from 'capnweb'
 import { RPC } from '../../src/index.ts'
 import { http } from '../../src/transports.ts'
 import { compileStaticGraph, runAsyncGraph } from './static-esm-graph.mjs'
-import { linkedEnvelopeFormat, linkedEnvelopeRingCapability, linkedEnvelopeBoundedRingCapability, linkedChordFormat, linkedChordTwoAwaitFormat, linkedChordParallelFormat, lowerLinkedModuleEnvelope,
+import { linkedEnvelopeFormat, linkedEnvelopeRingCapability, linkedEnvelopeBoundedRingCapability, linkedChordFormat, linkedChordTwoAwaitFormat, linkedChordParallelFormat, linkedTwoChordFormat, describeLinkedModuleCapability, lowerLinkedModuleEnvelope,
   requiredLinkedEnvelopeCapability, runLinkedModuleEnvelope, createLinkedModuleStepper,
   replayLinkedModulePrefix, linkedReplayWitnessFormat } from './linked-module-envelope.mjs'
 
@@ -294,4 +294,69 @@ test('parallel chord separates two TLA body reactions from owned settlement and 
     { timeout: 2000, maxBuffer: 8192, env: { PATH: process.env.PATH } }))
     assert.deepEqual(native, { status, observed })
   }
+})
+
+test('two chord SCC preserves duplicate async dependency paths without duplicate body release', () => {
+  for (const [fixture, status, observed] of [
+    ['twochord-ok', 'ok', [3, 9, 8, 2, 8, 1, 0, 2, 0]],
+    ['twochord-reject', 'FixtureRejection', [3, 9]],
+  ]) {
+    const src = Object.fromEntries(['c', 'watch', 'sibling', 'm0', 'm1', 'm2', 'm3'].map((m) => [
+      './' + m + '.js', readFileSync(new URL('./ring-esm-fixtures/' + fixture + '/' + m + '.js', import.meta.url), 'utf8'),
+    ]))
+    const compile = (input, asyncDag = 'two-chord-cycle') =>
+      lowerLinkedModuleEnvelope(compileStaticGraph(input, './c.js', { asyncDag, namespaces: true }))
+    const plan = compile(src)
+    assert.equal(describeLinkedModuleCapability(plan).topology, 'spanning-cycle-two-chords')
+    assert.equal(requiredLinkedEnvelopeCapability(plan), linkedTwoChordFormat)
+    assert.throws(() => compile(src, 'chord-cycle'), /Expected exactly one chord/)
+    const machine = createLinkedModuleStepper(plan)
+    const start = machine.step()
+    assert.equal(start.after.records.find(({ id }) => id === './m1.js').pending, 2)
+    assert.ok(start.transitions.some(([tag, dep, parent]) => tag === 'parent' && dep === './m3.js' && parent === './m1.js'))
+    assert.ok(start.transitions.some(([tag, dep, parent]) => tag === 'parent' && dep === './m2.js' && parent === './m1.js'))
+    const settle = machine.step()
+    const release = settle.transitions.filter(([tag]) => tag === 'release').map(([, id]) => id)
+    assert.deepEqual(release, status === 'ok' ? ['./m2.js', './m1.js', './m0.js', './watch.js', './c.js'] : [])
+    assert.deepEqual(replayLinkedModulePrefix(plan, {
+      format: linkedReplayWitnessFormat, envelope: plan, prefix: [start],
+    }).next, settle)
+    assert.equal(machine.step(), null)
+    assert.deepEqual(machine.result(), runLinkedModuleEnvelope(plan))
+    const native = JSON.parse(execFileSync('node', ['--max-old-space-size=32',
+      fileURLToPath(new URL('./ring-esm-fixtures/native.mjs', import.meta.url)), fixture],
+    { timeout: 2000, maxBuffer: 8192, env: { PATH: process.env.PATH } }))
+    assert.deepEqual(native, { status, observed })
+    assert.deepEqual({ status: machine.result().status, observed: machine.result().trace.map(([, n]) => n) }, native)
+    const outside = structuredClone(plan)
+    outside.modules.find((m) => m.url === './m3.js').requests.push('./sibling.js')
+    assert.throws(() => createLinkedModuleStepper(outside), /Chord SCC must be closed/)
+    const third = structuredClone(plan)
+    third.modules.find((m) => m.url === './m3.js').requests.push('./m2.js')
+    assert.throws(() => createLinkedModuleStepper(third), /Expected exactly two chords/)
+  }
+  const figureEight = {
+    './c.js': "import { x as a } from './m1.js'; import { x as b } from './m2.js'; export const x = 0;",
+    './m1.js': "import { x as a } from './c.js'; import { x as b } from './m3.js'; export const x = 1;",
+    './m2.js': "import { x as a } from './c.js'; export const x = 2; await pause(1);",
+    './m3.js': "import { x as a } from './m1.js'; export const x = 3;",
+  }
+  assert.throws(() => lowerLinkedModuleEnvelope(compileStaticGraph(figureEight, './c.js',
+    { asyncDag: 'two-chord-cycle', namespaces: true })), /requires a spanning directed cycle/)
+})
+
+test('two-chord topology has explicit lower and upper width bounds', () => {
+  const plan = (width) => lowerLinkedModuleEnvelope(compileStaticGraph(Object.fromEntries(
+    Array.from({ length: width }, (_, i) => ['./m' + i + '.js',
+      "import { x as next } from './m" + ((i + 1) % width) + ".js';" +
+      (i <= 1 ? "import { x as chord } from './m" + ((i + 2) % width) + ".js';" : '') +
+      'export const x = ' + i + '; observe(x);' + (i === width - 1 ? 'await pause(1);' : '')]),
+  ), './m0.js', { asyncDag: 'two-chord-cycle', namespaces: true }))
+  for (const width of [3, 5]) {
+    const graph = plan(width)
+    assert.equal(describeLinkedModuleCapability(graph).sccWidth, width)
+    assert.deepEqual(runLinkedModuleEnvelope(graph).trace.map(([, value]) => value),
+      Array.from({ length: width }, (_, i) => width - i - 1))
+  }
+  assert.throws(() => plan(6), /Chord SCC width unsupported/)
 })

@@ -1,4 +1,6 @@
 const fixtures = {
+  'twochord-ok': () => import('./twochord-ok/c.js'),
+  'twochord-reject': () => import('./twochord-reject/c.js'),
   'parallel-right-reject': () => import('./parallel-right-reject/c.js'),
   'parallel-ok': () => import('./parallel-ok/c.js'),
   'parallel-reject': () => import('./parallel-reject/c.js'),

@@ -302,3 +302,14 @@ is a compatibility projection from this same resolver; the legacy bare
 readers remain unchanged. Recompute and exactly match at the receiver
 before invoking the envelope reader. This descriptor is not authorization,
 attestation, persisted job state, or support for generic async behavior.
+
+The opt-in `portable-linked-module-two-chord/1` row admits one reachable,
+closed, 3–5 vertex SCC with a spanning simple directed cycle and exactly two
+distinct additional internal edges, one modeled await inside it, and no
+dynamic imports. Cyclic edge-count alone is insufficient (the figure-eight
+control rejects). This row uses the same DFS evaluation and authored
+source-order requests; there is no extra back-edge-deletion scheduler.
+The native witness includes a parent that waits both directly on the TLA
+and indirectly through another parent. It releases exactly once after both
+dependencies resolve, reads the updated live cell, and does not run on
+rejection. Checked replay verifies the pending count and settlement order.
