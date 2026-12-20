@@ -20,7 +20,7 @@ const space = {
 
 // Keep the service credential out of Program state. Only this fixture's trusted
 // worker and observer have access to the underlying owner and its raw journal.
-export async function startOwner(dir, token) {
+export async function startOwner(dir, token, auditor) {
   const { local } = await import(source('local.ts'))
   return local(dir, {
     spaces: [space],
@@ -35,8 +35,34 @@ export async function startOwner(dir, token) {
         operate: false,
         hash: createHash('sha256').update(token).digest('hex'),
       },
+      ...(auditor
+        ? [
+            {
+              actor: 'archive',
+              session: randomUUID(),
+              scopes: [space],
+              write: false,
+              operate: true,
+              hash: createHash('sha256').update(auditor).digest('hex'),
+            },
+          ]
+        : []),
     ],
   })
+}
+
+// Separate observer credential, never forwarded to a worker or RPC caller.
+export function projection(url, auditor) {
+  const client = connect(url, auditor)
+  const source = client.owner(space, space.owners[0])
+  return {
+    status: source.status,
+    sync: () => client.sync(space, { repair: false }),
+    tasks: async () =>
+      (await client.query([space], { kind: 'where', type: 'Task', where: {} })).rows.map((row) =>
+        JSON.parse(row.data)
+      ),
+  }
 }
 
 export function connectOwner(url, token, send) {

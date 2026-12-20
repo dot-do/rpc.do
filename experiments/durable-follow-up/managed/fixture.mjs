@@ -6,7 +6,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
 import { client, bind } from './client.mjs'
-import { connectOwner, startOwner } from './owner.mjs'
+import { connectOwner, startOwner, projection } from './owner.mjs'
 import { program } from './program.mjs'
 import { startProvider } from './provider.mjs'
 
@@ -25,6 +25,7 @@ export const artifact = program()
 // key, deadline, continuation or business data on boot.
 export async function fixture(t, options = {}) {
   const dir = await mkdtemp(join(tmpdir(), 'follow-up-v4-'))
+  const auditor = options.audit ? randomUUID() : undefined
   const credential = randomUUID(),
     ownerToken = randomUUID(),
     providerToken = randomUUID()
@@ -39,14 +40,21 @@ export async function fixture(t, options = {}) {
   let owner, store
   const children = new Set()
   t.after(async () => {
-    for (const child of children) child.kill()
+    await Promise.all(
+      [...children].map((child) => {
+        const stopped = once(child, 'exit')
+        child.kill()
+        return stopped
+      })
+    )
     await Promise.all([owner?.close(), provider.close()])
     sender.close()
     await rm(dir, { recursive: true, force: true })
   })
-  async function restart() {
+  async function restart(offline) {
     await owner?.close()
-    owner = await startOwner(dir, ownerToken)
+    if (offline) await offline(join(dir, 'archive'))
+    owner = await startOwner(dir, ownerToken, auditor)
     store = connectOwner(owner.url, ownerToken)
   }
   await restart()
@@ -70,7 +78,10 @@ export async function fixture(t, options = {}) {
       tx.put(type, id, { ...(await tx.get(type, id)), ...patch })
     })
 
-  async function boot({ now = start, fault, reader = true } = {}) {
+  async function boot({ now = start, fault, reader = true, executor = 'local', reuseEngine = false } = {}) {
+    if (!['local', 'workflow'].includes(executor)) throw Error('Unknown executor')
+    const delivery = options.delivery ?? 'direct'
+    if (!['direct', 'pipeline'].includes(delivery)) throw Error('Invalid delivery policy')
     const child = fork(new URL('./worker.mjs', import.meta.url), [], { execArgv: [] })
     children.add(child)
     const exit = once(child, 'exit').then(([, signal]) => {
@@ -89,6 +100,12 @@ export async function fixture(t, options = {}) {
       now,
       fault,
       reader,
+      executor,
+      delivery,
+      dir:
+        delivery === 'pipeline'
+          ? join(dir, 'pipeline')
+          : join(dir, 'workflow', reuseEngine ? 'persistent' : randomUUID()),
       credential,
       owner: { url: owner.url, token: ownerToken },
       provider: { url: provider.url, token: providerToken },
@@ -111,6 +128,7 @@ export async function fixture(t, options = {}) {
     change,
     restart,
     pending,
+    audit: auditor && (() => projection(owner.url, auditor)),
     observe: (send) => connectOwner(owner.url, ownerToken, send),
     charges: provider.charges,
     get: (type, id) => store.get(type, id),

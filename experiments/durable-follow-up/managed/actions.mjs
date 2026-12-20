@@ -8,9 +8,7 @@ const sleepLimit = 365 * day
 const approved = new Set([program(), program('follow-up@2')])
 const digest = (bytes) => createHash('sha256').update(bytes).digest('hex')
 const retained = (a) =>
-  typeof a.artifact === 'string' &&
-  digest(a.artifact) === a.pin &&
-  JSON.parse(a.artifact).reader === 'follow-up/1'
+  approved.has(a.artifact) && digest(a.artifact) === a.pin && JSON.parse(a.artifact).reader === 'follow-up/1'
 const validKey = (k) => typeof k === 'string' && /^R[0-9]{1,12}$/.test(k)
 const ref = ({ id, state, rev, due }) => ({ id, state, rev, due })
 const pause = Symbol('checkpoint')
@@ -48,7 +46,7 @@ function stop(a, state) {
 
 // Interpret the pinned code only for execution/resumption. Rebuilding locals
 // consumes instructions, but a recorded result never consumes a provider call.
-async function drive(tx, a, grant, now) {
+async function drive(tx, a, grant, now, interpret) {
   const plan = JSON.parse(a.artifact)
   const dispatch = async ({ op, args: [arg], label, occurrence }) => {
     const step = 'North/' + a.id + '/' + label + '/' + occurrence
@@ -61,7 +59,8 @@ async function drive(tx, a, grant, now) {
           return a.judgment
         }
         if (a.attempt) throw Error('Unresolved attempt')
-        if (a.remaining.units < 1) stop(a, 'exhausted')
+        if (a.remaining.units < 1 || !Number.isSafeInteger(grant.units) || grant.units < 1)
+          stop(a, 'exhausted')
         a.remaining.units--
         a.attempt = step
         return stop(a, 'reserved')
@@ -123,16 +122,26 @@ async function drive(tx, a, grant, now) {
   }
   a.grantRevision = grant?.revision ?? null
   try {
-    if (grant?.execute !== true || grant.read !== true) stop(a, 'denied')
+    if (grant?.execute !== true || grant.read !== true || (a.shared && grant.allowReuse !== true))
+      stop(a, 'denied')
     if (
-      ![grant.expires, a.remaining.steps, a.remaining.units, a.remaining.tasks, a.remaining.deadline].every(
-        (n) => Number.isSafeInteger(n) && n >= 0
-      )
+      ![
+        grant.expires,
+        grant.steps,
+        a.spentSteps ?? 0,
+        a.remaining.steps,
+        a.remaining.units,
+        a.remaining.tasks,
+        a.remaining.deadline,
+      ].every((n) => Number.isSafeInteger(n) && n >= 0)
     )
       stop(a, 'held')
     if (now >= a.remaining.deadline || now >= grant.expires) stop(a, 'exhausted')
-    const result = await runPlan(
-      plan.code,
+    // Lower limits apply cumulatively, including work done by a previous reader.
+    // Legacy rows have no spent counter. Keep their persisted balance.
+    a.remaining.steps = Math.min(a.remaining.steps, Math.max(0, grant.steps - (a.spentSteps ?? 0)))
+    const result = await interpret(
+      plan,
       {
         async send([call]) {
           return [{ ok: true, value: await dispatch(call) }]
@@ -142,6 +151,7 @@ async function drive(tx, a, grant, now) {
         steps: a.remaining.steps,
         onStep() {
           a.remaining.steps--
+          a.spentSteps = (a.spentSteps ?? 0) + 1
         },
       }
     )
@@ -173,14 +183,17 @@ function confirmed(reply, a) {
   return ['declined', 'uncertain'].includes(reply.decision) && reply.day === undefined
 }
 
+const sharedKey = (key) => typeof key === 'string' && /^F[a-f0-9]{64}$/.test(key)
+const tree = (plan, host, budget) => runPlan(plan.code, host, budget)
+
 // One authenticated principal and one Verb per endpoint. The credential is
 // scoped outside the plan. This experiment admits only approved exact bytes.
-export function actions({ store, clock, judge, afterWait, reader = true }) {
-  async function run(plan, key) {
+export function actions({ store, clock, judge, afterWait, reader = true, receipt, interpret = tree }) {
+  async function run(plan, key, find = false) {
     if (!plan || Object.keys(plan).sort().join() !== 'artifact,input') return { state: 'invalid' }
     const { artifact, input: request } = plan
     const input = inputOf(request)
-    if (!input || !validKey(key)) return { state: 'invalid' }
+    if (!input || (!find && !validKey(key))) return { state: 'invalid' }
     const admitted = await store.transaction(async (tx) => {
       const grant = await tx.get('Grant', 'sales')
       if (
@@ -190,6 +203,17 @@ export function actions({ store, clock, judge, afterWait, reader = true }) {
         clock.now() >= grant.expires
       )
         return { state: 'denied' }
+      let defaults
+      if (find) {
+        defaults = await tx.get('Defaults', 'sales')
+        if (grant.allowReuse !== true || defaults?.reuse !== 'review@1') return { state: 'denied' }
+        if (!reader || !approved.has(artifact)) return { state: 'unsupported' }
+        if (typeof defaults.model !== 'string' || !defaults.model) return { state: 'held' }
+        // This one Function allows exact, immutable buyer-request revisions
+        // to share one review in North/sales. Explicit R keys never join.
+        key =
+          'F' + digest(JSON.stringify(['North/sales', 'review@1', digest(artifact), defaults.model, input]))
+      }
       const prev = await tx.get('Action', key)
       if (prev) {
         if (
@@ -197,9 +221,18 @@ export function actions({ store, clock, judge, afterWait, reader = true }) {
           (artifact !== null && prev.artifact !== artifact)
         )
           return { state: 'conflict' }
-        return ref(prev)
+        if (
+          reader &&
+          receipt &&
+          ['reserved', 'uncertain'].includes(prev.state) &&
+          retained(prev) &&
+          Number.isSafeInteger(prev.remaining.deadline) &&
+          clock.now() < prev.remaining.deadline
+        )
+          return { lookup: prev }
+        return find ? { ...ref(prev), match: 'found', key } : ref(prev)
       }
-      const defaults = await tx.get('Defaults', 'sales')
+      defaults ??= await tx.get('Defaults', 'sales')
       if (!defaults || !Number.isSafeInteger(defaults.next) || !defaults.model) return { state: 'held' }
       const bytes = artifact === null ? defaults.artifact : artifact
       if (!reader || !approved.has(bytes)) return { state: 'unsupported' }
@@ -223,29 +256,47 @@ export function actions({ store, clock, judge, afterWait, reader = true }) {
         wakes: [],
         remaining: { units: grant.units, tasks: grant.tasks, deadline: grant.expires, steps: grant.steps },
       }
-      await drive(tx, a, grant, clock.now())
       tx.put('Defaults', 'sales', defaults)
+      if (find) {
+        a.shared = true
+        a.state = 'queued'
+        a.wait = { key, at: clock.now(), wake: 'North/' + a.id + '/start' }
+        await checkpoint(tx, a)
+        return { ...ref(a), match: 'created', key }
+      }
+      await drive(tx, a, grant, clock.now(), interpret)
       tx.put('Action', key, a)
       return a.state === 'reserved' ? { claim: a } : ref(a)
     })
-    if (!admitted.claim) return admitted
+    if (!admitted.claim && !admitted.lookup) return admitted
+    const result = await settle(admitted)
+    return find ? { ...result, match: 'found', key } : result
+  }
 
+  async function settle(admitted) {
     // Only the winner dispatches, after its reservation commits. A lost reply
     // or worker death leaves the attempt fenced, never a new paid fallback.
-    const { attempt, model } = admitted.claim
+    const { attempt, model, key, input } = admitted.claim ?? admitted.lookup
+    const dispatch = admitted.claim ? judge : receipt
     let reply
     try {
-      reply = await judge({ attempt, model, note: input.note })
+      reply = await dispatch({ attempt, model, note: input.note })
     } catch {
       /* retain reservation */
     }
     const saved = await store.transaction(async (tx) => {
       const a = await tx.get('Action', key)
-      if (a.state !== 'reserved' || a.attempt !== attempt) return ref(a)
-      if (confirmed(reply, a)) {
+      if (a.attempt !== attempt || (a.state !== 'reserved' && !(admitted.lookup && a.state === 'uncertain')))
+        return ref(a)
+      const valid = confirmed(reply, a)
+      // A receipt miss is inconclusive. Another retry may find it later.
+      if (admitted.lookup && !valid && !admitted.repair) return ref(a)
+      if (!retained(a)) throw Error('Unavailable Program')
+      if (valid || admitted.repair) delete a.wait
+      if (valid) {
         a.judgment = reply
         a.judgedAt = clock.now()
-        await drive(tx, a, await tx.get('Grant', 'sales'), a.judgedAt)
+        await drive(tx, a, await tx.get('Grant', 'sales'), a.judgedAt, interpret)
       } else a.state = 'uncertain'
       await checkpoint(tx, a)
       return ref(a)
@@ -255,24 +306,50 @@ export function actions({ store, clock, judge, afterWait, reader = true }) {
   }
 
   async function deliver({ key, wake, at }) {
-    return store.transaction(async (tx) => {
+    if (!reader) return false
+    const outcome = await store.transaction(async (tx) => {
       const a = await tx.get('Action', key)
       const now = clock.now()
-      if (a?.state !== 'waiting' || a.wait?.wake !== wake || a.wait.at !== at || at > now) return false
-      a.wakes.push({ key, wake, at, accepted: now })
+      if (a?.wait?.wake !== wake || a.wait.at !== at || at > now) return false
+      const grant = await tx.get('Grant', 'sales')
+      if (a.shared && ['reserved', 'uncertain'].includes(a.state)) {
+        // A start can die after paying. The original window retains only
+        // a receipt lookup, never permission for another paid dispatch.
+        if (
+          receipt &&
+          retained(a) &&
+          grant?.read === true &&
+          grant.execute === true &&
+          grant.allowReuse === true &&
+          Number.isSafeInteger(grant.expires) &&
+          now < grant.expires &&
+          now < a.remaining.deadline
+        )
+          return { lookup: a, repair: true }
+        a.state = 'uncertain'
+        delete a.wait
+        await checkpoint(tx, a)
+        return true
+      }
+      if (!['queued', 'waiting'].includes(a.state)) return false
+      if (a.state === 'waiting') a.wakes.push({ key, wake, at, accepted: now })
       delete a.wait
-      if (!reader || !retained(a)) a.state = 'missing-reader'
-      else await drive(tx, a, await tx.get('Grant', 'sales'), now)
+      if (!retained(a)) a.state = 'missing-reader'
+      else await drive(tx, a, grant, now, interpret)
+      if (a.state === 'reserved') a.wait = { key, wake: 'North/' + a.id + '/receipt', at }
       await checkpoint(tx, a)
-      return true
+      return a.state === 'reserved' ? { claim: a } : true
     })
+    if (outcome && (outcome.claim || outcome.lookup)) await settle(outcome)
+    return Boolean(outcome)
   }
 
   async function history(key) {
     return store.transaction(async (tx) => {
       const grant = await tx.get('Grant', 'sales')
       if (
-        !validKey(key) ||
+        (!validKey(key) && !sharedKey(key)) ||
+        (sharedKey(key) && grant?.allowReuse !== true) ||
         grant?.read !== true ||
         !Number.isSafeInteger(grant.expires) ||
         clock.now() >= grant.expires
@@ -285,5 +362,5 @@ export function actions({ store, clock, judge, afterWait, reader = true }) {
     })
   }
 
-  return { run, deliver, history }
+  return { run, deliver, history, findOrCreate: (plan) => run(plan, undefined, true) }
 }

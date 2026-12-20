@@ -8,9 +8,9 @@ import { actions } from './actions.mjs'
 import { scheduler, virtualClock } from './scheduler.mjs'
 
 const [config] = await once(process, 'message')
-const { owner, provider, credential, fault, now, reader } = config
+const { owner, provider, credential, fault, now, reader, executor, delivery, dir } = config
 const clock = virtualClock(now)
-const stats = { reads: 0, batches: 0, deliveries: 0, accepted: 0 }
+const stats = { reads: 0, batches: 0, deliveries: 0, accepted: 0, lookups: 0, reopened: 0 }
 const store = connectOwner(owner.url, owner.token, async (url, init) => {
   if (url.pathname === '/v1/get' && JSON.parse(init.body).type === 'Opportunity') stats.reads++
   return fetch(url, init)
@@ -20,12 +20,12 @@ function crash() {
   process.kill(process.pid, 'SIGKILL')
 }
 
-const service = actions({
+const options = {
   store,
   clock,
   reader,
-  async judge(input) {
-    const response = await fetch(provider.url, {
+  async judge(input, lookup = false) {
+    const response = await fetch(new URL(lookup ? '/receipt' : '/', provider.url), {
       method: 'POST',
       redirect: 'error',
       signal: AbortSignal.timeout(5000),
@@ -33,16 +33,33 @@ const service = actions({
       body: JSON.stringify(input),
     })
     if (!response.ok) throw Error('Unconfirmed judgment')
-    return response.json()
+    const result = await response.json()
+    if (!lookup && fault === 'after-charge') crash()
+    return result
   },
   async afterWait() {
     if (fault === 'before-registration') crash()
-    await timers.recover()
+    if (delivery === 'direct') await timers.recover()
   },
-})
-const timers = scheduler({
+}
+const second = executor === 'workflow'
+if (second) options.interpret = (await import('./workflow-reader.mjs')).runWorkflowPlan
+if (second || delivery === 'pipeline') {
+  options.receipt = async (input) => {
+    stats.lookups++
+    return options.judge(input, true)
+  }
+}
+const service = actions(options)
+let schedule = scheduler
+if (reader && delivery === 'pipeline') schedule = (await import('./pipeline.mjs')).pipelineScheduler
+else if (reader && second) schedule = (await import('./workflow.mjs')).workflowScheduler
+const timers = await schedule({
   store,
   clock,
+  dir,
+  fault,
+  stats,
   async deliver(item) {
     stats.deliveries++
     if (await service.deliver(item)) stats.accepted++
@@ -53,10 +70,13 @@ if (reader) await timers.recover()
 
 class Target extends RpcTarget {
   capabilities() {
-    return { run: 'program/1', reader: reader ? 'follow-up/1' : null, maxWaitDays: 400 }
+    return { executor, delivery, run: 'program/1', reader: reader ? 'follow-up/1' : null, maxWaitDays: 400 }
   }
   run(plan, key) {
     return service.run(plan, key)
+  }
+  findOrCreate(plan) {
+    return delivery === 'pipeline' ? service.findOrCreate(plan) : { state: 'unsupported' }
   }
   replay(key) {
     return service.history(key)
@@ -84,5 +104,11 @@ process.on('message', async ({ at }) => {
     process.send({ error: error.stack })
   }
 })
-process.on('disconnect', () => process.exit())
+async function shutdown() {
+  server.close()
+  await timers.close()
+  process.exit()
+}
+process.once('SIGTERM', shutdown)
+process.once('disconnect', shutdown)
 process.send({ url: 'http://127.0.0.1:' + server.address().port + '/rpc' })
