@@ -28,7 +28,13 @@ function diagnostics(phase, items) {
  * type declarations. Runtime linking still belongs to the independent ESM
  * lowerer. No file URL, user tsconfig, plugin, transform or JS evaluation.
  */
-export function checkAndEraseTypeScriptFixture(sources) {
+export const explicitEmitProfile = 'ts-5.9.3-program-emit/1'
+
+export function checkAndEraseTypeScriptFixture(sources, { emitProfile } = {}) {
+  if (emitProfile !== undefined && emitProfile !== explicitEmitProfile) {
+    throw new FrontendError('compiler-input', 'Unknown TypeScript emit profile')
+  }
+  const programEmit = emitProfile === explicitEmitProfile
   if (ts.version !== TS_VERSION) {
     throw new FrontendError('compiler-configuration', 'Expected TypeScript ' + TS_VERSION)
   }
@@ -43,14 +49,16 @@ export function checkAndEraseTypeScriptFixture(sources) {
   const files = new Map(Object.entries(sources).map(([name, value]) => [toPath(name), value]))
   const options = {
     strict: true,
-    noEmit: true,
+    noEmit: !programEmit,
     types: [],
     target: ts.ScriptTarget.ES2022,
     module: ts.ModuleKind.ESNext,
     moduleResolution: ts.ModuleResolutionKind.Bundler,
-    verbatimModuleSyntax: true,
-    erasableSyntaxOnly: true,
-    isolatedModules: true,
+    verbatimModuleSyntax: !programEmit,
+    erasableSyntaxOnly: !programEmit,
+    isolatedModules: !programEmit,
+    preserveConstEnums: programEmit ? false : undefined,
+    noEmitOnError: true,
     noUncheckedSideEffectImports: true,
   }
   const lib = dirname(ts.getDefaultLibFilePath(options))
@@ -90,23 +98,53 @@ export function checkAndEraseTypeScriptFixture(sources) {
   diagnostics('syntax', program.getSyntacticDiagnostics())
   diagnostics('typecheck', ts.getPreEmitDiagnostics(program))
   const emitted = new Map()
-  for (const [file, source] of files) {
-    const result = ts.transpileModule(source, {
-      fileName: file,
-      compilerOptions: { ...options, noEmit: false },
-      reportDiagnostics: true,
-    })
-    diagnostics('emit', result.diagnostics)
-    const name = './' + file.slice(virtualRoot.length).replace(/\.ts$/, '.js')
-    if (name === './types.js') {
-      const js = ts.createSourceFile(name, result.outputText, options.target, true, ts.ScriptKind.JS)
-      const inert = js.statements.every((statement) =>
-        ts.isExportDeclaration(statement) && !statement.moduleSpecifier &&
-        statement.exportClause && ts.isNamedExports(statement.exportClause) &&
-        statement.exportClause.elements.length === 0)
-      if (!inert) throw new FrontendError('runtime-profile', 'Type companion emits an observable runtime module')
+  const capture = (file, output) => {
+    const name = './' + file.slice(virtualRoot.length)
+    if (!file.startsWith(virtualRoot) || !['./entry.js', './state.js', './types.js'].includes(name)) {
+      throw new FrontendError('emit', 'Unexpected TypeScript output: ' + file)
     }
-    emitted.set(name, result.outputText)
+    emitted.set(name, output)
+  }
+  if (programEmit) {
+    // Real whole-program TS emit is required to inline const enums; the
+    // isolated transpiler intentionally does not have this behavior.
+    const result = program.emit(undefined, capture)
+    diagnostics('emit', result.diagnostics)
+    if (result.emitSkipped) throw new FrontendError('emit', 'TypeScript skipped program emit')
+  } else {
+    for (const [file, source] of files) {
+      const result = ts.transpileModule(source, {
+        fileName: file,
+        compilerOptions: { ...options, noEmit: false },
+        reportDiagnostics: true,
+      })
+      diagnostics('emit', result.diagnostics)
+      capture(file.replace(/\.ts$/, '.js'), result.outputText)
+    }
+  }
+  if (emitted.has('./types.js')) {
+    const js = ts.createSourceFile('./types.js', emitted.get('./types.js'), options.target, true, ts.ScriptKind.JS)
+    const inert = js.statements.every((statement) =>
+      ts.isExportDeclaration(statement) && !statement.moduleSpecifier &&
+      statement.exportClause && ts.isNamedExports(statement.exportClause) &&
+      statement.exportClause.elements.length === 0)
+    if (!inert) throw new FrontendError('runtime-profile', 'Type companion emits an observable runtime module')
+  }
+
+  if (programEmit) {
+    // Non-verbatim emit may elide implicit imports. This fixture contract does
+    // not grant that authority: require every non-explicit-type edge, in order,
+    // to survive before the runtime profile can see the artifact.
+    for (const [name, source] of emitted) {
+      const authored = sourceEdges.filter((e) => e.from === name.replace(/\.js$/, '.ts') &&
+        e.kind !== 'type-declaration')
+      const key = (e) => e.syntax + ':' + e.specifier
+      const required = authored.map(key)
+      const actual = staticEdges(name, source, ts.ScriptKind.JS).map(key)
+      if (JSON.stringify(required) !== JSON.stringify(actual)) {
+        throw new FrontendError('emit-policy', 'Declare erased dependencies explicitly as type-only: ' + name)
+      }
+    }
   }
 
   // A report of static edges after emit, not ESM linking or an analysis of
@@ -124,11 +162,11 @@ export function checkAndEraseTypeScriptFixture(sources) {
   }
   visit('./entry.js')
   const javascript = Object.fromEntries([...emitted].filter(([name]) => reachable.has(name)))
-  return { javascript, sourceEdges, emittedEdges }
+  return { javascript, sourceEdges, emittedEdges, emitProfile: emitProfile ?? 'ts-5.9.3-erasable/1' }
 }
 
-export function compileTypeScriptFixture(sources) {
-  const frontend = checkAndEraseTypeScriptFixture(sources)
+export function compileTypeScriptFixture(sources, options) {
+  const frontend = checkAndEraseTypeScriptFixture(sources, options)
   try {
     return { ...frontend, plan: lowerLinkedFixture(frontend.javascript) }
   } catch (cause) {

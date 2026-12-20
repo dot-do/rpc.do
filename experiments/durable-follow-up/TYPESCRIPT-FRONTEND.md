@@ -69,3 +69,23 @@ linker; it is never rewritten or omitted for compatibility.
 
 This is integration conformance of one fixture, not proof that either module
 profile implements all JavaScript imports or that frontend typing is sound.
+
+### Explicit whole-program TypeScript emit
+
+Strict erasable mode is still the default. An explicit `emitProfile:
+'ts-5.9.3-program-emit/1'` uses TypeScript 5.9.3 whole-program emit (ES2022,
+ESNext modules, Bundler resolution, no emit on errors, no custom transformers).
+It disables `erasableSyntaxOnly`, `isolatedModules`, `verbatimModuleSyntax`,
+and `preserveConstEnums`. These choices are pinned rather than accepted from
+user config. Output is captured in memory by the same virtual host.
+A local `const enum` literal member is inlined by TypeScript itself, and the
+resulting portable plan has the same ordered reference and Cap’n Web trace.
+Ordinary enums and value namespaces still emit runtime code and the current
+portable profile rejects it without evaluating that JavaScript.
+
+Because whole-program emit can elide dependencies, an additional closed-graph
+policy compares ordered authored versus emitted static import/export requests
+excluding explicit type declarations. Silent elision (such as a value import
+used only in type position) fails at emit policy. An explicit side-effect
+import still survives, and portable linking rejects it where unsupported.
+This check isn't a proof of TypeScript emit or a model of dynamic imports.

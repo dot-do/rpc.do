@@ -5,7 +5,7 @@ import { test } from 'node:test'
 import { RpcTarget, newHttpBatchRpcResponse } from 'capnweb'
 import { RPC } from '../../src/index.ts'
 import { http } from '../../src/transports.ts'
-import { checkAndEraseTypeScriptFixture, compileTypeScriptFixture } from './portable-ts.mjs'
+import { checkAndEraseTypeScriptFixture, compileTypeScriptFixture, explicitEmitProfile } from './portable-ts.mjs'
 import { runLinkedFixture } from './portable-esm.mjs'
 
 const { admitEsm, esmReference } = await import(pathToFileURL(resolve(
@@ -97,4 +97,63 @@ test('a verbatim empty emitted import represents an effect edge, not a value', (
   rejects({ './state.ts': sources['./state.ts'] }, 'runtime-profile')
   rejects({ './state.ts': fixture['./state.ts'].replace('import type', 'import') }, 'typecheck', 1484)
   rejects({ './state.ts': fixture['./state.ts'].replaceAll('./types.js', './not-allowed.js') }, 'typecheck', 2307)
+})
+
+test('opt-in whole-program emit inlines a locally declared const enum without evaluating source', async () => {
+  const sources = { ...fixture,
+    './entry.ts': 'const enum Marker { Seven = 7 } ' + fixture['./entry.ts'].replace('mutate(7)', 'mutate(Marker.Seven)'),
+  }
+  rejects({ './entry.ts': sources['./entry.ts'] }, 'typecheck', 1294)
+  const options = { emitProfile: explicitEmitProfile }
+  const { emitProfile, javascript, plan } = compileTypeScriptFixture(sources, options)
+  assert.equal(emitProfile, explicitEmitProfile)
+  assert.match(javascript['./entry.js'], /mutate\(7 \/\* Marker\.Seven \*\/\)/)
+  assert.doesNotMatch(javascript['./entry.js'], /\b(?:const enum|var Marker)\b/)
+  const expected = [['read', 1], ['read', 7], ['read', 0]]
+  assert.deepEqual(esmReference(plan), expected)
+  class Endpoint extends RpcTarget {
+    run(artifact) {
+      const trace = []
+      runLinkedFixture(admitEsm(artifact), (value) => trace.push(['read', value]))
+      return trace
+    }
+  }
+  const saved = globalThis.fetch
+  const endpoint = new Endpoint()
+  globalThis.fetch = (url, init) => {
+    assert.equal(String(url), 'https://fixture.invalid/ts-const-enum')
+    return newHttpBatchRpcResponse(new Request(url, init), endpoint)
+  }
+  try {
+    const artifact = JSON.parse(JSON.stringify(plan))
+    assert.deepEqual(await RPC(http('https://fixture.invalid/ts-const-enum')).run(artifact), expected)
+  } finally { globalThis.fetch = saved }
+})
+
+test('runtime-emitting enum/namespace are preserved and rejected; import elision is checked', () => {
+  const options = { emitProfile: explicitEmitProfile }
+  for (const declaration of [
+    'enum Marker { Seven = 7 }',
+    'namespace Marker { export const Seven = 7; }',
+  ]) {
+    const sources = { ...fixture,
+      './entry.ts': declaration + ' ' + fixture['./entry.ts'].replace('mutate(7)', 'mutate(Marker.Seven)'),
+    }
+    const frontend = checkAndEraseTypeScriptFixture(sources, options)
+    assert.match(frontend.javascript['./entry.js'], /var Marker/)
+    assert.match(frontend.javascript['./entry.js'], /mutate\(Marker\.Seven\)/)
+    assert.throws(() => compileTypeScriptFixture(sources, options),
+      (error) => error.phase === 'runtime-profile')
+  }
+  const onlyType = { ...fixture, './state.ts': fixture['./state.ts'].replace('import type', 'import') }
+  assert.throws(() => checkAndEraseTypeScriptFixture(onlyType, options),
+    (error) => error.phase === 'emit-policy')
+
+  const effect = { ...fixture, './entry.ts': 'import "./types.js"; ' + fixture['./entry.ts'] }
+  const frontend = checkAndEraseTypeScriptFixture(effect, options)
+  assert.deepEqual(frontend.emittedEdges.map((e) => [e.from, e.specifier, e.kind]), [
+    ['./entry.js', './types.js', 'effect-only'], ['./entry.js', './state.js', 'value'],
+  ])
+  assert.throws(() => compileTypeScriptFixture(effect, options),
+    (error) => error.phase === 'runtime-profile')
 })
