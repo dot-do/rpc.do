@@ -120,3 +120,18 @@ envelope through shared transitions. Pauses expose no observation tape;
 pure replay rebuilds it from scratch. Checkpoints include input and replies,
 not authentication or deduplication authority. Neither runner dispatches an
 external callback. This reuses the Function boundary, not the evaluator.
+
+### Zero-suspension cross-engine gate
+
+A bounded overlap now uses the *same* synchronous source with both
+frontends: `lowerValues(source,{functionPort:true})` and
+`lowerPause(source,{functionPort:true,sync:true})`. Run the second with
+`runStackFunction(plan,input)`, which admits the same stack VM instruction
+contract but rejects every suspension instruction, including in cleanup.
+No source eval is involved. The cross-engine gate compares identical
+inputs, completion kind/value, and ordered observation tape with both
+runners and hand-authored native controls. Covered: bounded integer input,
+arithmetic and assignment, observations, returns, throws, and finally
+overrides. This does not route existing general Values programs through
+the stack VM; closures, objects, arrays, loops, and other forms still
+require migration before replacing that evaluator.

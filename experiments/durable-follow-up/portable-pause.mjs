@@ -9,14 +9,15 @@ const validLabel = (v) => typeof v === 'string' && /^[a-z][a-z0-9-]{0,15}$/.test
 const unary = new Set(['push', 'await'])
 const binary = new Set(['+', '-'])
 
-export function lowerPause(source, { functionPort = false } = {}) {
+export function lowerPause(source, { functionPort = false, sync = false } = {}) {
+  need(!sync || functionPort)
   need(typeof source === 'string' && source.length <= 1024)
   const file = ts.createSourceFile('pause-fixture.mjs', source, ts.ScriptTarget.ESNext, true, ts.ScriptKind.JS)
   need(!file.parseDiagnostics.length && file.statements.length === 1)
   const [fn] = file.statements
   need(ts.isFunctionDeclaration(fn) && fn.name?.text === 'run' && !fn.asteriskToken &&
     !fn.type && !fn.typeParameters && fn.parameters.length === (functionPort ? 1 : 0) &&
-    fn.modifiers?.map((m) => m.kind).join() === [ts.SyntaxKind.ExportKeyword, ts.SyntaxKind.AsyncKeyword].join() &&
+    fn.modifiers?.map((m) => m.kind).join() === (sync ? [ts.SyntaxKind.ExportKeyword] : [ts.SyntaxKind.ExportKeyword, ts.SyntaxKind.AsyncKeyword]).join() &&
     (fn.body?.statements.length > 0 && fn.body.statements.length <= 3))
   const all = fn.body.statements
   let cellName
@@ -76,6 +77,7 @@ export function lowerPause(source, { functionPort = false } = {}) {
       emit(instructions, n.right, depth + 1)
       instructions.push([op])
     } else if (ts.isAwaitExpression(n)) {
+      need(!sync)
       const call = n.expression
       if (helperBody && ts.isCallExpression(call) && !call.questionDotToken && !call.typeArguments &&
           ts.isIdentifier(call.expression) && call.expression.text === 'helper' && call.arguments.length === 0) {
@@ -268,4 +270,15 @@ export function resumePauseFunction(plan, checkpoint, answer) {
   validateAnswer(answer, previous.step)
   return pauseFunctionStep(plan, checkpoint.input,
     [...checkpoint.replies, { kind: answer.kind, step: answer.step, value: answer.value }])
+}
+
+// Synchronous calls use the same already-admitted stack VM, but reject any
+// suspension-capable instruction even if unreachable. No source is evaluated.
+export function runStackFunction(plan, input) {
+  validatePlan(plan, true)
+  need(plan.helper === null && [plan.instructions, plan.cleanup].every((segment) =>
+    segment === null || segment.every(([op]) => op !== 'await' && op !== 'callHelper')))
+  const result = startPauseFunction(plan, input)
+  need(result.kind !== 'pause')
+  return result
 }

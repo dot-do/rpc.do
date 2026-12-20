@@ -193,3 +193,39 @@ test('sync and paused Functions share the scalar completion and buffered observa
   assert.deepEqual(output, { result: { kind: 'return', value: await native(4) }, observations: nativeTape })
   assert.deepEqual(output, { result: { kind: 'return', value: 12 }, observations: [4, 12] })
 })
+
+test('same synchronous Function source runs to completion in both engines', async () => {
+  const { lowerValues, runValuesFunction } = await import('./portable-values.mjs')
+  const { runStackFunction } = await import('./portable-pause.mjs')
+  const fixtures = [
+    [
+      'export function run(cell) { try { observe(cell); cell = cell + 3; return 10 - (cell - 2); } finally { observe(cell + 1); } }',
+      (cell, observe) => { try { observe(cell); cell += 3; return 10 - (cell - 2) } finally { observe(cell + 1) } },
+    ],
+    [
+      'export function run(cell) { try { observe(cell); throw cell + 2; } finally { observe(cell + 3); return cell + 4; } }',
+      (cell, observe) => { try { observe(cell); throw cell + 2 } finally { observe(cell + 3); return cell + 4 } },
+    ],
+    [
+      'export function run(cell) { try { observe(cell); return cell; } finally { observe(cell - 2); throw cell + 1; } }',
+      (cell, observe) => { try { observe(cell); return cell } finally { observe(cell - 2); throw cell + 1 } },
+    ],
+  ]
+  for (const [source, native] of fixtures) {
+    const tree = roundTrip(lowerValues(source, { functionPort: true }))
+    const stack = roundTrip(lowerPause(source, { functionPort: true, sync: true }))
+    for (const input of [-5, 0, 23, 41]) {
+      const observations = []
+      let result
+      try { result = { kind: 'return', value: native(input, (v) => observations.push(v)) } }
+      catch (value) { result = { kind: 'throw', value } }
+      const expected = { result, observations }
+      assert.deepEqual(runStackFunction(stack, input), expected)
+      assert.deepEqual(runValuesFunction(tree, input), expected)
+    }
+  }
+  const suspending = lowerPause("export async function run(cell) { return cell + await pause('x'); }", { functionPort: true })
+  assert.throws(() => runStackFunction(suspending, 4), /Outside/)
+  assert.throws(() => lowerPause("export function run(cell) { return cell + await pause('x'); }",
+    { functionPort: true, sync: true }), /Outside/)
+})
