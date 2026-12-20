@@ -310,9 +310,20 @@ intervals: it pops completed siblings and requires each new interval to
 start after its immediate parent's guard and end inside its body. By
 induction the full ancestry is noncrossing. A forward sweep assigns each
 instruction its innermost owner; local jumps may continue at that owner's
-header or break to its exit, never to an ancestor target. Labels remain
-unsupported. Two- and three-level native controls exercise multiple
+header or break to its exit unless it names an enclosing loop. Two- and
+three-level native controls exercise multiple
 visits to the same pause site. Each reply identity is the static site
 plus its validated visit ordinal, not a tuple of loop counters. Replayed
 checkpoints reject stale replies; both runners reject forged ancestor
 targets and ninth-level plans before execution.
+
+A single label on a while loop is represented on its guard instruction.
+Each labeled jump carries the source label in addition to its resolved
+address. Admission reconstructs lexical ancestry from the intervals and
+resolves the label again; matching a valid numeric address alone is not
+enough. Duplicate active labels, unknown labels, labeled nonloops, and
+labeled jumps inside the narrow loop-local try/finally form are rejected.
+Same names in disjoint scopes are independent; stacked labels on one
+loop are outside this profile. The full plan pin includes label metadata.
+These checks validate the executable plan's shape, not compiler
+provenance for a plan supplied by an external issuer.

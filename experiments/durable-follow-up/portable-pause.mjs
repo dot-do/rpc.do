@@ -1,5 +1,5 @@
 import ts from 'typescript'
-import { admitLoops, executionStepLimit, loopNestingLimit, pauseOccurrence } from './portable-loop-shape.mjs'
+import { admitLoops, executionStepLimit, loopNestingLimit, pauseOccurrence, validLoopLabel } from './portable-loop-shape.mjs'
 import { helperOffset } from './portable-helper-location.mjs'
 import { lowerEagerTerm } from './portable-eager-lowering.mjs'
 import { isEagerOperator, applyEagerOperator } from './portable-operators.mjs'
@@ -145,16 +145,21 @@ export function lowerPause(source, { functionPort = false, sync = false } = {}) 
         code.push(['drop'])
       }
     }
-    function loop(stmt, level) {
-      need(level <= loopNestingLimit && ts.isBlock(stmt.statement) &&
+    function loop(raw, enclosing) {
+      const labeled = ts.isLabeledStatement(raw)
+      const stmt = labeled ? raw.statement : raw
+      const label = labeled ? raw.label.text : null
+      need((!labeled || (validLoopLabel(label) && !enclosing.some((scope) => scope.label === label))) &&
+        enclosing.length < loopNestingLimit && ts.isWhileStatement(stmt) && ts.isBlock(stmt.statement) &&
         stmt.statement.statements.length > 0 && stmt.statement.statements.length <= 8)
       const condition = code.length
       emit(code, stmt.expression, 0)
-      const exit = ['loopFalse', -1]
+      const exit = labeled ? ['loopFalse', -1, label] : ['loopFalse', -1]
       code.push(exit)
       const breaks = []
+      const scopes = [...enclosing, { label, condition, breaks }]
       for (const item of stmt.statement.statements) {
-        if (ts.isWhileStatement(item)) { loop(item, level + 1); continue }
+        if (ts.isWhileStatement(item) || ts.isLabeledStatement(item)) { loop(item, scopes); continue }
         let control = item
         let predicate = null
         if (ts.isIfStatement(item)) {
@@ -171,7 +176,9 @@ export function lowerPause(source, { functionPort = false, sync = false } = {}) 
           need(ts.isBreakStatement(control) || ts.isContinueStatement(control))
         }
         if (ts.isBreakStatement(control) || ts.isContinueStatement(control)) {
-          need(!control.label)
+          const name = control.label?.text
+          const destination = name === undefined ? scopes.at(-1) : scopes.findLast((scope) => scope.label === name)
+          need(destination && (!cleanupItems || name === undefined))
           if (predicate) emit(code, predicate, 0)
           else code.push(['push', true])
           const guard = ['loopIfFalse', -1]
@@ -191,8 +198,9 @@ export function lowerPause(source, { functionPort = false, sync = false } = {}) 
             if (!['loopReturn', 'loopThrow'].includes(code.at(-1)[0])) code.push(['loopResume'])
             save[3] = code.length - 1
           } else {
-            const jump = [breaking ? 'loopBreak' : 'loopContinue', breaking ? -1 : condition]
-            if (breaking) breaks.push(jump)
+            const jump = [breaking ? 'loopBreak' : 'loopContinue', breaking ? -1 : destination.condition]
+            if (name !== undefined) jump.push(name)
+            if (breaking) destination.breaks.push(jump)
             code.push(jump)
           }
           guard[1] = code.length
@@ -206,9 +214,9 @@ export function lowerPause(source, { functionPort = false, sync = false } = {}) 
       for (const jump of breaks) jump[1] = exit[1]
     }
     for (const [i, stmt] of items.entries()) {
-      if (functionPort && ts.isWhileStatement(stmt)) {
+      if (functionPort && (ts.isWhileStatement(stmt) || ts.isLabeledStatement(stmt))) {
         need(i < items.length - 1)
-        loop(stmt, 1)
+        loop(stmt, [])
       } else if (ts.isExpressionStatement(stmt) && (isCleanup || i < items.length - 1)) {
         statementEffect(stmt)
       } else {
@@ -269,16 +277,16 @@ function validatePlan(plan, functionPort = false) {
       depths.set(target, depth)
     }
     for (const [i, row] of rows.entries()) {
-      need(depths.has(i) && Array.isArray(row) && (row.length === 1 || row.length === 2 || row[0] === 'loopProtect' && row.length === 4))
+      need(depths.has(i) && Array.isArray(row) && (row.length === 1 || row.length === 2 || row.length === 3 && ['loopFalse', 'loopBreak', 'loopContinue'].includes(row[0]) || row[0] === 'loopProtect' && row.length === 4))
       const depth = depths.get(i)
       const [op, arg] = row
       const next = (d) => edge(i + 1, d)
-      function target(d) {
-        need(row.length === 2 && Number.isInteger(arg) && arg > i + 1 && arg < rows.length)
+      function target(d, allowLabel = false) {
+        need((row.length === 2 || allowLabel && row.length === 3) && Number.isInteger(arg) && arg > i + 1 && arg < rows.length)
         edge(arg, d)
       }
-      function targetLoopContinuation(targetIndex, stackHeight) {
-        need(row.length === 2 && Number.isInteger(targetIndex) && targetIndex > i && targetIndex < rows.length)
+      function targetLoopContinuation(targetIndex, stackHeight, allowLabel = false) {
+        need((row.length === 2 || allowLabel && row.length === 3) && Number.isInteger(targetIndex) && targetIndex > i && targetIndex < rows.length)
         edge(targetIndex, stackHeight)
       }
       if (unary.has(op)) {
@@ -290,7 +298,7 @@ function validatePlan(plan, functionPort = false) {
         next(depth - 1)
       } else if (functionPort && op === 'loopFalse') {
         need(depth === 1)
-        target(0)
+        target(0, true)
         next(0)
       } else if (functionPort && (op === 'loopProtect' || op === 'loopResume')) {
         need(depth === 0)
@@ -304,7 +312,7 @@ function validatePlan(plan, functionPort = false) {
         next(0)
       } else if (functionPort && op === 'loopBreak') {
         need(depth === 0)
-        targetLoopContinuation(arg, 0)
+        targetLoopContinuation(arg, 0, true)
       } else if (functionPort && (op === 'loopBack' || op === 'loopContinue')) {
         need(depth === 0 && depths.get(arg) === 0)
       } else if (functionPort && op === 'jump') {

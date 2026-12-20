@@ -501,3 +501,66 @@ test('nested loop depth is bounded independently from instruction count', async 
   assert.throws(() => startSteppedPauseFunction(invalid, 1), /Outside/)
   assert.throws(() => startPauseFunction(invalid, 1), /Outside/)
 })
+
+test('labeled ancestor jumps and unlabeled local jumps agree with native paused control', async () => {
+  const { startSteppedPauseFunction, resumeSteppedPauseFunction } = await import('./portable-step-state.mjs')
+  const source = "export async function run(cell){try{outer:while(cell < 5){ inner:while(true){ cell = cell + 1; await pause('nested'); if(cell < 2){continue outer;} if(cell < 3){break;} break outer; } observe(cell); } return cell;}finally{observe(cell + 10);}}"
+  const plan = clone(lowerPause(source, { functionPort: true }))
+  const tape = []
+  const labels = []
+  const observe = (value) => tape.push(value)
+  const pause = async (label) => labels.push(label)
+  const native = async (cell) => {
+    try {
+      outer: while (cell < 5) {
+        inner: while (true) {
+          cell++
+          await pause('nested')
+          if (cell < 2) continue outer
+          if (cell < 3) break
+          break outer
+        }
+        observe(cell)
+      }
+      return cell
+    } finally { observe(cell + 10) }
+  }
+  const expected = { result: {kind: 'return', value: await native(0)}, observations: tape }
+  let a = startSteppedPauseFunction(plan, 0)
+  let b = startPauseFunction(plan, 0)
+  const pauses = []
+  while (a.kind === 'pause') {
+    assert.deepEqual([a.label, a.step], [b.label, b.step])
+    if (pauses.length) assert.throws(() => resumeSteppedPauseFunction(plan, clone(a.checkpoint),
+      {kind: 'resolve', value: 0, step: pauses.at(-1)[1]}), /Outside/)
+    pauses.push([a.label, a.step])
+    const reply = {kind: 'resolve', value: 0, step: a.step}
+    a = resumeSteppedPauseFunction(plan, clone(a.checkpoint), reply)
+    b = resumePauseFunction(plan, clone(b.checkpoint), reply)
+  }
+  assert.deepEqual(pauses.map(([label]) => label), labels)
+  assert.equal(new Set(pauses.map(([, step]) => step)).size, 3)
+  assert.deepEqual(a, expected)
+  assert.deepEqual(b, expected)
+  assert.deepEqual(expected, {result: {kind: 'return', value: 3}, observations: [2, 13]})
+
+  for (const invalid of [
+    source.replace('continue outer', 'continue missing'),
+    source.replace('inner:', 'outer:'),
+    source.replace('inner:while(true)', 'inner:'),
+    source.replace('break outer;', "try { break outer; } finally { await pause('cleanup'); }"),
+  ]) assert.throws(() => lowerPause(invalid, { functionPort: true }), /Outside/)
+  for (const mutate of [
+    (rows) => { rows.find(([op, , label]) => op === 'loopContinue' && label === 'outer')[2] = 'missing' },
+    (rows) => { rows.find(([op, , label]) => op === 'loopFalse' && label === 'inner')[2] = 'outer' },
+    (rows) => { rows.find(([op, , label]) => op === 'loopBreak' && label === 'outer')[2] = 'inner' },
+    (rows) => { rows.find(([op, , label]) => op === 'loopBreak' && label === 'outer').pop() },
+    (rows) => { rows.find(([op, , label]) => op === 'loopBreak' && label === 'outer')[1] =
+      rows.find(([op, , label]) => op === 'loopFalse' && label === 'inner')[1] },
+  ]) {
+    const invalid = clone(plan)
+    mutate(invalid.instructions)
+    assert.throws(() => startPauseFunction(invalid, 0), /Outside/)
+    assert.throws(() => startSteppedPauseFunction(invalid, 0), /Outside/)
+  }
+})

@@ -1,5 +1,6 @@
 export const executionStepLimit = 2048
 export const loopNestingLimit = 8
+export const validLoopLabel = (name) => typeof name === 'string' && /^[A-Za-z_$][A-Za-z0-9_$]{0,31}$/.test(name)
 
 // Validate paired while intervals independently of operand-stack admission.
 export function admitLoops(rows, need) {
@@ -9,8 +10,9 @@ export function admitLoops(rows, need) {
   const enclosing = []
   for (const [guard, row] of rows.entries()) {
     if (row?.[0] !== 'loopFalse') continue
-    const exit = row[1]
-    need(Number.isInteger(exit) && exit > guard + 2 && exit < rows.length && row.length === 2)
+    const [, exit, label] = row
+    need(Number.isInteger(exit) && exit > guard + 2 && exit < rows.length &&
+      (row.length === 2 || row.length === 3 && validLoopLabel(label)))
     const back = rows[exit - 1]
     need(back?.[0] === 'loopBack' && back.length === 2 &&
       Number.isInteger(back[1]) && back[1] >= 0 && back[1] < guard && !backEdges.has(exit - 1))
@@ -23,7 +25,8 @@ export function admitLoops(rows, need) {
     const parent = enclosing.at(-1)
     need(enclosing.length < loopNestingLimit &&
       (!parent || (start > parent.guard && exit < parent.exit)))
-    const region = { start, guard, exit }
+    need(label === undefined || enclosing.every((scope) => scope.label !== label))
+    const region = { start, guard, exit, label, parent }
     enclosing.push(region)
     regions.push(region)
     backEdges.add(exit - 1)
@@ -67,8 +70,13 @@ export function admitLoops(rows, need) {
       localJumps.add(i + 1)
     }
     if (op === 'loopBreak' || op === 'loopContinue') {
-      need(localJumps.has(i) && rows[i].length === 2 &&
-        target === (op === 'loopBreak' ? exit : start))
+      const label = row[2]
+      let destination = scope
+      if (row.length === 3) {
+        need(validLoopLabel(label))
+        while (destination && destination.label !== label) destination = destination.parent
+      } else need(row.length === 2)
+      need(localJumps.has(i) && destination && target === (op === 'loopBreak' ? destination.exit : destination.start))
     }
   }
   need(rows.every((row, i) => row?.[0] !== 'loopBack' || backEdges.has(i)))
