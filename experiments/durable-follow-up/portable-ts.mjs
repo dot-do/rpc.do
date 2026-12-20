@@ -4,8 +4,9 @@ import { lowerLinkedFixture } from './portable-esm.mjs'
 
 const TS_VERSION = '5.9.3'
 const virtualRoot = '/portable-esm-fixture/'
-const methods = ['./entry.ts', './state.ts']
-const typeModule = './types.ts'
+const toJavaScript = (file) => file.replace(/(\.m?)ts$/, '$1js')
+const toTypeScript = (file) => file.replace(/(\.m?)js$/, '$1ts')
+const entryPattern = /^\.\/(?:entry|state|types)\.m?js$/
 const toPath = (name) => virtualRoot + name.slice(2)
 
 export class FrontendError extends Error {
@@ -38,10 +39,19 @@ export function checkAndEraseTypeScriptFixture(sources, { emitProfile } = {}) {
   if (ts.version !== TS_VERSION) {
     throw new FrontendError('compiler-configuration', 'Expected TypeScript ' + TS_VERSION)
   }
+  if (sources && Object.keys(sources).some((name) => /\.(?:cts|cjs)$/.test(name))) {
+    throw new FrontendError('compiler-input', 'CommonJS files are outside the portable ESM profile')
+  }
+  const extension = sources && Object.hasOwn(sources, './entry.mts') ? 'mts' : 'ts'
+  const methods = ['entry', 'state'].map((name) => './' + name + '.' + extension)
+  const typeModule = './types.' + extension
+  const entry = toJavaScript(methods[0])
+  const typeOutput = toJavaScript(typeModule)
+  const outputNames = [...methods, typeModule].map(toJavaScript)
   if (!sources || !methods.every((name) => Object.hasOwn(sources, name)) ||
     !Object.entries(sources).every(([name, value]) =>
       [...methods, typeModule].includes(name) && typeof value === 'string' && value.length <= 2048)) {
-    throw new FrontendError('compiler-input', 'Expected the bounded fixture module graph')
+    throw new FrontendError('compiler-input', 'Expected a same-extension bounded .ts or .mts fixture graph')
   }
   if (Object.values(sources).some((source) => /@ts-(?:nocheck|ignore|expect-error)|^\s*\/\/\/\s*</m.test(source))) {
     throw new FrontendError('compiler-input', 'Compiler directives are outside the fixture profile')
@@ -81,7 +91,7 @@ export function checkAndEraseTypeScriptFixture(sources, { emitProfile } = {}) {
     },
     writeFile: () => { throw Error('Unexpected typecheck emit') },
     resolveModuleNames: (names, owner) => names.map((name) => {
-      if (!['./entry.js', './state.js', './types.js'].includes(name)) return undefined
+      if (!outputNames.includes(name)) return undefined
       return ts.resolveModuleName(name, owner, options, host).resolvedModule
     }),
   }
@@ -103,11 +113,11 @@ export function checkAndEraseTypeScriptFixture(sources, { emitProfile } = {}) {
   const sourceMaps = new Map()
   const capture = (file, output) => {
     const name = './' + file.slice(virtualRoot.length)
-    if (file.startsWith(virtualRoot) && ['./entry.js.map', './state.js.map', './types.js.map'].includes(name)) {
+    if (file.startsWith(virtualRoot) && outputNames.some((filename) => name === filename + '.map')) {
       sourceMaps.set(name.slice(0, -4), output)
       return
     }
-    if (!file.startsWith(virtualRoot) || !['./entry.js', './state.js', './types.js'].includes(name)) {
+    if (!file.startsWith(virtualRoot) || !outputNames.includes(name)) {
       throw new FrontendError('emit', 'Unexpected TypeScript output: ' + file)
     }
     emitted.set(name, output)
@@ -126,13 +136,13 @@ export function checkAndEraseTypeScriptFixture(sources, { emitProfile } = {}) {
         reportDiagnostics: true,
       })
       diagnostics('emit', result.diagnostics)
-      const outputName = file.replace(/\.ts$/, '.js')
+      const outputName = toJavaScript(file)
       capture(outputName, result.outputText)
       if (result.sourceMapText) capture(outputName + '.map', result.sourceMapText)
     }
   }
-  if (emitted.has('./types.js')) {
-    const js = ts.createSourceFile('./types.js', emitted.get('./types.js'), options.target, true, ts.ScriptKind.JS)
+  if (emitted.has(typeOutput)) {
+    const js = ts.createSourceFile(typeOutput, emitted.get(typeOutput), options.target, true, ts.ScriptKind.JS)
     const inert = js.statements.every((statement) =>
       ts.isExportDeclaration(statement) && !statement.moduleSpecifier &&
       statement.exportClause && ts.isNamedExports(statement.exportClause) &&
@@ -145,7 +155,7 @@ export function checkAndEraseTypeScriptFixture(sources, { emitProfile } = {}) {
     // not grant that authority: require every non-explicit-type edge, in order,
     // to survive before the runtime profile can see the artifact.
     for (const [name, source] of emitted) {
-      const authored = sourceEdges.filter((e) => e.from === name.replace(/\.js$/, '.ts') &&
+      const authored = sourceEdges.filter((e) => e.from === toTypeScript(name) &&
         e.kind !== 'type-declaration')
       const key = (e) => e.syntax + ':' + e.specifier
       const required = authored.map(key)
@@ -169,9 +179,9 @@ export function checkAndEraseTypeScriptFixture(sources, { emitProfile } = {}) {
       visit(edge.specifier)
     }
   }
-  visit('./entry.js')
+  visit(entry)
   const javascript = Object.fromEntries([...emitted].filter(([name]) => reachable.has(name)))
-  return { javascript, sourceMaps: Object.fromEntries(sourceMaps), sourceEdges, emittedEdges, emitProfile: emitProfile ?? 'ts-5.9.3-erasable/1' }
+  return { entry, javascript, sourceMaps: Object.fromEntries(sourceMaps), sourceEdges, emittedEdges, emitProfile: emitProfile ?? 'ts-5.9.3-erasable/1' }
 }
 
 export function compileTypeScriptFixture(sources, options) {
@@ -192,9 +202,9 @@ export function compileTypeScriptFixture(sources, options) {
 export function exactSourceToken(frontend, sources, generated) {
   try {
     const { file, line, column } = generated
-    if (!['./entry.js', './state.js', './types.js'].includes(file) ||
+    if (!entryPattern.test(file) ||
       !Number.isSafeInteger(line) || !Number.isSafeInteger(column) || line < 1 || column < 1) return null
-    const logicalSource = file.replace(/\.js$/, '.ts')
+    const logicalSource = toTypeScript(file)
     const original = sources[logicalSource]
     const javascript = frontend.javascript[file]
     const raw = JSON.parse(frontend.sourceMaps[file])

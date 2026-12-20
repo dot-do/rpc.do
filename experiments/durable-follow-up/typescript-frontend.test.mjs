@@ -213,3 +213,33 @@ test('refuse incompatible token rewrites and ambiguous or malformed map segments
     assert.equal(exactSourceToken(bad, fixture, control), null)
   }
 })
+
+test('explicit .mts compiles to an unchanged ESM .mjs graph and preserves source suffix in diagnostics', () => {
+  const sources = Object.fromEntries(Object.entries(fixture).map(([name, body]) =>
+    [name.replace(/\.ts$/, '.mts'), body.replaceAll('.js"', '.mjs"')]
+  ))
+  for (const options of [{}, { emitProfile: explicitEmitProfile }]) {
+    const result = compileTypeScriptFixture(sources, options)
+    assert.equal(result.entry, './entry.mjs')
+    assert.deepEqual(Object.keys(result.javascript).sort(), ['./entry.mjs', './state.mjs'])
+    assert.match(result.javascript['./entry.mjs'], /import .* from "\.\/state\.mjs"/)
+    assert.match(result.javascript['./entry.mjs'], /export function run\(/)
+    assert.doesNotMatch(result.javascript['./entry.mjs'], /\brequire\b|\bmodule\.exports\b/)
+    assert.deepEqual(result.emittedEdges, [
+      { from: './entry.mjs', specifier: './state.mjs', syntax: 'import', kind: 'value' },
+    ])
+    assert.ok(result.sourceEdges.some((e) => e.specifier === './state.mjs' && e.resolvedSource === './state.mts'))
+    assert.deepEqual(esmReference(result.plan), [['read', 1], ['read', 7], ['read', 0]])
+    const invalid = { ...sources, './entry.mts': sources['./entry.mts'].replace('mutate(7)', 'mutate(3 + 4)') }
+    assert.throws(() => compileTypeScriptFixture(invalid, options), (error) =>
+      error.phase === 'runtime-profile' && error.generated?.file === './entry.mjs' &&
+      error.source?.file === './entry.mts' && error.source.token === '3')
+  }
+  assert.throws(() => compileTypeScriptFixture({ ...sources, './state.cts': '' }), (error) =>
+    error.phase === 'compiler-input' && /CommonJS/.test(error.message))
+  for (const name of ['./state.cjs', './state.js', './state.ts']) {
+    assert.throws(() => compileTypeScriptFixture({
+      ...sources, './entry.mts': sources['./entry.mts'].replace('./state.mjs', name),
+    }), (error) => error.phase === 'typecheck' && error.codes.includes(2307))
+  }
+})

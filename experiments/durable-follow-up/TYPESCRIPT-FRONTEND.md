@@ -109,3 +109,20 @@ Sidecars include full authored source and are for local diagnostics only.
 They are not copied into a portable Program or sent over RPC. A future
 exported diagnostic service should bind source, emitted bytes and map to
 the compiler artifact revision rather than accepting a caller-supplied map.
+
+### Explicit ESM suffixes
+
+The virtual host admits the same bounded graph in two forms: `.ts` consumed
+by relative `.js` specifiers, or `.mts` consumed by relative `.mjs` specifiers.
+The output suffix and relative specifiers are preserved; source maps map
+`.mjs` tokens back to `.mts`. Mixing variants or trying to resolve an
+unlisted suffix fails; authored `.cts`/`.cjs` modules are explicitly outside
+the ESM profile. This is not Node package-type resolution or CommonJS
+interoperability: no external package.json or package dependencies are read.
+Both emit modes keep the ESM import and export syntax of the accepted graph.
+
+The closed live-binding lowerer accepts `.mjs` without source or artifact
+rewriting. The pinned sibling graph linker at `0fdb9e8` admits only `.js`
+URLs; the integration test passes unchanged `.mjs` output to it and confirms
+rejection, not fallback or suffix rewriting. The unchanged `.js` path remains
+fully linked and transported.

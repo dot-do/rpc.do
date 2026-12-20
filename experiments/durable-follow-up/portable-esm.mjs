@@ -31,9 +31,12 @@ const parse = (name, source) => {
 }
 
 export function lowerLinkedFixture(sources) {
-  demand(Object.keys(sources).sort().join() === './entry.js,./state.js')
-  const provider = parse('./state.js', sources['./state.js'])
-  const consumer = parse('./entry.js', sources['./entry.js'])
+  const extension = Object.hasOwn(sources, './entry.mjs') ? 'mjs' : 'js'
+  const entry = './entry.' + extension
+  const state = './state.' + extension
+  demand(Object.keys(sources).sort().join() === entry + ',' + state)
+  const provider = parse(state, sources[state])
+  const consumer = parse(entry, sources[entry])
   demand(provider.length === 2 && consumer.length === 2)
   const [variable, setter] = provider
   const [dep, exportFn] = consumer
@@ -54,7 +57,7 @@ export function lowerLinkedFixture(sources) {
     tag(effect.expression.operatorToken, 'EqualsToken') && ident(effect.expression.left, binding.name.text) &&
     ident(effect.expression.right, param.name.text))
   demand(tag(dep, 'ImportDeclaration') && !dep.attributes && tag(dep.moduleSpecifier, 'StringLiteral') &&
-    dep.moduleSpecifier.text === './state.js' && !dep.importClause?.name && !dep.importClause?.isTypeOnly &&
+    dep.moduleSpecifier.text === state && !dep.importClause?.name && !dep.importClause?.isTypeOnly &&
     tag(dep.importClause?.namedBindings, 'NamedImports'), dep)
   const imports = dep.importClause.namedBindings.elements
   demand(imports.length === 2 && imports.every((e) => !e.isTypeOnly && ident(e.name) &&

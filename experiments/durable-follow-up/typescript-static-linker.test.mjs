@@ -34,7 +34,11 @@ test('pinned static linker accepts a real overlap of the typed and portable prof
     assert.deepEqual(Object.keys(checked.javascript).sort(), ['./entry.js', './state.js'])
     assert.deepEqual(checked.emittedEdges.map(({ from, specifier, kind }) => [from, specifier, kind]),
       [['./entry.js', './state.js', 'value']])
-    const artifact = JSON.stringify(compileStaticGraph(checked.javascript, './entry.js'))
+    const explicit = checkAndEraseTypeScriptFixture(Object.fromEntries(Object.entries(fixture)
+      .map(([name, body]) => [name.replace(/\.ts$/, '.mts'), body.replaceAll('.js"', '.mjs"')])))
+    assert.equal(explicit.entry, './entry.mjs')
+    assert.throws(() => compileStaticGraph(explicit.javascript, explicit.entry), /Invalid module graph/)
+    const artifact = JSON.stringify(compileStaticGraph(checked.javascript, checked.entry))
     const expected = { status: 'ok', trace: [['./state.js', 1], ['./entry.js', 7]] }
     assert.deepEqual(runStaticGraph(JSON.parse(artifact)), expected)
 
