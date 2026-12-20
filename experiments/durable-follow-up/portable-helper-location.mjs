@@ -50,7 +50,7 @@ export function helperDefaultPrefix(body, arity, need) {
     const [, index, kind, value] = body[pc]
     need(body[pc].length === 4 && Number.isInteger(index) && index > last && index < arity &&
       ((kind === 'value' || kind === 'throw') && scalar(value) || kind === 'capture' && value === null ||
-        kind === 'parameter' && Number.isInteger(value) && value >= 0 && value < index))
+        kind === 'parameter' && Number.isInteger(value) && value >= 0 && value < arity))
     defaults |= 1 << index
     last = index
     pc++
@@ -71,6 +71,8 @@ export function bindHelperParameters(stack, row, body, capture, need) {
     need(fallback)
     const [, , kind, value] = fallback
     if (kind === 'throw') return { error: completion('throw', value) }
+    if (kind === 'parameter' && value >= parameters.length)
+      return { error: { ...completion('throw', null), error: 'ReferenceError' } }
     parameters.push(kind === 'parameter' ? parameters[value] : kind === 'capture' ? capture : value)
   }
   return { parameters, pc }

@@ -62,10 +62,15 @@ export function lowerPause(source, { functionPort = false, sync = false } = {}) 
       !binding.exclamationToken && arrow && ts.isArrowFunction(arrow) && !arrow.type &&
       !arrow.typeParameters && arrow.parameters.length <= (functionPort ? 2 : 0) && arrow.modifiers?.length === 1 &&
       arrow.modifiers[0].kind === ts.SyntaxKind.AsyncKeyword && ts.isBlock(arrow.body))
+    // All parameter names shadow the capture during initialization, even
+    // when their respective slots have not yet been initialized.
     for (const param of arrow.parameters) {
-      need(ts.isIdentifier(param.name) && /^(?:[a-z]|arg[0-9]?)$/.test(param.name.text) &&
+      need(ts.isIdentifier(param.name) && (param.name.text === cellName || /^(?:[a-z]|arg[0-9]?)$/.test(param.name.text)) &&
         !param.type && !param.dotDotDotToken && !param.questionToken && !param.modifiers?.length &&
         !helperParameters.includes(param.name.text))
+      helperParameters.push(param.name.text)
+    }
+    for (const [index, param] of arrow.parameters.entries()) {
       if (param.initializer) {
         const init = param.initializer
         let kind = 'value'
@@ -82,12 +87,12 @@ export function lowerPause(source, { functionPort = false, sync = false } = {}) 
         }
         let value
         if (kind === 'value' && ts.isIdentifier(literal)) {
-          if (literal.text === cellName) { kind = 'capture'; value = null }
+          const slot = helperParameters.indexOf(literal.text)
+          if (slot >= 0) { kind = 'parameter'; value = slot }
           else {
-            const index = helperParameters.indexOf(literal.text)
-            need(index >= 0)
-            kind = 'parameter'
-            value = index
+            need(literal.text === cellName)
+            kind = 'capture'
+            value = null
           }
         } else {
           value = literal.kind === ts.SyntaxKind.NullKeyword ? null :
@@ -96,9 +101,8 @@ export function lowerPause(source, { functionPort = false, sync = false } = {}) 
             ts.isNumericLiteral(literal) && /^(0|[1-9][0-9]{0,5})$/.test(literal.getText()) ? Number(literal.text) : undefined
         }
         need(value !== undefined)
-        helperDefaults.push(['defaultHelperParam', helperParameters.length, kind, value])
+        helperDefaults.push(['defaultHelperParam', index, kind, value])
       }
-      helperParameters.push(param.name.text)
     }
     helperBody = arrow.body.statements
   }
@@ -140,7 +144,8 @@ export function lowerPause(source, { functionPort = false, sync = false } = {}) 
     } else if (ts.isBinaryExpression(n)) {
       const op = n.operatorToken.getText()
       if (op === '=') {
-        need(cellName && ts.isIdentifier(n.left) && n.left.text === cellName)
+        need(cellName && ts.isIdentifier(n.left) && n.left.text === cellName &&
+          (!loweringHelper || !helperParameters.includes(cellName)))
         emit(instructions, n.right, depth + 1)
         instructions.push(['setCell'])
         return

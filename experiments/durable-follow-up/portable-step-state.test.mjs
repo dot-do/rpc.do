@@ -675,7 +675,7 @@ test('helper parameters are evaluated left-to-right and preserved independently 
   assert.deepEqual(expected, {result: {kind: 'return', value: 28}, observations: [3,6,12]})
 
   for (const bad of [
-    source.replace('(a,b)', '(cell,b)'), source.replace('(a,b)', '(a,a)'),
+    source.replace('(a,b)', '(a,a)'),
     source.replace('(a,b)', '(a,...b)'),
     source.replace('observe(a)', 'a = 7'), source.replace(', cell = cell * 2', ''),
     source.replace('return b + cell', 'return await helper(a,b)'),
@@ -759,7 +759,7 @@ test('static helper defaults distinguish undefined from null and finish argument
   assert.deepEqual(resumeSteppedPauseFunction(plan, clone(a.checkpoint), reply), expected)
   assert.deepEqual(resumePauseFunction(plan, clone(b.checkpoint), reply), expected)
   assert.deepEqual(expected, {result: {kind: 'throw', value: 13}, observations: [5]})
-  for (const extra of ['a', 'b', '7 + 1', '(() => { observe(1); throw 13; })()']) {
+  for (const extra of ['7 + 1', '(() => { observe(1); throw 13; })()']) {
     assert.throws(() => lowerPause(failureSource.replace('(() => { throw 13; })()', extra), {functionPort: true}), /Outside/)
   }
   for (const mutate of [
@@ -816,15 +816,85 @@ test('defaults read initialized earlier bindings and capture after all argument 
     assert.deepEqual(resumeSteppedPauseFunction(plan, clone(a.checkpoint), reply), expected)
     assert.deepEqual(resumePauseFunction(plan, clone(b.checkpoint), reply), expected)
     assert.deepEqual(expected.observations, observeExpected)
-    for (const index of [1, 2, -1]) {
+    for (const index of [2, -1]) {
       const invalid = clone(plan)
       invalid.helper.find(([, , kind]) => kind === 'parameter')[3] = index
       assert.throws(() => startPauseFunction(invalid, initial), /Outside/)
       assert.throws(() => startSteppedPauseFunction(invalid, initial), /Outside/)
     }
-    for (const init of ['b', 'await pause("bad")', 'missing', 'cell = 5']) {
+    for (const init of ['await pause("bad")', 'missing', 'cell = 5']) {
       assert.throws(() => lowerPause(source.replace('b = a', 'b = ' + init), {functionPort: true}), /Outside/)
     }
-    assert.throws(() => lowerPause(source.replace('a = cell', 'a = b'), {functionPort: true}), /Outside/)
   }
+})
+
+test('self and forward default references throw a catchable TDZ error after arguments', async () => {
+  const { startSteppedPauseFunction, resumeSteppedPauseFunction } = await import('./portable-step-state.mjs')
+  for (const [params, args, entry] of [
+    ['a = a', '', 0],
+    ['cell = cell', '', 42],
+    ['a = b, b', "undefined, cell = await pause('argument')", 0],
+  ]) {
+    const source = "export async function run(cell){const helper = async (" + params + ") => {observe(99); return 99;}; try {return await helper(" +
+      args + ");} catch {observe(cell); return 11;} finally {observe(12);} }"
+    const tape = []
+    const labels = []
+    const observe = (v) => tape.push(v)
+    const pause = async (label) => { labels.push(label); return 9 }
+    const native = async (cell) => {
+      try {
+        if (params === 'a = a') return await (async (a = a) => { observe(99); return 99 })()
+        if (params === 'cell = cell') return await (async (cell = cell) => { observe(99); return 99 })()
+        return await (async (a = b, b) => { observe(99); return 99 })(undefined, cell = await pause('argument'))
+      } catch (caught) {
+        assert.equal(caught.name, 'ReferenceError')
+        observe(cell); return 11
+      } finally { observe(12) }
+    }
+    const expected = {result: {kind: 'return', value: await native(entry)}, observations: tape}
+    const plan = clone(lowerPause(source, {functionPort: true}))
+    let a = startSteppedPauseFunction(plan, entry)
+    let b = startPauseFunction(plan, entry)
+    if (args) {
+      assert.deepEqual([a.label, a.step, a.checkpoint.caller], [labels[0], b.step, null])
+      const reply = {kind: 'resolve', value: 9, step: a.step}
+      a = resumeSteppedPauseFunction(plan, clone(a.checkpoint), reply)
+      b = resumePauseFunction(plan, clone(b.checkpoint), reply)
+    }
+    assert.deepEqual(a, expected)
+    assert.deepEqual(b, expected)
+  }
+})
+
+test('uncaught default TDZ survives a finally pause as a distinct error completion', async () => {
+  const { startSteppedPauseFunction, resumeSteppedPauseFunction } = await import('./portable-step-state.mjs')
+  const source = "export async function run(cell){const helper = async (cell = cell) => {observe(cell); return cell;}; try {return await helper();} finally {observe(await pause('cleanup'));} }"
+  const observations = []
+  const observe = (value) => observations.push(value)
+  const pause = async () => 8
+  const native = async (cell) => {
+    const helper = async (cell = cell) => { observe(cell); return cell }
+    try { return await helper() }
+    finally { observe(await pause()) }
+  }
+  const expected = await native(42).then(() => assert.fail('expected native TDZ'), (caught) => ({
+    result: {kind: 'throw', value: null, error: caught.name}, observations,
+  }))
+  const plan = clone(lowerPause(source, {functionPort: true}))
+  const a = startSteppedPauseFunction(plan, 42)
+  const b = startPauseFunction(plan, 42)
+  assert.deepEqual([a.label, a.step], ['cleanup', b.step])
+  assert.deepEqual(a.checkpoint.pending, expected.result)
+  for (const error of [null, 'TypeError']) {
+    const forged = clone(a.checkpoint)
+    forged.pending.error = error
+    assert.throws(() => resumeSteppedPauseFunction(plan, forged, {kind: 'resolve', value: 8, step: a.step}), /Outside/)
+  }
+  const reply = {kind: 'resolve', value: 8, step: a.step}
+  assert.deepEqual(resumeSteppedPauseFunction(plan, clone(a.checkpoint), reply), expected)
+  assert.deepEqual(resumePauseFunction(plan, clone(b.checkpoint), reply), expected)
+  const supplied = clone(lowerPause(source.replace('helper();', 'helper(6);'), {functionPort: true}))
+  const c = startSteppedPauseFunction(supplied, 42)
+  assert.deepEqual(resumeSteppedPauseFunction(supplied, c.checkpoint, {...reply, step: c.step}),
+    {result: {kind: 'return', value: 6}, observations: [6, 8]})
 })

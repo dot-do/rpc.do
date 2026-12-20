@@ -358,9 +358,14 @@ from explicit null. All argument expressions run first, then defaults
 initialize left to right at callee entry; a thrown default prevents
 body entry. Admission validates mask coverage and the ordered initializer
 prefix, and snapshots pin both and replay initialized values. A default
-may also directly read a strictly earlier initialized parameter or the
-captured cell as it stands after argument evaluation. Each slot is
-initialized in order, and admission requires a reference index below its
-own slot. Self/forward reads are rejected rather than simulating the
-temporal dead zone. General undefined values, arbitrary initializer
-expressions, and non-defaulted omissions remain outside this profile.
+may also directly read a helper parameter or the captured cell as it
+stands after argument evaluation. All parameters shadow the capture,
+but each slot is initialized only at its own turn. A self/forward read
+during default initialization therefore produces a catchable
+`{kind: 'throw', value: null, error: 'ReferenceError'}` completion even
+when the later argument has already been evaluated. This is a stable
+error tag, not a general JavaScript Error object or message contract.
+Malformed references outside the formal slot list remain admission
+failures, not source exceptions. General undefined values, arbitrary
+initializer expressions, and non-defaulted omissions remain outside
+this profile.
