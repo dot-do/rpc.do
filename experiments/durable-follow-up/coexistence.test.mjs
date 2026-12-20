@@ -1402,7 +1402,8 @@ test('negotiated Function instruction steps restore JSON state without accepting
   } finally { globalThis.fetch = saved }
 })
 
-for (const loop of [false, true]) test(`owner-stepped Module output feeds ${loop ? 'three loop iterations' : 'sequential helpers'}`, async () => {
+for (const mode of ['helpers', 'loop', 'jump', 'return', 'throw']) test(`owner-stepped Module output feeds Function: ${mode}`, async () => {
+  const loop = mode === 'loop', jump = mode === 'jump', override = ['return', 'throw'].includes(mode)
   const { compileStaticGraph: compile } = await load('step-linked/static-esm-graph.mjs')
   const { lowerLinkedModuleEnvelope, createLinkedModuleStepper, runLinkedModuleEnvelope,
     linkedEvaluationRecordFormat, replayLinkedModulePrefix, linkedReplayWitnessFormat } = await load('step-linked/linked-module-envelope.mjs')
@@ -1415,8 +1416,11 @@ for (const loop of [false, true]) test(`owner-stepped Module output feeds ${loop
     './b.js': 'observe(3); await pause(1); export const b = 4; observe(b);',
     './c.js': "import { a } from './a.js'; import { b } from './b.js'; observe(a); observe(b);",
   }, './c.js', { asyncDag: 'queued' }))
-  const repliesFor = loop ? [1, 1, 2] : [4, 6]
-  const plan = lowerPause(loop
+  const repliesFor = loop ? [1, 1, 2] : jump ? [7, 8] : override ? [9] : [4, 6]
+  const plan = lowerPause(jump
+    ? "export async function run(cell){ try { while (cell < 9) { cell = cell + 1; if (cell < 8) { try { continue; } finally { observe(await pause('continue')); } } try { break; } finally { observe(await pause('break')); } } return cell; } finally { observe(cell + 20); } }"
+    : override ? "export async function run(cell){ try { while (cell < 8) { try { continue; } finally { " + mode + " await pause('override'); } } return cell; } finally { observe(cell + 10); } }"
+    : loop
     ? "export async function run(cell) { try { while (cell < 10) { observe(cell); cell = cell + await pause('delta'); } return cell; } finally { observe(cell + 10); } }"
     : "export async function run(cell) { const helper = async () => { observe(cell); cell = cell + await pause('delta'); return cell; }; return await helper() + await helper(); }", { functionPort: true })
   const direct = createLinkedModuleStepper(graph, { exportRead })
@@ -1523,11 +1527,24 @@ for (const loop of [false, true]) test(`owner-stepped Module output feeds ${loop
       }
       steps.push(stepped.step)
       const reply = { kind: 'resolve', step: stepped.step, value: repliesFor[steps.length - 1] }
+      if (jump || override) {
+        assert.equal(stepped.checkpoint.loopPending.record.kind, chronology.length === 2 ? 'break' : 'continue')
+        const forged = copy(stepped.checkpoint)
+        forged.loopPending.target++
+        await assert.rejects(async () => rpc.resumeFunction(functionCap, forged, reply), /wrong function checkpoint/)
+        assert.deepEqual(published, [['module', full.trace]])
+      }
       old = resumePauseFunction(plan, old.checkpoint, reply)
       stepped = await rpc.resumeFunction(functionCap, copy(stepped.checkpoint), reply)
     }
-    assert.deepEqual(chronology, repliesFor.map(() => 'delta'))
+    assert.deepEqual(chronology, jump ? ['continue', 'break'] : override ? ['override'] : repliesFor.map(() => 'delta'))
     assert.deepEqual(stepped, old)
+    if (jump || override) {
+      const observations = jump ? [7, 8, 28] : [16]
+      assert.deepEqual(stepped, { result: { kind: mode === 'throw' ? 'throw' : 'return', value: jump ? 8 : 9 }, observations })
+      assert.deepEqual(published, [['module', full.trace], ['function', observations]])
+      return
+    }
     const observations = []
     let cell = full.output.value, replies = [...repliesFor]
     const helper = async () => { observations.push(cell); cell += await Promise.resolve(replies.shift()); return cell }
@@ -1585,5 +1602,53 @@ test('bounded ring capability transports four/five nodes with independent siblin
       [expected[0], 17, expected[1]])
     assert.equal(requests - before, 1)
     assert.deepEqual(published, expected.map(({ status, trace }) => [status, trace]))
+  } finally { globalThis.fetch = saved }
+})
+
+test('canonical chord negotiation exposes a live cell only on successful evaluation', async () => {
+  const { compileStaticGraph: compile } = await load('chord-linked/static-esm-graph.mjs')
+  const { linkedChordFormat: capability, requiredLinkedEnvelopeCapability, lowerLinkedModuleEnvelope: lower,
+    runLinkedModuleEnvelope: run } = await load('chord-linked/linked-module-envelope.mjs')
+  const exportRead = { module: './c.js', export: 'latest', cell: './m3.js:val', type: 'number' }
+  const profiles = [
+    ['ok', 'ok', [3, 9, 8, 2, 1, 0, 2, 0]],
+    ['reject', 'FixtureRejection', [3, 9]],
+    ['tdz', 'ReferenceError', [9]],
+  ]
+  const plans = profiles.map(([dir]) => {
+    const src = Object.fromEntries(['c', 'watch', 'sibling', 'm0', 'm1', 'm2', 'm3'].map((m) =>
+      ['./' + m + '.js', readFileSync(resolve(root, 'chord-linked/ring-esm-fixtures/chord-' + dir, m + '.js'), 'utf8')]))
+    src['./c.js'] += "export { val as latest } from './m3.js';"
+    return lower(compile(src, './c.js', { asyncDag: 'chord-cycle', namespaces: true }))
+  })
+  let accepted = 0, requests = 0
+  class Endpoint extends RpcTarget {
+    capabilities() { return [capability] }
+    run(version, plan) {
+      assert.equal(requiredLinkedEnvelopeCapability(plan), version)
+      assert.equal(version, capability)
+      const result = run(plan, { exportRead })
+      accepted++
+      return result
+    }
+  }
+  const saved = globalThis.fetch, endpoint = new Endpoint()
+  globalThis.fetch = (url, init) => {
+    requests++
+    return newHttpBatchRpcResponse(new Request(url, init), endpoint)
+  }
+  try {
+    const rpc = RPC(http('https://fixture.invalid/linked-chord'))
+    assert.deepEqual(await rpc.capabilities(), [capability])
+    await assert.rejects(async () => rpc.run('unsupported', plans[0]))
+    await assert.rejects(async () => rpc.run(capability, { ...plans[0], format: 'unsupported' }))
+    assert.equal(accepted, 0)
+    const before = requests
+    const actual = await Promise.all(plans.map((p) => rpc.run(capability, p)))
+    assert.equal(requests - before, 1)
+    assert.deepEqual(actual, plans.map((p) => run(p, { exportRead })))
+    assert.deepEqual(actual.map(({ status, trace }) => [status, trace.map(([, value]) => value)]),
+      profiles.map(([, status, values]) => [status, values]))
+    assert.deepEqual(actual.map((r) => r.output), [{ ...exportRead, value: 8 }, undefined, undefined])
   } finally { globalThis.fetch = saved }
 })

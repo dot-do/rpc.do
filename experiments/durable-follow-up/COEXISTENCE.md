@@ -286,3 +286,11 @@ watcher) and five-node language rejection match the pinned native fixture
 expectations. The capability admits closed simple rings of 4–8 nodes; this
 transport gate exercises only 4 and 5. Wrong capability and an invalid chord
 reject without publishing observations.
+
+The Function fixture separately exercises preserving pending continue and
+break across paused cleanup, and replacing a pending jump with a cleanup
+return or throw. Altered targets fail owner comparison before Function tape
+publication. The negotiated linked-chord cohort uses the canonical envelope
+and runner, not the standalone scheduler. Success exposes live value 8;
+legal rejection and TDZ carry their expected traces without exposed output.
+This chord cohort does not assert checkpoint or step support.
