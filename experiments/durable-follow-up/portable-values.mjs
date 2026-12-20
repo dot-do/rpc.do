@@ -5,7 +5,7 @@ const ops = new Set(['+', '-', '*', '/', '%', '===', '!==', '<', '<=', '>', '>='
 const id = /^[a-z][a-z0-9]{0,15}$/
 const keyword = new Set('await break case catch class const continue debugger default delete do else enum export extends false finally for function if implements import in instanceof interface let new null package private protected public return static super switch this throw true try typeof var void while with yield eval arguments'.split(' '))
 const validId = (n) => typeof n === 'string' && id.test(n) && !keyword.has(n)
-const format = 'portable-values/1'
+const format = 'portable-values/2'
 const need = (ok) => { if (!ok) throw new Error('Outside portable values profile') }
 const isString = (v) => typeof v === 'string' && v.length <= 128
 const primitive = (v) => v === null || typeof v === 'boolean' || isString(v) ||
@@ -32,6 +32,18 @@ export function lowerValues(source) {
     if (n.kind === ts.SyntaxKind.FalseKeyword) return ['lit', false]
     if (n.kind === ts.SyntaxKind.NullKeyword) return ['lit', null]
     if (ts.isIdentifier(n)) return ['get', name(n)]
+    if (ts.isArrowFunction(n)) {
+      need(!n.modifiers?.length && !n.type && !n.typeParameters && n.parameters.length <= 2 && ts.isBlock(n.body))
+      const params = n.parameters.map((p) => {
+        need(!p.type && !p.initializer && !p.dotDotDotToken && !p.questionToken && !p.modifiers?.length)
+        return name(p.name)
+      })
+      return ['closure', params, block(n.body, d + 1)]
+    }
+    if (ts.isCallExpression(n)) {
+      need(!n.questionDotToken && !n.typeArguments && n.arguments.length <= 2)
+      return ['call', expr(n.expression, d + 1), n.arguments.map((a) => expr(a, d + 1))]
+    }
     if (ts.isBinaryExpression(n)) {
       const operator = n.operatorToken.getText()
       if (operator === '=') return ['assign', name(n.left), expr(n.right, d + 1)]
@@ -83,31 +95,45 @@ function validate(plan) {
     else if (op === 'get') need(v.length === 2 && validId(a))
     else if (op === 'assign') { need(v.length === 3 && validId(a)); e(b, d + 1) }
     else if (op === 'binary') { need(v.length === 4 && ops.has(a)); e(b, d + 1); e(c, d + 1) }
-    else need(false)
+    else if (op === 'closure') {
+      need(v.length === 3 && Array.isArray(a) && a.length <= 2 && a.every(validId) && new Set(a).size === a.length)
+      blockCheck(b, d + 1, a)
+    } else if (op === 'call') {
+      need(v.length === 3 && Array.isArray(b) && b.length <= 2)
+      e(a, d + 1); for (const arg of b) e(arg, d + 1)
+    } else need(false)
   }
-  function b(v, d, parameter) {
+  function blockCheck(v, d, parameters = []) {
     tick(d); need(Array.isArray(v))
-    const names = new Set(parameter ? [parameter] : [])
+    const names = new Set(parameters)
     for (const s of v) {
       tick(d); need(Array.isArray(s))
       const [op, x, y, z] = s
       if (op === 'decl') { need(s.length === 4 && validId(x) && !names.has(x) && typeof y === 'boolean'); names.add(x); e(z, d + 1) }
       else if (['return', 'throw', 'expr'].includes(op)) { need(s.length === 2); e(x, d + 1) }
-      else if (op === 'block') { need(s.length === 2); b(x, d + 1) }
-      else if (op === 'if') { need(s.length === 4); e(x, d + 1); b(y, d + 1); b(z, d + 1) }
-      else if (op === 'try') { need(s.length === 4 && validId(y)); b(x, d + 1); b(z, d + 1, y) }
+      else if (op === 'block') { need(s.length === 2); blockCheck(x, d + 1) }
+      else if (op === 'if') { need(s.length === 4); e(x, d + 1); blockCheck(y, d + 1); blockCheck(z, d + 1) }
+      else if (op === 'try') { need(s.length === 4 && validId(y)); blockCheck(x, d + 1); blockCheck(z, d + 1, [y]) }
       else need(false)
     }
   }
-  b(plan.code, 0)
+  blockCheck(plan.code, 0)
 }
 
 class Abrupt {
   constructor(kind, value) { this.kind = kind; this.value = value }
 }
 
+// Runtime-only values cannot be injected as literals or sent over the wire.
+class Closure {
+  constructor(params, code, scopes) { Object.assign(this, { params, code, scopes }) }
+}
+
 export function runValues(plan) {
   validate(plan)
+  let budget = 2048
+  let frames = 0
+  const tick = () => need(--budget >= 0)
   const lookup = (scopes, key) => {
     for (let i = scopes.length - 1; i >= 0; i--) if (scopes[i].has(key)) {
       const cell = scopes[i].get(key)
@@ -117,7 +143,23 @@ export function runValues(plan) {
     throw new Abrupt('ReferenceError')
   }
   function evaluate([op, a, l, r], scopes) {
+    tick()
     if (op === 'lit') return a
+    if (op === 'closure') return new Closure(a, l, scopes)
+    if (op === 'call') {
+      const callee = evaluate(a, scopes)
+      const args = l.map((arg) => evaluate(arg, scopes))
+      if (!(callee instanceof Closure)) throw new Abrupt('TypeError')
+      need(frames < 32)
+      frames++
+      try {
+        body(callee.code, callee.scopes, callee.params.map((name, i) => [name, args[i]]))
+        return undefined
+      } catch (error) {
+        if (error instanceof Abrupt && error.kind === 'return') return error.value
+        throw error
+      } finally { frames-- }
+    }
     if (op === 'get') return lookup(scopes, a).value
     if (op === 'assign') {
       const value = evaluate(l, scopes)
@@ -131,8 +173,15 @@ export function runValues(plan) {
     if (a === '||') return x || evaluate(r, scopes)
     if (a === '??') return x ?? evaluate(r, scopes)
     const y = evaluate(r, scopes)
+    // Equality/Boolean operators preserve identity/truthiness; coercing a
+    // closure to a primitive would require modeling ECMAScript Function objects.
+    need(a === '===' || a === '!==' || !(x instanceof Closure || y instanceof Closure))
     switch (a) {
-      case '+': return x + y
+      case '+': {
+        const value = x + y
+        need(typeof value !== 'string' || value.length <= 4096)
+        return value
+      }
       case '-': return x - y
       case '*': return x * y
       case '/': return x / y
@@ -145,12 +194,13 @@ export function runValues(plan) {
       case '>=': return x >= y
     }
   }
-  function body(code, outer, parameter) {
+  function body(code, outer, parameters = []) {
     const inner = new Map()
-    if (parameter) inner.set(parameter[0], { ready: true, mutable: true, value: parameter[1] })
+    for (const [name, value] of parameters) inner.set(name, { ready: true, mutable: true, value })
     for (const [op, name, mutable] of code) if (op === 'decl') inner.set(name, { mutable, ready: false })
     const scopes = [...outer, inner]
     for (const [op, a, b, c] of code) {
+      tick()
       if (op === 'decl') Object.assign(inner.get(a), { value: evaluate(c, scopes), ready: true })
       else if (op === 'expr') evaluate(a, scopes)
       else if (op === 'return' || op === 'throw') throw new Abrupt(op, evaluate(a, scopes))
@@ -161,14 +211,17 @@ export function runValues(plan) {
           // Only explicit thrown primitive values are catchable in this profile.
           // JS Error objects (and all object operations) remain unsupported.
           if (!(error instanceof Abrupt) || error.kind !== 'throw') throw error
-          body(c, scopes, [b, error.value])
+          body(c, scopes, [[b, error.value]])
         }
       }
     }
   }
   try { body(plan.code, []); return { kind: 'return', value: undefined } }
   catch (error) {
-    if (error instanceof Abrupt) return { kind: error.kind, ...(Object.hasOwn(error, 'value') ? { value: error.value } : {}) }
+    if (error instanceof Abrupt) {
+      need(!(error.value instanceof Closure))
+      return { kind: error.kind, value: error.value }
+    }
     throw error
   }
 }

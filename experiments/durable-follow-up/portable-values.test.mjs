@@ -31,3 +31,53 @@ test('unsupported syntax and late malformed IR reject before running', () => {
   plan.code.push(['unexpected'])
   assert.throws(() => runValues(plan), /Outside portable values profile/)
 })
+
+test('first-class closures retain mutable cells, not caller scope or snapshots', () => {
+  const cases = [
+    [
+      'let n = 1; const f = () => { n = n + 1; return n; }; f(); n = 7; return f();',
+      { kind: 'return', value: 8 },
+    ],
+    [
+      'const make = (n) => { return () => { n = n + 1; return n; }; }; const a = make(0); const b = make(9); return a() * 100 + b();',
+      { kind: 'return', value: 110 },
+    ],
+    [
+      'let n = 1; const f = () => { return n; }; { let n = 9; return f(); }',
+      { kind: 'return', value: 1 },
+    ],
+    [
+      'const f = (a, b) => { return a * 10 + b; }; let n = 0; return f(n = 3, n = n + 1);',
+      { kind: 'return', value: 34 },
+    ],
+    [
+      'const f = () => { throw 7; }; try { return f(); } catch (err) { return err + 1; }',
+      { kind: 'return', value: 8 },
+    ],
+    [
+      'const f = (n) => { if (n === 0) { return 1; } return n * f(n - 1); }; return f(4);',
+      { kind: 'return', value: 24 },
+    ],
+    [
+      'const f = (a, b) => { return a === b; }; return f();',
+      { kind: 'return', value: true },
+    ],
+    [
+      'const f = () => { return 1; }; return f === f && f !== (() => { return 1; });',
+      { kind: 'return', value: true },
+    ],
+  ]
+  for (const [body, expected] of cases) assert.deepEqual(execute(body), expected, body)
+})
+
+test('closures reject unsupported forms and cap recursion', () => {
+  for (const body of [
+    'const f = (a, a) => { return a; }; return f();',
+    'const f = (a) => { let a = 1; return a; }; return f();',
+    'const f = () => { return globalThis.fetch("x"); }; return 1;',
+    'const f = (...args) => { return 1; }; return f();',
+    'const f = () => { return 1; }; return f;',
+    'const f = () => { return 1; }; return f + "";',
+    'const f = () => { return f(); }; return f();',
+  ]) assert.throws(() => execute(body), /Outside portable values profile/, body)
+})
