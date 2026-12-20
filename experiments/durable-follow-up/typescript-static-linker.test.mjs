@@ -1,0 +1,68 @@
+import assert from 'node:assert/strict'
+import { execFileSync } from 'node:child_process'
+import { mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { join } from 'node:path'
+import { fileURLToPath, pathToFileURL } from 'node:url'
+import { test } from 'node:test'
+import { RpcTarget, newHttpBatchRpcResponse } from 'capnweb'
+import { RPC } from '../../src/index.ts'
+import { http } from '../../src/transports.ts'
+import { checkAndEraseTypeScriptFixture } from './portable-ts.mjs'
+
+const linkerCommit = '0fdb9e83f577b1b4b5798150ef252cc93f0996b9'
+const linkerPath = 'experiments/durable-follow-up/static-esm-graph.mjs'
+const repository = fileURLToPath(new URL('../../', import.meta.url))
+const fixture = {
+  './types.ts': 'export type Count = number;',
+  './state.ts': 'import type { Count } from "./types.js"; export type * from "./types.js"; declare function observe(n: number): void; export let count: Count = 1; observe(count); count = 7;',
+  './entry.ts': 'import { type Count, count as value } from "./state.js"; declare function observe(n: number): void; const seen: Count = value; observe(seen);',
+}
+
+test('pinned static linker accepts a real overlap of the typed and portable profiles', async () => {
+  // Materialize only our sibling's pinned implementation; never resolve code
+  // based on a fixture, checkout its branch, or evaluate the fixture's JS.
+  const pinned = execFileSync('git', ['--no-replace-objects', 'show', linkerCommit + ':' + linkerPath],
+    { cwd: repository, timeout: 2000, maxBuffer: 32768 })
+  const scratch = mkdtempSync(join(repository, '.static-linker-'))
+  const saved = globalThis.fetch
+  try {
+    globalThis.fetch = () => { throw Error('Unexpected transport before runtime') }
+    const file = join(scratch, 'linker.mjs')
+    writeFileSync(file, pinned, { flag: 'wx' })
+    const { compileStaticGraph, runStaticGraph, staticGraphFormat } = await import(pathToFileURL(file))
+    const checked = checkAndEraseTypeScriptFixture(fixture)
+    assert.deepEqual(Object.keys(checked.javascript).sort(), ['./entry.js', './state.js'])
+    assert.deepEqual(checked.emittedEdges.map(({ from, specifier, kind }) => [from, specifier, kind]),
+      [['./entry.js', './state.js', 'value']])
+    const artifact = JSON.stringify(compileStaticGraph(checked.javascript, './entry.js'))
+    const expected = { status: 'ok', trace: [['./state.js', 1], ['./entry.js', 7]] }
+    assert.deepEqual(runStaticGraph(JSON.parse(artifact)), expected)
+
+    const effect = checkAndEraseTypeScriptFixture({
+      ...fixture, './state.ts': fixture['./state.ts'].replace('import type { Count }', 'import { type Count }'),
+    })
+    assert.deepEqual(effect.emittedEdges.map(({ from, specifier, kind }) => [from, specifier, kind]),
+      [['./entry.js', './state.js', 'value'], ['./state.js', './types.js', 'effect-only']])
+    assert.throws(() => compileStaticGraph(effect.javascript, './entry.js'), /Unsupported syntax/)
+
+    class Endpoint extends RpcTarget {
+      capabilities() { return [staticGraphFormat] }
+      run(bytes) { return runStaticGraph(JSON.parse(bytes)) }
+    }
+    const endpoint = new Endpoint()
+    let batches = 0
+    globalThis.fetch = (url, init) => {
+      assert.equal(String(url), 'https://fixture.invalid/typed-static')
+      batches++
+      return newHttpBatchRpcResponse(new Request(url, init), endpoint)
+    }
+    const rpc = RPC(http('https://fixture.invalid/typed-static'))
+    assert.deepEqual(await rpc.capabilities(), [staticGraphFormat])
+    const before = batches
+    assert.deepEqual(await rpc.run(artifact), expected)
+    assert.equal(batches - before, 1)
+  } finally {
+    globalThis.fetch = saved
+    rmSync(scratch, { recursive: true, force: true })
+  }
+})

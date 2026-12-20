@@ -54,3 +54,18 @@ proof of type resolution, dynamic imports, or ESM evaluation.
   accepts nonempty named imports and top-level statements, not effect-only imports
   or the setter/entry function profile. Extend its versioned contract to keep
   ordered dependency edges separate from imported names before connecting it.
+
+### Pinned linker profile overlap
+
+`typescript-static-linker.test.mjs` materializes the sibling implementation
+from commit `0fdb9e83f577b1b4b5798150ef252cc93f0996b9` in the same repository;
+it needs that commit object locally, not the sibling worktree. It feeds the
+emitted source map unchanged to `compileStaticGraph`, at a bounded intersection:
+top-level typed declarations, a named import, and typed ambient observations.
+Reference expectations, the sibling local runner, and one in-process Cap’n Web
+run agree on a fixed ordered observation trace after serialized artifact
+handoff. A preserved empty import edge is explicitly rejected by the pinned
+linker; it is never rewritten or omitted for compatibility.
+
+This is integration conformance of one fixture, not proof that either module
+profile implements all JavaScript imports or that frontend typing is sound.
