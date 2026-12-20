@@ -400,3 +400,9 @@ and module settlement distinct jobs. The fulfill callback transforms the
 scalar; rejection preserves it without calling the fulfillment callback.
 A separately scoped input pause still consumes exactly the fixture reply,
 and external replies cannot advance either internal reaction.
+
+Two-arm intrinsic rules are now covered at the wire boundary. Fulfillment
+skips the dormant throw handler; rejection recovery releases the dependent
+only at Module settlement. A selected Function throw survives the separate
+cleanup pause. Malformed dormant recipes and external replies to internal
+reactions are rejected without publishing a result.
