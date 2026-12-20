@@ -264,3 +264,13 @@ with the pinned predecessor on selected/cleanup chronology, result 7
 and tape [6, 9]. Wrong capability/profile, an attempted Module record
 restore and caller-supplied argument are refused. An owner-bound fixture
 checkpoint is not a grant of authority or evidence of durable recovery.
+
+The owner-stepped cohort also negotiates read-only Module prefix verification.
+A complete valid witness reveals the same fixture result without making the
+owner result available or publishing observations; reordering jobs rejects.
+The actual owner-driven output (6) feeds two sequential calls to the same
+awaited Function helper. Both yield the label delta, but the first site reply
+cannot complete the second activation. The final result (26) and observations
+(6, 10) match the existing evaluator and authored native control. Publication
+remains separate and terminal for each profile; this is not authenticated
+checkpoint transfer or durable execution.
