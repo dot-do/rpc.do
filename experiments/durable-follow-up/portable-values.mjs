@@ -5,7 +5,7 @@ const ops = new Set(['+', '-', '*', '/', '%', '===', '!==', '<', '<=', '>', '>='
 const id = /^[a-z][a-z0-9]{0,15}$/
 const keyword = new Set('await break case catch class const continue debugger default delete do else enum export extends false finally for function if implements import in instanceof interface let new null package private protected public return static super switch this throw true try typeof var void while with yield eval arguments'.split(' '))
 const validId = (n) => typeof n === 'string' && id.test(n) && !keyword.has(n)
-const format = 'portable-values/4'
+const format = 'portable-values/5'
 const need = (ok) => { if (!ok) throw new Error('Outside portable values profile') }
 const excludedKeys = new Set([
   '__proto__', 'constructor', 'hasOwnProperty', 'isPrototypeOf', 'propertyIsEnumerable',
@@ -116,8 +116,14 @@ export function lowerValues(source) {
         return [ts.isBreakStatement(s) ? 'break' : 'continue']
       }
       if (ts.isTryStatement(s)) {
-        need(!s.finallyBlock && s.catchClause?.variableDeclaration && !s.catchClause.variableDeclaration.type)
-        return ['try', block(s.tryBlock, d + 1, loops), name(s.catchClause.variableDeclaration.name), block(s.catchClause.block, d + 1, loops)]
+        const binding = s.catchClause?.variableDeclaration
+        need((s.catchClause || s.finallyBlock) && (!binding || !binding.type && !binding.initializer && !binding.exclamationToken))
+        return ['try',
+          block(s.tryBlock, d + 1, loops),
+          binding ? name(binding.name) : null,
+          s.catchClause ? block(s.catchClause.block, d + 1, loops) : null,
+          s.finallyBlock ? block(s.finallyBlock, d + 1, loops) : null,
+        ]
       }
       throw new Error('Outside portable values profile')
     })
@@ -164,14 +170,20 @@ function validate(plan) {
     const names = new Set(parameters)
     for (const s of v) {
       tick(d); need(Array.isArray(s))
-      const [op, x, y, z] = s
+      const [op, x, y, z, cleanup] = s
       if (op === 'decl') { need(s.length === 4 && validId(x) && !names.has(x) && typeof y === 'boolean'); names.add(x); e(z, d + 1) }
       else if (['return', 'throw', 'expr'].includes(op)) { need(s.length === 2); e(x, d + 1) }
       else if (op === 'block') { need(s.length === 2); blockCheck(x, d + 1, [], loops) }
       else if (op === 'if') { need(s.length === 4); e(x, d + 1); blockCheck(y, d + 1, [], loops); blockCheck(z, d + 1, [], loops) }
       else if (op === 'while') { need(s.length === 3); e(x, d + 1); blockCheck(y, d + 1, [], loops + 1) }
       else if (op === 'break' || op === 'continue') need(s.length === 1 && loops > 0)
-      else if (op === 'try') { need(s.length === 4 && validId(y)); blockCheck(x, d + 1, [], loops); blockCheck(z, d + 1, [y], loops) }
+      else if (op === 'try') {
+        need(s.length === 5 && (y === null || validId(y)) &&
+          (z !== null || cleanup !== null) && (z !== null || y === null))
+        blockCheck(x, d + 1, [], loops)
+        if (z !== null) blockCheck(z, d + 1, y === null ? [] : [y], loops)
+        if (cleanup !== null) blockCheck(cleanup, d + 1, [], loops)
+      }
       else need(false)
     }
   }
@@ -312,7 +324,7 @@ export function runValues(plan) {
     for (const [name, value] of parameters) inner.set(name, { ready: true, mutable: true, value })
     for (const [op, name, mutable] of code) if (op === 'decl') inner.set(name, { mutable, ready: false })
     const scopes = [...outer, inner]
-    for (const [op, a, b, c] of code) {
+    for (const [op, a, b, c, cleanup] of code) {
       tick()
       if (op === 'decl') Object.assign(inner.get(a), { value: evaluate(c, scopes), ready: true })
       else if (op === 'expr') evaluate(a, scopes)
@@ -329,12 +341,22 @@ export function runValues(plan) {
           }
         }
       } else if (op === 'try') {
-        try { body(a, scopes) } catch (error) {
-          // JS abrupt throw completions are catchable; validation/resource
-          // errors are outside the modeled language and must escape.
-          if (!(error instanceof Abrupt) || error.kind !== 'throw') throw error
-          body(c, scopes, [[b, error.value]])
+        let pending
+        try {
+          try { body(a, scopes) } catch (error) {
+            if (!(error instanceof Abrupt) || error.kind !== 'throw' || c === null) throw error
+            body(c, scopes, b === null ? [] : [[b, error.value]])
+          }
+        } catch (error) {
+          // Resource and validation limits are not language completions: the
+          // interpreter stops rather than continuing page code in finally.
+          if (!(error instanceof Abrupt)) throw error
+          pending = error
         }
+        // Abrupt cleanup replaces the pending completion. Normal cleanup
+        // leaves it untouched, including a previously captured return value.
+        if (cleanup !== null) body(cleanup, scopes)
+        if (pending) throw pending
       }
     }
   }

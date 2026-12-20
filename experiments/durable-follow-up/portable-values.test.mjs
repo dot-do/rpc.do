@@ -25,7 +25,7 @@ test('bounded arithmetic, scopes, short-circuit and explicit exceptions', () => 
 test('unsupported syntax and late malformed IR reject before running', () => {
   for (const body of [
     'return 1; import("x");', 'return 1; globalThis.fetch("x");',
-    'return 1 ?? false || true;', 'try {return 1;} finally {}', 'let n = 1; let n = 2;',
+    'return 1 ?? false || true;', 'try {return 1;} finally {new Proxy({}, {});}', 'let n = 1; let n = 2;',
   ]) assert.throws(() => execute(body), /Outside portable values profile/, body)
   const plan = lowerValues('export function run(){ return 1; }')
   plan.code.push(['unexpected'])
@@ -170,5 +170,39 @@ test('holes, labels and escaped loop completions reject; limits escape catch', (
   ]) assert.throws(() => execute(source), /Outside portable values profile/, source)
   const plan = lowerValues('export function run() { return 4; }')
   plan.code.push(['continue'])
+  assert.throws(() => runValues(plan), /Outside portable values profile/)
+})
+
+test('authored native controls agree for finally completion precedence', () => {
+  const controls = [
+    ['let n = 1; try { return n; } finally { n = 9; }',
+      () => { let n = 1; try { return n } finally { n = 9 } }],
+    ['try { throw 1; } finally { return 7; }', () => { try { throw 1 } finally { return 7 } }],
+    ['try { try { return 1; } finally { throw 7; } } catch (e) { return e; }',
+      () => { try { try { return 1 } finally { throw 7 } } catch (e) { return e } }],
+    ['let n = 0; try { try { throw 1; } catch { n = 2; throw 5; } finally { n = n * 10; } } catch (e) { return n + e; }',
+      () => { let n = 0; try { try { throw 1 } catch { n = 2; throw 5 } finally { n = n * 10 } } catch (e) { return n + e } }],
+    ['let n = 0; let i = 0; while (i < 3) { i = i + 1; try { if (i === 1) { continue; } break; } finally { n = n + 3; } } return i * 10 + n;',
+      () => { let n = 0; let i = 0; while (i < 3) { i = i + 1; try { if (i === 1) { continue } break } finally { n = n + 3 } } return i * 10 + n }],
+    ['let i = 0; while (i < 3) { i = i + 1; try { break; } finally { continue; } } return i;',
+      () => { let i = 0; while (i < 3) { i = i + 1; try { break } finally { continue } } return i }],
+    ['let i = 0; while (i < 3) { i = i + 1; try { continue; } finally { break; } } return i;',
+      () => { let i = 0; while (i < 3) { i = i + 1; try { continue } finally { break } } return i }],
+    ['const a = { n: 1 }; const f = () => { try { return a; } finally { a.n = 9; } }; return f().n;',
+      () => { const a = { n: 1 }; const f = () => { try { return a } finally { a.n = 9 } }; return f().n }],
+    ['let e = 6; try { throw 8; } catch { e = e + 1; } finally { e = e * 2; } return e;',
+      () => { let e = 6; try { throw 8 } catch { e = e + 1 } finally { e = e * 2 } return e }],
+  ]
+  for (const [source, native] of controls) assert.deepEqual(execute(source), { kind: 'return', value: native() })
+})
+
+test('uncatchable faults cannot be swallowed by abrupt finally', () => {
+  for (const source of [
+    'try { while (true) {} } finally { return 7; }',
+    'try { return {} + 1; } catch { return 7; } finally { return 8; }',
+    'try { return 1; } finally { break; }',
+  ]) assert.throws(() => execute(source), /Outside portable values profile/)
+  const plan = lowerValues('export function run(){ try { return 1; } finally { return 7; } }')
+  plan.code[0][4].push(['bad'])
   assert.throws(() => runValues(plan), /Outside portable values profile/)
 })

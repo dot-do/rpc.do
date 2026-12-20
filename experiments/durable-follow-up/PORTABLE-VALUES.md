@@ -1,6 +1,6 @@
 # Portable values profile, wave 1
 
-`portable-values/4` is an experimental pure profile. The established
+`portable-values/5` is an experimental pure profile. The established
 TypeScript parser reads one ESM function; the compiler never evaluates source.
 All bounded JSON IR nodes are validated before interpretation. The input to
 the interpreter is a JSON data object, not an arbitrary live JS object.
@@ -11,13 +11,13 @@ booleans and null); binary primitive arithmetic including remainder,
 comparison and strict equality; left-to-right evaluation, operand-preserving
 short circuit including nullish fallback; block scoped initialized let/const,
 assignment, lexical shadowing/TDZ; if/else, return, explicit primitive
-throw/try/catch. Numeric runtime results may include NaN, infinity or negative
+throw/try/catch/finally, including omitted catch bindings. Numeric runtime results may include NaN, infinity or negative
 zero: no JSON encoding of those results is promised. The global undefined binding is available unless shadowed. Runtime unresolved/TDZ
 and const-write faults are catchable as opaque, truthy, identity-bearing
 values; if uncaught, they become diagnostic completion tags. Validation
 and execution limits are not catchable by source programs.
 
-Unsupported: sparse arrays, exotic objects and object-to-primitive coercions; Error properties, construction, coercion or reflection; general Function objects, dynamic this, generators, for/do loops, unary opcodes, finally, destructuring,
+Unsupported: sparse arrays, exotic objects and object-to-primitive coercions; Error properties, construction, coercion or reflection; general Function objects, dynamic this, generators, for/do loops, unary opcodes, destructuring,
 modules beyond the wrapper, async, primitive literal forms outside this
 profile, and host access. This is bounded conformance evidence; no ECMA-262
 proof, full JS implementation, or Cap'n Web integration claim. A preservation
@@ -91,3 +91,20 @@ for empty bodies; budget exhaustion is not a catchable language exception.
 Authored static native cases check the dense scope; no arbitrary source
 evaluation or sparse parity claim. The preservation argument adds induction
 on finite loop iterations and the associated abrupt completion kinds.
+
+## Finally and optional catch bindings
+
+Try execution produces a normal or pending language completion. A catch
+clause handles a throw only, introducing a lexical binding only when one
+was declared. A normal finally leaves the pending completion unchanged;
+an abrupt finally replaces it. A previously evaluated return expression
+is not recomputed after cleanup: a captured primitive stays fixed, while
+mutating a returned object's identity remains observable. Break/continue
+remain scoped to the nearest loop even across nested try/cleanup. A
+resource/validation abort stops the machine without running further source
+cleanup and cannot be masked by source catch or finally.
+
+The preservation step relates pending completion kind and value, and
+compares the state and completion after cleanup. The tests use authored
+native counterparts and verify normal cleanup, abrupt overrides, optional
+bindings, and limits. There is no proof claim.
