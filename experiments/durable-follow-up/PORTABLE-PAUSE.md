@@ -391,5 +391,14 @@ be present and a scalar at every static call site. Admission checks
 arity, masks, counts, frame scope, and safe index reads before running;
 replay reconstructs the array and rejects modified contents.
 Undefined caller input/replies, direct reads of undefined or
-out-of-range indices, array identity, mutation, dynamic indexing, and
-spread are outside the profile.
+out-of-range indices, array identity, mutation, and dynamic indexing are outside the profile.
+
+A static helper call may spread a dense authored array literal, under
+the fixture's unchanged built-in array iteration semantics. Lowering
+replaces it with its ordered elements before applying fixed/default/rest
+arity rules. This uses the same plan as spelling out the arguments.
+Explicit undefined survives flattening as a present rest entry; caller
+pauses and rejections still happen before callee entry. Holes, nested
+spreads, computed iterable expressions, and custom iterators are not
+modeled; the compiler rejects them and oversized flat argument lists
+before producing a plan.

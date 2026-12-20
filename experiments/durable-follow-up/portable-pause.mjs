@@ -148,6 +148,30 @@ export function lowerPause(source, { functionPort = false, sync = false } = {}) 
     return restIndexLiteral(node.argumentExpression)
   }
 
+  function flattenHelperArguments(args, limit) {
+    need(args.length <= 8)
+    const result = []
+    for (const argument of args) {
+      if (ts.isSpreadElement(argument)) {
+        need(functionPort)
+        let literal = argument.expression
+        for (let depth = 0; ts.isParenthesizedExpression(literal); depth++) {
+          need(depth < 8)
+          literal = literal.expression
+        }
+        need(ts.isArrayLiteralExpression(literal) && result.length + literal.elements.length <= limit)
+        for (const element of literal.elements) {
+          need(!ts.isOmittedExpression(element) && !ts.isSpreadElement(element))
+          result.push(element)
+        }
+      } else {
+        need(result.length < limit)
+        result.push(argument)
+      }
+    }
+    return result
+  }
+
   function emit(instructions, n, depth) {
     need(n && depth <= 16 && instructions.length < 40)
     if (ts.isParenthesizedExpression(n)) return emit(instructions, n.expression, depth + 1)
@@ -221,10 +245,11 @@ export function lowerPause(source, { functionPort = false, sync = false } = {}) 
       if (helperBody && ts.isCallExpression(call) && !call.questionDotToken && !call.typeArguments &&
           ts.isIdentifier(call.expression) && call.expression.text === 'helper') {
         const arity = helperParameters.length
-        need(!loweringHelper && call.arguments.length <= arity + (helperRestName ? helperRestLimit : 0))
+        need(!loweringHelper)
+        const flattened = flattenHelperArguments(call.arguments, arity + (helperRestName ? helperRestLimit : 0))
         let supplied = 0
         for (let i = 0; i < arity; i++) {
-          const argument = call.arguments[i]
+          const argument = flattened[i]
           if (!argument || ts.isIdentifier(argument) && argument.text === 'undefined') {
             need(helperDefaults.some(([, index]) => index === i))
           } else {
@@ -234,7 +259,7 @@ export function lowerPause(source, { functionPort = false, sync = false } = {}) 
         }
         const full = (1 << arity) - 1
         if (helperRestName) {
-          const rest = call.arguments.slice(arity)
+          const rest = flattened.slice(arity)
           let undefinedMask = 0
           for (const [index, argument] of rest.entries()) {
             if (ts.isIdentifier(argument) && argument.text === 'undefined') undefinedMask |= 1 << index

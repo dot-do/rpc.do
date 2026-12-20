@@ -1060,3 +1060,56 @@ test('rest frames keep present undefined distinct from null and absent indices',
     }
   }
 })
+
+test('dense literal argument spread preserves caller order and explicit undefined across pauses', async () => {
+  const { startSteppedPauseFunction, resumeSteppedPauseFunction } = await import('./portable-step-state.mjs')
+  const source = "export async function run(cell){const helper = async (a = 9, ...r) => {observe(a); observe(r[0] === undefined); observe(0 in r); observe(r[1]); observe(r[2]); return r.length + await pause('body');}; return await helper(cell = await pause('first'), ...[undefined, cell = cell + await pause('spread')], cell = cell * 2);}"
+  const tape = []
+  const labels = []
+  const values = [2, 3, 4]
+  const observe = (value) => tape.push(value)
+  const pause = async (label) => { labels.push(label); return values[labels.length - 1] }
+  const native = async (cell) => {
+    const helper = async (a = 9, ...r) => {
+      observe(a); observe(r[0] === undefined); observe(0 in r); observe(r[1]); observe(r[2])
+      return r.length + await pause('body')
+    }
+    return await helper(cell = await pause('first'), ...[undefined, cell = cell + await pause('spread')], cell = cell * 2)
+  }
+  const expected = {result: {kind: 'return', value: await native(0)}, observations: tape}
+  const plan = clone(lowerPause(source, {functionPort: true}))
+  let a = startSteppedPauseFunction(plan, 0)
+  let b = startPauseFunction(plan, 0)
+  for (let index = 0; index < values.length; index++) {
+    assert.deepEqual([a.label, a.step], [labels[index], b.step])
+    if (index < 2) {
+      assert.equal(a.checkpoint.caller, null)
+      assert.equal(a.checkpoint.frame.phase, 'body')
+    } else {
+      assert.deepEqual(a.checkpoint.frame.rest, [{kind: 'portable-rest-undefined'}, 5, 10])
+      assert.deepEqual(a.checkpoint.frame.parameters, [2])
+    }
+    const reply = {kind: 'resolve', value: values[index], step: a.step}
+    a = resumeSteppedPauseFunction(plan, clone(a.checkpoint), reply)
+    b = resumePauseFunction(plan, clone(b.checkpoint), reply)
+  }
+  assert.deepEqual(a, expected)
+  assert.deepEqual(b, expected)
+  assert.deepEqual(expected, {result: {kind: 'return', value: 7}, observations: [2,true,true,5,10]})
+  const original = "...[undefined, cell = cell + await pause('spread')]"
+  const flat = source.replace(original, "undefined, cell = cell + await pause('spread')")
+  assert.deepEqual(plan, lowerPause(flat, {functionPort: true}))
+  const first = startSteppedPauseFunction(plan, 0)
+  const during = resumeSteppedPauseFunction(plan, first.checkpoint, {kind: 'resolve', value: 2, step: first.step})
+  assert.equal(during.label, 'spread')
+  assert.deepEqual(resumeSteppedPauseFunction(plan, clone(during.checkpoint),
+    {kind: 'reject', value: 'stop', step: during.step}),
+    {result: {kind: 'throw', value: 'stop'}, observations: []})
+  for (const replacement of ['...[, 1]', '...cell', "...pause('dynamic')", '...[...[], 1]', '...[1,2,3,4]']) {
+    assert.throws(() => lowerPause(source.replace(original, replacement), {functionPort: true}), /Outside/)
+  }
+  const emptyAndDefault = "export async function run(cell){const helper = async (a = 8) => {return a;};return await helper(...[], ...([undefined]));}"
+  const defaultPlan = clone(lowerPause(emptyAndDefault, {functionPort: true}))
+  assert.deepEqual(startSteppedPauseFunction(defaultPlan, 0), {result: {kind: 'return', value: 8}, observations: []})
+  assert.throws(() => lowerPause(emptyAndDefault.replace('[undefined]', '[1,2]'), {functionPort: true}), /Outside/)
+})
