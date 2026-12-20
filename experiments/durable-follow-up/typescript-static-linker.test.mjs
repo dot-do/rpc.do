@@ -299,3 +299,67 @@ test('checked-in typed convergence bytes are stable through the pinned async nam
     rmSync(scratch, { recursive: true, force: true })
   }
 })
+
+test('typed paired async SCC retains its cycle and await through the canonical envelope', async () => {
+  const revision = '7bbbc1a32ce307c7878ab1c90f1985d358dae599'
+  const scratch = mkdtempSync(join(repository, '.static-linker-'))
+  const saved = globalThis.fetch
+  try {
+    globalThis.fetch = () => { throw Error('Unexpected transport before runtime') }
+    for (const name of ['static-esm-graph.mjs', 'linked-module-envelope.mjs']) {
+      const bytes = execFileSync('git', ['--no-replace-objects', 'show',
+        revision + ':experiments/durable-follow-up/' + name],
+      { cwd: repository, timeout: 2000, maxBuffer: 131072 })
+      writeFileSync(join(scratch, name), bytes, { flag: 'wx' })
+    }
+    const { compileStaticGraph, runAsyncGraph } = await import(pathToFileURL(join(scratch, 'static-esm-graph.mjs')))
+    const { lowerLinkedModuleEnvelope, runLinkedModuleEnvelope,
+      requiredLinkedEnvelopeCapability, linkedEnvelopePairedCapability } =
+      await import(pathToFileURL(join(scratch, 'linked-module-envelope.mjs')))
+    const typed = (flag) => ({
+      './types.ts': 'export type Count = number;',
+      './state.ts': 'import type { Count } from "./types.js"; import { pair } from "./sibling.js"; ' +
+        'declare function pause(flag: 0 | 1): Promise<void>; declare function observe(n: Count): void; ' +
+        'export let count: Count = 1; observe(count); await pause(' + flag + '); count = 8; observe(count);',
+      './sibling.ts': 'import type { Count } from "./types.js"; import { count } from "./state.js"; ' +
+        'declare function observe(n: Count): void; export const pair: Count = 2; observe(pair);',
+      './entry.ts': 'import { count as live } from "./state.js"; declare function observe(n: number): void; observe(live);',
+    })
+    const raw = [[1, false], [0, false], [1, true]].map(([flag, readsEarly]) => {
+      const graph = typed(flag)
+      if (readsEarly) graph['./sibling.ts'] += ' observe(count);'
+      const checked = checkAndEraseTypeScriptFixture(graph)
+      assert.deepEqual(checked.emittedEdges.map(({ from, specifier }) => [from, specifier]),
+        [['./entry.js', './state.js'], ['./state.js', './sibling.js'], ['./sibling.js', './state.js']])
+      assert.match(checked.javascript['./state.js'], new RegExp('await pause\\(' + flag + '\\);'))
+      assert.doesNotMatch(Object.values(checked.javascript).join('\n'), /(?:types\.js|declare function)/)
+      assert.ok(!Object.hasOwn(checked.javascript, './types.js'))
+      return compileStaticGraph(checked.javascript, checked.entry, { asyncDag: 'paired-cycle', namespaces: true })
+    })
+    const expected = [
+      { status: 'ok', trace: [['./sibling.js', 2], ['./state.js', 1], ['./state.js', 8], ['./entry.js', 8]] },
+      { status: 'FixtureRejection', trace: [['./sibling.js', 2], ['./state.js', 1]] },
+      { status: 'ReferenceError', trace: [['./sibling.js', 2]] },
+    ]
+    const envelopes = raw.map(lowerLinkedModuleEnvelope)
+    for (const plan of envelopes) assert.equal(requiredLinkedEnvelopeCapability(plan), linkedEnvelopePairedCapability)
+    assert.deepEqual(raw.map(runAsyncGraph), expected)
+    assert.deepEqual(envelopes.map((plan) => runLinkedModuleEnvelope(plan)), expected)
+    class Endpoint extends RpcTarget {
+      run(bytes) { return runLinkedModuleEnvelope(JSON.parse(bytes)) }
+    }
+    let batches = 0
+    const endpoint = new Endpoint()
+    globalThis.fetch = (url, init) => {
+      assert.equal(String(url), 'https://fixture.invalid/typed-scc')
+      batches++
+      return newHttpBatchRpcResponse(new Request(url, init), endpoint)
+    }
+    const rpc = RPC(http('https://fixture.invalid/typed-scc'))
+    assert.deepEqual(await Promise.all(envelopes.map((plan) => rpc.run(JSON.stringify(plan)))), expected)
+    assert.equal(batches, 1)
+  } finally {
+    globalThis.fetch = saved
+    rmSync(scratch, { recursive: true, force: true })
+  }
+})

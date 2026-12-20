@@ -219,3 +219,13 @@ The canonical baseline is linker `a9bc6dd` with
 `state:1, sibling:3, state:8, entry:8, entry:8, entry:3`.
 Local and in-process Cap’n Web baseline agree. The types companion is
 checker-only, and input source-map sidecar contents are not in the fixture.
+
+The pinned `7bbbc1a` canonical paired async SCC envelope accepts the emitted
+three-module TypeScript fixture unchanged. Checker-only declaration edges
+are absent; the static back edges and literal await remain. Both the prior
+raw graph runner and canonical envelope agree: success observes peer 2,
+state 1 then 8, and the downstream live alias 8; rejection stops after state
+1; an early peer read produces TDZ `ReferenceError` after peer 2. The checker
+admits the typed read but does not prove eventual initialization. All three
+canonical artifacts reproduce their authored expected outcomes in a single
+in-process Cap’n Web batch.
