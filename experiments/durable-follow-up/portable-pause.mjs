@@ -1,4 +1,5 @@
 import ts from 'typescript'
+import { lowerEagerTerm } from './portable-eager-lowering.mjs'
 import { isEagerOperator, applyEagerOperator } from './portable-operators.mjs'
 import { completion, handlerAccepts, afterCleanup } from './portable-completion.mjs'
 import { observeScalar, finishFunction } from './portable-function-port.mjs'
@@ -58,6 +59,15 @@ export function lowerPause(source, { functionPort = false, sync = false } = {}) 
       arrow.modifiers[0].kind === ts.SyntaxKind.AsyncKeyword && ts.isBlock(arrow.body))
     helperBody = arrow.body.statements
   }
+  function appendFragment(instructions, fragment) {
+    const offset = instructions.length
+    for (const row of fragment) {
+      const [op, target] = row
+      instructions.push(shortCircuit.has(op) || op === 'ifFalse' || op === 'jump'
+        ? [op, offset + target] : row)
+    }
+    need(instructions.length < 42)
+  }
   function emit(instructions, n, depth) {
     need(n && depth <= 16 && instructions.length < 40)
     if (ts.isParenthesizedExpression(n)) return emit(instructions, n.expression, depth + 1)
@@ -87,17 +97,23 @@ export function lowerPause(source, { functionPort = false, sync = false } = {}) 
         instructions.push(['setCell'])
         return
       }
-      need(isBinary(op, functionPort) || shortCircuit.has(op))
-      emit(instructions, n.left, depth + 1)
-      if (shortCircuit.has(op)) {
-        const branch = [op, -1]
-        instructions.push(branch)
-        emit(instructions, n.right, depth + 1)
-        branch[1] = instructions.length
-      } else {
-        emit(instructions, n.right, depth + 1)
-        instructions.push([op])
+      const eager = lowerEagerTerm(n, (operand) => {
+        const rows = []
+        emit(rows, operand, depth + 1)
+        return rows
+      }, (operator) => isBinary(operator, functionPort))
+      if (eager) {
+        appendFragment(instructions, eager.left)
+        appendFragment(instructions, eager.right)
+        instructions.push([eager.operator])
+        return
       }
+      need(shortCircuit.has(op))
+      emit(instructions, n.left, depth + 1)
+      const branch = [op, -1]
+      instructions.push(branch)
+      emit(instructions, n.right, depth + 1)
+      branch[1] = instructions.length
     } else if (ts.isAwaitExpression(n)) {
       need(!sync)
       const call = n.expression

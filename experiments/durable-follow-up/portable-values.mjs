@@ -1,4 +1,5 @@
 import ts from 'typescript'
+import { lowerEagerTerm } from './portable-eager-lowering.mjs'
 import { isEagerOperator, applyEagerOperator } from './portable-operators.mjs'
 import { completion, handlerAccepts, afterCleanup } from './portable-completion.mjs'
 import { isPortScalar, observeScalar, finishFunction } from './portable-function-port.mjs'
@@ -79,6 +80,8 @@ export function lowerValues(source, { functionPort = false } = {}) {
     if (functionPort && ts.isConditionalExpression(n))
       return ['select', expr(n.condition, d + 1), expr(n.whenTrue, d + 1), expr(n.whenFalse, d + 1)]
     if (ts.isBinaryExpression(n)) {
+      const eager = lowerEagerTerm(n, (operand) => expr(operand, d + 1))
+      if (eager) return ['binary', eager.operator, eager.left, eager.right]
       const operator = n.operatorToken.getText()
       if (operator === '=') {
         if (ts.isPropertyAccessExpression(n.left) || ts.isElementAccessExpression(n.left)) {
@@ -87,7 +90,7 @@ export function lowerValues(source, { functionPort = false } = {}) {
         }
         return ['assign', name(n.left), expr(n.right, d + 1)]
       }
-      need(isBinary(operator))
+      need(lazy.has(operator))
       // JS prohibits mixing bare ?? with && or ||, even on a skipped branch.
       const bare = (x) => ts.isBinaryExpression(x) && x.operatorToken.getText()
       const nested = [bare(n.left), bare(n.right)]

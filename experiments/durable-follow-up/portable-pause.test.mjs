@@ -391,3 +391,28 @@ test('shared eager semantics preserve numeric specials, scalar coercion and oper
     assert.throws(() => runValuesFunction(lowerValues(invalidResult, { functionPort: true }), 4), /Outside/)
   }
 })
+
+test('shared eager lowering relocates branch-bearing operand fragments left first', async () => {
+  const { lowerValues, runValuesFunction } = await import('./portable-values.mjs')
+  const { runStackFunction } = await import('./portable-pause.mjs')
+  const source = 'export function run(cell){ try { observe(cell); return (cell ? (cell = cell + 1) : (cell = 2)) * (cell && (cell = cell + 3)); } finally { observe(cell); } }'
+  const tree = roundTrip(lowerValues(source, { functionPort: true }))
+  const stack = roundTrip(lowerPause(source, { functionPort: true, sync: true }))
+  for (const [input, value, end] of [[0, 10, 5], [4, 40, 8]]) {
+    const observations = []
+    const observe = (n) => observations.push(n)
+    const native = (cell) => {
+      try { observe(cell); return (cell ? (cell = cell + 1) : (cell = 2)) * (cell && (cell = cell + 3)) }
+      finally { observe(cell) }
+    }
+    const expected = { result: { kind: 'return', value: native(input) }, observations }
+    assert.deepEqual(expected, { result: { kind: 'return', value }, observations: [input, end] })
+    assert.deepEqual(runValuesFunction(tree, input), expected)
+    assert.deepEqual(runStackFunction(stack, input), expected)
+  }
+  const [index, branch] = stack.instructions.entries().find(([, [op]]) => op === '&&')
+  assert(branch[1] > index + 1)
+  const malformed = roundTrip(stack)
+  malformed.instructions[index][1] -= index
+  assert.throws(() => runStackFunction(malformed, 4), /Outside/)
+})

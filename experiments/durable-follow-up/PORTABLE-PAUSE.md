@@ -189,3 +189,14 @@ NaN, infinities, and signed zero may affect internal operations but are
 rejected at the shared scalar output port. Native controls compare these
 distinctions and operand-order effects. The legacy paused fixture remains
 addition/subtraction only.
+
+Both AST frontends now build the same normalized eager operator term with
+left and right operands lowered in that order. The tree consumes the term
+as nested IR; the stack composes operand instruction fragments, relocating
+their local forward branches before appending the common operator. The
+held-out native control nests an assigning conditional and an assigning
+short-circuit expression as the two operands of multiplication, after
+a prefix observation. Results and order agree in both engines and native
+JavaScript; an unrelocated jump fails admission. Lazy operators and scoped
+assignment remain separately lowered. This is one mechanical compiler seam
+toward common lowering, not a full shared frontend.
