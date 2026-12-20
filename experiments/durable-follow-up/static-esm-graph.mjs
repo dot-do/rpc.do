@@ -2,6 +2,7 @@ import ts from 'typescript'
 
 export const staticGraphFormat = 'portable-esm-static-graph/1'
 export const asyncGraphFormat = 'portable-esm-one-await-dag/1'
+export const queuedGraphFormat = 'portable-esm-queued-await-dag/1'
 const reserved = (s) => s === 'observe' || s === 'pause'
 function check(ok, message = 'Unsupported syntax') { if (!ok) throw Error(message) }
 const name = (s) => typeof s === 'string' && /^[a-z][a-z0-9]{0,23}$/.test(s) &&
@@ -22,6 +23,7 @@ function value(node) {
 
 export function compileStaticGraph(sources, entry, { asyncDag = false } = {}) {
   const entries = Object.entries(sources)
+  check(asyncDag === false || asyncDag === true || asyncDag === 'queued', 'Unknown async profile')
   check(entries.length > 0 && entries.length <= 16 && path(entry), 'Invalid module graph')
   const modules = entries.map(([url, source]) => {
     check(path(url) && typeof source === 'string' && source.length <= 4096, 'Invalid module source')
@@ -70,7 +72,7 @@ export function compileStaticGraph(sources, entry, { asyncDag = false } = {}) {
     }
     return { url, imports, bindings, steps }
   })
-  const plan = { format: asyncDag ? asyncGraphFormat : staticGraphFormat, entry, modules }
+  const plan = { format: asyncDag === 'queued' ? queuedGraphFormat : asyncDag ? asyncGraphFormat : staticGraphFormat, entry, modules }
   link(plan)
   return plan
 }
@@ -78,7 +80,8 @@ export function compileStaticGraph(sources, entry, { asyncDag = false } = {}) {
 const tuple = (a, len) => Array.isArray(a) && a.length === len
 const bounded = (a) => Array.isArray(a) && a.length <= 128
 function link(plan) {
-  const asynchronous = plan?.format === asyncGraphFormat
+  const queued = plan?.format === queuedGraphFormat
+  const asynchronous = queued || plan?.format === asyncGraphFormat
   check((asynchronous || plan?.format === staticGraphFormat) && path(plan.entry) && Array.isArray(plan.modules) &&
     plan.modules.length > 0 && plan.modules.length <= 16, 'Invalid artifact')
   const graph = new Map(), cells = new Map()
@@ -112,8 +115,8 @@ function link(plan) {
     for (const op of m.steps) {
       check(Array.isArray(op) && op.length > 0, 'Invalid instruction')
       if (op[0] === 'pause') {
-        check(asynchronous && tuple(op, 2) && (op[1] === 0 || op[1] === 1) && ++pauses <= 1,
-          'Expected at most one bounded await in the async profile')
+        check(asynchronous && tuple(op, 2) && (op[1] === 0 || op[1] === 1) && ++pauses <= (queued ? 8 : 1),
+          'Exceeded bounded awaits for this async profile')
       } else if (op[0] === 'observe') {
         check(tuple(op, 2))
         checkValue(op[1])
@@ -181,13 +184,14 @@ export function runStaticGraph(plan) {
   }
 }
 
-// Closed microtask model: one fixture await may suspend once. Dependencies
+// Closed microtask model: bounded fixture awaits enqueue deterministic jobs. Dependencies
 // start in requested order; ready synchronous siblings still run. No actual
 // host job loading, Promise assimilation, or untrusted code is performed.
 export function runAsyncGraph(plan) {
-  check(plan?.format === asyncGraphFormat, 'Expected async DAG artifact')
+  check(plan?.format === asyncGraphFormat || plan?.format === queuedGraphFormat, 'Expected async DAG artifact')
   const graph = link(plan)
-  const modules = new Map(), jobs = [], trace = []
+  const modules = new Map(), jobs = [], trace = [], ready = new Set()
+  let order = 0, inJob = false
   for (const url of graph.keys()) modules.set(url, { status: 'new', next: 0, parents: [] })
   const read = (cell) => {
     if (!cell.initialized) throw new ReferenceError('TDZ')
@@ -232,7 +236,10 @@ export function runAsyncGraph(plan) {
     const dependencies = graph.get(url).m.imports.map(([dep]) => modules.get(dep).status)
     const error = dependencies.find((s) => s === 'FixtureRejection' || s === 'ReferenceError')
     if (error) finish(url, error)
-    else if (dependencies.every((s) => s === 'ok')) execute(url)
+    else if (dependencies.every((s) => s === 'ok')) {
+      if (inJob) ready.add(url)
+      else execute(url)
+    }
   }
   function start(url) {
     const state = modules.get(url)
@@ -247,10 +254,20 @@ export function runAsyncGraph(plan) {
       if (outcome === 'ReferenceError') { finish(url, outcome); return }
     }
     state.status = 'waiting'
+    state.order = order++
     advance(url)
   }
   start(plan.entry)
-  for (const job of jobs) job()
+  for (const job of jobs) {
+    inJob = true
+    job()
+    while (ready.size) {
+      const url = [...ready].sort((a, b) => modules.get(a).order - modules.get(b).order)[0]
+      ready.delete(url)
+      if (modules.get(url).status === 'waiting') execute(url)
+    }
+    inJob = false
+  }
   const { status } = modules.get(plan.entry)
   check(status === 'ok' || status === 'FixtureRejection' || status === 'ReferenceError', 'Incomplete async graph')
   return { status, trace }

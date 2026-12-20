@@ -40,3 +40,20 @@ and to the same plan over Cap'n Web. It does not establish general ECMA-262
 asynchronous ordering, dynamic import, Promise resolution, job queue timing,
 multiple awaits, or cyclic async module behavior. The interpreter uses one
 bounded local deterministic job, never fetches a module or runs source.
+
+## Queued fixture awaits
+
+`portable-esm-queued-await-dag/1` permits up to eight fixture awaits in an
+acyclic artifact. FIFO continuation jobs can keep sibling modules suspended
+at the same time and allow serial awaits in one module. A fulfilled job
+unblocks parents; ready ancestors use the deterministic module evaluation
+order. A rejected dependency suppresses its dependents, not unrelated
+already-started jobs. The Node reference drains settled fixture work once
+after observing the entry module's completion or rejection. As before, real
+Promise assimilation, top-level await cycles, actual asynchronous host I/O,
+and general scheduling parity are not supported or proved.
+
+`bun test experiments/durable-follow-up/queued-esm-graph.test.mjs`
+compares both ordered traces through the portable endpoint against the fixed
+inert native Node fixtures, and rejects forged over-budget artifacts before
+runtime observation. The one-await format and semantics remain distinct.

@@ -1,0 +1,1 @@
+import { a } from './a.js'; import { b } from './b.js'; observe(a); observe(b);
