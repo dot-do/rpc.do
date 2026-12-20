@@ -143,3 +143,28 @@ test('pending primitive return is captured before cleanup changes the cell', () 
   const invalid = { ...plan, initial: null }
   assert.throws(() => startPause(invalid), /Outside/)
 })
+
+test('a nested paused helper retains caller operands and the captured cell', async () => {
+  const plan = lowerPause("export async function run(){ let cell = 1; const helper = async () => { cell = cell + await pause('helper'); return cell; }; try { return cell + await helper(); } finally { await pause('cleanup'); } }")
+  const nested = startPause(plan)
+  const cleanup = resumePause(plan, roundTrip(nested.checkpoint), { kind: 'resolve', step: nested.step, value: 8 })
+  const result = resumePause(plan, roundTrip(cleanup.checkpoint), { kind: 'resolve', step: cleanup.step, value: 0 })
+  const trace = []
+  const pause = async (label) => { trace.push(label); return label === 'helper' ? 8 : 0 }
+  async function native() {
+    let cell = 1
+    const helper = async () => { cell = cell + await pause('helper'); return cell }
+    try { return cell + await helper() }
+    finally { await pause('cleanup') }
+  }
+  assert.deepEqual(result, { kind: 'return', value: await native() })
+  assert.deepEqual(result, { kind: 'return', value: 10 })
+  assert.deepEqual(trace, [nested.label, cleanup.label])
+  const rejected = resumePause(plan, roundTrip(nested.checkpoint), { kind: 'reject', step: nested.step, value: 'nested rejection' })
+  assert.equal(rejected.label, 'cleanup')
+  assert.deepEqual(resumePause(plan, roundTrip(rejected.checkpoint), { kind: 'resolve', step: rejected.step, value: 0 }),
+    { kind: 'throw', value: 'nested rejection' })
+  const invalid = roundTrip(plan)
+  invalid.helper.unshift(['callHelper'])
+  assert.throws(() => startPause(invalid), /Outside/)
+})

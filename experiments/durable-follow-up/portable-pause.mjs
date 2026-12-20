@@ -1,6 +1,6 @@
 import ts from 'typescript'
 
-export const pauseFormat = 'portable-await-fixture/3'
+export const pauseFormat = 'portable-await-fixture/4'
 const need = (ok) => { if (!ok) throw Error('Outside the portable await profile') }
 const numeric = (v) => Number.isSafeInteger(v) && Math.abs(v) <= 1_000_000 && !Object.is(v, -0)
 const validLabel = (v) => typeof v === 'string' && /^[a-z][a-z0-9-]{0,15}$/.test(v)
@@ -15,11 +15,11 @@ export function lowerPause(source) {
   need(ts.isFunctionDeclaration(fn) && fn.name?.text === 'run' && !fn.asteriskToken &&
     !fn.type && !fn.typeParameters && fn.parameters.length === 0 &&
     fn.modifiers?.map((m) => m.kind).join() === [ts.SyntaxKind.ExportKeyword, ts.SyntaxKind.AsyncKeyword].join() &&
-    (fn.body?.statements.length === 1 || fn.body?.statements.length === 2))
+    (fn.body?.statements.length > 0 && fn.body.statements.length <= 3))
   const all = fn.body.statements
   let cellName
   let initial = null
-  if (all.length === 2) {
+  if (all.length >= 2) {
     const decl = all[0]
     need(ts.isVariableStatement(decl) && !decl.modifiers?.length &&
       (decl.declarationList.flags & ts.NodeFlags.BlockScoped) === ts.NodeFlags.Let &&
@@ -31,6 +31,20 @@ export function lowerPause(source) {
     cellName = binding.name.text
     initial = Number(binding.initializer.text)
     need(numeric(initial))
+  }
+  let helperBody
+  if (all.length === 3) {
+    const decl = all[1]
+    need(ts.isVariableStatement(decl) && !decl.modifiers?.length &&
+      (decl.declarationList.flags & ts.NodeFlags.BlockScoped) === ts.NodeFlags.Const &&
+      decl.declarationList.declarations.length === 1)
+    const [binding] = decl.declarationList.declarations
+    const arrow = binding.initializer
+    need(ts.isIdentifier(binding.name) && binding.name.text === 'helper' && !binding.type &&
+      !binding.exclamationToken && arrow && ts.isArrowFunction(arrow) && !arrow.type &&
+      !arrow.typeParameters && arrow.parameters.length === 0 && arrow.modifiers?.length === 1 &&
+      arrow.modifiers[0].kind === ts.SyntaxKind.AsyncKeyword && ts.isBlock(arrow.body))
+    helperBody = arrow.body.statements
   }
   function emit(instructions, n, depth) {
     need(n && depth <= 16 && instructions.length < 40)
@@ -55,6 +69,11 @@ export function lowerPause(source) {
       instructions.push([op])
     } else if (ts.isAwaitExpression(n)) {
       const call = n.expression
+      if (helperBody && ts.isCallExpression(call) && !call.questionDotToken && !call.typeArguments &&
+          ts.isIdentifier(call.expression) && call.expression.text === 'helper' && call.arguments.length === 0) {
+        instructions.push(['callHelper'])
+        return
+      }
       need(ts.isCallExpression(call) && !call.questionDotToken && !call.typeArguments &&
         ts.isIdentifier(call.expression) && call.expression.text === 'pause' && call.arguments.length === 1 &&
         ts.isStringLiteral(call.arguments[0]) && validLabel(call.arguments[0].text))
@@ -81,7 +100,8 @@ export function lowerPause(source) {
   if (protectedBlock) need(!last.catchClause && last.finallyBlock)
   const instructions = statements(protectedBlock ? last.tryBlock.statements : [last], false)
   const cleanup = protectedBlock ? statements(last.finallyBlock.statements, true) : null
-  const plan = { format: pauseFormat, initial, instructions, cleanup }
+  const helper = helperBody ? statements(helperBody, false) : null
+  const plan = { format: pauseFormat, initial, instructions, cleanup, helper }
   validatePlan(plan)
   return plan
 }
@@ -89,9 +109,10 @@ export function lowerPause(source) {
 const exact = (obj, keys) => obj && typeof obj === 'object' && Object.keys(obj).sort().join() === keys
 
 function validatePlan(plan) {
-  need(exact(plan, 'cleanup,format,initial,instructions') && plan.format === pauseFormat &&
+  need(exact(plan, 'cleanup,format,helper,initial,instructions') && plan.format === pauseFormat &&
     (plan.initial === null || numeric(plan.initial)))
-  function block(rows, isCleanup) {
+  let calls = 0
+  function block(rows, isCleanup, isHelper = false) {
     need(Array.isArray(rows) && rows.length >= 2 && rows.length <= 42)
     let depth = 0
     for (const [i, row] of rows.entries()) {
@@ -106,6 +127,9 @@ function validatePlan(plan) {
       } else if (op === 'drop') {
         need(row.length === 1 && depth === 1)
         depth--
+      } else if (op === 'callHelper') {
+        need(!isHelper && ++calls === 1 && plan.helper !== null && row.length === 1)
+        depth++
       } else if (op === 'getCell') {
         need(row.length === 1 && plan.initial !== null)
         depth++
@@ -120,6 +144,10 @@ function validatePlan(plan) {
   }
   block(plan.instructions, false)
   if (plan.cleanup !== null) block(plan.cleanup, true)
+  if (plan.helper !== null) {
+    need(plan.initial !== null && calls === 1)
+    block(plan.helper, false, true)
+  }
 }
 
 function validateAnswer(answer, step) {
@@ -147,6 +175,12 @@ function drive(plan, replies) {
         validateAnswer(answer, step)
         if (answer.kind === 'reject') return { kind: 'throw', value: answer.value }
         stack.push(answer.value)
+      } else if (op === 'callHelper') {
+        // The caller's operand stack remains live while the bounded nested
+        // frame steps. Pure replay reconstructs both from the reply journal.
+        const resolved = runBlock(plan.helper, plan.instructions.length + (plan.cleanup?.length ?? 0))
+        if (resolved.kind !== 'return') return resolved
+        stack.push(resolved.value)
       } else if (binary.has(op)) {
         const right = stack.pop()
         const left = stack.pop()
@@ -172,7 +206,7 @@ function drive(plan, replies) {
   return result
 }
 
-const pin = (plan) => JSON.stringify([plan.format, plan.initial, plan.instructions, plan.cleanup])
+const pin = (plan) => JSON.stringify([plan.format, plan.initial, plan.instructions, plan.cleanup, plan.helper])
 function checkpointed(result, plan, replies) {
   if (result.kind !== 'pause') return result
   return { ...result, checkpoint: { format: pauseFormat, plan: pin(plan), replies } }
@@ -184,7 +218,7 @@ export function startPause(plan) {
 export function resumePause(plan, checkpoint, answer) {
   validatePlan(plan)
   need(exact(checkpoint, 'format,plan,replies') && checkpoint.format === pauseFormat &&
-    checkpoint.plan === pin(plan) && Array.isArray(checkpoint.replies) && checkpoint.replies.length <= 84)
+    checkpoint.plan === pin(plan) && Array.isArray(checkpoint.replies) && checkpoint.replies.length <= 126)
   const previous = drive(plan, checkpoint.replies)
   need(previous.kind === 'pause')
   validateAnswer(answer, previous.step)

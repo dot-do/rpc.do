@@ -93,3 +93,16 @@ Parity targets: same completion and heap relation for synchronous executions
 and finite granted replies after every paused boundary, consuming each
 reply exactly once in the logical trace. The fixture tests one mutable slot
 and its pending return value, not that broader claim.
+
+Version 4 extends the fixture to one nested active frame: a statically
+bound, zero-argument async helper captures the entry's one cell. Exactly
+one admitted call site can await the helper. Its instructions have
+nonoverlapping occurrence offsets; it cannot recurse or call another
+helper. A caller operand evaluated before the call remains on the caller's
+operand stack while the helper is paused; both frames and their shared
+cell are reconstructed from the pinned plan and replies. A rejection
+passes through the helper to the caller's cleanup. The implementation
+uses bounded recursive dispatch internally, not serialized native stack
+frames. The JSON checkpoint is a portable pure replay state. This is not
+general async calls or a Promise scheduler, and it does not yet unify the
+synchronous and resumable executors.
