@@ -200,3 +200,21 @@ a prefix observation. Results and order agree in both engines and native
 JavaScript; an unrelocated jump fails admission. Lazy operators and scoped
 assignment remain separately lowered. This is one mechanical compiler seam
 toward common lowering, not a full shared frontend.
+
+## Individually stepped portable state
+
+`portable-step-state.mjs` is an independently stepped executable model
+for a strict intersection of the existing stack plan. Each step consumes
+one instruction or performs the cleanup boundary; waiting consumes
+nothing. The JSON state exposes phase and program counter, operand stack,
+one mutable entry cell, observation tape, pending completion, exact plan
+pin, and settled reply history. Out-of-language errors abort. Restoring
+replays a bounded prefix and structurally compares the snapshot; reordered
+JSON object keys do not matter, but changed cells, frames, observations,
+or pending completions fail. Input and replies still require a trustworthy
+owner; replay validation is neither authority nor external deduplication.
+
+The independent model and regular paused Function agree on the full
+observation and completion for the same qualified plan. The model has no
+jumps/nested frames, helper, catch, special numeric values, or transport.
+It shares only the agreed language transitions, not the regular dispatch.

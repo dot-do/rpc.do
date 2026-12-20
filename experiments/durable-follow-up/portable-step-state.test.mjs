@@ -1,0 +1,55 @@
+import assert from 'node:assert/strict'
+import { test } from 'node:test'
+import { lowerPause, startPauseFunction, resumePauseFunction } from './portable-pause.mjs'
+import { startExplicitState, stepExplicitState } from './portable-step-state.mjs'
+
+const clone = (v) => JSON.parse(JSON.stringify(v))
+function runToEdge(plan, state) {
+  let next
+  do { next = stepExplicitState(plan, clone(state)); state = next.state } while (next.kind === 'continue')
+  return next
+}
+
+test('serialized frame, cell, stack, tape and pending completion match qualified stack path', () => {
+  const source = "export async function run(cell) { try { observe(cell); cell = 2 + await pause('delta'); return cell; } finally { observe(cell); cell = await pause('clean'); observe(cell); } }"
+  const plan = lowerPause(source, { functionPort: true })
+  const start = runToEdge(plan, startExplicitState(plan, 3))
+  assert.equal(start.label, 'delta')
+  assert.deepEqual(start.state.frame.operands, [2])
+  assert.deepEqual(start.state.tape, [3])
+  assert.deepEqual(start.state.cells, { entry: 3 })
+  const firstReply = { kind: 'resolve', value: 5, step: start.step }
+  const after = stepExplicitState(plan, clone(start.state), firstReply)
+  const cleanup = runToEdge(plan, after.state)
+  assert.equal(cleanup.label, 'clean')
+  assert.deepEqual(cleanup.state.pending, { kind: 'return', value: 7 })
+  assert.deepEqual(cleanup.state.cells, { entry: 7 })
+  assert.deepEqual(cleanup.state.tape, [3, 7])
+  const secondReply = { kind: 'resolve', value: 8, step: cleanup.step }
+  const complete = runToEdge(plan, stepExplicitState(plan, Object.fromEntries(Object.entries(clone(cleanup.state)).reverse()), secondReply).state)
+  const baseline = resumePauseFunction(plan, startPauseFunction(plan, 3).checkpoint, firstReply)
+  assert.deepEqual(complete.state.outcome, resumePauseFunction(plan, baseline.checkpoint, secondReply))
+  assert.deepEqual(complete.state.outcome, { result: { kind: 'return', value: 7 }, observations: [3, 7, 8] })
+  assert.equal(complete.state.frame, null)
+
+  for (const mutate of [
+    (s) => s.frame.pc++,
+    (s) => { s.cells.entry = 99 },
+    (s) => s.tape.push(99),
+    (s) => { s.pending.value = 99 },
+  ]) {
+    const forged = clone(cleanup.state)
+    mutate(forged)
+    assert.throws(() => stepExplicitState(plan, forged, secondReply), /Outside/)
+  }
+})
+
+test('rejected reply crosses cleanup; unsupported branch does not admit', () => {
+  const plan = lowerPause("export async function run(cell) { try { return await pause('body'); } finally { observe(cell); } }", { functionPort: true })
+  const body = runToEdge(plan, startExplicitState(plan, 4))
+  const rejected = stepExplicitState(plan, body.state, { kind: 'reject', value: 'no', step: body.step })
+  const done = runToEdge(plan, rejected.state)
+  assert.deepEqual(done.state.outcome, { result: { kind: 'throw', value: 'no' }, observations: [4] })
+  const branch = lowerPause('export function run(cell) { return cell ? 1 : 2; }', { functionPort: true, sync: true })
+  assert.throws(() => startExplicitState(branch, 4), /Outside/)
+})
