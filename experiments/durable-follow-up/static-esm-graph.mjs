@@ -1,5 +1,6 @@
 import ts from 'typescript'
 
+export const dynamicGraphFormat = 'portable-esm-bundle-dynamic-import/1'
 export const explicitRequestsGraphFormat = 'portable-esm-static-source-requests/1'
 export const pairedCycleGraphFormat = 'portable-esm-one-await-paired-scc/1'
 export const asyncNamespaceGraphFormat = 'portable-esm-queued-namespace-dag/1'
@@ -20,10 +21,13 @@ const kind = (node, k) => node?.kind === ts.SyntaxKind[k]
 const id = (node) => { check(ts.isIdentifier(node) && name(node.text)); return node.text }
 const exportedName = (s) => s === 'default' || name(s)
 const moduleName = (node, defaults) => defaults && kind(node, 'Identifier') && node.text === 'default' ? 'default' : id(node)
-function value(node, namespaces = false) {
+function value(node, namespaces = false, dynamic = false) {
   check(node)
   if (namespaces && ts.isPropertyAccessExpression(node) && !node.questionDotToken) {
     return ['namespace-get', id(node.expression), moduleName(node.name, true)]
+  }
+  if (dynamic && ts.isBinaryExpression(node) && kind(node.operatorToken, 'EqualsEqualsEqualsToken')) {
+    return ['namespace-same', id(node.left), id(node.right)]
   }
   if (namespaces && ts.isBinaryExpression(node) && kind(node.operatorToken, 'InKeyword')) {
     check(ts.isStringLiteral(node.left) && exportedName(node.left.text))
@@ -36,7 +40,9 @@ function value(node, namespaces = false) {
   return ['binding', id(node)]
 }
 
-export function compileStaticGraph(sources, entry, { asyncDag = false, reexports = false, namespaces = false, sourceRequests = false } = {}) {
+export function compileStaticGraph(sources, entry, { asyncDag = false, reexports = false, namespaces = false, sourceRequests = false, dynamic = false } = {}) {
+  check(typeof dynamic === 'boolean' && (!dynamic || !asyncDag), 'Invalid dynamic profile')
+  if (dynamic) sourceRequests = true
   check(typeof sourceRequests === 'boolean' && (!sourceRequests || !asyncDag), 'Explicit source requests require synchronous profile')
   if (sourceRequests) namespaces = true
   check(typeof namespaces === 'boolean' && (!namespaces || !asyncDag || asyncDag === 'queued' || asyncDag === 'paired-cycle'), 'Unknown namespace profile')
@@ -80,7 +86,7 @@ export function compileStaticGraph(sources, entry, { asyncDag = false, reexports
       } else if (namespaces && ts.isExportAssignment(stmt)) {
         check(!stmt.isExportEquals)
         bindings.push(['default', false, true])
-        steps.push(['init', 'default', value(stmt.expression, namespaces)])
+        steps.push(['init', 'default', value(stmt.expression, namespaces, dynamic)])
       } else if (reexports && ts.isExportDeclaration(stmt)) {
         check(!stmt.attributes && !stmt.isTypeOnly)
         const dep = stmt.moduleSpecifier
@@ -111,8 +117,18 @@ export function compileStaticGraph(sources, entry, { asyncDag = false, reexports
         for (const item of d.declarations) {
           check(!item.type && !item.exclamationToken && item.initializer)
           const n = id(item.name)
-          bindings.push([n, lexical === ts.NodeFlags.Let, modifiers.length !== 0])
-          steps.push(['init', n, value(item.initializer, namespaces)])
+          const initializer = item.initializer
+          if (dynamic && ts.isAwaitExpression(initializer)) {
+            const call = initializer.expression
+            check(url === entry && lexical === ts.NodeFlags.Const && !modifiers.length &&
+              ts.isCallExpression(call) && kind(call.expression, 'ImportKeyword') &&
+              !call.questionDotToken && !call.typeArguments && call.arguments.length === 1 &&
+              ts.isStringLiteral(call.arguments[0]) && path(call.arguments[0].text), 'Expected entry-local literal bundle import')
+            steps.push(['dynamic-import', n, call.arguments[0].text])
+          } else {
+            bindings.push([n, lexical === ts.NodeFlags.Let, modifiers.length !== 0])
+            steps.push(['init', n, value(initializer, namespaces, dynamic)])
+          }
         }
       } else {
         check(ts.isExpressionStatement(stmt))
@@ -125,17 +141,17 @@ export function compileStaticGraph(sources, entry, { asyncDag = false, reexports
           check(operand[0] === 'number' && (operand[1] === 0 || operand[1] === 1), 'Invalid pause outcome')
           steps.push(['pause', operand[1]])
         } else if (ts.isBinaryExpression(e) && kind(e.operatorToken, 'EqualsToken')) {
-          steps.push(['write', id(e.left), value(e.right, namespaces)])
+          steps.push(['write', id(e.left), value(e.right, namespaces, dynamic)])
         } else {
           check(ts.isCallExpression(e) && kind(e.expression, 'Identifier') && e.expression.text === 'observe' &&
             !e.questionDotToken && !e.typeArguments && e.arguments.length === 1)
-          steps.push(['observe', value(e.arguments[0], namespaces)])
+          steps.push(['observe', value(e.arguments[0], namespaces, dynamic)])
         }
       }
     }
     return { url, imports, bindings, steps, ...(reexports ? { exports, requests } : {}), ...(namespaces ? { namespaceImports } : {}), ...(sourceRequests ? { effectImports } : {}) }
   })
-  const format = sourceRequests ? explicitRequestsGraphFormat : namespaces
+  const format = dynamic ? dynamicGraphFormat : sourceRequests ? explicitRequestsGraphFormat : namespaces
     ? (asyncDag === 'paired-cycle' ? pairedCycleGraphFormat : asyncDag ? asyncNamespaceGraphFormat : namespaceGraphFormat)
     : reexports ? reexportGraphFormat
       : asyncDag === 'queued' ? queuedGraphFormat
@@ -148,7 +164,8 @@ export function compileStaticGraph(sources, entry, { asyncDag = false, reexports
 const tuple = (a, len) => Array.isArray(a) && a.length === len
 const bounded = (a) => Array.isArray(a) && a.length <= 128
 function link(plan) {
-  const sourceRequests = plan?.format === explicitRequestsGraphFormat
+  const dynamic = plan?.format === dynamicGraphFormat
+  const sourceRequests = dynamic || plan?.format === explicitRequestsGraphFormat
   const paired = plan?.format === pairedCycleGraphFormat
   const asyncNamespace = paired || plan?.format === asyncNamespaceGraphFormat
   const namespaces = sourceRequests || plan?.format === namespaceGraphFormat || asyncNamespace
@@ -162,7 +179,7 @@ function link(plan) {
   for (const m of plan.modules) {
     check(path(m?.url) && !graph.has(m.url) && bounded(m.imports) && bounded(m.bindings) && bounded(m.steps), 'Invalid module')
     const local = new Map()
-    graph.set(m.url, { m, local, aliases: new Map(), explicit: new Map(), stars: [], ns: new Map() })
+    graph.set(m.url, { m, local, aliases: new Map(), explicit: new Map(), stars: [], ns: new Map(), dynamicAliases: new Map() })
     for (const b of m.bindings) {
       check(tuple(b, 3) && (name(b[0]) || (namespaces && b[0] === 'default' && b[1] === false && b[2] === true)) && typeof b[1] === 'boolean' && typeof b[2] === 'boolean' &&
         !reserved(b[0]) && !local.has(b[0]), 'Invalid or duplicate binding')
@@ -274,16 +291,29 @@ function link(plan) {
     return members
   }
 
-  for (const { m, local, aliases, explicit, ns } of graph.values()) {
+  let dynamicCount = 0
+  for (const { m, local, aliases, explicit, ns, dynamicAliases } of graph.values()) {
     for (const [n, e] of explicit) {
       if (e[0] === 'indirect') resolveRequired(m.url, n)
     }
     for (const [n, [dep, from]] of aliases) local.set(n, { cell: resolveRequired(dep, from), own: false })
     for (const [alias, url] of ns) ns.set(alias, namespaceBindings(url))
+    for (const op of m.steps) {
+      if (op?.[0] !== 'dynamic-import') continue
+      check(dynamic && m.url === plan.entry && tuple(op, 3) && name(op[1]) && !reserved(op[1]) && path(op[2]) &&
+        op[2] !== plan.entry && ++dynamicCount <= 8 && !local.has(op[1]) && !ns.has(op[1]) && !dynamicAliases.has(op[1]),
+        'Invalid dynamic import instruction')
+      dynamicAliases.set(op[1], undefined)
+    }
     const checkValue = (v) => {
       if (namespaces && tuple(v, 3) && (v[0] === 'namespace-get' || v[0] === 'namespace-has')) {
-        check(name(v[1]) && exportedName(v[2]) && ns.has(v[1]), 'Invalid namespace operand')
+        check(name(v[1]) && exportedName(v[2]) && (ns.has(v[1]) || dynamicAliases.has(v[1])), 'Invalid namespace operand')
+        if (dynamicAliases.has(v[1])) return
         check(v[0] !== 'namespace-get' || ns.get(v[1]).has(v[2]), 'Absent namespace member read unsupported')
+        return
+      }
+      if (dynamic && tuple(v, 3) && v[0] === 'namespace-same') {
+        check(dynamicAliases.has(v[1]) && dynamicAliases.has(v[2]), 'Expected dynamic namespaces')
         return
       }
       check(tuple(v, 2) && ((v[0] === 'number' && number(v[1])) ||
@@ -292,6 +322,7 @@ function link(plan) {
     const init = new Set()
     for (const op of m.steps) {
       check(Array.isArray(op) && op.length > 0, 'Invalid instruction')
+      if (op[0] === 'dynamic-import') continue // Entire instruction validated above.
       if (op[0] === 'pause') {
         check(asynchronous && tuple(op, 2) && (op[1] === 0 || op[1] === 1) && ++pauses <= (queued && !paired ? 8 : 1),
           'Exceeded bounded awaits for this async profile')
@@ -312,10 +343,15 @@ function link(plan) {
     check(init.size === m.bindings.length, 'Missing initialization')
   }
   if (paired) pairedDependencies(graph, plan.entry, pauses)
-  else if (asynchronous) {
+  else if (asynchronous || dynamic) {
+    if (dynamic) {
+      for (const { m } of graph.values()) {
+        check(!dependencies(m).includes(plan.entry), 'Dynamic profile forbids static dependencies on entry')
+      }
+    }
     const active = new Set(), done = new Set()
     const dfs = (url) => {
-      check(!active.has(url), 'Async cycles unsupported')
+      check(!active.has(url), dynamic ? 'Dynamic profile requires acyclic static requests' : 'Async cycles unsupported')
       if (done.has(url)) return
       active.add(url)
       for (const dep of dependencies(graph.get(url).m)) dfs(dep)
@@ -324,7 +360,7 @@ function link(plan) {
     }
     for (const url of graph.keys()) dfs(url)
   }
-  return graph
+  return { graph, namespaceBindings }
 }
 
 // This is not a general SCC evaluator. Normalize only one isolated two-node
@@ -366,7 +402,7 @@ function pairedDependencies(graph, entry, pauses) {
 
 export function runStaticGraph(plan) {
   check(plan?.format === staticGraphFormat || (plan?.format === reexportGraphFormat || plan?.format === namespaceGraphFormat || plan?.format === explicitRequestsGraphFormat), 'Expected synchronous artifact')
-  const graph = link(plan)
+  const { graph } = link(plan)
   const visiting = new Set(), evaluated = new Set(), trace = []
   const read = (cell) => {
     if (!cell.initialized) throw new ReferenceError('TDZ')
@@ -409,7 +445,7 @@ export function runStaticGraph(plan) {
 // host job loading, Promise assimilation, or untrusted code is performed.
 export function runAsyncGraph(plan) {
   check(plan?.format === asyncGraphFormat || plan?.format === queuedGraphFormat || plan?.format === asyncNamespaceGraphFormat || plan?.format === pairedCycleGraphFormat, 'Expected async DAG artifact')
-  const graph = link(plan)
+  const { graph } = link(plan)
   const deps = plan.format === pairedCycleGraphFormat ? pairedDependencies(graph, plan.entry, 1) : dependencies
   const modules = new Map(), jobs = [], trace = [], ready = new Set()
   let order = 0, inJob = false
@@ -496,4 +532,68 @@ export function runAsyncGraph(plan) {
   const { status } = modules.get(plan.entry)
   check(status === 'ok' || status === 'FixtureRejection' || status === 'ReferenceError', 'Incomplete async graph')
   return { status, trace }
+}
+
+// The only resolver is lookup of a validated literal in the admitted bundle.
+// Entry-local imports are treated as explicit scheduling boundaries. No host
+// gets called to load source or execute an arbitrary JavaScript function.
+export function runDynamicGraph(plan) {
+  check(plan?.format === dynamicGraphFormat, 'Expected literal dynamic import artifact')
+  const { graph, namespaceBindings } = link(plan)
+  const trace = [], evaluated = new Set(), namespaceCache = new Map(), loading = new Set()
+  const read = (cell) => {
+    if (!cell.initialized) throw new ReferenceError('TDZ')
+    return cell.value
+  }
+  function run(url) {
+    if (evaluated.has(url)) return
+    if (loading.has(url)) throw new TypeError('Dynamic cycle unsupported')
+    loading.add(url)
+    const { m, local, ns, dynamicAliases } = graph.get(url)
+    const namespaceOf = (alias) => {
+      if (ns.has(alias)) return ns.get(alias)
+      const loaded = dynamicAliases.get(alias)
+      if (!loaded) throw new ReferenceError('TDZ')
+      return loaded
+    }
+    const evaluate = ([tag, a, b]) => {
+      if (tag === 'namespace-same') return namespaceOf(a) === namespaceOf(b)
+      if (tag === 'namespace-has') return namespaceOf(a).has(b)
+      if (tag === 'namespace-get') {
+        const cell = namespaceOf(a).get(b)
+        return cell ? read(cell) : undefined
+      }
+      return tag === 'number' ? a : read(local.get(a).cell)
+    }
+    for (const dep of dependencies(m)) run(dep)
+    for (const [tag, a, b] of m.steps) {
+      if (tag === 'dynamic-import') {
+        if (!graph.has(b)) {
+          const error = new TypeError('Missing bundle module')
+          error.code = 'BUNDLE_MODULE_NOT_FOUND'
+          throw error
+        }
+        run(b)
+        if (!namespaceCache.has(b)) namespaceCache.set(b, namespaceBindings(b))
+        dynamicAliases.set(a, namespaceCache.get(b))
+      } else if (tag === 'observe') trace.push([url, evaluate(a)])
+      else {
+        const value = evaluate(b), cell = local.get(a).cell
+        if (tag === 'write') read(cell)
+        cell.value = value
+        cell.initialized = true
+      }
+    }
+    loading.delete(url)
+    evaluated.add(url)
+  }
+  try {
+    run(plan.entry)
+    return { status: 'ok', trace }
+  } catch (error) {
+    if (error?.code === 'BUNDLE_MODULE_NOT_FOUND') return { status: 'ModuleNotFound', trace }
+    if (error instanceof ReferenceError && error.message === 'TDZ') return { status: 'ReferenceError', trace }
+    if (error instanceof TypeError && error.message === 'Dynamic cycle unsupported') return { status: 'UnsupportedDynamicCycle', trace }
+    throw error
+  }
 }

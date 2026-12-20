@@ -149,3 +149,22 @@ retains the module request even when the frontend restricts that companion
 to an inert module. The native side-effect fixture checks an actual effect
 separately. No extension inference, packages, URL resolution, dynamic loader,
 or combined async/bare profile is claimed.
+
+## Controlled dynamic-import boundary
+
+`portable-esm-bundle-dynamic-import/1` adds entry-local `const ns = await
+import('./name.mjs')` for literal in-memory module IDs. The admitted bundle
+is validated first, but target existence and evaluation wait for the
+import step. The resolver cannot access filesystem, network, packages, or
+credentials. One run caches module evaluation and namespace identity; an
+unrequested bundle module never executes. A missing literal produces a
+runtime ModuleNotFound outcome with earlier observations intact. Up to
+eight dynamic import sites are allowed. Static dependencies on entry,
+self imports, computed specifiers, nested dynamic imports, and cycles
+are unsupported. These sequential fixture boundaries do not implement a
+general ECMAScript Promise or host resolver.
+
+Two native controls in `dynamic-graph.test.mjs` compare observable order,
+namespace reuse, an unrequested module, and runtime missing failure. Node
+runs only the two hand-authored fixture directories. A forged non-bundle
+specifier is rejected before effects. Prior profiles remain distinct.
