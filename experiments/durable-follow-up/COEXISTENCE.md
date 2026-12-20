@@ -274,3 +274,8 @@ cannot complete the second activation. The final result (26) and observations
 (6, 10) match the existing evaluator and authored native control. Publication
 remains separate and terminal for each profile; this is not authenticated
 checkpoint transfer or durable execution.
+
+The same negotiated fixture route covers three bounded while-loop iterations.
+All pauses share a label but have distinct step IDs. Stale IDs do not publish
+or consume the current state; the old evaluator and native fixture agree on
+return 10 with observations [6, 7, 8, 20].

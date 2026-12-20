@@ -1401,7 +1401,7 @@ test('negotiated Function instruction steps restore JSON state without accepting
   } finally { globalThis.fetch = saved }
 })
 
-test('owner-stepped Module jobs hand a declared output to the reducer-driven Function', async () => {
+for (const loop of [false, true]) test(`owner-stepped Module output feeds ${loop ? 'three loop iterations' : 'sequential helpers'}`, async () => {
   const { compileStaticGraph: compile } = await load('step-linked/static-esm-graph.mjs')
   const { lowerLinkedModuleEnvelope, createLinkedModuleStepper, runLinkedModuleEnvelope,
     linkedEvaluationRecordFormat, replayLinkedModulePrefix, linkedReplayWitnessFormat } = await load('step-linked/linked-module-envelope.mjs')
@@ -1414,7 +1414,10 @@ test('owner-stepped Module jobs hand a declared output to the reducer-driven Fun
     './b.js': 'observe(3); await pause(1); export const b = 4; observe(b);',
     './c.js': "import { a } from './a.js'; import { b } from './b.js'; observe(a); observe(b);",
   }, './c.js', { asyncDag: 'queued' }))
-  const plan = lowerPause("export async function run(cell) { const helper = async () => { observe(cell); cell = cell + await pause('delta'); return cell; }; return await helper() + await helper(); }", { functionPort: true })
+  const repliesFor = loop ? [1, 1, 2] : [4, 6]
+  const plan = lowerPause(loop
+    ? "export async function run(cell) { try { while (cell < 10) { observe(cell); cell = cell + await pause('delta'); } return cell; } finally { observe(cell + 10); } }"
+    : "export async function run(cell) { const helper = async () => { observe(cell); cell = cell + await pause('delta'); return cell; }; return await helper() + await helper(); }", { functionPort: true })
   const direct = createLinkedModuleStepper(graph, { exportRead })
   const expectedSteps = []
   for (let step = direct.step(); step; step = direct.step()) expectedSteps.push(copy(step))
@@ -1507,29 +1510,32 @@ test('owner-stepped Module jobs hand a declared output to the reducer-driven Fun
     await assert.rejects(async () => rpc.resumeFunction(functionCap, initial, {}), /wrong function checkpoint/)
     assert.deepEqual(published, [['module', full.trace]])
     const chronology = []
-    let firstStep
+    const steps = []
     while (stepped.kind === 'pause' && chronology.length < 4) {
       assert.deepEqual([stepped.step, stepped.label], [old.step, old.label])
       chronology.push(stepped.label)
-      if (firstStep === undefined) firstStep = stepped.step
-      else {
-        assert.notEqual(stepped.step, firstStep)
+      if (steps.length) {
+        assert(!steps.includes(stepped.step))
         await assert.rejects(async () => rpc.resumeFunction(functionCap, copy(stepped.checkpoint),
-          { kind: 'resolve', step: firstStep, value: 6 }), /Outside/)
+          { kind: 'resolve', step: steps.at(-1), value: 6 }), /Outside/)
         assert.deepEqual(published, [['module', full.trace]])
       }
-      const reply = { kind: 'resolve', step: stepped.step, value: chronology.length === 1 ? 4 : 6 }
+      steps.push(stepped.step)
+      const reply = { kind: 'resolve', step: stepped.step, value: repliesFor[steps.length - 1] }
       old = resumePauseFunction(plan, old.checkpoint, reply)
       stepped = await rpc.resumeFunction(functionCap, copy(stepped.checkpoint), reply)
     }
-    assert.deepEqual(chronology, ['delta', 'delta'])
+    assert.deepEqual(chronology, repliesFor.map(() => 'delta'))
     assert.deepEqual(stepped, old)
     const observations = []
-    let cell = full.output.value, replies = [4, 6]
+    let cell = full.output.value, replies = [...repliesFor]
     const helper = async () => { observations.push(cell); cell += await Promise.resolve(replies.shift()); return cell }
-    const nativeResult = (await helper()) + (await helper())
+    const nativeLoop = async () => {
+      try { while (cell < 10) await helper(); return cell } finally { observations.push(cell + 10) }
+    }
+    const nativeResult = loop ? await nativeLoop() : (await helper()) + (await helper())
     assert.deepEqual(stepped, { result: { kind: 'return', value: nativeResult }, observations })
-    assert.deepEqual(stepped, { result: { kind: 'return', value: 26 }, observations: [6, 10] })
-    assert.deepEqual(published, [['module', full.trace], ['function', [6, 10]]])
+    assert.deepEqual(stepped, { result: { kind: 'return', value: loop ? 10 : 26 }, observations: loop ? [6, 7, 8, 20] : [6, 10] })
+    assert.deepEqual(published, [['module', full.trace], ['function', observations]])
   } finally { globalThis.fetch = saved }
 })
