@@ -29,7 +29,7 @@ To extend to Values, use explicit call/try/finally/loop frames, an identity-
 preserving heap/cell snapshot or reconstructable journal, and pending
 completion kinds with exact scope and source labels. Then address jobs and
 microtask ordering as a separate versioned semantics. This fixture does not
-support native Promise resolution, async finally, concurrent tasks, durable
+support native Promise resolution, general async finally, concurrent tasks, durable
 storage/ownership, deduplication, or a Cap'n Web transport change.
 
 Run with Bun after installing the repo's existing dependencies:
@@ -37,3 +37,20 @@ Run with Bun after installing the repo's existing dependencies:
 ```sh
 bun test experiments/durable-follow-up/{portable-values,portable-pause}.test.mjs
 ```
+
+## Pending completion across a cleanup pause
+
+Version 2 accepts one protected block ending with return/throw and a straight-
+line finally block containing zero or more supported expressions and an
+optional final return/throw (an entirely empty finally is not yet admitted).
+The body and cleanup have disjoint instruction offsets. During replay the
+closed machine recomputes the body's pending completion from the prior
+validated replies before resuming a paused cleanup. A normal cleanup preserves
+that completion; an explicit return, throw, or rejected pause in cleanup
+replaces it. Out-of-language bounds/validation failures abort before any
+further cleanup. Checkpoints include both plan segments in the exact pin;
+missing or shifted prior replies cannot advance to a cleanup step.
+
+Native authored traces cover normal cleanup after return or throw, overriding
+return and rejection, and cleanup ordering. The fixture has no general
+try stack, catch, loops, local environments, or async scheduling semantics.

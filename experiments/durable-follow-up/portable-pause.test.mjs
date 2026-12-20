@@ -47,3 +47,65 @@ test('entire plan is admitted before pause and a checkpoint cannot target a diff
   tampered.replies.push({ kind: 'resolve', step: first.step + 1, value: 7 })
   assert.throws(() => resumePause(firstPlan, tampered, { kind: 'resolve', step: first.step, value: 1 }), /Outside/)
 })
+
+test('return waits for normal paused finally, matching authored native order', async () => {
+  const plan = lowerPause("export async function run(){ try { return 1 + await pause('body'); } finally { await pause('clean'); } }")
+  const body = startPause(plan)
+  const clean = resumePause(plan, roundTrip(body.checkpoint), { kind: 'resolve', step: body.step, value: 4 })
+  assert.deepEqual([body.label, clean.label], ['body', 'clean'])
+  assert.equal(clean.kind, 'pause')
+  const trace = []
+  const pause = async (label) => { trace.push(label); return label === 'body' ? 4 : 99 }
+  async function native() {
+    try { return 1 + await pause('body') }
+    finally { await pause('clean') }
+  }
+  const result = resumePause(plan, roundTrip(clean.checkpoint), { kind: 'resolve', step: clean.step, value: 99 })
+  assert.deepEqual(result, { kind: 'return', value: await native() })
+  assert.deepEqual(trace, [body.label, clean.label])
+})
+
+test('paused finally preserves a throw or overrides pending with a new completion', async () => {
+  const first = async (override, reject) => {
+    const suffix = override ? "return await pause('clean');" : "await pause('clean');"
+    const plan = lowerPause("export async function run(){ try { throw await pause('body'); } finally { " + suffix + " } }")
+    const body = startPause(plan)
+    const clean = resumePause(plan, roundTrip(body.checkpoint), { kind: 'resolve', step: body.step, value: 3 })
+    const reply = reject ? { kind: 'reject', step: clean.step, value: 'clean rejected' }
+      : { kind: 'resolve', step: clean.step, value: 8 }
+    const trace = []
+    const pause = async (label) => {
+      trace.push(label)
+      if (label === 'clean' && reject) throw 'clean rejected'
+      return label === 'body' ? 3 : 8
+    }
+    const native = async () => {
+      try { throw await pause('body') }
+      finally {
+        if (override) return await pause('clean')
+        await pause('clean')
+      }
+    }
+    const expected = await native().then((value) => ({ kind: 'return', value }), (value) => ({ kind: 'throw', value }))
+    assert.deepEqual(resumePause(plan, roundTrip(clean.checkpoint), reply), expected)
+    assert.deepEqual(trace, [body.label, clean.label])
+    assert.throws(() => resumePause(plan, { ...clean.checkpoint, replies: [] }, reply), /Outside/)
+    assert.throws(() => resumePause(plan, roundTrip(clean.checkpoint), { ...reply, step: body.step }), /Outside/)
+  }
+  await first(false, false)
+  await first(true, false)
+  await first(false, true)
+})
+
+test('body rejection enters finally but an out-of-language abort does not', () => {
+  const plan = lowerPause("export async function run(){ try { return 999999 + await pause('body'); } finally { await pause('clean'); } }")
+  const body = startPause(plan)
+  const clean = resumePause(plan, roundTrip(body.checkpoint), { kind: 'reject', step: body.step, value: 'body rejected' })
+  assert.equal(clean.label, 'clean')
+  assert.deepEqual(resumePause(plan, roundTrip(clean.checkpoint), { kind: 'resolve', step: clean.step, value: 1 }),
+    { kind: 'throw', value: 'body rejected' })
+  assert.throws(() => resumePause(plan, roundTrip(body.checkpoint), { kind: 'resolve', step: body.step, value: 10 }), /Outside/)
+  const malformed = roundTrip(plan)
+  malformed.cleanup.unshift(['bad'])
+  assert.throws(() => startPause(malformed), /Outside/)
+})
