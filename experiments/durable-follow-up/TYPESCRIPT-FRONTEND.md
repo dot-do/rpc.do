@@ -145,3 +145,23 @@ A constrained generic setter erases to exactly the original Program.
 A separately typed-valid union narrowing retains its default parameter and
 runtime guard in emitted JavaScript; the portable profile explicitly rejects
 them instead of treating type narrowing as runtime erasure.
+
+### Assertions, constraints, and newer linker integration
+
+In the tested TS 5.9.3 profiles, a literal initializer written as
+`1 satisfies Count`, `1 as Count`, or `1 as const` emits the same JavaScript
+initializer and identical portable plan. `1 satisfies string` fails checking.
+A double assertion can pass checking while the emitted value is still the
+string `"1"`; the portable numeric profile refuses it at the original token.
+No numeric conversion is done by the assertion or the lowerer.
+
+An explicitly re-exported type disappears; an unmarked re-export of an
+imported type fails strict checking. An actual value re-export remains a
+runtime request. Although the closed live-binding profile refuses that extra
+declaration, the independently pinned sibling linker at `929d8174` accepts it
+in its synchronous explicit-source-requests profile. A typed `.mts` fixture
+therefore hands off unchanged `.mjs` output preserving a retained empty
+import of its type companion and a value re-export. Both local runner and
+one Cap’n Web batch reproduce the expected ordered trace. The older pinned
+linker's rejection remains a regression checkpoint; nothing rewrites URLs or
+elides runtime requests for compatibility.

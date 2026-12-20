@@ -70,3 +70,50 @@ test('pinned static linker accepts a real overlap of the typed and portable prof
     rmSync(scratch, { recursive: true, force: true })
   }
 })
+
+test('new pinned linker accepts typed .mjs with retained requests and a value re-export', async () => {
+  const revision = '929d8174ded22f919832c1468a6b0929e9b9bdbb'
+  const pinned = execFileSync('git', ['--no-replace-objects', 'show', revision + ':' + linkerPath],
+    { cwd: repository, timeout: 2000, maxBuffer: 65536 })
+  const scratch = mkdtempSync(join(repository, '.static-linker-'))
+  const saved = globalThis.fetch
+  try {
+    globalThis.fetch = () => { throw Error('Unexpected transport before runtime') }
+    const file = join(scratch, 'linker.mjs')
+    writeFileSync(file, pinned, { flag: 'wx' })
+    const { compileStaticGraph, runStaticGraph, explicitRequestsGraphFormat } = await import(pathToFileURL(file))
+    const sources = Object.fromEntries(Object.entries(fixture)
+      .map(([name, body]) => [name.replace(/\.ts$/, '.mts'), body.replaceAll('.js"', '.mjs"')]))
+    sources['./state.mts'] = sources['./state.mts'].replace('import type { Count }', 'import { type Count }')
+      .replace('count: Count = 1', 'count: Count = 1 satisfies Count')
+    sources['./entry.mts'] += ' export { count as publishedcount } from "./state.mjs";'
+    const checked = checkAndEraseTypeScriptFixture(sources)
+    const plan = compileStaticGraph(checked.javascript, checked.entry, { sourceRequests: true })
+    assert.equal(plan.modules.find((m) => m.url === './types.mjs').steps.length, 0)
+    assert.deepEqual(plan.modules.find((m) => m.url === './state.mjs').requests, ['./types.mjs'])
+    assert.deepEqual(plan.modules.find((m) => m.url === './entry.mjs').requests, ['./state.mjs'])
+    assert.equal(plan.format, explicitRequestsGraphFormat)
+    const payload = JSON.stringify(plan)
+    const expected = { status: 'ok', trace: [['./state.mjs', 1], ['./entry.mjs', 7]] }
+    assert.deepEqual(runStaticGraph(JSON.parse(payload)), expected)
+    class Endpoint extends RpcTarget {
+      run(bytes) {
+        const artifact = JSON.parse(bytes)
+        assert.equal(artifact.format, explicitRequestsGraphFormat)
+        return runStaticGraph(artifact)
+      }
+    }
+    const endpoint = new Endpoint()
+    let batches = 0
+    globalThis.fetch = (url, init) => {
+      assert.equal(String(url), 'https://fixture.invalid/typed-requests')
+      batches++
+      return newHttpBatchRpcResponse(new Request(url, init), endpoint)
+    }
+    assert.deepEqual(await RPC(http('https://fixture.invalid/typed-requests')).run(payload), expected)
+    assert.equal(batches, 1)
+  } finally {
+    globalThis.fetch = saved
+    rmSync(scratch, { recursive: true, force: true })
+  }
+})

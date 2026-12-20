@@ -287,3 +287,46 @@ test('a constrained generic setter erases into the same portable operation', () 
   rejects({ './entry.ts': narrowing.replace('if (typeof input === "number") ', '') }, 'typecheck', 2345)
   rejects({ './entry.ts': narrowing }, 'runtime-profile')
 })
+
+test('satisfies and assertions preserve the same admitted value rather than coercing it', () => {
+  for (const options of [{}, { emitProfile: explicitEmitProfile }]) {
+    const baseline = compileTypeScriptFixture(fixture, options)
+    for (const expression of ['1 satisfies Count', '1 as Count', '1 as const']) {
+      const annotated = { ...fixture, './state.ts': fixture['./state.ts'].replace('Count = 1;', 'Count = ' + expression + ';') }
+      const verified = compileTypeScriptFixture(annotated, options)
+      assert.match(verified.javascript['./state.js'], /export let count = 1;/)
+      assert.deepEqual(verified.plan, baseline.plan)
+      assert.deepEqual(esmReference(verified.plan), [['read', 1], ['read', 7], ['read', 0]])
+    }
+    const asserted = { ...fixture,
+      './state.ts': fixture['./state.ts'].replace('Count = 1;', 'Count = "1" as unknown as Count;'),
+    }
+    assert.match(checkAndEraseTypeScriptFixture(asserted, options).javascript['./state.js'],
+      /export let count = "1";/)
+    assert.throws(() => compileTypeScriptFixture(asserted, options),
+      (error) => error.phase === 'runtime-profile' && error.source?.token === '"1"')
+  }
+  rejects({ './state.ts': fixture['./state.ts'].replace('Count = 1;', 'Count = 1 satisfies string;') },
+    'typecheck', 1360)
+})
+
+test('locally imported type re-exports disappear but a value re-export remains a runtime edge', () => {
+  const noValueExport = { ...fixture,
+    './state.ts': fixture['./state.ts'].replace('export type { Count } from "./types.js";', 'export type { Count };'),
+  }
+  const typed = compileTypeScriptFixture(noValueExport)
+  assert.deepEqual(typed.emittedEdges, [
+    { from: './entry.js', specifier: './state.js', syntax: 'import', kind: 'value' },
+  ])
+  assert.doesNotMatch(typed.javascript['./state.js'], /(?:Count|types\.js)/)
+  rejects({ './state.ts': noValueExport['./state.ts'].replace('export type { Count }', 'export { Count }') },
+    'typecheck', 1205)
+
+  const value = { ...noValueExport, './entry.ts': noValueExport['./entry.ts'] +
+    ' export { count as publishedcount } from "./state.js";' }
+  assert.deepEqual(checkAndEraseTypeScriptFixture(value).emittedEdges, [
+    { from: './entry.js', specifier: './state.js', syntax: 'import', kind: 'value' },
+    { from: './entry.js', specifier: './state.js', syntax: 'export', kind: 'value' },
+  ])
+  assert.throws(() => compileTypeScriptFixture(value), (error) => error.phase === 'runtime-profile')
+})
