@@ -7,7 +7,7 @@ import { RpcTarget, newHttpBatchRpcResponse } from 'capnweb'
 import { RPC } from '../../src/index.ts'
 import { http } from '../../src/transports.ts'
 import { compileStaticGraph, runAsyncGraph } from './static-esm-graph.mjs'
-import { linkedEnvelopeFormat, linkedEnvelopeRingCapability, linkedEnvelopeBoundedRingCapability, linkedChordFormat, linkedChordTwoAwaitFormat, linkedChordParallelFormat, linkedTwoChordFormat, describeLinkedModuleCapability, lowerLinkedModuleEnvelope,
+import { linkedEnvelopeFormat, linkedEnvelopeRingCapability, linkedEnvelopeBoundedRingCapability, linkedChordFormat, linkedChordTwoAwaitFormat, linkedChordParallelFormat, linkedTwoChordFormat, linkedFigureEightFormat, describeLinkedModuleCapability, lowerLinkedModuleEnvelope,
   requiredLinkedEnvelopeCapability, runLinkedModuleEnvelope, createLinkedModuleStepper,
   replayLinkedModulePrefix, linkedReplayWitnessFormat } from './linked-module-envelope.mjs'
 
@@ -359,4 +359,43 @@ test('two-chord topology has explicit lower and upper width bounds', () => {
       Array.from({ length: width }, (_, i) => width - i - 1))
   }
   assert.throws(() => plan(6), /Chord SCC width unsupported/)
+})
+
+test('non-Hamiltonian figure-eight retains independent lobe execution and live output gate', () => {
+  for (const [fixture, status, observed] of [
+    ['eight-ok', 'ok', [1, 3, 3, 2, 9, 8, 8, 2, 2, 0]],
+    ['eight-reject', 'FixtureRejection', [1, 3, 3, 2, 9]],
+    ['eight-tdz', 'ReferenceError', [1, 3, 3, 2, 9]],
+  ]) {
+    const sources = Object.fromEntries(['c', 'watch', 'sibling', 'm0', 'm1', 'm2', 'm3'].map((m) => [
+      './' + m + '.js', readFileSync(new URL('./ring-esm-fixtures/' + fixture + '/' + m + '.js', import.meta.url), 'utf8'),
+    ]))
+    const plan = lowerLinkedModuleEnvelope(compileStaticGraph(sources, './c.js', { asyncDag: 'figure-eight-cycle', namespaces: true }))
+    assert.equal(requiredLinkedEnvelopeCapability(plan), linkedFigureEightFormat)
+    assert.equal(describeLinkedModuleCapability(plan).topology, 'figure-eight')
+    const spec = { module: './c.js', export: 'latest', cell: './m1.js:val', type: 'number' }
+    const opts = { exportRead: spec }
+    const machine = createLinkedModuleStepper(plan, opts)
+    const start = machine.step()
+    const settle = machine.step()
+    assert.equal(start.after.records.find(({ id }) => id === './m2.js').root, './m0.js')
+    assert.equal(start.after.records.find(({ id }) => id === './m2.js').phase, 'ok')
+    assert.equal(start.after.records.find(({ id }) => id === './watch.js').phase, 'async')
+    assert.deepEqual(replayLinkedModulePrefix(plan, {
+      format: linkedReplayWitnessFormat, envelope: plan, prefix: [start],
+    }, opts).next, settle)
+    assert.equal(machine.step(), null)
+    const result = machine.result()
+    assert.deepEqual(result, runLinkedModuleEnvelope(plan, opts))
+    assert.deepEqual(result.output, status === 'ok' ? { ...spec, value: 8 } : undefined)
+    const native = JSON.parse(execFileSync('node', ['--max-old-space-size=32',
+      fileURLToPath(new URL('./ring-esm-fixtures/native.mjs', import.meta.url)), fixture],
+    { timeout: 2000, maxBuffer: 8192, env: { PATH: process.env.PATH } }))
+    assert.deepEqual(native, { status, observed })
+    assert.deepEqual({ status: result.status, observed: result.trace.map(([, n]) => n) }, native)
+    const wrongDegree = structuredClone(plan)
+    wrongDegree.modules.find(({ url }) => url === './m1.js').requests = ['./m2.js']
+    wrongDegree.modules.find(({ url }) => url === './m1.js').aliases = []
+    assert.throws(() => requiredLinkedEnvelopeCapability(wrongDegree), /one shared cycle hub/)
+  }
 })

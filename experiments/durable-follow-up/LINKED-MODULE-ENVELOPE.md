@@ -313,3 +313,14 @@ The native witness includes a parent that waits both directly on the TLA
 and indirectly through another parent. It releases exactly once after both
 dependencies resolve, reads the updated live cell, and does not run on
 rejection. Checked replay verifies the pending count and settlement order.
+
+The opt-in `portable-linked-module-figure-eight/1` row has no spanning-cycle
+requirement: it admits one reachable closed SCC of 3–5 vertices, exactly
+one vertex with both in-degree and out-degree two and all other vertices
+with both degrees one, one modeled await in that SCC, and no deferred
+imports. With strong connectivity and no repeated/self edges, this describes
+two directed cycles sharing only the degree-two hub. Existing one- and
+two-chord capabilities are unchanged. Native success, rejection, and TDZ
+show the synchronous lobe can finish while a different lobe awaits, but
+a consumer of that completed lobe still waits for the shared CycleRoot.
+Only success exposes the live exported alias after root completion.

@@ -1,6 +1,7 @@
 import { createSccTransitionStepper } from './reference-scc.mjs'
-import { chordGraphFormat, parallelChordGraphFormat, twoChordGraphFormat, describeLinkedModuleOverlap } from './static-esm-graph.mjs'
+import { chordGraphFormat, parallelChordGraphFormat, twoChordGraphFormat, figureEightGraphFormat, describeLinkedModuleOverlap } from './static-esm-graph.mjs'
 
+export const linkedFigureEightFormat = 'portable-linked-module-figure-eight/1'
 export const linkedTwoChordFormat = 'portable-linked-module-two-chord/1'
 export const linkedChordParallelFormat = 'portable-linked-module-chord-parallel-await/1'
 export const linkedChordTwoAwaitFormat = 'portable-linked-module-chord-two-await/1'
@@ -25,7 +26,7 @@ const ordered = (list, key) => list.every((item, i) => i === 0 || key(list[i - 1
 
 export function lowerLinkedModuleEnvelope(plan) {
   const modules = describeLinkedModuleOverlap(plan)
-  const format = plan.format === twoChordGraphFormat ? linkedTwoChordFormat : plan.format === parallelChordGraphFormat ? linkedChordParallelFormat : plan.format !== chordGraphFormat ? linkedEnvelopeFormat :
+  const format = plan.format === figureEightGraphFormat ? linkedFigureEightFormat : plan.format === twoChordGraphFormat ? linkedTwoChordFormat : plan.format === parallelChordGraphFormat ? linkedChordParallelFormat : plan.format !== chordGraphFormat ? linkedEnvelopeFormat :
     modules.reduce((n, m) => n + m.steps.filter(([tag]) => tag === 'pause').length, 0) === 2
       ? linkedChordTwoAwaitFormat : linkedChordFormat
   const envelope = { format, entry: plan.entry, modules }
@@ -37,7 +38,8 @@ function admit(envelope) {
   const parallel = envelope?.format === linkedChordParallelFormat
   const two = parallel || envelope?.format === linkedChordTwoAwaitFormat
   const twoChords = envelope?.format === linkedTwoChordFormat
-  const chord = twoChords || two || envelope?.format === linkedChordFormat
+  const figureEight = envelope?.format === linkedFigureEightFormat
+  const chord = figureEight || twoChords || two || envelope?.format === linkedChordFormat
   assert(shape(envelope, 'entry,format,modules') && (envelope.format === linkedEnvelopeFormat || chord) &&
     moduleId(envelope.entry) && bounded(envelope.modules, 16) && envelope.modules.length, 'Invalid linked envelope')
   const modules = new Map(), cells = new Map()
@@ -93,7 +95,7 @@ function admit(envelope) {
     root = [...lineage(envelope.entry)].find((url) => cyclic.has(url))
     assert(root, cyclic.size === 2 ? 'Linked paired SCC must be reachable' : 'Linked SCC must be reachable')
     if (chord) {
-      assert(cyclic.size >= 3 && cyclic.size <= (twoChords ? 5 : 4), 'Chord SCC width unsupported')
+      assert(cyclic.size >= 3 && cyclic.size <= (twoChords || figureEight ? 5 : 4), 'Chord SCC width unsupported')
       let extra = 0
       for (const url of cyclic.keys()) {
         const req = modules.get(url).m.requests
@@ -102,6 +104,18 @@ function admit(envelope) {
         ring.add(url)
       }
       assert(extra === (twoChords ? 2 : 1), twoChords ? 'Expected exactly two chords' : 'Expected exactly one chord')
+      if (figureEight) {
+        const inDegrees = new Map([...ring].map((url) => [url, 0]))
+        const hubs = [...ring].filter((url) => modules.get(url).m.requests.length === 2)
+        for (const url of ring) for (const dep of modules.get(url).m.requests) {
+          inDegrees.set(dep, inDegrees.get(dep) + 1)
+        }
+        // A strongly connected graph with one common degree-2 hub and
+        // every other vertex degree 1 in each direction is precisely two
+        // simple directed cycles sharing only that hub.
+        assert(hubs.length === 1 && [...inDegrees].every(([url, degree]) =>
+          degree === (url === hubs[0] ? 2 : 1)), 'Figure-eight requires one shared cycle hub')
+      }
       if (twoChords) {
         // At most 5 vertices. Require a spanning directed cycle, not merely
         // excess edges (which would also admit a figure-eight SCC).
@@ -207,7 +221,7 @@ function admit(envelope) {
     }
     assert(initialization.size === own.size, 'Missing linked initialization')
   }
-  let chordTopology = twoChords ? 'spanning-cycle-two-chords' : chord ? 'single-tla' : null
+  let chordTopology = figureEight ? 'figure-eight' : twoChords ? 'spanning-cycle-two-chords' : chord ? 'single-tla' : null
   if (chord) assert(root && [...modules.values()].every(({ m }) => m.steps.length <= 16), 'Expected reachable bounded chord SCC')
   if (root) {
     const required = two ? 2 : 1
@@ -255,7 +269,7 @@ export function requiredLinkedEnvelopeCapability(envelope) {
 }
 
 function capabilityFor(format, { imports, pauses, sccSize }) {
-  if (format === linkedChordFormat || format === linkedChordTwoAwaitFormat || format === linkedChordParallelFormat || format === linkedTwoChordFormat) return format
+  if (format === linkedChordFormat || format === linkedChordTwoAwaitFormat || format === linkedChordParallelFormat || format === linkedTwoChordFormat || format === linkedFigureEightFormat) return format
   if (sccSize >= 4) return linkedEnvelopeBoundedRingCapability
   if (sccSize === 3) return linkedEnvelopeRingCapability
   if (sccSize === 2) return linkedEnvelopePairedCapability
@@ -264,7 +278,7 @@ function capabilityFor(format, { imports, pauses, sccSize }) {
 }
 
 export function createLinkedModuleStepper(envelope, options = undefined) {
-  if (envelope?.format === linkedChordFormat || envelope?.format === linkedChordTwoAwaitFormat || envelope?.format === linkedChordParallelFormat || envelope?.format === linkedTwoChordFormat) return createChordStepper(envelope, options)
+  if (envelope?.format === linkedChordFormat || envelope?.format === linkedChordTwoAwaitFormat || envelope?.format === linkedChordParallelFormat || envelope?.format === linkedTwoChordFormat || envelope?.format === linkedFigureEightFormat) return createChordStepper(envelope, options)
   const { modules, cells, scope, scheduled, cycleRoot } = admit(envelope)
   const entry = envelope.entry
   // Do not retain arrays owned by the caller across step boundaries. Only
@@ -546,6 +560,7 @@ function createChordStepper(envelope, options) {
 // and capability identifiers; the wrapper is opt-in and has no authority.
 export const linkedChordDispatchFormat = 'portable-linked-module-chord-dispatch/1'
 const chordModes = Object.freeze({
+  [linkedFigureEightFormat]: Object.freeze({ awaits: 1, topology: 'figure-eight', reactions: 'combined' }),
   [linkedTwoChordFormat]: Object.freeze({ awaits: 1, topology: 'spanning-cycle-two-chords', reactions: 'combined' }),
   [linkedChordFormat]: Object.freeze({ awaits: 1, topology: 'single-tla', reactions: 'combined' }),
   [linkedChordTwoAwaitFormat]: Object.freeze({ awaits: 2, topology: 'serial-dfs-ancestry', reactions: 'combined' }),
