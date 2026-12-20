@@ -232,8 +232,12 @@ function admit(envelope) {
 }
 
 export function requiredLinkedEnvelopeCapability(envelope) {
-  const { imports, pauses, sccSize } = admit(envelope)
-  if (envelope.format === linkedChordFormat || envelope.format === linkedChordTwoAwaitFormat || envelope.format === linkedChordParallelFormat) return envelope.format
+  const admission = admit(envelope)
+  return capabilityFor(envelope.format, admission)
+}
+
+function capabilityFor(format, { imports, pauses, sccSize }) {
+  if (format === linkedChordFormat || format === linkedChordTwoAwaitFormat || format === linkedChordParallelFormat) return format
   if (sccSize >= 4) return linkedEnvelopeBoundedRingCapability
   if (sccSize === 3) return linkedEnvelopeRingCapability
   if (sccSize === 2) return linkedEnvelopePairedCapability
@@ -532,17 +536,43 @@ const chordModes = Object.freeze({
 export function describeLinkedChordCapability(envelope) {
   // Do not accept topology from the sender. Admission checks actual source-
   // ordered requests, SCC size/closure, cell provenance and await placement.
-  const { sccSize, pauses, chordTopology } = admit(envelope)
-  const capability = envelope.format
-  assert(Object.hasOwn(chordModes, capability), 'Expected negotiated chord envelope')
-  const mode = chordModes[capability]
-  assert(pauses === mode.awaits && chordTopology === mode.topology, 'Chord matrix admission mismatch')
-  return { format: linkedChordDispatchFormat, capability, width: sccSize, ...mode }
+  const info = describeLinkedModuleCapability(envelope)
+  assert(info.family === 'chord-scc', 'Expected negotiated chord envelope')
+  return { format: linkedChordDispatchFormat, capability: info.capability, width: info.sccWidth,
+    awaits: info.awaits, topology: info.topology, reactions: info.reactions }
 }
 
 export function runLinkedChordDispatch(request, options = undefined) {
   assert(shape(request, 'descriptor,envelope'), 'Invalid chord dispatch handoff')
   const verified = describeLinkedChordCapability(request.envelope)
   assert(exactRecord(verified, request.descriptor), 'Chord dispatch descriptor mismatch')
+  return runLinkedModuleEnvelope(request.envelope, options)
+}
+
+// Semantic requirements only: no authority, signature or interpretation of
+// an inspection snapshot. Describe the format actually admitted by the reader.
+export const linkedModuleDispatchFormat = 'portable-linked-module-dispatch/1'
+export function describeLinkedModuleCapability(envelope) {
+  const admission = admit(envelope)
+  const { imports, pauses, sccSize, chordTopology } = admission
+  const capability = capabilityFor(envelope.format, admission)
+  const mode = Object.hasOwn(chordModes, capability) ? chordModes[capability] : null
+  if (mode) assert(pauses === mode.awaits && chordTopology === mode.topology, 'Chord matrix admission mismatch')
+  return {
+    format: linkedModuleDispatchFormat,
+    capability,
+    family: mode ? 'chord-scc' : sccSize ? 'closed-ring-scc' : imports ? 'bundle-import' : 'static-dag',
+    topology: mode ? chordTopology : sccSize ? 'closed-directed-ring' : imports ? 'deferred-bundle' : 'acyclic-static',
+    reactions: mode?.reactions ?? (imports || pauses > 1 ? 'queued' : pauses ? 'single' : 'none'),
+    awaits: pauses,
+    deferredImports: imports,
+    sccWidth: sccSize,
+  }
+}
+
+export function runLinkedModuleDispatch(request, options = undefined) {
+  assert(shape(request, 'descriptor,envelope'), 'Invalid linked module dispatch handoff')
+  const verified = describeLinkedModuleCapability(request.envelope)
+  assert(exactRecord(verified, request.descriptor), 'Linked module dispatch descriptor mismatch')
   return runLinkedModuleEnvelope(request.envelope, options)
 }

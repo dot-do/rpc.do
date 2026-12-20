@@ -292,3 +292,13 @@ envelopes and do not recognize the wrapper; bare-envelope validation is
 unchanged. A fixture sends all three descriptor/envelope pairs through one
 local Cap'n Web call and compares native traces. The matrix defines
 per-artifact admission, not atomic mixed-batch execution.
+
+`portable-linked-module-dispatch/1` is the transport-neutral capability
+descriptor for admitted bare and queued static DAGs, deferred bundle
+imports (with or without modeled target await), closed rings, and the
+existing chord profiles. It reports the existing wire capability name and
+actual topology/await/deferred-import counts. The previous chord descriptor
+is a compatibility projection from this same resolver; the legacy bare
+readers remain unchanged. Recompute and exactly match at the receiver
+before invoking the envelope reader. This descriptor is not authorization,
+attestation, persisted job state, or support for generic async behavior.
