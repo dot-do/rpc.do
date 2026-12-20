@@ -65,7 +65,7 @@ test('deferred root resumes after target await while a sibling proceeds, only on
     assert.deepEqual(await rpc.capabilities(), [linkedEnvelopeFormat, linkedEnvelopeDynamicAwaitCapability])
     const cycle = structuredClone(plans[1])
     cycle.modules.find((m) => m.url === './slow.mjs').requests.push('./target.mjs')
-    await assert.rejects(async () => rpc.run(cycle), /acyclic requests/)
+    await assert.rejects(async () => rpc.run(cycle), /paired SCC must be reachable/)
     assert.deepEqual(seen, [])
     assert.deepEqual(await Promise.all(plans.map((plan) => rpc.run(plan))), expected)
   } finally { globalThis.fetch = saved }

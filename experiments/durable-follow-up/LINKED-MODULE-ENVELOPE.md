@@ -18,8 +18,8 @@ The reference envelope executor and pinned legacy executor use different
 state representations. They agree with the native authored fixture for
 success/rejection, live alias mutation, and source-ordered sibling
 evaluation. The pinned TypeScript emitter artifact is consumed unmodified.
-Prior artifacts keep their own old readers. Async SCC, dynamic imports
-outside the literal bundle profile, namespaces as values, general Promise semantics, and arbitrary JS
+Prior artifacts keep their own old readers. Async SCCs outside the closed
+paired profile, dynamic imports outside the literal bundle profile, namespaces as values, general Promise semantics, and arbitrary JS
 remain outside this first linked envelope migration.
 
 The envelope validator checks shape, order, dependency reachability, and
@@ -103,3 +103,22 @@ awaiting deferred dependency while an independent sibling runs, then
 failure to resume on rejection. A repeated import observes one target
 evaluation and a shared namespace. No timestamps, real I/O, arbitrary
 Promise assimilation, or general microtask parity are inferred.
+
+## Closed paired SCC migration
+
+`portable-linked-module/1+paired-scc` negotiates the existing envelope for
+one reachable, closed two-node strongly connected component. Exactly one
+modeled await must belong to that pair, with no deferred imports. The raw
+cyclic request graph remains in the artifact for reachability, cell
+provenance and static request order. The runner derives a separate
+acyclic scheduling view: the first-discovered member is CycleRoot, the
+peer starts first, and inbound requests for the peer depend on CycleRoot
+rather than the peer's earlier completion. SCC size, closure, reachability,
+and pause constraints are all validated before evaluation.
+
+Native success, rejection and TDZ traces agree with the former reader and
+the linked Cap'n Web runner. The successful run gates an outside watcher on
+CycleRoot while an unrelated sibling starts; rejection propagates without an
+export read. Open pairs, larger SCCs, and unreachable cyclic dynamic
+targets are rejected before observations. This is restricted parity
+evidence, not general async SCC scheduling or a formal proof.

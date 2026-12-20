@@ -1,6 +1,7 @@
 import { describeLinkedModuleOverlap } from './static-esm-graph.mjs'
 
 export const linkedEnvelopeFormat = 'portable-linked-module/1'
+export const linkedEnvelopePairedCapability = linkedEnvelopeFormat + '+paired-scc'
 export const linkedEnvelopeDynamicAwaitCapability = linkedEnvelopeFormat + '+bundle-import-await'
 export const linkedEnvelopeDynamicCapability = linkedEnvelopeFormat + '+bundle-import'
 export const linkedEnvelopeQueuedCapability = linkedEnvelopeFormat + '+queued-await'
@@ -40,19 +41,50 @@ function admit(envelope) {
     assert(ordered(m.cells, ([id]) => id), 'Noncanonical cells')
   }
   assert(ordered(envelope.modules, (m) => m.url) && modules.has(envelope.entry), 'Noncanonical modules or missing entry')
-  const reachable = new Map(), active = new Set()
+  for (const { m: { requests } } of modules.values()) {
+    assert(new Set(requests).size === requests.length &&
+      requests.every((dep) => moduleId(dep) && modules.has(dep)), 'Invalid linked request')
+  }
+  // Keep original reachability available to the cell/provenance checks.
+  // This is bounded by module count independently of cycle shape.
+  const reachable = new Map()
   function lineage(url) {
     if (reachable.has(url)) return reachable.get(url)
-    assert(!active.has(url), 'Linked envelope v1 requires acyclic requests')
-    active.add(url)
-    const req = modules.get(url).m.requests
-    assert(new Set(req).size === req.length && req.every((dep) => moduleId(dep) && modules.has(dep)), 'Invalid linked request')
-    const result = new Set([url])
-    for (const dep of req) for (const visited of lineage(dep)) result.add(visited)
-    active.delete(url)
+    const result = new Set()
+    const visit = (member) => {
+      if (result.has(member)) return
+      result.add(member)
+      for (const dep of modules.get(member).m.requests) visit(dep)
+    }
+    visit(url)
     reachable.set(url, result)
     return result
   }
+  const paired = new Map()
+  for (const [url, { m }] of modules) {
+    assert(!m.requests.includes(url), 'Linked v1 requires acyclic requests or a closed two-module SCC')
+    const peers = [...lineage(url)].filter((node) => node !== url && lineage(node).has(url))
+    assert(peers.length < 2, 'Linked v1 requires acyclic requests or a closed two-module SCC')
+    if (peers.length) paired.set(url, peers[0])
+  }
+  let root, peer
+  if (paired.size) {
+    assert(paired.size === 2, 'Linked v1 requires acyclic requests or one paired SCC')
+    root = [...lineage(envelope.entry)].find((url) => paired.has(url))
+    assert(root, 'Linked paired SCC must be reachable')
+    peer = paired.get(root)
+    for (const [member, other] of [[root, peer], [peer, root]]) {
+      const req = modules.get(member).m.requests
+      assert(req.length === 1 && req[0] === other, 'Linked v1 requires acyclic requests or a closed two-module SCC')
+    }
+  }
+  // The closed pair's peer runs first. Outside the pair, an edge to either
+  // member observes the DFS CycleRoot outcome, not the peer's raw completion.
+  const scheduled = new Map([...modules].map(([url, { m }]) => [url,
+    !root ? m.requests :
+      url === root ? [peer] : url === peer ? [] :
+        [...new Set(m.requests.map((dep) => dep === peer ? root : dep))],
+  ]))
   let pauses = 0, imports = 0
   const pausedModules = new Set(), deferredTargets = new Set()
   for (const [url, { m, own }] of modules) {
@@ -121,6 +153,10 @@ function admit(envelope) {
     }
     assert(initialization.size === own.size, 'Missing linked initialization')
   }
+  if (root) {
+    assert(!imports && pauses === 1 && (pausedModules.has(root) || pausedModules.has(peer)),
+      'Linked paired SCC requires one modeled await in the pair and no deferred imports')
+  }
   if (imports) {
     assert(pauses <= 1, 'Deferred bundle imports admit at most one modeled await')
     for (const url of pausedModules) {
@@ -131,17 +167,18 @@ function admit(envelope) {
       assert(!m.requests.includes(envelope.entry), 'Deferred profile forbids static dependencies on entry')
     }
   }
-  return { modules, cells, scope: reachable.get(envelope.entry), imports, pauses }
+  return { modules, cells, scope: lineage(envelope.entry), imports, pauses, scheduled, paired: !!root }
 }
 
 export function requiredLinkedEnvelopeCapability(envelope) {
-  const { imports, pauses } = admit(envelope)
+  const { imports, pauses, paired } = admit(envelope)
+  if (paired) return linkedEnvelopePairedCapability
   if (imports) return pauses ? linkedEnvelopeDynamicAwaitCapability : linkedEnvelopeDynamicCapability
   return pauses > 1 ? linkedEnvelopeQueuedCapability : linkedEnvelopeFormat
 }
 
 export function runLinkedModuleEnvelope(envelope, options = undefined) {
-  const { modules, cells, scope } = admit(envelope)
+  const { modules, cells, scope, scheduled } = admit(envelope)
   let exportRead
   if (options !== undefined) {
     assert(shape(options, 'exportRead') && shape(options.exportRead, 'cell,export,module,type'), 'Invalid export read descriptor')
@@ -213,7 +250,7 @@ export function runLinkedModuleEnvelope(envelope, options = undefined) {
   function ready(url) {
     const state = states.get(url)
     if (state.phase !== 'waiting') return false
-    const statuses = modules.get(url).m.requests.map((dep) => states.get(dep).phase)
+    const statuses = scheduled.get(url).map((dep) => states.get(dep).phase)
     const failed = statuses.find((s) => s === 'ReferenceError' || s === 'FixtureRejection')
     if (failed) { state.phase = failed; return true }
     if (statuses.every((s) => s === 'ok')) { evaluate(url); return true }
@@ -223,7 +260,7 @@ export function runLinkedModuleEnvelope(envelope, options = undefined) {
     const state = states.get(url)
     if (state.phase !== 'unstarted') return
     state.phase = 'starting'
-    for (const dep of modules.get(url).m.requests) {
+    for (const dep of scheduled.get(url)) {
       start(dep)
       if (states.get(dep).phase === 'ReferenceError') { state.phase = 'ReferenceError'; return }
     }
