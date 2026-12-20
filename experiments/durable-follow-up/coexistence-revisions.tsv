@@ -10,8 +10,8 @@ rpc	f52d5fbcc791d44d4c8c7a2e7478968986205aac	experiments/durable-follow-up/porta
 rpc	b34035343ddd17a7e78e0b255950860e7fee90ad	experiments/durable-follow-up/portable-pause.mjs	portable-cell-pause.mjs
 rpc	8302e5a7c5be488007ddebfb4b29b34a0ca8b2fd	experiments/durable-follow-up/portable-values.mjs	portable-values-v6.mjs
 rpc	ab4cd0b0566ecb00b91c736bef8bc85d12d90aad	experiments/durable-follow-up/typed-linked-fixture.json
-rpc	3a2250f38e101d26ca5322727086a8a1a5cfe86c	experiments/durable-follow-up/static-esm-graph.mjs	linked/static-esm-graph.mjs
-rpc	3a2250f38e101d26ca5322727086a8a1a5cfe86c	experiments/durable-follow-up/linked-module-envelope.mjs	linked/linked-module-envelope.mjs
-rpc	0afbcb416daf726f8aed8b941866b687f12d09d5	experiments/durable-follow-up/portable-pause.mjs	queued-function/portable-pause.mjs
-rpc	0afbcb416daf726f8aed8b941866b687f12d09d5	experiments/durable-follow-up/portable-function-port.mjs	queued-function/portable-function-port.mjs
-rpc	0afbcb416daf726f8aed8b941866b687f12d09d5	experiments/durable-follow-up/portable-values.mjs	queued-function/portable-values.mjs
+rpc	2971f85bd86b42be757deea944a3c1ed6b526dbe	experiments/durable-follow-up/static-esm-graph.mjs	linked/static-esm-graph.mjs
+rpc	2971f85bd86b42be757deea944a3c1ed6b526dbe	experiments/durable-follow-up/linked-module-envelope.mjs	linked/linked-module-envelope.mjs
+rpc	07c6cc9c572376c8e9ae1059c537be3ad95e5971	experiments/durable-follow-up/portable-pause.mjs	queued-function/portable-pause.mjs
+rpc	07c6cc9c572376c8e9ae1059c537be3ad95e5971	experiments/durable-follow-up/portable-function-port.mjs	queued-function/portable-function-port.mjs
+rpc	07c6cc9c572376c8e9ae1059c537be3ad95e5971	experiments/durable-follow-up/portable-values.mjs	queued-function/portable-values.mjs

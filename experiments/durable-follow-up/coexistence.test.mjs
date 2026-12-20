@@ -1123,3 +1123,105 @@ test('a designated module port selects exactly one await while both arms are adm
     ])
   } finally { globalThis.fetch = saved }
 })
+
+test('deferred bundle await and selected helper catch keep separate observations', async () => {
+  const { compileStaticGraph: compile } = await load('linked/static-esm-graph.mjs')
+  const { lowerLinkedModuleEnvelope, requiredLinkedEnvelopeCapability, runLinkedModuleEnvelope,
+    linkedEnvelopeDynamicAwaitCapability } = await load('linked/linked-module-envelope.mjs')
+  const { lowerPause, startPauseFunction, resumePauseFunction, pauseFunctionFormat } = await load('queued-function/portable-pause.mjs')
+  const plan = lowerLinkedModuleEnvelope(compile({
+    './entry.mjs': "observe(3); const first = await import('./target.mjs'); observe(first.value); const again = await import('./target.mjs'); observe(first === again);",
+    './side.js': 'observe(4); export const sibling = 4;',
+    './slow.mjs': 'observe(2); export let live = 1; await pause(1); live = 8; observe(live);',
+    './target.mjs': "import { live } from './slow.mjs'; import { sibling } from './side.js'; export { live as value } from './slow.mjs'; observe(live);",
+    './unused.mjs': 'observe(99);',
+  }, './entry.mjs', { dynamic: 'queued' }))
+  assert.equal(requiredLinkedEnvelopeCapability(plan), linkedEnvelopeDynamicAwaitCapability)
+  const moduleOutcome = { status: 'ok', trace: [
+    ['./entry.mjs', 3], ['./slow.mjs', 2], ['./side.js', 4], ['./slow.mjs', 8], ['./target.mjs', 8], ['./entry.mjs', 8], ['./entry.mjs', true],
+  ] }
+  assert.deepEqual(runLinkedModuleEnvelope(plan), moduleOutcome)
+  const source = "export async function run(cell) { const helper = async () => { observe(cell); throw await pause('inside'); }; try { return cell ? await helper() : 3; } catch { observe(cell + 10); return cell + 20; } finally { observe(cell + 30); } }"
+  const fn = lowerPause(source, { functionPort: true })
+  assert.throws(() => lowerPause(source.replace("pause('inside')", "unknown('inside')"), { functionPort: true }), /Outside/)
+  const invalidFn = copy(fn)
+  invalidFn.handler.unshift(['unsupported'])
+  const invalidModule = copy(plan)
+  invalidModule.modules.find((m) => m.url === './slow.mjs').requests.push('./target.mjs')
+  const native = async (cell) => {
+    const observations = [], labels = []
+    const observe = (v) => observations.push(v)
+    const pause = async (label) => { labels.push(label); return 11 }
+    const run = async () => {
+      const helper = async () => { observe(cell); throw await pause('inside') }
+      try { return cell ? await helper() : 3 }
+      catch { observe(cell + 10); return cell + 20 }
+      finally { observe(cell + 30) }
+    }
+    return { result: { kind: 'return', value: await run() }, observations, labels }
+  }
+  const selected = await native(1)
+  const unused = await native(0)
+  assert.deepEqual(selected, { result: { kind: 'return', value: 21 }, observations: [1, 11, 31], labels: ['inside'] })
+  assert.deepEqual(unused, { result: { kind: 'return', value: 3 }, observations: [30], labels: [] })
+  const publish = []
+  let checkpoint
+  class Endpoint extends RpcTarget {
+    capabilities() { return [linkedEnvelopeDynamicAwaitCapability, pauseFunctionFormat] }
+    run(version, module) {
+      assert.equal(version, linkedEnvelopeDynamicAwaitCapability)
+      assert.equal(requiredLinkedEnvelopeCapability(module), version)
+      const result = runLinkedModuleEnvelope(module)
+      publish.push(['module', result.trace])
+      return result
+    }
+    start(version, artifact, input) {
+      assert.equal(version, pauseFunctionFormat)
+      const result = startPauseFunction(artifact, input)
+      if (result.kind !== 'pause') { publish.push(['function', result.observations]); return result }
+      const { checkpoint: state, ...pause } = result
+      checkpoint = JSON.stringify(state)
+      return { ...pause, checkpoint }
+    }
+    resume(version, state, answer) {
+      assert.equal(version, pauseFunctionFormat)
+      assert(typeof state === 'string' && state === checkpoint)
+      const result = resumePauseFunction(fn, JSON.parse(state), answer)
+      checkpoint = undefined
+      publish.push(['function', result.observations])
+      return result
+    }
+  }
+  let batches = 0
+  const saved = globalThis.fetch, endpoint = new Endpoint()
+  globalThis.fetch = (url, init) => {
+    assert.equal(String(url), 'https://fixture.invalid/deferred-and-helper')
+    batches++
+    return newHttpBatchRpcResponse(new Request(url, init), endpoint)
+  }
+  try {
+    const rpc = RPC(http('https://fixture.invalid/deferred-and-helper'))
+    assert.deepEqual(await rpc.capabilities(), [linkedEnvelopeDynamicAwaitCapability, pauseFunctionFormat])
+    const [badFn, module, started, badModule, unselected] = await Promise.allSettled([
+      rpc.start(pauseFunctionFormat, invalidFn, 0), rpc.run(linkedEnvelopeDynamicAwaitCapability, plan),
+      rpc.start(pauseFunctionFormat, fn, 1), rpc.run(linkedEnvelopeDynamicAwaitCapability, invalidModule),
+      rpc.start(pauseFunctionFormat, fn, 0),
+    ])
+    assert.equal(batches, 2)
+    assert.equal(badFn.status, 'rejected')
+    assert.match(String(badFn.reason), /Outside/)
+    assert.equal(badModule.status, 'rejected')
+    assert.match(String(badModule.reason), /acyclic requests/)
+    assert.deepEqual(module.value, moduleOutcome)
+    assert.deepEqual(unselected.value, { result: unused.result, observations: unused.observations })
+    assert.deepEqual([started.value.label], selected.labels)
+    assert.deepEqual(publish, [['module', moduleOutcome.trace], ['function', [30]]])
+    const direct = startPauseFunction(fn, 1)
+    assert.deepEqual(JSON.parse(started.value.checkpoint), direct.checkpoint)
+    const answer = { kind: 'resolve', step: started.value.step, value: 11 }
+    const final = await rpc.resume(pauseFunctionFormat, started.value.checkpoint, answer)
+    assert.deepEqual(final, resumePauseFunction(fn, direct.checkpoint, answer))
+    assert.deepEqual(final, { result: selected.result, observations: selected.observations })
+    assert.deepEqual(publish, [['module', moduleOutcome.trace], ['function', [30]], ['function', [1, 11, 31]]])
+  } finally { globalThis.fetch = saved }
+})

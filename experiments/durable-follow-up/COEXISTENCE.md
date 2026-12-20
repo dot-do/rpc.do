@@ -193,6 +193,19 @@ In the same batch, the canonical linked bundle-import capability lazily
 initializes only the selected module and reuses its namespace. That
 program's observation tape is separate from both Function invocations.
 
+### Deferred bundle target and suspended helper
+
+A mixed Cap'n Web batch uses the pinned canonical dynamic-await capability
+and the existing paused Function capability. A deferred dependency yields,
+lets its sibling observe, resumes before the importing entry proceeds,
+and the second import returns the same namespace. The selected helper
+suspends; its resumed throw is caught before finally. The unselected helper
+never suspends. Modeled Function outcomes match direct and authored native
+controls. A forged module cycle and malformed helper handler publish no
+observations. The two admitted programs keep independent traces; this
+does not implement arbitrary dynamic-resolution authority or external
+checkpoint recovery.
+
 ## Offline reproduction
 
 Use a local RPC checkout with Bun 1.3+, its installed TypeScript 5.9.3 and
