@@ -387,3 +387,10 @@ occurrences. A stale occurrence is refused before publication, and native
 controls confirm both pending and terminal traces. Dense literal spread
 keeps explicit undefined in the rest frame; rejecting the spread pause
 never enters the helper. No general iterable or host authority is implied.
+
+A negotiated mixed batch exercises both owned intrinsic Promise profiles.
+Controlled scalar resolve/reject jobs drain without any external replies.
+Only the distinct Function cleanup pause consumes a fixture reply.
+Supplying a host reply for either internal path, malformed await plans,
+and thenable source are rejected. Module rejection and Function cleanup
+traces are checked without evaluating submitted source.
