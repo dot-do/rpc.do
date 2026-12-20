@@ -5,6 +5,8 @@ export const pauseProtocol = 'portable-program-pause/1'
 export const pauseProfile = 'portable-await-fixture/1'
 export const cleanupPauseProtocol = 'portable-program-pause/2'
 export const cleanupPauseProfile = 'portable-await-fixture/2'
+export const cellPauseProtocol = 'portable-program-pause/3'
+export const cellPauseProfile = 'portable-await-fixture/3'
 
 function atom(value) {
   if (value === undefined) return ['undefined']
@@ -32,6 +34,7 @@ export function createDispatch({ runValuesV1, runValuesV2, runValuesV5, runStati
     ['portable-esm-one-await-dag/1', (plan) => observeModules(runAsyncGraph(plan))],
     ['portable-esm-queued-await-dag/1', (plan) => observeModules(runAsyncGraph(plan))],
     ['portable-esm-queued-namespace-dag/1', (plan) => observeModules(runAsyncGraph(plan))],
+    ['portable-esm-one-await-paired-scc/1', (plan) => observeModules(runAsyncGraph(plan))],
     ['portable-esm-live-binding/1', (plan) => {
       const trace = []
       runLinkedFixture(admitEsm(plan), (value) => trace.push(['observe', './entry.js', atom(value)]))

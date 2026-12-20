@@ -5,7 +5,7 @@ import { test } from 'node:test'
 import { RpcTarget, newHttpBatchRpcResponse } from 'capnweb'
 import { RPC } from '../../src/index.ts'
 import { http } from '../../src/transports.ts'
-import { createDispatch, createPauseDispatch, protocol, pauseProfile, pauseProtocol, cleanupPauseProfile, cleanupPauseProtocol } from './coexistence.mjs'
+import { createDispatch, createPauseDispatch, protocol, pauseProfile, pauseProtocol, cleanupPauseProfile, cleanupPauseProtocol, cellPauseProtocol, cellPauseProfile } from './coexistence.mjs'
 
 const root = process.env.COEXISTENCE_INPUTS
 if (!root) throw Error('Run through run-coexistence.sh to resolve pinned inputs')
@@ -19,6 +19,7 @@ const { runLinkedFixture } = await load('portable-esm.mjs')
 const { admitEsm } = await load('esm-profile.mjs')
 const { lowerPause, startPause, resumePause } = await load('portable-pause.mjs')
 const { lowerPause: lowerCleanup, startPause: startCleanup, resumePause: resumeCleanup } = await load('portable-cleanup-pause.mjs')
+const { lowerPause: lowerCell, startPause: startCell, resumePause: resumeCell } = await load('portable-cell-pause.mjs')
 const copy = (value) => JSON.parse(JSON.stringify(value))
 const valuesV1 = 'portable-values/1'
 const values = 'portable-values/2'
@@ -29,6 +30,7 @@ const modules = 'portable-esm-static-graph/1'
 const asyncModules = 'portable-esm-one-await-dag/1'
 const queuedModules = 'portable-esm-queued-await-dag/1'
 const asyncNamespaces = 'portable-esm-queued-namespace-dag/1'
+const pairedScc = 'portable-esm-one-await-paired-scc/1'
 const typescript = 'portable-esm-live-binding/1'
 const observation = (scope, value) => ['observe', scope, ['number', String(value)]]
 
@@ -176,7 +178,7 @@ test('one negotiated Cap’n Web batch transports pinned values, sync/async ESM 
     for (const [profile, plan, expected] of positive) assert.deepEqual(mux.run(protocol, profile, copy(plan)), expected)
 
     const rpc = RPC(http('https://fixture.invalid/coexistence'))
-    assert.deepEqual(await rpc.capabilities(), { protocol, profiles: [valuesV1, values, latestValues, modules, reexports, namespaces, asyncModules, queuedModules, asyncNamespaces, typescript] })
+    assert.deepEqual(await rpc.capabilities(), { protocol, profiles: [valuesV1, values, latestValues, modules, reexports, namespaces, asyncModules, queuedModules, asyncNamespaces, pairedScc, typescript] })
     const staticPlan = positive.find(([profile]) => profile === modules)[1]
     const v2Plan = positive.find(([profile]) => profile === values)[1]
     const beforeDenied = admissions.length
@@ -401,4 +403,133 @@ test('paused finally preserves or replaces pending completion across versioned t
     assert.deepEqual(moduleObservations, moduleTrace)
     assert.deepEqual(completed, cases.map(({ expected }) => expected))
   } finally { globalThis.fetch = oldFetch }
+})
+
+test('same plan has independent invocation continuations beside restricted async SCC results', async () => {
+  const pauseMux = createPauseDispatch({ startPause: startCell, resumePause: resumeCell }, {
+    protocol: cellPauseProtocol, profile: cellPauseProfile,
+  })
+  const moduleMux = createDispatch({ runValuesV1, runValuesV2, runValuesV5, runStaticGraph, runAsyncGraph, admitEsm, runLinkedFixture })
+  const plan = copy(lowerCell("export async function run(){ let cell = 2; try { cell = cell + await pause('body'); return cell; } finally { await pause('cleanup'); return cell = cell + 3; } }"))
+  const prefix = [cellPauseProtocol, cellPauseProfile]
+  const scopes = new Map([['left', 'inv-a'], ['right', 'inv-b']])
+  const active = new Map()
+  const results = []
+  const moduleResults = []
+  const scoped = (scope, invocation) => {
+    if (scopes.get(scope) !== invocation || !scopes.has(scope)) throw Error('fixture scope denied')
+  }
+  // An ID or a JSON checkpoint grants no authority. This stand-in uses the
+  // fixture's explicit allowlist and one in-memory owner's matched state;
+  // the wire's scope labels are not authenticated principals or durable claims.
+  class Endpoint extends RpcTarget {
+    capabilities() { return [pauseMux.capabilities(), moduleMux.capabilities()] }
+    start(version, profile, scope, invocation, program) {
+      scoped(scope, invocation)
+      if (active.has(invocation)) throw Error('fixture invocation already started')
+      const body = pauseMux.start(version, profile, program)
+      active.set(invocation, { checkpoint: body.checkpoint, terminal: false })
+      return { ...body, invocation }
+    }
+    resume(version, profile, scope, invocation, program, supplied, answer) {
+      scoped(scope, invocation)
+      const state = active.get(invocation)
+      if (supplied?.invocation !== invocation || !state || state.terminal ||
+          typeof supplied?.checkpoint !== 'string' || state.checkpoint !== supplied.checkpoint) {
+        throw Error('fixture checkpoint is not current for this invocation')
+      }
+      const step = pauseMux.resume(version, profile, program, supplied.checkpoint, answer)
+      if (step.kind === 'pause') state.checkpoint = step.checkpoint
+      else {
+        state.terminal = true
+        results.push({ invocation, completion: step })
+      }
+      return { ...step, invocation }
+    }
+    run(version, profile, plan) {
+      const observation = moduleMux.run(version, profile, plan)
+      moduleResults.push(observation)
+      return observation
+    }
+  }
+  const graph = (pauseMode) => compileStaticGraph({
+    './core.js': "import { pair } from './peer.js'; export let count = 1; observe(count); await pause(" + pauseMode + "); count = 8; observe(count);",
+    './peer.js': "import { count } from './core.js'; export const pair = 2; observe(pair);",
+    './watcher.js': "import { pair } from './peer.js'; observe(pair);",
+    './sibling.js': 'export const ready = 4; observe(ready);',
+    './c.js': "import { count } from './core.js'; import * as view from './watcher.js'; import { ready } from './sibling.js'; observe(count);",
+  }, './c.js', { asyncDag: 'paired-cycle', namespaces: true })
+  const expectedPrefix = [observation('./peer.js', 2), observation('./core.js', 1), observation('./sibling.js', 4)]
+  const expectedGraph = { completion: ['ok', ['undefined']], trace: [
+    ...expectedPrefix, observation('./core.js', 8), observation('./watcher.js', 2), observation('./c.js', 8),
+  ] }
+  const expectedRejection = { completion: ['FixtureRejection', ['undefined']], trace: expectedPrefix }
+  const decline = graph(0), accept = graph(1)
+  assert.deepEqual(moduleMux.run(protocol, pairedScc, decline), expectedRejection)
+  assert.deepEqual(moduleMux.run(protocol, pairedScc, accept), expectedGraph)
+  const badGraph = copy(accept)
+  const core = badGraph.modules.find(({ url }) => url === './core.js')
+  core.requests.push('./sibling.js'); core.exports.push(['star', './sibling.js'])
+  const saved = globalThis.fetch
+  const server = new Endpoint()
+  let requests = 0
+  globalThis.fetch = (url, init) => {
+    assert.equal(String(url), 'https://fixture.invalid/cell')
+    requests++
+    return newHttpBatchRpcResponse(new Request(url, init), server)
+  }
+  try {
+    const rpc = RPC(http('https://fixture.invalid/cell'))
+    const caps = await rpc.capabilities()
+    assert.deepEqual(caps[0], { protocol: cellPauseProtocol, profile: cellPauseProfile, checkpoint: 'json/1' })
+    assert(caps[1].profiles.includes(pairedScc))
+    const [a, b] = await Promise.all([
+      rpc.start(...prefix, 'left', 'inv-a', plan),
+      rpc.start(...prefix, 'right', 'inv-b', plan),
+    ])
+    const direct = startCell(plan)
+    assert.equal(a.checkpoint, b.checkpoint) // identical bytes, intentionally not an authority token
+    assert.deepEqual(JSON.parse(a.checkpoint), direct.checkpoint)
+    assert.notEqual(a.invocation, b.invocation)
+    const answer = (pause, value) => ({ kind: 'resolve', step: pause.step, value })
+    const directA = resumeCell(plan, direct.checkpoint, answer(direct, 7))
+    const directB = resumeCell(plan, direct.checkpoint, answer(direct, 4))
+    assert.deepEqual(resumeCell(plan, directA.checkpoint, answer(directA, 0)), { kind: 'return', value: 12 })
+    assert.deepEqual(resumeCell(plan, directB.checkpoint, answer(directB, 100)), { kind: 'return', value: 9 })
+    const [cleanA, cleanB] = await Promise.all([
+      rpc.resume(...prefix, 'left', 'inv-a', plan, a, answer(a, 7)),
+      rpc.resume(...prefix, 'right', 'inv-b', plan, b, answer(b, 4)),
+    ])
+    assert.deepEqual([a.label, cleanA.label, b.label, cleanB.label], ['body', 'cleanup', 'body', 'cleanup'])
+    assert.deepEqual(JSON.parse(cleanA.checkpoint), directA.checkpoint)
+    assert.deepEqual(JSON.parse(cleanB.checkpoint), directB.checkpoint)
+    assert.notEqual(cleanA.checkpoint, cleanB.checkpoint)
+    // Replay a genuine checkpoint with its wrong scope, and forge an envelope
+    // using the correct invocation label but a different settled reply history.
+    const before = requests
+    const terminal = await Promise.allSettled([
+      rpc.resume(...prefix, 'left', 'inv-b', plan, cleanB, answer(cleanB, 0)),
+      rpc.resume(...prefix, 'left', 'inv-a', plan, { ...cleanB, invocation: 'inv-a' }, answer(cleanA, 0)),
+      rpc.run(protocol, pairedScc, decline),
+      rpc.resume(...prefix, 'left', 'inv-a', plan, cleanA, answer(cleanA, 0)),
+      rpc.run(protocol, pairedScc, badGraph),
+      rpc.resume(...prefix, 'right', 'inv-b', plan, cleanB, answer(cleanB, 100)),
+      rpc.run(protocol, pairedScc, accept),
+    ])
+    assert.equal(requests - before, 1)
+    assert.deepEqual(terminal.map((item) => item.status),
+      ['rejected', 'rejected', 'fulfilled', 'fulfilled', 'rejected', 'fulfilled', 'fulfilled'])
+    assert.match(String(terminal[0].reason), /scope denied/)
+    assert.match(String(terminal[1].reason), /not current/)
+    assert.match(String(terminal[4].reason), /Paired SCC must be closed/)
+    assert.deepEqual(moduleResults, [expectedRejection, expectedGraph])
+    const expected = [{ invocation: 'inv-a', completion: { kind: 'return', value: 12 } },
+      { invocation: 'inv-b', completion: { kind: 'return', value: 9 } }]
+    assert.deepEqual(results, expected)
+    await assert.rejects(async () => rpc.resume(...prefix, 'left', 'inv-a', plan, cleanA, answer(cleanA, 0)), /not current/)
+    // This distinction is deliberate: standalone deterministic replay still
+    // accepts the same snapshot. The owner fixture is what rejects a repeat.
+    assert.deepEqual(resumeCell(plan, JSON.parse(cleanA.checkpoint), answer(cleanA, 0)), expected[0].completion)
+    assert.deepEqual(results, expected)
+  } finally { globalThis.fetch = saved }
 })

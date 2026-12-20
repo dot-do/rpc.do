@@ -1,12 +1,13 @@
 # Portable-program coexistence checkpoint
 
 One Cap’n Web HTTP batch carries twenty-three independently dispatched calls through
-`portable-program-dispatch/1`: nineteen modeled outcomes and four admission or resource failures. The ten pinned
+`portable-program-dispatch/1`: nineteen modeled outcomes and four admission or resource failures. The eleven pinned
 profiles remain distinct: `portable-values/1`, `portable-values/2`, `portable-values/5`,
 `portable-esm-static-graph/1`, `portable-esm-static-reexports/1`,
 `portable-esm-static-namespace/1`,
 `portable-esm-one-await-dag/1`,
-`portable-esm-queued-await-dag/1`, `portable-esm-queued-namespace-dag/1`, and
+`portable-esm-queued-await-dag/1`, `portable-esm-queued-namespace-dag/1`,
+`portable-esm-one-await-paired-scc/1`, and
 `portable-esm-live-binding/1` (the last includes TypeScript after typecheck
 and erasure). A second typed fixture passes its emitted value module graph to
 the pinned static linker itself; it exercises the phase handoff, not a new
@@ -61,6 +62,19 @@ module rejection alongside cross-version and wrong-step failures. Namespace
 module evaluation has its own trace and provides no observations to the
 continuation calls. The same fixture intentionally rejects async cycles;
 there is no claim of cyclic top-level-await parity.
+
+The `portable-program-pause/3` and `portable-await-fixture/3` profile
+adds one mutable lexical cell. Two same-plan invocations have identical
+starting checkpoint bytes, receive different replies, retain independent
+cells, and return different values. A seven-call mixed batch combines
+these completions, a supported two-module async SCC success and legal
+rejection, and wrong scope, swapped checkpoint, and unsupported open SCC
+failures. Direct replay still works; only the fixture's in-memory owner
+rejects a second terminal resume. The scope labels are an allowlisted
+test input, not an authenticated principal. No persistence, cryptographic
+binding, cross-process recovery or authenticated durable checkpoint is
+implemented or established. The older namespace DAG profile still rejects
+cycles; the separate SCC profile permits only the explicitly bounded case.
 
 ## Offline reproduction
 
