@@ -1,0 +1,41 @@
+# Portable-program coexistence checkpoint
+
+One Cap’n Web HTTP batch carries five independently dispatched calls through
+`portable-program-dispatch/1`. The three pinned profiles remain distinct:
+`portable-values/1`, `portable-esm-static-graph/1`, and
+`portable-esm-live-binding/1` (the last includes TypeScript after typecheck
+and erasure). Transport does not evaluate source, load code, or define language
+semantics. The fixture endpoint admits no network or filesystem capabilities
+from a submitted artifact.
+
+Each capability reports the same envelope: completion `[tag, scalar]` and
+ordered observation records `["observe", logicalScope, scalar]`. Scalars
+are tagged, including textual Number representations so JSON does not collapse
+negative zero, NaN, infinities or undefined. Numbers are normalized only in
+the evidence envelope, not added to the source-language model. Static ESM
+supplies actual module observation scope; the closed live-binding fixture
+observes only its fixed entry module. Values produce no external trace. The
+fixture publishes a request's modeled observations only after its runner
+returns; this is not an atomic guarantee across separate programs in a batch.
+
+This test exercises existing independent implementations without merging them.
+It checks pinned direct runs and wire runs against fixed expected results;
+it does not establish a general cross-implementation equivalence theorem or
+full JS/TypeScript parity.
+
+## Offline reproduction
+
+Use a local RPC checkout with Bun 1.3+, its installed TypeScript 5.9.3 and
+Cap’n Web 0.12 dependencies, and local Git objects for the exact revisions
+listed in the extraction script (no fetch or corpus execution required).
+Pass any local `primitives.org.ai` checkout holding the required object:
+
+```sh
+PRIMITIVES_REPO=/path/to/primitives.org.ai \
+bash experiments/durable-follow-up/run-coexistence.sh
+```
+
+The script extracts only predetermined files from those commits into a
+temporary directory adjacent to the test, then deletes that directory on
+exit. It invokes only fixed hand-authored programs and a fake in-process
+HTTP destination.
