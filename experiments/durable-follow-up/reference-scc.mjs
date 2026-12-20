@@ -51,6 +51,7 @@ export function createSccTransitionStepper(entry, records, execute, splitReactio
     m.phase = 'evaluating'
     m.index = m.low = index++
     stack.push(m)
+    const prerequisites = []
     for (const id of m.requests) {
       let dep = map.get(id)
       if (visit(dep) || dep.phase === 'ReferenceError') { reject(m, 'ReferenceError'); return true }
@@ -58,12 +59,16 @@ export function createSccTransitionStepper(entry, records, execute, splitReactio
       else dep = dep.root
       if (dep.order !== null && dep.phase !== 'ok') {
         m.pending++
+        prerequisites.push(dep)
         dep.parents.push(m)
         transitions.push(['parent', dep.id, m.id])
       }
     }
     if (m.pending || m.hasTla) {
       m.order = order++
+      if (prerequisites.some((dep) => dep.order === null || dep.order >= m.order)) {
+        throw Error('Async dependency must precede its parent in evaluation order')
+      }
       if (!m.pending) body(m)
     } else body(m)
     if (m.phase === 'ReferenceError') return true

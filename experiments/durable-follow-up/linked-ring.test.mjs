@@ -7,7 +7,7 @@ import { RpcTarget, newHttpBatchRpcResponse } from 'capnweb'
 import { RPC } from '../../src/index.ts'
 import { http } from '../../src/transports.ts'
 import { compileStaticGraph, runAsyncGraph } from './static-esm-graph.mjs'
-import { linkedEnvelopeFormat, linkedEnvelopeRingCapability, linkedEnvelopeBoundedRingCapability, linkedChordFormat, linkedChordTwoAwaitFormat, linkedChordParallelFormat, linkedTwoChordFormat, linkedFigureEightFormat, describeLinkedModuleCapability, lowerLinkedModuleEnvelope,
+import { linkedEnvelopeFormat, linkedEnvelopeRingCapability, linkedEnvelopeBoundedRingCapability, linkedChordFormat, linkedChordTwoAwaitFormat, linkedChordParallelFormat, linkedTwoChordFormat, linkedFigureEightFormat, linkedStructuralSccFormat, describeLinkedModuleCapability, lowerLinkedModuleEnvelope,
   requiredLinkedEnvelopeCapability, runLinkedModuleEnvelope, createLinkedModuleStepper,
   replayLinkedModulePrefix, linkedReplayWitnessFormat } from './linked-module-envelope.mjs'
 
@@ -398,4 +398,52 @@ test('non-Hamiltonian figure-eight retains independent lobe execution and live o
     wrongDegree.modules.find(({ url }) => url === './m1.js').aliases = []
     assert.throws(() => requiredLinkedEnvelopeCapability(wrongDegree), /one shared cycle hub/)
   }
+})
+
+test('one structural SCC capability admits legacy controls and held-out three-lobe topology', () => {
+  const cases = [
+    ['four', 'ring-cycle'], ['chord-ok', 'chord-cycle'], ['chord-reject', 'chord-cycle'],
+    ['eight-ok', 'figure-eight-cycle'], ['eight-tdz', 'figure-eight-cycle'],
+    ['rosette-ok', null], ['rosette-reject', null],
+  ]
+  for (const [fixture, legacy] of cases) {
+    const src = Object.fromEntries(['c', 'watch', 'sibling', 'm0', 'm1', 'm2', 'm3'].map((m) => [
+      './' + m + '.js', readFileSync(new URL('./ring-esm-fixtures/' + fixture + '/' + m + '.js', import.meta.url), 'utf8'),
+    ]))
+    const compile = (mode) => lowerLinkedModuleEnvelope(compileStaticGraph(src, './c.js', { asyncDag: mode, namespaces: true }))
+    const plan = compile('closed-scc')
+    const info = describeLinkedModuleCapability(plan)
+    assert.deepEqual([info.capability, info.family, info.sccWidth, info.awaits, info.deferredImports],
+      [linkedStructuralSccFormat, 'closed-scc', 4, 1, 0])
+    const machine = createLinkedModuleStepper(plan)
+    const start = machine.step(), settle = machine.step()
+    assert.equal(machine.step(), null)
+    assert.deepEqual(replayLinkedModulePrefix(plan, {
+      format: linkedReplayWitnessFormat, envelope: plan, prefix: [start],
+    }).next, settle)
+    const result = machine.result()
+    if (legacy) assert.deepEqual(result, runLinkedModuleEnvelope(compile(legacy)))
+    else {
+      const extra = structuredClone(plan)
+      for (const [from, to] of [['m1', 'm2'], ['m2', 'm3']]) {
+        extra.modules.find(({ url }) => url === './' + from + '.js').requests.push('./' + to + '.js')
+      }
+      assert.throws(() => requiredLinkedEnvelopeCapability(extra), /internal edge budget exceeded/)
+      const open = structuredClone(plan)
+      open.modules.find(({ url }) => url === './m1.js').requests.push('./sibling.js')
+      assert.throws(() => createLinkedModuleStepper(open), /SCC must be closed/)
+      assert.throws(() => compile('figure-eight-cycle'), /Expected exactly one chord|Chord SCC must be closed/)
+      assert.throws(() => compile('two-chord-cycle'), /requires a spanning directed cycle/)
+    }
+    const native = JSON.parse(execFileSync('node', ['--max-old-space-size=32',
+      fileURLToPath(new URL('./ring-esm-fixtures/native.mjs', import.meta.url)), fixture],
+    { timeout: 2000, maxBuffer: 8192, env: { PATH: process.env.PATH } }))
+    assert.deepEqual({ status: result.status, observed: result.trace.map(([, n]) => n) }, native)
+  }
+  const sources = {
+    './c.js': "import { x as a } from './a.js'; export const x = 0; await pause(1);",
+    './a.js': "import { x as a } from './c.js'; export const x = 1; await pause(1);",
+  }
+  assert.throws(() => lowerLinkedModuleEnvelope(compileStaticGraph(sources, './c.js',
+    { asyncDag: 'closed-scc', namespaces: true })), /await profile mismatch/)
 })

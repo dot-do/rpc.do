@@ -324,3 +324,23 @@ two-chord capabilities are unchanged. Native success, rejection, and TDZ
 show the synchronous lobe can finish while a different lobe awaits, but
 a consumer of that completed lobe still waits for the shared CycleRoot.
 Only success exposes the live exported alias after root completion.
+
+### Structural single-await SCC
+The successor capability `portable-linked-module-closed-scc/1` uses one
+structural contract in place of shape names. It admits exactly one reachable
+closed SCC of 2–5 vertices (the rest is acyclic), no self/repeated requests,
+one to three outgoing internal requests per member, at most SCC width plus
+three internal edges, one modeled await inside the SCC, and no deferred
+imports. Legacy ring, chord, and figure-eight wire formats stay unchanged.
+
+Why the same scheduler applies: DFS uses raw requests to assign low links
+and CycleRoot. An active request with no assigned async order does not
+create an async wait just because it is a graph edge. Every actual async
+parent link goes from a previously assigned dependency order to a strictly
+later parent order, checked by the scheduler. Thus cyclic source requests do
+not introduce a cycle in notification dependencies. Pending counts gate
+release and outside dependents consult the settled SCC root. With one
+modeled await there is no competition between independent promise reaction
+queues. This is a scheduler invariant and bounded differential evidence,
+not a full conformance or formal proof. Native ring/chord/figure-eight
+controls and a held-out three-lobe SCC compare results and checked replay.

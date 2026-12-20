@@ -1,4 +1,6 @@
 const fixtures = {
+  'rosette-ok': () => import('./rosette-ok/c.js'),
+  'rosette-reject': () => import('./rosette-reject/c.js'),
   'eight-ok': () => import('./eight-ok/c.js'),
   'eight-reject': () => import('./eight-reject/c.js'),
   'eight-tdz': () => import('./eight-tdz/c.js'),
