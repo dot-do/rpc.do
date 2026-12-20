@@ -89,3 +89,23 @@ excluding explicit type declarations. Silent elision (such as a value import
 used only in type position) fails at emit policy. An explicit side-effect
 import still survives, and portable linking rejects it where unsupported.
 This check isn't a proof of TypeScript emit or a model of dynamic imports.
+
+### Runtime-profile diagnostic locations
+
+Both emit profiles pin `sourceMap: true` and `inlineSources: true`. The bounded
+ESM lowerer can attach an emitted syntax token start to an unsupported
+construct; the frontend consults the matching, locally produced TS v3
+sidecar. Diagnostics use 1-based UTF-16 line/column. Report an original
+token only with one exact generated-column segment, the expected embedded
+source, and the same scanner token kind and text at both positions. No
+nearest-segment guesses or claim about the entire expression's span. Malformed
+or duplicate mappings, generated tokens with no matching authored token, and
+graph-level errors lacking a token return no authored location. The TS 5.9.3
+decoder is version-locked to the emit implementation; this is provenance
+bookkeeping for trusted local compiler output, not a proof or verification
+of arbitrary external source maps.
+
+Sidecars include full authored source and are for local diagnostics only.
+They are not copied into a portable Program or sent over RPC. A future
+exported diagnostic service should bind source, emitted bytes and map to
+the compiler artifact revision rather than accepting a caller-supplied map.

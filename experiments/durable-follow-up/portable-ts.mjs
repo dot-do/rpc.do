@@ -59,6 +59,8 @@ export function checkAndEraseTypeScriptFixture(sources, { emitProfile } = {}) {
     isolatedModules: !programEmit,
     preserveConstEnums: programEmit ? false : undefined,
     noEmitOnError: true,
+    sourceMap: true,
+    inlineSources: true,
     noUncheckedSideEffectImports: true,
   }
   const lib = dirname(ts.getDefaultLibFilePath(options))
@@ -98,8 +100,13 @@ export function checkAndEraseTypeScriptFixture(sources, { emitProfile } = {}) {
   diagnostics('syntax', program.getSyntacticDiagnostics())
   diagnostics('typecheck', ts.getPreEmitDiagnostics(program))
   const emitted = new Map()
+  const sourceMaps = new Map()
   const capture = (file, output) => {
     const name = './' + file.slice(virtualRoot.length)
+    if (file.startsWith(virtualRoot) && ['./entry.js.map', './state.js.map', './types.js.map'].includes(name)) {
+      sourceMaps.set(name.slice(0, -4), output)
+      return
+    }
     if (!file.startsWith(virtualRoot) || !['./entry.js', './state.js', './types.js'].includes(name)) {
       throw new FrontendError('emit', 'Unexpected TypeScript output: ' + file)
     }
@@ -119,7 +126,9 @@ export function checkAndEraseTypeScriptFixture(sources, { emitProfile } = {}) {
         reportDiagnostics: true,
       })
       diagnostics('emit', result.diagnostics)
-      capture(file.replace(/\.ts$/, '.js'), result.outputText)
+      const outputName = file.replace(/\.ts$/, '.js')
+      capture(outputName, result.outputText)
+      if (result.sourceMapText) capture(outputName + '.map', result.sourceMapText)
     }
   }
   if (emitted.has('./types.js')) {
@@ -162,7 +171,7 @@ export function checkAndEraseTypeScriptFixture(sources, { emitProfile } = {}) {
   }
   visit('./entry.js')
   const javascript = Object.fromEntries([...emitted].filter(([name]) => reachable.has(name)))
-  return { javascript, sourceEdges, emittedEdges, emitProfile: emitProfile ?? 'ts-5.9.3-erasable/1' }
+  return { javascript, sourceMaps: Object.fromEntries(sourceMaps), sourceEdges, emittedEdges, emitProfile: emitProfile ?? 'ts-5.9.3-erasable/1' }
 }
 
 export function compileTypeScriptFixture(sources, options) {
@@ -170,10 +179,59 @@ export function compileTypeScriptFixture(sources, options) {
   try {
     return { ...frontend, plan: lowerLinkedFixture(frontend.javascript) }
   } catch (cause) {
-    throw new FrontendError('runtime-profile', cause.message)
+    const failure = new FrontendError('runtime-profile', cause.message)
+    if (cause.generated) {
+      failure.generated = cause.generated
+      failure.source = exactSourceToken(frontend, sources, cause.generated)
+    }
+    throw failure
   }
 }
 
+/** 1-based, UTF-16 token position or null. No nearest-segment guesses. */
+export function exactSourceToken(frontend, sources, generated) {
+  try {
+    const { file, line, column } = generated
+    if (!['./entry.js', './state.js', './types.js'].includes(file) ||
+      !Number.isSafeInteger(line) || !Number.isSafeInteger(column) || line < 1 || column < 1) return null
+    const logicalSource = file.replace(/\.js$/, '.ts')
+    const original = sources[logicalSource]
+    const javascript = frontend.javascript[file]
+    const raw = JSON.parse(frontend.sourceMaps[file])
+    if (typeof original !== 'string' || typeof javascript !== 'string' ||
+      raw.version !== 3 || raw.file !== file.slice(2) || raw.sourceRoot !== '' ||
+      raw.sources?.length !== 1 || raw.sources[0] !== logicalSource.slice(2) ||
+      raw.sourcesContent?.length !== 1 || raw.sourcesContent[0] !== original ||
+      typeof raw.mappings !== 'string' || raw.mappings.length > 65_536) return null
+    const decoder = ts.decodeMappings(raw.mappings)
+    const at = [...decoder].filter((point) =>
+      point.generatedLine === line - 1 && point.generatedCharacter === column - 1)
+    if (decoder.error || at.length !== 1 || at[0].sourceIndex !== 0 ||
+      !Number.isSafeInteger(at[0].sourceLine) || !Number.isSafeInteger(at[0].sourceCharacter)) return null
+    const { sourceLine, sourceCharacter } = at[0]
+    const jsToken = tokenAt(javascript, line - 1, column - 1)
+    const sourceToken = tokenAt(original, sourceLine, sourceCharacter)
+    if (!jsToken || !sourceToken || jsToken[0] !== sourceToken[0] || jsToken[1] !== sourceToken[1]) return null
+    return { file: logicalSource, line: sourceLine + 1, column: sourceCharacter + 1,
+      token: sourceToken[1], precision: 'exact-token-start' }
+  } catch {
+    return null
+  }
+}
+
+function tokenAt(text, line, column) {
+  if (line < 0 || column < 0) return null
+  const starts = ts.computeLineStarts(text)
+  if (line >= starts.length || starts[line] + column >= (starts[line + 1] ?? text.length)) return null
+  const pos = starts[line] + column
+  const scanner = ts.createScanner(ts.ScriptTarget.ESNext, true, ts.LanguageVariant.Standard, text)
+  for (let kind = scanner.scan(); kind !== ts.SyntaxKind.EndOfFileToken; kind = scanner.scan()) {
+    const start = scanner.getTokenStart()
+    if (start === pos) return [kind, scanner.getTokenText()]
+    if (start > pos) return null
+  }
+  return null
+}
 
 function staticEdges(file, source, kind) {
   const ast = ts.createSourceFile(file, source, ts.ScriptTarget.ESNext, true, kind)

@@ -5,7 +5,7 @@ import { test } from 'node:test'
 import { RpcTarget, newHttpBatchRpcResponse } from 'capnweb'
 import { RPC } from '../../src/index.ts'
 import { http } from '../../src/transports.ts'
-import { checkAndEraseTypeScriptFixture, compileTypeScriptFixture, explicitEmitProfile } from './portable-ts.mjs'
+import { checkAndEraseTypeScriptFixture, compileTypeScriptFixture, exactSourceToken, explicitEmitProfile } from './portable-ts.mjs'
 import { runLinkedFixture } from './portable-esm.mjs'
 
 const { admitEsm, esmReference } = await import(pathToFileURL(resolve(
@@ -156,4 +156,60 @@ test('runtime-emitting enum/namespace are preserved and rejected; import elision
   ])
   assert.throws(() => compileTypeScriptFixture(effect, options),
     (error) => error.phase === 'runtime-profile')
+})
+
+test('a runtime refusal points to the exact authored token after multiline type erasure', () => {
+  const entry = [
+    'import { count as value, set as mutate } from "./state.js";',
+    'type ThisWillDisappear = {',
+    '  number: number;',
+    '};',
+    'declare function observe(n: number): void;',
+    'export function run(): void {',
+    '  observe(value);',
+    '  mutate(3 + 4);',
+    '  observe(value);',
+    '}',
+  ].join('\r\n')
+  const sources = { ...fixture, './entry.ts': entry }
+  assert.throws(() => compileTypeScriptFixture(sources), (error) => {
+    assert.equal(error.phase, 'runtime-profile')
+    assert.deepEqual(error.source, {
+      file: './entry.ts', line: 8, column: 10, token: '3', precision: 'exact-token-start',
+    })
+    assert.equal(error.generated.file, './entry.js')
+    assert.ok(error.generated.line < error.source.line)
+    const frontend = checkAndEraseTypeScriptFixture(sources)
+    assert.deepEqual(exactSourceToken(frontend, sources, error.generated), error.source)
+    assert.equal(exactSourceToken(frontend, sources, {
+      ...error.generated, column: error.generated.column + 1,
+    }), null) // no nearest-segment or whitespace guess
+    return true
+  })
+})
+
+test('refuse incompatible token rewrites and ambiguous or malformed map segments', () => {
+  const options = { emitProfile: explicitEmitProfile }
+  const sources = { ...fixture,
+    './entry.ts': 'const enum Marker { TooBig = 10000 } ' +
+      fixture['./entry.ts'].replace('mutate(7)', 'mutate(Marker.TooBig)'),
+  }
+  assert.throws(() => compileTypeScriptFixture(sources, options), (error) => {
+    assert.equal(error.phase, 'runtime-profile')
+    assert.equal(error.generated.file, './entry.js')
+    assert.equal(error.source, null) // emitted numeric token doesn't match the source
+    return true
+  })
+  const exact = { ...fixture, './entry.ts': fixture['./entry.ts'].replace('mutate(7)', 'mutate(3 + 4)') }
+  assert.throws(() => compileTypeScriptFixture(exact, options), (error) =>
+    error.phase === 'runtime-profile' && error.source?.token === '3')
+  const frontend = checkAndEraseTypeScriptFixture(fixture)
+  const raw = JSON.parse(frontend.sourceMaps['./entry.js'])
+  const control = { file: './entry.js', line: 1, column: 1 }
+  assert.equal(exactSourceToken(frontend, fixture, control)?.token, 'import')
+  for (const mappings of ['AAAA,AAAA', 'AAAA,?']) {
+    const bad = { ...frontend, sourceMaps: { ...frontend.sourceMaps,
+      './entry.js': JSON.stringify({ ...raw, mappings }) } }
+    assert.equal(exactSourceToken(bad, fixture, control), null)
+  }
 })
