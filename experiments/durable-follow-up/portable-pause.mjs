@@ -67,6 +67,16 @@ export function lowerPause(source, { functionPort = false, sync = false } = {}) 
     } else if (ts.isIdentifier(n)) {
       need(cellName && n.text === cellName)
       instructions.push(['getCell'])
+    } else if (functionPort && ts.isConditionalExpression(n)) {
+      emit(instructions, n.condition, depth + 1)
+      const alternate = ['ifFalse', -1]
+      instructions.push(alternate)
+      emit(instructions, n.whenTrue, depth + 1)
+      const join = ['jump', -1]
+      instructions.push(join)
+      alternate[1] = instructions.length
+      emit(instructions, n.whenFalse, depth + 1)
+      join[1] = instructions.length
     } else if (ts.isBinaryExpression(n)) {
       const op = n.operatorToken.getText()
       if (op === '=') {
@@ -142,40 +152,67 @@ function validatePlan(plan, functionPort = false) {
   let calls = 0
   function block(rows, isCleanup, isHelper = false) {
     need(Array.isArray(rows) && rows.length >= 2 && rows.length <= 42)
-    let depth = 0
-    const joinDepth = new Map()
+    // Compiler-shaped conditionals pair their else entry with the preceding
+    // then-arm jump. Admit only disjoint or fully nested conditional regions.
+    const regions = []
+    const paired = new Set()
+    for (const [index, entry] of rows.entries()) {
+      if (entry?.[0] !== 'ifFalse') continue
+      const alternate = entry[1]
+      const exit = rows[alternate - 1]
+      need(Number.isInteger(alternate) && alternate > index + 2 && alternate < rows.length &&
+        exit?.[0] === 'jump' && Number.isInteger(exit[1]) && exit[1] > alternate && exit[1] < rows.length &&
+        !paired.has(alternate - 1))
+      paired.add(alternate - 1)
+      for (const [start, mid, end] of regions)
+        need(index >= end || (index > start && index < end && exit[1] <= (index < mid ? mid - 1 : end)))
+      regions.push([index, alternate, exit[1]])
+    }
+    need(rows.every((row, index) => row?.[0] !== 'jump' || paired.has(index)))
+    const depths = new Map([[0, 0]])
+    function edge(target, depth) {
+      need(!depths.has(target) || depths.get(target) === depth)
+      depths.set(target, depth)
+    }
     for (const [i, row] of rows.entries()) {
-      need(!joinDepth.has(i) || joinDepth.get(i) === depth)
-      need(Array.isArray(row) && (row.length === 1 || row.length === 2))
+      need(depths.has(i) && Array.isArray(row) && (row.length === 1 || row.length === 2))
+      const depth = depths.get(i)
       const [op, arg] = row
+      const next = (d) => edge(i + 1, d)
+      function target(d) {
+        need(row.length === 2 && Number.isInteger(arg) && arg > i + 1 && arg < rows.length)
+        edge(arg, d)
+      }
       if (unary.has(op)) {
         need(row.length === 2 && (op === 'push' ? numeric(arg) || typeof arg === 'boolean' : validLabel(arg)))
-        depth++
-      } else if (shortCircuit.has(op)) {
-        need(row.length === 2 && depth >= 1 && Number.isInteger(arg) && arg > i + 1 && arg < rows.length)
-        need(!joinDepth.has(arg) || joinDepth.get(arg) === depth)
-        joinDepth.set(arg, depth)
-        depth--
+        next(depth + 1)
+      } else if (shortCircuit.has(op) || functionPort && op === 'ifFalse') {
+        need(depth >= 1)
+        target(op === 'ifFalse' ? depth - 1 : depth)
+        next(depth - 1)
+      } else if (functionPort && op === 'jump') {
+        target(depth)
       } else if (binary.has(op)) {
         need(row.length === 1 && depth >= 2)
-        depth--
+        next(depth - 1)
       } else if (op === 'drop' || functionPort && op === 'observe') {
         need(row.length === 1 && depth === 1)
-        depth--
-      } else if (op === 'callHelper') {
-        need(!isHelper && ++calls === 1 && plan.helper !== null && row.length === 1)
-        depth++
+        next(depth - 1)
       } else if (op === 'getCell') {
         need(row.length === 1 && (functionPort || plan.initial !== null))
-        depth++
+        next(depth + 1)
       } else if (op === 'setCell') {
         need(row.length === 1 && (functionPort || plan.initial !== null) && depth >= 1)
+        next(depth)
+      } else if (op === 'callHelper') {
+        need(!isHelper && ++calls === 1 && plan.helper !== null && row.length === 1)
+        next(depth + 1)
       } else {
         need((op === 'return' || op === 'throw') && i === rows.length - 1 && row.length === 1 && depth === 1)
-        depth--
+        edge(rows.length, 0)
       }
     }
-    need(depth === 0 && ['return', 'throw', ...(isCleanup ? ['drop', ...(functionPort ? ['observe'] : [])] : [])].includes(rows.at(-1)[0]))
+    need(depths.get(rows.length) === 0 && ['return', 'throw', ...(isCleanup ? ['drop', ...(functionPort ? ['observe'] : [])] : [])].includes(rows.at(-1)[0]))
   }
   block(plan.instructions, false)
   if (plan.cleanup !== null) block(plan.cleanup, true)
@@ -216,7 +253,9 @@ function drive(plan, replies, input, tape) {
         const resolved = runBlock(plan.helper, plan.instructions.length + (plan.cleanup?.length ?? 0))
         if (resolved.kind !== 'return') return resolved
         stack.push(resolved.value)
-      } else if (shortCircuit.has(op)) {
+      } else if (op === 'jump') pc = arg - 1
+      else if (op === 'ifFalse') { if (!stack.pop()) pc = arg - 1 }
+      else if (shortCircuit.has(op)) {
         const lhs = stack.at(-1)
         if (op === '&&' ? !lhs : lhs) pc = arg - 1
         else stack.pop()

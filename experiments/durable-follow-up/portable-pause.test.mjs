@@ -257,3 +257,38 @@ test('a skipped operand does not request a portable pause', () => {
   const out = resumePauseFunction(plan, roundTrip(first.checkpoint), { kind: 'resolve', step: first.step, value: 9 })
   assert.deepEqual(out, { result: { kind: 'return', value: 9 }, observations: [] })
 })
+
+test('conditional overlaps preserve selected effects and pending completion', async () => {
+  const { lowerValues, runValuesFunction } = await import('./portable-values.mjs')
+  const { runStackFunction } = await import('./portable-pause.mjs')
+  const source = 'export function run(cell) { try { return cell ? (cell = cell + 3) : (cell = 4); } finally { observe(cell ? cell + 1 : 99); } }'
+  const stack = lowerPause(source, { functionPort: true, sync: true })
+  const tree = lowerValues(source, { functionPort: true })
+  for (const [input, value] of [[0, 4], [5, 8]]) {
+    const expected = { result: { kind: 'return', value }, observations: [value + 1] }
+    assert.deepEqual(runStackFunction(stack, input), expected)
+    assert.deepEqual(runValuesFunction(tree, input), expected)
+  }
+})
+
+test('conditional requests only its chosen await and admits both arms before activity', () => {
+  const src = "export async function run(cell){ try { return cell ? await pause('taken') : await pause('alternate'); } finally { observe(cell); } }"
+  const plan = lowerPause(src, { functionPort: true })
+  for (const [input, label] of [[1, 'taken'], [0, 'alternate']]) {
+    const pending = startPauseFunction(plan, input)
+    assert.equal(pending.label, label)
+    const reply = { kind: 'resolve', step: pending.step, value: 7 }
+    assert.deepEqual(resumePauseFunction(plan, roundTrip(pending.checkpoint), reply),
+      { result: { kind: 'return', value: 7 }, observations: [input] })
+    const divergent = roundTrip(plan)
+    divergent.instructions.find(([op, label]) => op === 'await' && label !== pending.label)[1] = 'replacement'
+    assert.throws(() => resumePauseFunction(divergent, roundTrip(pending.checkpoint), reply), /Outside/)
+  }
+  assert.throws(() => lowerPause(src.replace("await pause('alternate')", "await unknown('alternate')"), { functionPort: true }), /Outside/)
+  const bad = roundTrip(plan)
+  bad.instructions.find(([op, label]) => op === 'await' && label === 'alternate')[0] = 'unsupported'
+  assert.throws(() => startPauseFunction(bad, 1), /Outside/)
+  const badPair = roundTrip(plan)
+  badPair.instructions.find(([op]) => op === 'ifFalse')[1]++
+  assert.throws(() => startPauseFunction(badPair, 1), /Outside/)
+})

@@ -73,6 +73,8 @@ export function lowerValues(source, { functionPort = false } = {}) {
       need(!n.questionDotToken && !n.typeArguments && n.arguments.length <= 2)
       return ['call', expr(n.expression, d + 1), n.arguments.map((a) => expr(a, d + 1))]
     }
+    if (functionPort && ts.isConditionalExpression(n))
+      return ['select', expr(n.condition, d + 1), expr(n.whenTrue, d + 1), expr(n.whenFalse, d + 1)]
     if (ts.isBinaryExpression(n)) {
       const operator = n.operatorToken.getText()
       if (operator === '=') {
@@ -162,6 +164,7 @@ function validate(plan, functionPort = false) {
     if (op === 'lit') need(v.length === 2 && primitive(a))
     else if (op === 'get') need(v.length === 2 && validId(a))
     else if (op === 'assign') { need(v.length === 3 && validId(a)); e(b, d + 1) }
+    else if (op === 'select' && functionPort) { need(v.length === 4); e(a, d + 1); e(b, d + 1); e(c, d + 1) }
     else if (op === 'binary') { need(v.length === 4 && ops.has(a)); e(b, d + 1); e(c, d + 1) }
     else if (op === 'closure') {
       need(v.length === 3 && Array.isArray(a) && a.length <= 2 && a.every(validId) && new Set(a).size === a.length)
@@ -272,6 +275,7 @@ function executeValues(plan, functionPort, input, observations) {
   function evaluate([op, a, l, r], scopes) {
     tick()
     if (op === 'lit') return a
+    if (op === 'select') return evaluate(evaluate(a, scopes) ? l : r, scopes)
     if (op === 'closure') return new Closure(a, l, scopes)
     if (op === 'call') {
       const callee = evaluate(a, scopes)

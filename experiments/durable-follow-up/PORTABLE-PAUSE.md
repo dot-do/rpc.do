@@ -145,3 +145,14 @@ compare mutation and observation order across both evaluators and require
 a paused RHS to remain unrequested when skipped. Older readers without the
 new instructions fail admission; this fixture makes no wire compatibility
 or complete JavaScript semantics claim.
+
+The branch profile now also supports a conditional expression in either
+Function frontend. The stack compiler emits a paired forward condition and
+join. Admission rejects orphan jumps, crossing conditional regions,
+unreachable instructions, and inconsistent incoming stack heights. A
+checkpoint pins both arms exactly, even the arm not used in that run.
+This is a structural match to the compiler's branch shape, not an
+authentication claim that incoming bytes came from a trusted compiler.
+The tests distinguish the selected pause from an unselected pause, reject
+unsupported instructions even in an unselected arm before observation,
+and preserve the pending return while cleanup observes the chosen mutation.
