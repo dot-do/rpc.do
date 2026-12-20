@@ -1,4 +1,7 @@
 const fixtures = {
+  'parallel-right-reject': () => import('./parallel-right-reject/c.js'),
+  'parallel-ok': () => import('./parallel-ok/c.js'),
+  'parallel-reject': () => import('./parallel-reject/c.js'),
   'two-both': () => import('./two-both/c.js'),
   'two-late': () => import('./two-late/c.js'),
   'two-early': () => import('./two-early/c.js'),

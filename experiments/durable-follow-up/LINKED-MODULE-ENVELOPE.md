@@ -259,3 +259,15 @@ jobs or general microtask timing. Native controls cover both fulfillment,
 first-await rejection (ancestor never starts), and second-await rejection
 (ancestor starts but watcher and entry never run). Direct, job stepping
 and checked-prefix replay run the same transition machine.
+
+The separate `portable-linked-module-chord-parallel-await/1` capability
+admits two TLA modules on different source-order DFS branches, only when
+each TLA module's own requests point to active DFS ancestors. The same
+bounded closed 3–4 node, one-chord restriction applies. This path separates
+the resumed TLA body from its settlement notification: both already queued
+body reactions run before either settlement releases or rejects its actual
+recorded async parents. A sibling body that already started may complete
+after the other body's rejection; it must not release dependents of a
+failed CycleRoot. Native fixtures cover success and either branch rejecting;
+the checked step prefix distinguishes start, body reactions, and settlements.
+This models two immediate fixture jobs, not general Promise/host timing.

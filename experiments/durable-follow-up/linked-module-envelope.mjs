@@ -1,6 +1,7 @@
 import { createSccTransitionStepper } from './reference-scc.mjs'
-import { chordGraphFormat, describeLinkedModuleOverlap } from './static-esm-graph.mjs'
+import { chordGraphFormat, parallelChordGraphFormat, describeLinkedModuleOverlap } from './static-esm-graph.mjs'
 
+export const linkedChordParallelFormat = 'portable-linked-module-chord-parallel-await/1'
 export const linkedChordTwoAwaitFormat = 'portable-linked-module-chord-two-await/1'
 export const linkedChordFormat = 'portable-linked-module-chord/1'
 export const linkedEnvelopeFormat = 'portable-linked-module/1'
@@ -23,7 +24,7 @@ const ordered = (list, key) => list.every((item, i) => i === 0 || key(list[i - 1
 
 export function lowerLinkedModuleEnvelope(plan) {
   const modules = describeLinkedModuleOverlap(plan)
-  const format = plan.format !== chordGraphFormat ? linkedEnvelopeFormat :
+  const format = plan.format === parallelChordGraphFormat ? linkedChordParallelFormat : plan.format !== chordGraphFormat ? linkedEnvelopeFormat :
     modules.reduce((n, m) => n + m.steps.filter(([tag]) => tag === 'pause').length, 0) === 2
       ? linkedChordTwoAwaitFormat : linkedChordFormat
   const envelope = { format, entry: plan.entry, modules }
@@ -32,7 +33,8 @@ export function lowerLinkedModuleEnvelope(plan) {
 }
 
 function admit(envelope) {
-  const two = envelope?.format === linkedChordTwoAwaitFormat
+  const parallel = envelope?.format === linkedChordParallelFormat
+  const two = parallel || envelope?.format === linkedChordTwoAwaitFormat
   const chord = two || envelope?.format === linkedChordFormat
   assert(shape(envelope, 'entry,format,modules') && (envelope.format === linkedEnvelopeFormat || chord) &&
     moduleId(envelope.entry) && bounded(envelope.modules, 16) && envelope.modules.length, 'Invalid linked envelope')
@@ -195,19 +197,23 @@ function admit(envelope) {
     if (two) {
       // Only admit TLA modules on one source-order DFS ancestry chain. The
       // descendant job must settle before the ancestor's TLA body starts.
-      const visited = new Set(), active = new Set()
+      const visited = new Set(), active = new Set(), ancestors = new Set()
       let nested = false
       function walk(url) {
         if (visited.has(url)) return
         visited.add(url)
         const waits = pausedModules.has(url)
         if (waits && active.size) nested = true
+        if (waits && parallel) assert(modules.get(url).m.requests.every((dep) => ancestors.has(dep)),
+          'Parallel chord await modules must request only active DFS ancestors')
+        ancestors.add(url)
         if (waits) active.add(url)
         for (const dep of modules.get(url).m.requests) walk(dep)
         if (waits) active.delete(url)
+        ancestors.delete(url)
       }
       walk(envelope.entry)
-      assert(nested, 'Two chord awaits require one DFS ancestry chain')
+      assert(parallel ? !nested : nested, parallel ? 'Parallel chord awaits require separate DFS branches' : 'Two chord awaits require one DFS ancestry chain')
     }
   }
   if (imports) {
@@ -225,7 +231,7 @@ function admit(envelope) {
 
 export function requiredLinkedEnvelopeCapability(envelope) {
   const { imports, pauses, sccSize } = admit(envelope)
-  if (envelope.format === linkedChordFormat || envelope.format === linkedChordTwoAwaitFormat) return envelope.format
+  if (envelope.format === linkedChordFormat || envelope.format === linkedChordTwoAwaitFormat || envelope.format === linkedChordParallelFormat) return envelope.format
   if (sccSize >= 4) return linkedEnvelopeBoundedRingCapability
   if (sccSize === 3) return linkedEnvelopeRingCapability
   if (sccSize === 2) return linkedEnvelopePairedCapability
@@ -234,7 +240,7 @@ export function requiredLinkedEnvelopeCapability(envelope) {
 }
 
 export function createLinkedModuleStepper(envelope, options = undefined) {
-  if (envelope?.format === linkedChordFormat || envelope?.format === linkedChordTwoAwaitFormat) return createChordStepper(envelope, options)
+  if (envelope?.format === linkedChordFormat || envelope?.format === linkedChordTwoAwaitFormat || envelope?.format === linkedChordParallelFormat) return createChordStepper(envelope, options)
   const { modules, cells, scope, scheduled, cycleRoot } = admit(envelope)
   const entry = envelope.entry
   // Do not retain arrays owned by the caller across step boundaries. Only
@@ -487,7 +493,7 @@ function createChordStepper(envelope, options) {
       target.value = value.value
       effects.push({ kind: tag, module: id, cell: dest, value: scalar(value.value) })
     }
-  })
+  }, envelope.format === linkedChordParallelFormat)
   function snapshot() {
     return { format: 'portable-linked-chord-evaluation-record/1', entry,
       ...scheduler.snapshot(), observationCount: trace.length,

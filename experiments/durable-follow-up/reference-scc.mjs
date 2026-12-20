@@ -11,7 +11,7 @@ export function runSccTransitions(entry, records, execute) {
   return machine.result()
 }
 
-export function createSccTransitionStepper(entry, records, execute) {
+export function createSccTransitionStepper(entry, records, execute, splitReactions = false) {
   if (!Array.isArray(records) || !records.length || records.length > 16) throw Error('Invalid reference records')
   const map = new Map()
   let awaits = 0
@@ -35,14 +35,16 @@ export function createSccTransitionStepper(entry, records, execute) {
     while (m.pc < m.body.length) {
       const [op, value] = m.body[m.pc++]
       if (op === 'observe') trace.push([m.id, value])
-      else if (op === 'await') { jobs.push([m, value]); return }
+      else if (op === 'await') { jobs.push([m, value, splitReactions ? 'resume' : 'settle']); return }
       else if (execute(m.id, value) === 'ReferenceError') {
-        if (m.hasTla && !resumed) jobs.push([m, 'ReferenceError'])
+        if (splitReactions && resumed) jobs.push([m, 'ReferenceError', 'settle'])
+        else if (m.hasTla && !resumed) jobs.push([m, 'ReferenceError'])
         else reject(m, 'ReferenceError')
         return
       }
     }
-    m.phase = 'ok'
+    if (splitReactions && resumed) jobs.push([m, true, 'settle'])
+    else m.phase = 'ok'
   }
   function visit(m) {
     if (m.phase !== 'new') return
@@ -82,11 +84,12 @@ export function createSccTransitionStepper(entry, records, execute) {
     for (const parent of m.parents) reject(parent, error)
   }
   function fulfill(m) {
-    body(m, true)
+    if (splitReactions) m.phase = 'ok'
+    else body(m, true)
     const ready = new Set()
     function gather(dep) {
       for (const parent of dep.parents) {
-        if (ready.has(parent) || parent.root.phase === 'FixtureRejection') continue
+        if (ready.has(parent) || ['FixtureRejection', 'ReferenceError'].includes(parent.root.phase)) continue
         if (--parent.pending === 0) {
           ready.add(parent)
           if (!parent.hasTla) gather(parent)
@@ -106,7 +109,7 @@ export function createSccTransitionStepper(entry, records, execute) {
     pc: m.pc, order: m.order, pending: m.pending, parents: m.parents.map(({ id }) => id),
   }))
   let started = false, stepIndex = 0
-  const describeJob = ([m, outcome]) => ({ kind: 'settle', url: m.id, outcome })
+  const describeJob = ([m, outcome, kind = 'settle']) => ({ kind, url: m.id, outcome })
   function snapshot() {
     return { step: stepIndex, records: snapshotRecords(),
       queue: started ? jobs.map(describeJob) : [{ kind: 'start', url: entry }] }
@@ -122,7 +125,10 @@ export function createSccTransitionStepper(entry, records, execute) {
       const queued = jobs.shift()
       job = describeJob(queued)
       const [m, ok] = queued
-      if (ok === true) fulfill(m)
+      if (job.kind === 'resume') {
+        if (ok === true) body(m, true)
+        else jobs.push([m, 'FixtureRejection', 'settle'])
+      } else if (ok === true) fulfill(m)
       else reject(m, ok === false ? 'FixtureRejection' : ok)
     } else return null
     stepIndex++

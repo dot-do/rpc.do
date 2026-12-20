@@ -7,7 +7,7 @@ import { RpcTarget, newHttpBatchRpcResponse } from 'capnweb'
 import { RPC } from '../../src/index.ts'
 import { http } from '../../src/transports.ts'
 import { compileStaticGraph, runAsyncGraph } from './static-esm-graph.mjs'
-import { linkedEnvelopeFormat, linkedEnvelopeRingCapability, linkedEnvelopeBoundedRingCapability, linkedChordFormat, linkedChordTwoAwaitFormat, lowerLinkedModuleEnvelope,
+import { linkedEnvelopeFormat, linkedEnvelopeRingCapability, linkedEnvelopeBoundedRingCapability, linkedChordFormat, linkedChordTwoAwaitFormat, linkedChordParallelFormat, lowerLinkedModuleEnvelope,
   requiredLinkedEnvelopeCapability, runLinkedModuleEnvelope, createLinkedModuleStepper,
   replayLinkedModulePrefix, linkedReplayWitnessFormat } from './linked-module-envelope.mjs'
 
@@ -253,5 +253,45 @@ test('serial two-await chord jobs match native success and early/late rejection'
       parallel.modules.find((m) => m.url === './m1.js').steps.push(['pause', 1])
       assert.throws(() => requiredLinkedEnvelopeCapability(parallel), /one DFS ancestry chain/)
     }
+  }
+})
+
+test('parallel chord separates two TLA body reactions from owned settlement and parent release', () => {
+  for (const [fixture, status, observed] of [
+    ['parallel-ok', 'ok', [2, 3, 9, 6, 8, 1, 0, 6, 0]],
+    ['parallel-reject', 'FixtureRejection', [2, 3, 9, 8]],
+    ['parallel-right-reject', 'FixtureRejection', [2, 3, 9, 6, 1]],
+  ]) {
+    const src = Object.fromEntries(['c', 'watch', 'sibling', 'm0', 'm1', 'm2', 'm3'].map((m) => [
+      './' + m + '.js', readFileSync(new URL('./ring-esm-fixtures/' + fixture + '/' + m + '.js', import.meta.url), 'utf8'),
+    ]))
+    const plan = lowerLinkedModuleEnvelope(compileStaticGraph(src, './c.js', { asyncDag: 'parallel-chord-cycle', namespaces: true }))
+    assert.equal(requiredLinkedEnvelopeCapability(plan), linkedChordParallelFormat)
+    assert.throws(() => requiredLinkedEnvelopeCapability({ ...plan, format: linkedChordTwoAwaitFormat }), /one DFS ancestry chain/)
+    const machine = createLinkedModuleStepper(plan)
+    const prefix = []
+    while (true) {
+      const job = machine.step()
+      if (!job) break
+      assert.deepEqual(replayLinkedModulePrefix(plan,
+        { format: linkedReplayWitnessFormat, envelope: plan, prefix }).next, job)
+      prefix.push(job)
+    }
+    assert.deepEqual(prefix.map(({ job }) => [job.kind, job.url]), [
+      ['start', './c.js'], ['resume', './m2.js'], ['resume', './m3.js'], ['settle', './m2.js'], ['settle', './m3.js'],
+    ])
+    assert.equal(prefix[0].after.records.find(({ id }) => id === './m0.js').pending, 2)
+    assert.equal(prefix[2].after.cells.find(({ id }) => id === './m3.js:val').contents.value, fixture === 'parallel-right-reject' ? 3 : 8)
+    assert.deepEqual(prefix.slice(1, 3).flatMap(({ transitions }) => transitions), [])
+    const release = (step) => step.transitions.filter(([tag]) => tag === 'release').map(([, id]) => id)
+    assert.deepEqual(release(prefix[3]), fixture === 'parallel-reject' ? [] : ['./m1.js'])
+    assert.deepEqual(release(prefix[4]), status === 'ok' ? ['./m0.js', './watch.js', './c.js'] : [])
+    const result = machine.result()
+    assert.deepEqual(result, runLinkedModuleEnvelope(plan))
+    assert.deepEqual({ status: result.status, observed: result.trace.map(([, n]) => n) }, { status, observed })
+    const native = JSON.parse(execFileSync('node', ['--max-old-space-size=32',
+      fileURLToPath(new URL('./ring-esm-fixtures/native.mjs', import.meta.url)), fixture],
+    { timeout: 2000, maxBuffer: 8192, env: { PATH: process.env.PATH } }))
+    assert.deepEqual(native, { status, observed })
   }
 })
