@@ -167,3 +167,44 @@ test('sequential helper calls share cells but restore distinct caller frames and
     source.replace('await helper() + await helper()', 'await Promise.all([helper(), helper()])'),
   ]) assert.throws(() => lowerPause(bad, { functionPort: true }), /Outside/)
 })
+
+test('tree, stack and stepped while agree with native condition and body order', async () => {
+  const { runStackFunction } = await import('./portable-pause.mjs')
+  const { startSteppedPauseFunction } = await import('./portable-step-state.mjs')
+  const { lowerValues, runValuesFunction } = await import('./portable-values.mjs')
+  const src = 'export function run(cell){ try { while ((cell = cell + 1) < 4) { observe(cell); cell = cell + 1; } return cell; } finally { observe(cell * 2); } }'
+  const plan = clone(lowerPause(src, { functionPort: true, sync: true }))
+  const tree = clone(lowerValues(src, { functionPort: true }))
+  for (const input of [0, 3, 8]) {
+    const observations = []
+    const observe = (n) => observations.push(n)
+    const native = (cell) => {
+      try { while ((cell = cell + 1) < 4) { observe(cell); cell = cell + 1 } return cell }
+      finally { observe(cell * 2) }
+    }
+    const expected = { result: { kind: 'return', value: native(input) }, observations }
+    assert.deepEqual(runValuesFunction(tree, input), expected)
+    assert.deepEqual(runStackFunction(plan, input), expected)
+    assert.deepEqual(startSteppedPauseFunction(plan, input), expected)
+  }
+  let state = startExplicitState(plan, 0)
+  for (let i = 0; i < 12; i++) state = stepExplicitState(plan, clone(state)).state
+  assert.deepEqual(runToEdge(plan, clone(state)).state.outcome, startSteppedPauseFunction(plan, 0))
+  const invalid = clone(plan)
+  invalid.instructions.find(([op]) => op === 'loopBack')[1] = invalid.instructions.length
+  assert.throws(() => startSteppedPauseFunction(invalid, 0), /Outside/)
+  assert.throws(() => runStackFunction(invalid, 0), /Outside/)
+})
+
+test('loop fuel is not catchable and cannot be overwritten by finally', async () => {
+  const { runStackFunction } = await import('./portable-pause.mjs')
+  const { startSteppedPauseFunction } = await import('./portable-step-state.mjs')
+  const { lowerValues, runValuesFunction } = await import('./portable-values.mjs')
+  const infinite = 'export function run(cell){ try { while (true) { cell = cell; } return 1; } catch { return 2; } finally { return 3; } }'
+  const plan = lowerPause(infinite, { functionPort: true, sync: true })
+  assert.throws(() => runStackFunction(plan, 0), /Outside/)
+  assert.throws(() => startSteppedPauseFunction(plan, 0), /Outside/)
+  assert.throws(() => runValuesFunction(lowerValues(infinite, { functionPort: true }), 0), /Outside/)
+  assert.throws(() => lowerPause(infinite.replace('function run', 'async function run'), { functionPort: true }), /Outside/)
+  assert.throws(() => lowerPause(infinite.replace('cell = cell;', 'break;'), { functionPort: true, sync: true }), /Outside/)
+})

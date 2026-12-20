@@ -256,3 +256,15 @@ stack, and restore rejects a reply addressed to the first call. The
 authored native control mutates shared state and agrees with both runtimes.
 A third call site, recursion, or concurrent calls remain outside the
 profile and fail admission.
+
+The common stack profile admits flat synchronous `while` loops with a
+condition, expression-only body, and later terminal statement. Shared
+shape admission pairs each condition exit with one bounded back edge;
+each engine checks operand height at the loop entry and exit. Graphs that
+combine loops with awaits or helper calls are rejected, not assigned
+repeated pause IDs. Nested loops, labels, break/continue, and declarations
+in this stack profile remain unsupported (Values alone supports more).
+Each executed step consumes fuel even on a nonterminating loop; depletion
+is outside source catch/finally. Authored native controls check condition
+side-effect order, repeated body observations, zero iterations, and
+restore mid-loop through a JSON state.

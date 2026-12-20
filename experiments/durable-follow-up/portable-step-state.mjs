@@ -1,4 +1,5 @@
 import { isDeepStrictEqual } from 'node:util'
+import { admitLoops, executionStepLimit } from './portable-loop-shape.mjs'
 import { helperOffset } from './portable-helper-location.mjs'
 import { afterCleanup, completion } from './portable-completion.mjs'
 import { observeScalar, finishFunction } from './portable-function-port.mjs'
@@ -9,7 +10,7 @@ const tag = 'explicit-stack-state/3'
 const need = (ok) => { if (!ok) throw Error('Outside the explicit stack-state profile') }
 const exact = (v, keys) => v && typeof v === 'object' && Object.keys(v).sort().join() === keys
 const integer = (v) => Number.isSafeInteger(v) && Math.abs(v) <= 1_000_000 && !Object.is(v, -0)
-const binary = new Set(['+', '-', '*'])
+const binary = new Set(['+', '-', '*', '<'])
 const shortCircuit = new Set(['&&', '||'])
 const validLabel = (v) => typeof v === 'string' && /^[a-z][a-z0-9-]{0,15}$/.test(v)
 const pin = (plan) => JSON.stringify([plan.format, plan.initial, plan.instructions, plan.cleanup, plan.helper,
@@ -23,16 +24,30 @@ function admit(plan) {
     exact(plan, 'cleanup,format,handler,helper,initial,instructions')) &&
     plan.format === pauseFunctionFormat && plan.initial === null)
   let calls = 0
+  let loops = false
   function block(rows, cleanup, helper = false) {
     need(Array.isArray(rows) && rows.length > 0 && rows.length <= 42)
     let depth = 0
     const joinDepth = new Map()
+    const depths = new Map()
+    if (admitLoops(rows, need)) { need(!helper); loops = true }
     for (const [index, row] of rows.entries()) {
       need((!joinDepth.has(index) || joinDepth.get(index) === depth) && Array.isArray(row))
+      depths.set(index, depth)
       const [op, arg] = row
       if (op === 'push' || op === 'await') {
         need(row.length === 2 && (op === 'push' ? integer(arg) || typeof arg === 'boolean' : validLabel(arg)))
         depth++
+        continue
+      }
+      if (op === 'loopFalse') {
+        need(depth === 1)
+        joinDepth.set(arg, 0)
+        depth--
+        continue
+      }
+      if (op === 'loopBack') {
+        need(depth === 0 && depths.get(arg) === 0)
         continue
       }
       if (shortCircuit.has(op)) {
@@ -66,6 +81,8 @@ function admit(plan) {
     need(calls >= 1)
     block(plan.helper, false, true)
   }
+  if (loops) need([plan.instructions, plan.cleanup, plan.handler].every((rows) =>
+    !rows || rows.every(([op]) => op !== 'await' && op !== 'callHelper')))
 }
 
 function initial(plan, input) {
@@ -108,7 +125,7 @@ function codeSection(plan, phase, caller) {
 }
 
 function advance(plan, state, reply) {
-  need(state.outcome === null && state.steps < 214)
+  need(state.outcome === null && state.steps < executionStepLimit)
   const { phase, pc, operands } = state.frame
   const [rows, offset] = codeSection(plan, phase, state.caller)
   if (pc === rows.length) {
@@ -140,7 +157,9 @@ function advance(plan, state, reply) {
       state.frame = frame('helper')
       state.steps++
       return null
-    } else if (shortCircuit.has(op)) {
+    } else if (op === 'loopBack') state.frame.pc = arg - 1
+    else if (op === 'loopFalse') { if (!operands.pop()) state.frame.pc = arg - 1 }
+    else if (shortCircuit.has(op)) {
       const lhs = operands.at(-1)
       if (op === '&&' ? !lhs : lhs) state.frame.pc = arg - 1
       else operands.pop()
@@ -148,7 +167,7 @@ function advance(plan, state, reply) {
       const right = operands.pop()
       const left = operands.pop()
       const value = applyEagerOperator(op, left, right, need)
-      need(integer(value))
+      need(integer(value) || typeof value === 'boolean')
       operands.push(value)
     } else {
       leave(plan, state, completion(op, operands.pop()))
@@ -172,7 +191,7 @@ export function startExplicitState(plan, input) {
 function restore(plan, snapshot) {
   need(exact(snapshot, 'caller,cells,format,frame,input,outcome,pending,plan,replies,steps,tape') &&
     snapshot.format === tag && snapshot.plan === pin(plan) && integer(snapshot.input) &&
-    Number.isInteger(snapshot.steps) && snapshot.steps >= 0 && snapshot.steps <= 214 &&
+    Number.isInteger(snapshot.steps) && snapshot.steps >= 0 && snapshot.steps <= executionStepLimit &&
     Array.isArray(snapshot.replies) && snapshot.replies.length <= 210)
   const state = initial(plan, snapshot.input)
   let used = 0

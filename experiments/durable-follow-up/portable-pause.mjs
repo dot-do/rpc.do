@@ -1,4 +1,5 @@
 import ts from 'typescript'
+import { admitLoops, executionStepLimit } from './portable-loop-shape.mjs'
 import { helperOffset } from './portable-helper-location.mjs'
 import { lowerEagerTerm } from './portable-eager-lowering.mjs'
 import { isEagerOperator, applyEagerOperator } from './portable-operators.mjs'
@@ -132,17 +133,31 @@ export function lowerPause(source, { functionPort = false, sync = false } = {}) 
   function statements(items, isCleanup) {
     need(items.length > 0 && items.length <= 8)
     const code = []
+    function statementEffect(stmt) {
+      need(ts.isExpressionStatement(stmt))
+      const call = stmt.expression
+      if (functionPort && ts.isCallExpression(call) && ts.isIdentifier(call.expression) && call.expression.text === 'observe') {
+        need(!call.questionDotToken && !call.typeArguments && call.arguments.length === 1)
+        emit(code, call.arguments[0], 0)
+        code.push(['observe'])
+      } else {
+        emit(code, stmt.expression, 0)
+        code.push(['drop'])
+      }
+    }
     for (const [i, stmt] of items.entries()) {
-      if (ts.isExpressionStatement(stmt) && (isCleanup || i < items.length - 1)) {
-        const call = stmt.expression
-        if (functionPort && ts.isCallExpression(call) && ts.isIdentifier(call.expression) && call.expression.text === 'observe') {
-          need(!call.questionDotToken && !call.typeArguments && call.arguments.length === 1)
-          emit(code, call.arguments[0], 0)
-          code.push(['observe'])
-        } else {
-          emit(code, stmt.expression, 0)
-          code.push(['drop'])
-        }
+      if (functionPort && sync && ts.isWhileStatement(stmt)) {
+        need(i < items.length - 1 && ts.isBlock(stmt.statement) &&
+          stmt.statement.statements.length > 0 && stmt.statement.statements.length <= 8)
+        const condition = code.length
+        emit(code, stmt.expression, 0)
+        const exit = ['loopFalse', -1]
+        code.push(exit)
+        for (const item of stmt.statement.statements) statementEffect(item)
+        code.push(['loopBack', condition])
+        exit[1] = code.length
+      } else if (ts.isExpressionStatement(stmt) && (isCleanup || i < items.length - 1)) {
+        statementEffect(stmt)
       } else {
         need(i === items.length - 1 && (ts.isReturnStatement(stmt) || ts.isThrowStatement(stmt)))
         emit(code, stmt.expression, 0)
@@ -174,6 +189,7 @@ function validatePlan(plan, functionPort = false) {
     plan.format === (functionPort ? pauseFunctionFormat : pauseFormat) &&
     (functionPort ? plan.initial === null : plan.initial === null || numeric(plan.initial)))
   let calls = 0
+  let loops = false
   function block(rows, isCleanup, isHelper = false) {
     need(Array.isArray(rows) && rows.length >= 2 && rows.length <= 42)
     // Compiler-shaped conditionals pair their else entry with the preceding
@@ -193,6 +209,7 @@ function validatePlan(plan, functionPort = false) {
       regions.push([index, alternate, exit[1]])
     }
     need(rows.every((row, index) => row?.[0] !== 'jump' || paired.has(index)))
+    if (admitLoops(rows, need)) { need(functionPort && !isHelper); loops = true }
     const depths = new Map([[0, 0]])
     function edge(target, depth) {
       need(!depths.has(target) || depths.get(target) === depth)
@@ -214,6 +231,12 @@ function validatePlan(plan, functionPort = false) {
         need(depth >= 1)
         target(op === 'ifFalse' ? depth - 1 : depth)
         next(depth - 1)
+      } else if (functionPort && op === 'loopFalse') {
+        need(depth === 1)
+        target(0)
+        next(0)
+      } else if (functionPort && op === 'loopBack') {
+        need(depth === 0 && depths.get(arg) === 0)
       } else if (functionPort && op === 'jump') {
         target(depth)
       } else if (isBinary(op, functionPort)) {
@@ -245,6 +268,8 @@ function validatePlan(plan, functionPort = false) {
     need((functionPort || plan.initial !== null) && calls >= 1)
     block(plan.helper, false, true)
   }
+  if (loops) need([plan.instructions, plan.cleanup, plan.handler].every((rows) =>
+    !rows || rows.every(([op]) => op !== 'await' && op !== 'callHelper')))
 }
 
 function validateAnswer(answer, step) {
@@ -259,10 +284,12 @@ function validateAnswer(answer, step) {
 // and storage of checkpoints are outside this closed fixture.
 function drive(plan, replies, input, tape) {
   let used = 0
+  let fuel = executionStepLimit
   let cell = plan.format === pauseFunctionFormat ? input : plan.initial
   function runBlock(rows, offset, phase) {
     const stack = []
     for (let pc = 0; pc < rows.length; pc++) {
+      need(--fuel >= 0)
       const [op, arg] = rows[pc]
       if (op === 'push') stack.push(arg)
       else if (op === 'await') {
@@ -278,8 +305,8 @@ function drive(plan, replies, input, tape) {
         const resolved = runBlock(plan.helper, helperOffset(plan, phase, pc), 'helper')
         if (resolved.kind !== 'return') return resolved
         stack.push(resolved.value)
-      } else if (op === 'jump') pc = arg - 1
-      else if (op === 'ifFalse') { if (!stack.pop()) pc = arg - 1 }
+      } else if (op === 'jump' || op === 'loopBack') pc = arg - 1
+      else if (op === 'ifFalse' || op === 'loopFalse') { if (!stack.pop()) pc = arg - 1 }
       else if (shortCircuit.has(op)) {
         const lhs = stack.at(-1)
         if (op === '&&' ? !lhs : lhs) pc = arg - 1
