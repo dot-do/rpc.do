@@ -1,11 +1,14 @@
 # Portable-program coexistence checkpoint
 
-One Cap’n Web HTTP batch carries ten independently dispatched calls through
-`portable-program-dispatch/1`: nine admitted, one malformed. The five pinned
+One Cap’n Web HTTP batch carries thirteen independently dispatched calls through
+`portable-program-dispatch/1`: twelve admitted, one malformed. The six pinned
 profiles remain distinct: `portable-values/1`, `portable-values/2`,
-`portable-esm-static-graph/1`, `portable-esm-one-await-dag/1`, and
+`portable-esm-static-graph/1`, `portable-esm-one-await-dag/1`,
+`portable-esm-queued-await-dag/1`, and
 `portable-esm-live-binding/1` (the last includes TypeScript after typecheck
-and erasure). The same transport negotiates older and newer values profiles
+and erasure). A second typed fixture passes its emitted value module graph to
+the pinned static linker itself; it exercises the phase handoff, not a new
+execution profile. The same transport negotiates older and newer values profiles
 without treating their plan formats as interchangeable. Transport does not evaluate source, load code, or define language
 semantics. The fixture endpoint admits no network or filesystem capabilities
 from a submitted artifact.
@@ -18,7 +21,8 @@ the evidence envelope, not added to the source-language model. Static ESM
 supplies actual module observation scope; the closed live-binding fixture
 observes only its fixed entry module. Values produce no external trace. The
 fixture publishes a request's modeled observations only after its runner
-returns. A modeled async rejection retains its own trace prefix. A malformed
+returns. A modeled async rejection retains its own trace prefix. Unknown protocol, unknown capability and mismatched artifact format are
+rejected before admission. A malformed
 instruction in a later async module returns an RPC error, contributes no
 observation to the batch, and does not stop independent siblings. This is not an atomic guarantee across separate programs in a batch.
 

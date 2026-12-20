@@ -23,6 +23,7 @@ export function createDispatch({ runValuesV1, runValuesV2, runStaticGraph, runAs
     ['portable-values/2', (plan) => observeValues(runValuesV2(plan))],
     ['portable-esm-static-graph/1', (plan) => observeModules(runStaticGraph(plan))],
     ['portable-esm-one-await-dag/1', (plan) => observeModules(runAsyncGraph(plan))],
+    ['portable-esm-queued-await-dag/1', (plan) => observeModules(runAsyncGraph(plan))],
     ['portable-esm-live-binding/1', (plan) => {
       const trace = []
       runLinkedFixture(admitEsm(plan), (value) => trace.push(['observe', './entry.js', atom(value)]))

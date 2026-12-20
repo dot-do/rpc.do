@@ -13,7 +13,7 @@ const load = (file) => import(pathToFileURL(resolve(root, file)))
 const { lowerValues: lowerValuesV1, runValues: runValuesV1 } = await load('portable-values-v1.mjs')
 const { lowerValues, runValues: runValuesV2 } = await load('portable-values-v2.mjs')
 const { compileStaticGraph, runStaticGraph, runAsyncGraph } = await load('static-esm-graph.mjs')
-const { compileTypeScriptFixture } = await load('portable-ts.mjs')
+const { checkAndEraseTypeScriptFixture, compileTypeScriptFixture } = await load('portable-ts.mjs')
 const { runLinkedFixture } = await load('portable-esm.mjs')
 const { admitEsm } = await load('esm-profile.mjs')
 const copy = (value) => JSON.parse(JSON.stringify(value))
@@ -21,11 +21,21 @@ const valuesV1 = 'portable-values/1'
 const values = 'portable-values/2'
 const modules = 'portable-esm-static-graph/1'
 const asyncModules = 'portable-esm-one-await-dag/1'
+const queuedModules = 'portable-esm-queued-await-dag/1'
 const typescript = 'portable-esm-live-binding/1'
 const observation = (scope, value) => ['observe', scope, ['number', String(value)]]
 
 test('one negotiated Cap’n Web batch transports pinned values, sync/async ESM and erased TypeScript plans', async () => {
-  const mux = createDispatch({ runValuesV1, runValuesV2, runStaticGraph, runAsyncGraph, admitEsm, runLinkedFixture })
+  const admissions = []
+  const audited = (runner) => (plan) => {
+    admissions.push(plan.format)
+    return runner(plan)
+  }
+  const mux = createDispatch({
+    runValuesV1: audited(runValuesV1), runValuesV2: audited(runValuesV2),
+    runStaticGraph: audited(runStaticGraph), runAsyncGraph: audited(runAsyncGraph),
+    admitEsm: audited(admitEsm), runLinkedFixture,
+  })
   const observed = []
   class Endpoint extends RpcTarget {
     capabilities() { return mux.capabilities() }
@@ -49,6 +59,21 @@ test('one negotiated Cap’n Web batch transports pinned values, sync/async ESM 
       './b.js': 'export const b = 3; observe(b);',
       './c.js': "import { a } from './a.js'; import { b } from './b.js'; observe(a); observe(b);",
     }, './c.js', { asyncDag: true })
+    const queuedGraph = (pauseMode) => compileStaticGraph({
+      './a.js': 'observe(1); await pause(1); observe(2); await pause(1); export const a = 6; observe(a);',
+      './b.js': 'observe(3); await pause(' + pauseMode + '); export const b = 4; observe(b);',
+      './c.js': "import { a } from './a.js'; import { b } from './b.js'; observe(a); observe(b);",
+    }, './c.js', { asyncDag: 'queued' })
+    const typedForStatic = {
+      './types.ts': 'export type Count = number;',
+      './state.ts': 'import type { Count } from "./types.js"; export type * from "./types.js"; declare function observe(n: number): void; export let count: Count = 1; observe(count); count = 7;',
+      './entry.ts': 'import { type Count, count as value } from "./state.js"; declare function observe(n: number): void; const seen: Count = value; observe(seen);',
+    }
+    const erased = checkAndEraseTypeScriptFixture(typedForStatic)
+    assert.deepEqual(erased.emittedEdges.map(({ from, specifier, kind }) => [from, specifier, kind]),
+      [['./entry.js', './state.js', 'value']])
+    assert.deepEqual(Object.keys(erased.javascript).sort(), ['./entry.js', './state.js'])
+    const typedToStatic = compileStaticGraph(erased.javascript, './entry.js')
     const source = {
       './types.ts': 'export type Count = number;',
       './state.ts': 'import type { Count } from "./types.js"; export type * from "./types.js"; export let count: Count = 1; export function set(n: Count): void { count = n; }',
@@ -73,6 +98,16 @@ test('one negotiated Cap’n Web batch transports pinned values, sync/async ESM 
         { completion: ['return', ['undefined']], trace: [] }],
       [asyncModules, asyncGraph(1), { completion: ['ok', ['undefined']], trace: resolved }],
       [asyncModules, asyncGraph(0), { completion: ['FixtureRejection', ['undefined']], trace: rejected }],
+      [queuedModules, queuedGraph(1), { completion: ['ok', ['undefined']], trace: [
+        observation('./a.js', 1), observation('./b.js', 3), observation('./a.js', 2), observation('./b.js', 4),
+        observation('./a.js', 6), observation('./c.js', 6), observation('./c.js', 4),
+      ] }],
+      [queuedModules, queuedGraph(0), { completion: ['FixtureRejection', ['undefined']], trace: [
+        observation('./a.js', 1), observation('./b.js', 3), observation('./a.js', 2), observation('./a.js', 6),
+      ] }],
+      [modules, typedToStatic, { completion: ['ok', ['undefined']], trace: [
+        observation('./state.js', 1), observation('./entry.js', 7),
+      ] }],
       [valuesV1, lowerValuesV1('export function run() { return 0 / (0 - 1); }'), { completion: ['return', ['number', '-0']], trace: [] }],
       [values, lowerValues('export function run() { return 0 / 0; }'), { completion: ['return', ['number', 'NaN']], trace: [] }],
       [values, lowerValues('export function run() { throw 4; }'), { completion: ['throw', ['number', '4']], trace: [] }],
@@ -87,22 +122,25 @@ test('one negotiated Cap’n Web batch transports pinned values, sync/async ESM 
     for (const [profile, plan, expected] of positive) assert.deepEqual(mux.run(protocol, profile, copy(plan)), expected)
 
     const rpc = RPC(http('https://fixture.invalid/coexistence'))
-    assert.deepEqual(await rpc.capabilities(), { protocol, profiles: [valuesV1, values, modules, asyncModules, typescript] })
+    assert.deepEqual(await rpc.capabilities(), { protocol, profiles: [valuesV1, values, modules, asyncModules, queuedModules, typescript] })
     const staticPlan = positive.find(([profile]) => profile === modules)[1]
     const v2Plan = positive.find(([profile]) => profile === values)[1]
+    const beforeDenied = admissions.length
     await assert.rejects(async () => rpc.run(protocol, valuesV1, v2Plan), /profile mismatch/)
+    await assert.rejects(async () => rpc.run('portable-program-dispatch/2', modules, staticPlan), /unsupported dispatch/)
+    await assert.rejects(async () => rpc.run(protocol, 'unknown/1', staticPlan), /unsupported dispatch/)
+    await assert.rejects(async () => rpc.run(protocol, values, staticPlan), /profile mismatch/)
+    assert.equal(admissions.length, beforeDenied)
     const malformed = copy(staticPlan)
     malformed.modules.at(-1).steps.push(['unsupported'])
     await assert.rejects(async () => rpc.run(protocol, modules, malformed))
-    await assert.rejects(async () => rpc.run('portable-program-dispatch/2', modules, staticPlan), /unsupported dispatch/)
-    await assert.rejects(async () => rpc.run(protocol, values, staticPlan), /profile mismatch/)
     assert.deepEqual(observed, [])
     const before = batches
-    const brokenAsync = copy(positive.find(([profile]) => profile === asyncModules)[1])
+    const brokenAsync = copy(positive.find(([profile]) => profile === queuedModules)[1])
     brokenAsync.modules.at(-1).steps.push(['unsupported'])
-    assert.throws(() => mux.run(protocol, asyncModules, brokenAsync))
+    assert.throws(() => mux.run(protocol, queuedModules, brokenAsync))
     const pending = positive.map(([profile, plan]) => rpc.run(protocol, profile, copy(plan)))
-    pending.splice(3, 0, rpc.run(protocol, asyncModules, brokenAsync))
+    pending.splice(3, 0, rpc.run(protocol, queuedModules, brokenAsync))
     const results = await Promise.allSettled(pending)
     const [failed] = results.splice(3, 1)
     assert.equal(failed.status, 'rejected')
