@@ -1,3 +1,5 @@
+import { completion } from './portable-completion.mjs'
+
 // One statically linked helper body; each admitted caller site gets a
 // disjoint instruction range. Existing first-site step IDs are unchanged.
 export function helperOffset(plan, phase, pc) {
@@ -21,14 +23,51 @@ export function helperOffset(plan, phase, pc) {
 }
 
 
-// Zero-arity legacy rows omit the argument count. In the parameterized
-// Function profile the operand count must match at every static call site.
-export function helperArity(row, functionPort, need) {
-  if (row.length === 1) return 0
-  need(functionPort && row.length === 2 && (row[1] === 1 || row[1] === 2))
-  return row[1]
+// Missing arguments are represented by unset bits, never by JSON null.
+// The helper's default prefix is inert until argument evaluation has finished.
+const countBits = (mask) => (mask & 1) + ((mask >> 1) & 1)
+const scalar = (x) => x === null || typeof x === 'boolean' ||
+  Number.isSafeInteger(x) && x >= 0 && x <= 999999 && !Object.is(x, -0)
+
+export function helperCallShape(row, functionPort, body, need) {
+  need(Array.isArray(body))
+  if (row.length === 1) return { arity: 0, mask: 0, count: 0 }
+  const [, arity, supplied] = row
+  need(functionPort && (arity === 1 || arity === 2))
+  const full = (1 << arity) - 1
+  need(row.length === 2 || row.length === 3 && Number.isInteger(supplied) && supplied >= 0 && supplied < full)
+  const mask = row.length === 2 ? full : supplied
+  const { defaults } = helperDefaultPrefix(body, arity, need)
+  need((mask | defaults) === full)
+  return { arity, mask, count: countBits(mask) }
 }
 
-export function takeHelperParameters(stack, arity) {
-  return stack.splice(stack.length - arity, arity)
+export function helperDefaultPrefix(body, arity, need) {
+  let pc = 0
+  let defaults = 0
+  let last = -1
+  while (body[pc]?.[0] === 'defaultHelperParam') {
+    const [, index, kind, value] = body[pc]
+    need(body[pc].length === 4 && Number.isInteger(index) && index > last && index < arity &&
+      (kind === 'value' || kind === 'throw') && scalar(value))
+    defaults |= 1 << index
+    last = index
+    pc++
+  }
+  return { pc, defaults }
+}
+
+export function bindHelperParameters(stack, row, body, need) {
+  const { arity, mask, count } = helperCallShape(row, true, body, need)
+  const { pc } = helperDefaultPrefix(body, arity, need)
+  const supplied = stack.splice(stack.length - count, count)
+  const parameters = Array(arity)
+  for (let i = 0, n = 0; i < arity; i++) if (mask & (1 << i)) parameters[i] = supplied[n++]
+  for (let i = 0; i < pc; i++) {
+    const [, index, kind, value] = body[i]
+    if (mask & (1 << index)) continue
+    if (kind === 'throw') return { error: completion('throw', value) }
+    parameters[index] = value
+  }
+  return { parameters, pc }
 }

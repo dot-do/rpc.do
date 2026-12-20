@@ -676,7 +676,7 @@ test('helper parameters are evaluated left-to-right and preserved independently 
 
   for (const bad of [
     source.replace('(a,b)', '(cell,b)'), source.replace('(a,b)', '(a,a)'),
-    source.replace('(a,b)', '(a = 1,b)'), source.replace('(a,b)', '(a,...b)'),
+    source.replace('(a,b)', '(a,...b)'),
     source.replace('observe(a)', 'a = 7'), source.replace(', cell = cell * 2', ''),
     source.replace('return b + cell', 'return await helper(a,b)'),
   ]) assert.throws(() => lowerPause(bad, {functionPort: true}), /Outside/)
@@ -718,4 +718,70 @@ test('argument suspension retains caller state until the helper is entered', asy
   const expected = {result: {kind: 'return', value}, observations: []}
   assert.deepEqual(resumeSteppedPauseFunction(plan, clone(inside.checkpoint), finish), expected)
   assert.deepEqual(resumePauseFunction(plan, clone(oldInside.checkpoint), finish), expected)
+})
+
+test('static helper defaults distinguish undefined from null and finish arguments before initialization', async () => {
+  const { startSteppedPauseFunction, resumeSteppedPauseFunction } = await import('./portable-step-state.mjs')
+  for (const [args, invoke] of [
+    ['', (fn) => fn()], ['undefined', (fn) => fn(undefined)], ['null', (fn) => fn(null)],
+  ]) {
+    const source = "export async function run(cell){const helper = async (a = 7) => { observe(a); return await pause('body'); };return await helper(" + args + ");}"
+    const observations = []
+    const labels = []
+    const expected = {result: {kind: 'return', value: await invoke(async (a = 7) => {
+      observations.push(a); labels.push('body'); return 9
+    })}, observations}
+    const plan = clone(lowerPause(source, {functionPort: true}))
+    const a = startSteppedPauseFunction(plan, 0)
+    const b = startPauseFunction(plan, 0)
+    assert.deepEqual([a.label, a.step, a.checkpoint.frame.parameters], [labels[0], b.step, observations])
+    const reply = {kind: 'resolve', value: 9, step: a.step}
+    assert.deepEqual(resumeSteppedPauseFunction(plan, clone(a.checkpoint), reply), expected)
+    assert.deepEqual(resumePauseFunction(plan, clone(b.checkpoint), reply), expected)
+  }
+  const failureSource = "export async function run(cell){const helper = async (a = (() => { throw 13; })(), b) => { observe(999); return cell; };try { return await helper(undefined, cell = await pause('argument')); } finally { observe(cell); }}"
+  const trace = []
+  const seen = []
+  const observe = (v) => seen.push(v)
+  const pause = async (label) => { trace.push(label); return 5 }
+  const native = async (cell) => {
+    const helper = async (a = (() => { throw 13 })(), b) => { observe(999); return cell }
+    try { return await helper(undefined, cell = await pause('argument')) }
+    finally { observe(cell) }
+  }
+  const expected = await native(0).then((value) => ({result: {kind: 'return', value}, observations: seen}),
+    (value) => ({result: {kind: 'throw', value}, observations: seen}))
+  const plan = clone(lowerPause(failureSource, {functionPort: true}))
+  const a = startSteppedPauseFunction(plan, 0)
+  const b = startPauseFunction(plan, 0)
+  assert.deepEqual([a.label, a.step, a.checkpoint.caller], [trace[0], b.step, null])
+  const reply = {kind: 'resolve', value: 5, step: a.step}
+  assert.deepEqual(resumeSteppedPauseFunction(plan, clone(a.checkpoint), reply), expected)
+  assert.deepEqual(resumePauseFunction(plan, clone(b.checkpoint), reply), expected)
+  assert.deepEqual(expected, {result: {kind: 'throw', value: 13}, observations: [5]})
+  for (const extra of ['a', 'b', 'cell', '7 + 1', '(() => { observe(1); throw 13; })()']) {
+    assert.throws(() => lowerPause(failureSource.replace('(() => { throw 13; })()', extra), {functionPort: true}), /Outside/)
+  }
+  for (const mutate of [
+    (p) => { p.helper.find(([op]) => op === 'defaultHelperParam')[1] = 1 },
+    (p) => { p.helper.find(([op]) => op === 'defaultHelperParam')[2] = 'await' },
+    (p) => { p.instructions.find(([op]) => op === 'callHelper')[2] = 1 },
+  ]) {
+    const invalid = clone(plan)
+    mutate(invalid)
+    assert.throws(() => startPauseFunction(invalid, 0), /Outside/)
+    assert.throws(() => startSteppedPauseFunction(invalid, 0), /Outside/)
+  }
+})
+
+
+test('default parameters initialize left to right, skipping a supplied first default', () => {
+  const source = (first) => "export async function run(cell){const helper = async (a = (() => { throw 13; })(), b = (() => { throw 17; })()) => { return 99; }; return await helper(" + first + ");}"
+  const native = (a = (() => { throw 13 })(), b = (() => { throw 17 })()) => 99
+  for (const [first, value] of [['undefined', undefined], ['null', null]]) {
+    let thrown
+    try { native(value) } catch (error) { thrown = error }
+    const plan = clone(lowerPause(source(first), {functionPort: true}))
+    assert.deepEqual(startPauseFunction(plan, 0), {result: {kind: 'throw', value: thrown}, observations: []})
+  }
 })

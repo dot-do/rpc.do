@@ -1,6 +1,6 @@
 import ts from 'typescript'
 import { admitLoops, executionStepLimit, loopNestingLimit, makeLoopPending, pauseOccurrence, validLoopLabel } from './portable-loop-shape.mjs'
-import { helperArity, helperOffset, takeHelperParameters } from './portable-helper-location.mjs'
+import { bindHelperParameters, helperCallShape, helperDefaultPrefix, helperOffset } from './portable-helper-location.mjs'
 import { lowerEagerTerm } from './portable-eager-lowering.mjs'
 import { isEagerOperator, applyEagerOperator } from './portable-operators.mjs'
 import { completion, handlerAccepts, afterCleanup } from './portable-completion.mjs'
@@ -49,6 +49,7 @@ export function lowerPause(source, { functionPort = false, sync = false } = {}) 
   }
   let helperBody
   const helperParameters = []
+  const helperDefaults = []
   let loweringHelper = false
   if (all.length === (functionPort ? 2 : 3)) {
     const decl = all[functionPort ? 0 : 1]
@@ -63,8 +64,29 @@ export function lowerPause(source, { functionPort = false, sync = false } = {}) 
       arrow.modifiers[0].kind === ts.SyntaxKind.AsyncKeyword && ts.isBlock(arrow.body))
     for (const param of arrow.parameters) {
       need(ts.isIdentifier(param.name) && /^(?:[a-z]|arg[0-9]?)$/.test(param.name.text) &&
-        !param.type && !param.initializer && !param.dotDotDotToken && !param.questionToken && !param.modifiers?.length &&
+        !param.type && !param.dotDotDotToken && !param.questionToken && !param.modifiers?.length &&
         !helperParameters.includes(param.name.text))
+      if (param.initializer) {
+        const init = param.initializer
+        let kind = 'value'
+        let literal = init
+        if (ts.isCallExpression(init)) {
+          need(!init.questionDotToken && !init.typeArguments && init.arguments.length === 0 &&
+            ts.isParenthesizedExpression(init.expression))
+          const arrow = init.expression.expression
+          need(ts.isArrowFunction(arrow) && !arrow.modifiers?.length && !arrow.type && !arrow.typeParameters &&
+            arrow.parameters.length === 0 && ts.isBlock(arrow.body) && arrow.body.statements.length === 1 &&
+            ts.isThrowStatement(arrow.body.statements[0]))
+          kind = 'throw'
+          literal = arrow.body.statements[0].expression
+        }
+        const value = literal.kind === ts.SyntaxKind.NullKeyword ? null :
+          literal.kind === ts.SyntaxKind.TrueKeyword ? true :
+          literal.kind === ts.SyntaxKind.FalseKeyword ? false :
+          ts.isNumericLiteral(literal) && /^(0|[1-9][0-9]{0,5})$/.test(literal.getText()) ? Number(literal.text) : undefined
+        need(value !== undefined)
+        helperDefaults.push(['defaultHelperParam', helperParameters.length, kind, value])
+      }
       helperParameters.push(param.name.text)
     }
     helperBody = arrow.body.statements
@@ -86,7 +108,8 @@ export function lowerPause(source, { functionPort = false, sync = false } = {}) 
       instructions.push(['push', Number(n.text)])
     } else if (n.kind === ts.SyntaxKind.TrueKeyword || n.kind === ts.SyntaxKind.FalseKeyword) {
       instructions.push(['push', n.kind === ts.SyntaxKind.TrueKeyword])
-    } else if (ts.isIdentifier(n)) {
+    } else if (functionPort && n.kind === ts.SyntaxKind.NullKeyword) instructions.push(['pushNull'])
+    else if (ts.isIdentifier(n)) {
       const index = loweringHelper ? helperParameters.indexOf(n.text) : -1
       if (index >= 0) instructions.push(['getHelperParam', index])
       else {
@@ -133,9 +156,21 @@ export function lowerPause(source, { functionPort = false, sync = false } = {}) 
       const call = n.expression
       if (helperBody && ts.isCallExpression(call) && !call.questionDotToken && !call.typeArguments &&
           ts.isIdentifier(call.expression) && call.expression.text === 'helper') {
-        need(!loweringHelper && call.arguments.length === helperParameters.length)
-        for (const argument of call.arguments) emit(instructions, argument, depth + 1)
-        instructions.push(call.arguments.length ? ['callHelper', call.arguments.length] : ['callHelper'])
+        const arity = helperParameters.length
+        need(!loweringHelper && call.arguments.length <= arity)
+        let supplied = 0
+        for (let i = 0; i < arity; i++) {
+          const argument = call.arguments[i]
+          if (!argument || ts.isIdentifier(argument) && argument.text === 'undefined') {
+            need(helperDefaults.some(([, index]) => index === i))
+          } else {
+            emit(instructions, argument, depth + 1)
+            supplied |= 1 << i
+          }
+        }
+        const full = (1 << arity) - 1
+        instructions.push(arity === 0 ? ['callHelper'] :
+          supplied === full ? ['callHelper', arity] : ['callHelper', arity, supplied])
         return
       }
       need(ts.isCallExpression(call) && !call.questionDotToken && !call.typeArguments &&
@@ -144,9 +179,9 @@ export function lowerPause(source, { functionPort = false, sync = false } = {}) 
       instructions.push(['await', call.arguments[0].text])
     } else need(false)
   }
-  function statements(items, isCleanup) {
+  function statements(items, isCleanup, prefix = []) {
     need(items.length > 0 && items.length <= 8)
-    const code = []
+    const code = [...prefix]
     function statementEffect(stmt) {
       need(ts.isExpressionStatement(stmt))
       const call = stmt.expression
@@ -250,7 +285,7 @@ export function lowerPause(source, { functionPort = false, sync = false } = {}) 
   const instructions = statements(protectedBlock ? last.tryBlock.statements : [last], false)
   const cleanup = protectedBlock && last.finallyBlock ? statements(last.finallyBlock.statements, true) : null
   loweringHelper = true
-  const helper = helperBody ? statements(helperBody, false) : null
+  const helper = helperBody ? statements(helperBody, false, helperDefaults) : null
   loweringHelper = false
   const handler = protectedBlock && last.catchClause ? statements(last.catchClause.block.statements, false) : null
   const plan = { format: functionPort ? pauseFunctionFormat : pauseFormat, initial, instructions, cleanup, helper,
@@ -289,13 +324,15 @@ function validatePlan(plan, functionPort = false) {
     }
     need(rows.every((row, index) => row?.[0] !== 'jump' || paired.has(index)))
     if (admitLoops(rows, need)) { need(functionPort && !isHelper); loops = true }
-    const depths = new Map([[0, 0]])
+    const prefix = isHelper ? helperDefaultPrefix(rows, parameterCount, need).pc : 0
+    const depths = new Map([[prefix, 0]])
     function edge(target, depth) {
       need(!depths.has(target) || depths.get(target) === depth)
       depths.set(target, depth)
     }
     for (const [i, row] of rows.entries()) {
-      need(depths.has(i) && Array.isArray(row) && (row.length === 1 || row.length === 2 || row.length === 3 && ['loopFalse', 'loopBreak', 'loopContinue'].includes(row[0]) || row[0] === 'loopProtect' && (row.length === 4 || row.length === 5)))
+      if (i < prefix) continue
+      need(depths.has(i) && Array.isArray(row) && (row.length === 1 || row.length === 2 || row.length === 3 && ['loopFalse', 'loopBreak', 'loopContinue', 'callHelper'].includes(row[0]) || row[0] === 'loopProtect' && (row.length === 4 || row.length === 5)))
       const depth = depths.get(i)
       const [op, arg] = row
       const next = (d) => edge(i + 1, d)
@@ -347,12 +384,15 @@ function validatePlan(plan, functionPort = false) {
       } else if (op === 'setCell') {
         need(row.length === 1 && (functionPort || plan.initial !== null) && depth >= 1)
         next(depth)
+      } else if (functionPort && op === 'pushNull') {
+        need(row.length === 1)
+        next(depth + 1)
       } else if (op === 'callHelper') {
-        const arity = helperArity(row, functionPort, need)
-        need(!isHelper && ++calls <= 2 && plan.helper !== null && depth >= arity &&
+        const { arity, count } = helperCallShape(row, functionPort, plan.helper, need)
+        need(!isHelper && ++calls <= 2 && depth >= count &&
           (parameterCount === undefined || parameterCount === arity))
         parameterCount = arity
-        next(depth + 1 - arity)
+        next(depth + 1 - count)
       } else if (op === 'getHelperParam') {
         need(functionPort && isHelper && row.length === 2 && Number.isInteger(arg) && arg >= 0 && arg < parameterCount)
         next(depth + 1)
@@ -388,10 +428,10 @@ function drive(plan, replies, input, tape) {
   let used = 0
   let fuel = executionStepLimit
   let cell = plan.format === pauseFunctionFormat ? input : plan.initial
-  function runBlock(rows, offset, phase, parameters = []) {
+  function runBlock(rows, offset, phase, parameters = [], enterAt = 0) {
     const stack = []
     let loopPending = null
-    for (let pc = 0; pc < rows.length; pc++) {
+    for (let pc = enterAt; pc < rows.length; pc++) {
       need(--fuel >= 0)
       const [op, arg] = rows[pc]
       if (op === 'push') stack.push(arg)
@@ -405,10 +445,13 @@ function drive(plan, replies, input, tape) {
       } else if (op === 'callHelper') {
         // The caller's operand stack remains live while the bounded nested
         // frame steps. Pure replay reconstructs both from the reply journal.
-        const resolved = runBlock(plan.helper, helperOffset(plan, phase, pc), 'helper', takeHelperParameters(stack, arg ?? 0))
+        const entry = bindHelperParameters(stack, rows[pc], plan.helper, need)
+        if (entry.error) return entry.error
+        const resolved = runBlock(plan.helper, helperOffset(plan, phase, pc), 'helper', entry.parameters, entry.pc)
         if (resolved.kind !== 'return') return resolved
         stack.push(resolved.value)
-      } else if (op === 'getHelperParam') stack.push(parameters[arg])
+      } else if (op === 'pushNull') stack.push(null)
+      else if (op === 'getHelperParam') stack.push(parameters[arg])
       else if (op === 'loopProtect') {
         loopPending = makeLoopPending(rows[pc])
       } else if (op === 'loopResume') {

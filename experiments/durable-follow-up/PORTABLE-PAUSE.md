@@ -346,5 +346,18 @@ capture intact. Admission checks uniform call-site arity and bounds
 parameter reads to the callee. Stepped snapshots replay the parameters
 rather than trusting supplied values. Authored native controls cover
 capture mutation, operand order, and pauses before and after frame entry.
-Parameter assignment, rest/default bindings, recursive calls, and dynamic
+Parameter assignment, rest bindings, recursive calls, and dynamic
 targets remain unsupported.
+
+Bounded default parameters support literal integer, boolean, and null
+initializers, plus a diagnostic fixture form: an immediate, zero-argument
+arrow whose only statement throws such a literal. The compiler translates
+that form to a pending language throw, not runtime source evaluation.
+Argument masks keep omitted and explicitly undefined arguments distinct
+from explicit null. All argument expressions run first, then defaults
+initialize left to right at callee entry; a thrown default prevents
+body entry. Admission validates mask coverage and the ordered initializer
+prefix, and snapshots pin both and replay initialized values. General
+undefined values, arbitrary initializer expressions, parameter references
+(including self/forward references), and non-defaulted omissions are not
+part of this profile.
