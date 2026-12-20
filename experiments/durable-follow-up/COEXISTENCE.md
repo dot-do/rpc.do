@@ -374,3 +374,10 @@ and resuspension across all three native scheduling patterns; forged
 descriptors publish nothing. The real sequential Module output feeds two
 read-only rest activations with arrays [11, 22] and [23, 46], matching
 native observations and return. Forged argument counts are refused.
+
+Bounded fixture replies can select the later active owner first, but its
+settlement leaves the parent pending and outside watcher gated. Success and
+rejection agree with controlled native traces; invalid owners and duplicate
+replies are refused. These inputs are fixture controls, not host outcome
+authority. Present undefined, explicit null, and absent rest positions are
+separate across paused Function frames and terminal observations.
