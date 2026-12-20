@@ -368,3 +368,9 @@ It initializes the cell once, gates the parent until the terminal job,
 and publishes the live output only after successful settlement. Scalar
 default conditionals select only the expected arm; the other input catches
 a TDZ without entering the helper. Malformed dormant arms are rejected.
+
+The unified two-await reader re-derives owners, initially ready modules,
+and resuspension across all three native scheduling patterns; forged
+descriptors publish nothing. The real sequential Module output feeds two
+read-only rest activations with arrays [11, 22] and [23, 46], matching
+native observations and return. Forged argument counts are refused.

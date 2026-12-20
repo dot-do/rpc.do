@@ -2052,7 +2052,7 @@ test('structural closed SCC dispatcher admits held-out rosettes and retains lega
   const { execFileSync } = await import('node:child_process')
   const { compileStaticGraph: compile } = await load('two-chord/static-esm-graph.mjs')
   const { describeLinkedModuleCapability: describe, runLinkedModuleDispatch: dispatch,
-    linkedStructuralSccFormat, linkedStructuralTwoAwaitFormat, linkedStructuralSequentialAwaitFormat, linkedEnvelopeBoundedRingCapability,
+    linkedStructuralSccFormat, linkedStructuralTwoAwaitFormat, linkedStructuralSequentialAwaitFormat, linkedStructuralTwoAwaitUnifiedFormat, linkedEnvelopeBoundedRingCapability,
     createLinkedModuleStepper: stepper, lowerLinkedModuleEnvelope: lower } =
     await load('two-chord/linked-module-envelope.mjs')
   const entry = './c.js'
@@ -2065,7 +2065,7 @@ test('structural closed SCC dispatcher admits held-out rosettes and retains lega
   const requests = plans.map((envelope)=>({envelope,descriptor:describe(envelope)}))
   assert.deepEqual(requests.map((r)=>r.descriptor.capability),
     [linkedStructuralSccFormat,linkedStructuralSccFormat,linkedStructuralSccFormat,linkedEnvelopeBoundedRingCapability,
-      ...Array(3).fill(linkedStructuralTwoAwaitFormat), ...Array(2).fill(linkedStructuralSequentialAwaitFormat)])
+      ...Array(5).fill(linkedStructuralTwoAwaitUnifiedFormat)])
   assert.equal(requests[0].descriptor.awaits, 1)
   const { lowerPause } = await load('stepped-function/portable-pause.mjs')
   const { startSteppedPauseFunction: start, resumeSteppedPauseFunction: resume } = await load('stepped-function/portable-step-state.mjs')
@@ -2074,14 +2074,30 @@ test('structural closed SCC dispatcher admits held-out rosettes and retains lega
   const malformedExpr = copy(expr)
   malformedExpr.helper[0][3][3][2][1] = 2
   const port = { module:'./c.js', export:'latest', cell:'./m1.js:val', type:'number' }
+  const restSource = "export async function run(cell){const helper = async (a = 9, ...r) => {observe(a); observe(r[0]); observe(r.length); return r[1] + await pause('rest');}; try {return await helper(undefined, cell = cell + 1, cell = cell * 2) + await helper(null, cell = cell + 1, cell = cell * 2);} finally {observe(cell);} }"
+  const rest = lowerPause(restSource,{functionPort:true})
+  const forgedRest=copy(rest)
+  forgedRest.instructions.find(([op])=>op==='callHelper')[3]=4
   const published = []
   class Endpoint extends RpcTarget {
-    capabilities() { return [linkedStructuralSccFormat,linkedStructuralTwoAwaitFormat,linkedStructuralSequentialAwaitFormat,linkedEnvelopeBoundedRingCapability] }
+    capabilities() { return [linkedStructuralSccFormat,linkedStructuralTwoAwaitFormat,linkedStructuralSequentialAwaitFormat,linkedStructuralTwoAwaitUnifiedFormat,linkedEnvelopeBoundedRingCapability] }
     defaults(plan) {
       const first = start(plan, 4)
       const result = resume(plan, copy(first.checkpoint), {kind:'resolve',step:first.step,value:15})
       published.push(['default',result])
       return { parameters:first.checkpoint.frame.parameters,result }
+    }
+    rest(plan, request) {
+      const input = dispatch(request,{exportRead:port}).output.value
+      let state=start(plan,input)
+      const arrays=[]
+      for(let i=0;i<2;i++) {
+        assert.equal(state.label,'rest')
+        arrays.push(state.checkpoint.frame.rest)
+        state=resume(plan,copy(state.checkpoint),{kind:'resolve',step:state.step,value:5})
+      }
+      published.push(['rest',state])
+      return {arrays,state}
     }
     expression(plan, input) {
       const first = start(plan, input)
@@ -2091,7 +2107,8 @@ test('structural closed SCC dispatcher admits held-out rosettes and retains lega
       return { paused:first.kind === 'pause',result }
     }
     sequential(request) {
-      assert.equal(request.descriptor.capability,linkedStructuralSequentialAwaitFormat)
+      assert.equal(request.descriptor.capability,linkedStructuralTwoAwaitUnifiedFormat)
+      assert.equal(request.descriptor.awaitPlan.resuspends,true)
       const result = dispatch(request, {exportRead:port})
       const machine=stepper(request.envelope,{exportRead:port}), jobs=[]
       for (let job=machine.step();job;job=machine.step()) jobs.push(job)
@@ -2100,7 +2117,8 @@ test('structural closed SCC dispatcher admits held-out rosettes and retains lega
       return {jobs,result}
     }
     jobs(request) {
-      assert.equal(request.descriptor.capability, linkedStructuralTwoAwaitFormat)
+      assert.equal(request.descriptor.capability, linkedStructuralTwoAwaitUnifiedFormat)
+      assert.equal(request.descriptor.awaitPlan.resuspends,false)
       const result = dispatch(request)
       const machine = stepper(request.envelope), order = []
       for (let job=machine.step(); job; job=machine.step()) order.push(job.job.kind+':'+job.job.url.slice(2,-3))
@@ -2118,7 +2136,7 @@ test('structural closed SCC dispatcher admits held-out rosettes and retains lega
   globalThis.fetch = (url, init) => newHttpBatchRpcResponse(new Request(url, init), endpoint)
   try {
     const rpc = RPC(http('https://fixture.invalid/structural-scc'))
-    assert.deepEqual(await rpc.capabilities(), [linkedStructuralSccFormat,linkedStructuralTwoAwaitFormat,linkedStructuralSequentialAwaitFormat,linkedEnvelopeBoundedRingCapability])
+    assert.deepEqual(await rpc.capabilities(), [linkedStructuralSccFormat,linkedStructuralTwoAwaitFormat,linkedStructuralSequentialAwaitFormat,linkedStructuralTwoAwaitUnifiedFormat,linkedEnvelopeBoundedRingCapability])
     const budget = copy(requests[0])
     budget.envelope.modules.find((m)=>m.url==='./m1.js').requests.push('./m2.js')
     budget.envelope.modules.find((m)=>m.url==='./m2.js').requests.push('./m3.js')
@@ -2132,15 +2150,25 @@ test('structural closed SCC dispatcher admits held-out rosettes and retains lega
     sameBody.envelope.modules.find((m)=>m.url==='./m2.js').steps =
       sameBody.envelope.modules.find((m)=>m.url==='./m2.js').steps.filter(([op])=>op!=='pause')
     sameBody.envelope.modules.find((m)=>m.url==='./m1.js').steps.push(['pause',1])
-    await assert.rejects(async()=>rpc.jobs(sameBody),/await profile mismatch/)
+    await assert.rejects(async()=>rpc.jobs(sameBody),/descriptor mismatch/)
     await assert.rejects(async()=>rpc.run({...requests[4],envelope:{...requests[4].envelope,format:linkedStructuralSccFormat}}),/await profile mismatch/)
     assert.deepEqual(published,[])
     await assert.rejects(async()=>rpc.expression(malformedExpr,1),/Outside/)
     await assert.rejects(async()=>rpc.sequential({...requests[7],descriptor:requests[4].descriptor}))
+    for (const [index, change] of [
+      [4, (p)=>{p.owners[0].module='./m3.js'}],
+      [6, (p)=>{p.initiallyReady.push('./m2.js')}],
+      [7, (p)=>{p.resuspends=false}],
+    ]) {
+      const request=copy(requests[index])
+      change(request.descriptor.awaitPlan)
+      await assert.rejects(async()=>rpc.run(request),/descriptor mismatch/)
+    }
+    await assert.rejects(async()=>rpc.rest(forgedRest,requests[7]),/Outside/)
     assert.deepEqual(published,[])
     const all=await Promise.all([...requests.slice(0,4).map((r)=>rpc.run(r)),
       ...requests.slice(4,7).map((r)=>rpc.jobs(r)), ...requests.slice(7).map((r)=>rpc.sequential(r)),
-      rpc.defaults(fn), rpc.expression(expr,1), rpc.expression(expr,2)])
+      rpc.defaults(fn), rpc.expression(expr,1), rpc.expression(expr,2), rpc.rest(rest,requests[7])])
     const orders = all.slice(4,7).map((r)=>r.order)
     const parallel = ['start:c','resume:m1','resume:m2','settle:m1','settle:m2']
     assert.deepEqual(orders,[parallel,parallel,['start:c','resume:m1','settle:m1','resume:m2','settle:m2']])
@@ -2170,6 +2198,13 @@ test('structural closed SCC dispatcher admits held-out rosettes and retains lega
         result:{result:{kind:'return',value:await native()},observations}})
       assert.equal(paused,input===1)
     }
+    const nativeRestTape=[]
+    let captured=10
+    const nativeRest=async(a=9,...r)=>{nativeRestTape.push(a,r[0],r.length);return r[1]+await Promise.resolve(5)}
+    const result=(await nativeRest(undefined,captured=captured+1,captured=captured*2))+
+      (await nativeRest(null,captured=captured+1,captured=captured*2))
+    nativeRestTape.push(captured)
+    assert.deepEqual(all[12],{arrays:[[11,22],[23,46]],state:{result:{kind:'return',value:result},observations:nativeRestTape}})
     const results = [...all.slice(0,4),...all.slice(4,9).map((r)=>r.result)]
     assert.deepEqual(results[2],results[3])
     for (const [i,{status,trace}] of results.entries()) {
@@ -2180,6 +2215,6 @@ test('structural closed SCC dispatcher admits held-out rosettes and retains lega
       assert.deepEqual({status,observed:trace.map(([,n])=>n)},native)
     }
     assert.deepEqual(published,[...results.map(({status,trace},i)=>[requests[i].descriptor.capability,status,trace]),
-      ['default',all[9].result],['expression',all[10].result],['expression',all[11].result]])
+      ['default',all[9].result],['expression',all[10].result],['expression',all[11].result],['rest',all[12].state]])
   } finally { globalThis.fetch = saved }
 })
