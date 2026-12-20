@@ -883,3 +883,96 @@ test('unchanged typed emission feeds a named module cell into a true Function ar
     assert.deepEqual(invoked, ['module', 'function', 'module'])
   } finally { globalThis.fetch = saved }
 })
+
+test('queued module output resumes a paused Function without re-publishing invocation observations', async () => {
+  const { compileStaticGraph: compile } = await load('linked/static-esm-graph.mjs')
+  const { lowerLinkedModuleEnvelope, requiredLinkedEnvelopeCapability, runLinkedModuleEnvelope,
+    linkedEnvelopeQueuedCapability } = await load('linked/linked-module-envelope.mjs')
+  const { lowerPause, startPauseFunction, resumePauseFunction, pauseFunctionFormat } = await load('queued-function/portable-pause.mjs')
+  const { lowerValues, runValuesFunction } = await load('queued-function/portable-values.mjs')
+  const cap = 'queued-module-to-paused-function/1'
+  const exportRead = { module: './a.js', export: 'a', cell: './a.js:a', type: 'number' }
+  const artifact = lowerLinkedModuleEnvelope(compile({
+    './a.js': 'observe(1); await pause(1); observe(2); await pause(1); export const a = 6; observe(a);',
+    './b.js': 'observe(3); await pause(1); export const b = 4; observe(b);',
+    './c.js': "import { a } from './a.js'; import { b } from './b.js'; observe(a); observe(b);",
+  }, './c.js', { asyncDag: 'queued' }))
+  assert.equal(requiredLinkedEnvelopeCapability(artifact), linkedEnvelopeQueuedCapability)
+  const source = "export async function run(cell){ try { observe(cell); cell = cell + await pause('delta'); return cell; } finally { observe(cell); } }"
+  const fn = lowerPause(source, { functionPort: true })
+  const envelope = { module: artifact, fn, exportRead }
+  const nativeModules = []
+  const log = (scope, value) => nativeModules.push([scope, value])
+  const pause = () => Promise.resolve()
+  const nativeA = (async () => { log('./a.js', 1); await pause(); log('./a.js', 2); await pause(); log('./a.js', 6); return 6 })()
+  const nativeB = (async () => { log('./b.js', 3); await pause(); log('./b.js', 4); return 4 })()
+  const [a, b] = await Promise.all([nativeA, nativeB])
+  log('./c.js', a); log('./c.js', b)
+  const module = runLinkedModuleEnvelope(artifact, { exportRead })
+  assert.deepEqual(module.trace, nativeModules)
+  assert.deepEqual(module.output, { ...exportRead, value: a })
+  const directStart = startPauseFunction(fn, module.output.value)
+  assert(!Object.hasOwn(directStart, 'observations'))
+  const answer = { kind: 'resolve', step: directStart.step, value: 8 }
+  const direct = resumePauseFunction(fn, copy(directStart.checkpoint), answer)
+  const nativeTape = []
+  const nativeResult = await (async (cell) => {
+    try { nativeTape.push(cell); cell += await Promise.resolve(8); return cell }
+    finally { nativeTape.push(cell) }
+  })(a)
+  assert.deepEqual(direct, { result: { kind: 'return', value: nativeResult }, observations: nativeTape })
+  const sync = lowerValues('export function run(cell) { try { observe(cell); cell = cell + 8; return cell; } finally { observe(cell); } }', { functionPort: true })
+  assert.deepEqual(direct, runValuesFunction(sync, a))
+
+  const published = []
+  let state
+  class Endpoint extends RpcTarget {
+    capabilities() { return { cap, module: linkedEnvelopeQueuedCapability, fn: pauseFunctionFormat } }
+    start(version, payload) {
+      assert(version === cap && !state, 'unsupported capability or invocation started')
+      assert.deepEqual(payload, envelope)
+      const linked = runLinkedModuleEnvelope(payload.module, { exportRead: payload.exportRead })
+      assert.equal(linked.status, 'ok')
+      assert.deepEqual(linked.output, module.output)
+      const step = startPauseFunction(payload.fn, linked.output.value)
+      assert.equal(step.kind, 'pause')
+      state = { checkpoint: JSON.stringify(step.checkpoint), step: step.step, completed: false }
+      published.push(['module', linked.trace])
+      return { step: step.step, label: step.label, checkpoint: state.checkpoint }
+    }
+    resume(version, checkpoint, reply) {
+      assert(version === cap && state && !state.completed, 'unsupported capability or terminal invocation')
+      assert(typeof checkpoint === 'string' && checkpoint === state.checkpoint, 'checkpoint not current')
+      assert.equal(reply.step, state.step, 'wrong pause step')
+      const result = resumePauseFunction(fn, JSON.parse(checkpoint), reply)
+      assert.equal(result.result.kind, 'return')
+      state.completed = true
+      published.push(['function', result.observations])
+      return result
+    }
+  }
+  const endpoint = new Endpoint(), saved = globalThis.fetch
+  let batches = 0
+  globalThis.fetch = (url, init) => {
+    assert.equal(String(url), 'https://fixture.invalid/queued-composition')
+    batches++
+    return newHttpBatchRpcResponse(new Request(url, init), endpoint)
+  }
+  try {
+    const rpc = RPC(http('https://fixture.invalid/queued-composition'))
+    assert.deepEqual(await rpc.capabilities(), { cap, module: linkedEnvelopeQueuedCapability, fn: pauseFunctionFormat })
+    const begin = batches
+    const remoteStart = await rpc.start(cap, copy(envelope))
+    assert.equal(remoteStart.step, directStart.step)
+    assert.equal(remoteStart.label, 'delta')
+    assert.deepEqual(JSON.parse(remoteStart.checkpoint), directStart.checkpoint)
+    assert.deepEqual(published, [['module', nativeModules]])
+    assert.deepEqual(await rpc.resume(cap, remoteStart.checkpoint, answer), direct)
+    assert.equal(batches - begin, 2)
+    await assert.rejects(async () => rpc.resume(cap, remoteStart.checkpoint, answer), /terminal invocation/)
+    // Stateless interpreter deliberately rebuilds results; only the owner
+    // prevents publication a second time. No external effect was dispatched.
+    assert.deepEqual(resumePauseFunction(fn, JSON.parse(remoteStart.checkpoint), answer), direct)
+    assert.deepEqual(published, [['module', nativeModules], ['function', nativeTape]])
+  } finally { globalThis.fetch = saved }
+})

@@ -147,6 +147,24 @@ Only exact fixture artifacts with a single declared binding are admitted.
 That check is fixture policy, not production identity or a general graph
 ABI; there is no external effect or dynamic host call.
 
+## Queued module to paused Function
+
+This cohort pins the canonical linked queued-await envelope and the shared
+sync/paused Function boundary. An explicitly designated module cell yields
+6 from one queued module graph; the value becomes the actual paused
+Function input, not an observation or an IR rewrite. After capability
+negotiation a Cap'n Web start returns one exact-step JSON continuation;
+resume with the admitted value returns 14 and observations [6, 14].
+An independent authored native schedule and native Function, and a pinned
+synchronous Function, supply matching expectations. The final module
+observation was 4, confirming that it is not confused with the input port.
+
+A duplicate terminal resume is rejected by the one in-memory fixture
+owner. Direct stateless replay rebuilds the result and tape without calling
+an effect; it does not publish anything. One output tape per admitted
+invocation does not establish crash consistency, durable ownership,
+authenticated resumption, or exactly-once external execution.
+
 ## Offline reproduction
 
 Use a local RPC checkout with Bun 1.3+, its installed TypeScript 5.9.3 and
