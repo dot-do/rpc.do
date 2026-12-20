@@ -5,7 +5,7 @@ import { test } from 'node:test'
 import { RpcTarget, newHttpBatchRpcResponse } from 'capnweb'
 import { RPC } from '../../src/index.ts'
 import { http } from '../../src/transports.ts'
-import { compileTypeScriptFixture } from './portable-ts.mjs'
+import { checkAndEraseTypeScriptFixture, compileTypeScriptFixture } from './portable-ts.mjs'
 import { runLinkedFixture } from './portable-esm.mjs'
 
 const { admitEsm, esmReference } = await import(pathToFileURL(resolve(
@@ -60,4 +60,40 @@ test('type failures and runtime profile failures stay distinct', () => {
   rejects({ './state.ts': fixture['./state.ts'].replace('import type { Count }', 'import { type Count }') }, 'runtime-profile')
   rejects({ './entry.ts': 'import "./types.js"; ' + fixture['./entry.ts'] }, 'runtime-profile')
   rejects({ './types.ts': 'export type Count = number; export const unintended = 1;' }, 'runtime-profile')
+})
+
+test('mixed import and export-type-star retain only the emitted value graph', () => {
+  const mixed = {
+    ...fixture,
+    './state.ts': fixture['./state.ts'].replace('export type { Count }', 'export type *'),
+    './entry.ts': fixture['./entry.ts'].replace('import { count as', 'import { type Count, count as')
+      .replace('observe(n: number)', 'observe(n: Count)'),
+  }
+  const frontend = compileTypeScriptFixture(mixed)
+  assert.deepEqual(frontend.sourceEdges.map(({ from, specifier, syntax, kind, resolvedSource }) =>
+    [from, specifier, syntax, kind, resolvedSource]), [
+    ['./state.ts', './types.js', 'import', 'type-declaration', './types.ts'],
+    ['./state.ts', './types.js', 'export', 'type-declaration', './types.ts'],
+    ['./entry.ts', './state.js', 'import', 'inline-types', './state.ts'],
+  ])
+  assert.deepEqual(frontend.emittedEdges, [
+    { from: './entry.js', specifier: './state.js', syntax: 'import', kind: 'value' },
+  ])
+  assert.deepEqual(esmReference(frontend.plan), [['read', 1], ['read', 7], ['read', 0]])
+})
+
+test('a verbatim empty emitted import represents an effect edge, not a value', () => {
+  const sources = {
+    ...fixture,
+    './state.ts': fixture['./state.ts'].replace('import type { Count }', 'import { type Count }'),
+  }
+  const frontend = checkAndEraseTypeScriptFixture(sources)
+  assert.deepEqual(Object.keys(frontend.javascript).sort(), ['./entry.js', './state.js', './types.js'])
+  assert.deepEqual(frontend.emittedEdges, [
+    { from: './entry.js', specifier: './state.js', syntax: 'import', kind: 'value' },
+    { from: './state.js', specifier: './types.js', syntax: 'import', kind: 'effect-only' },
+  ])
+  rejects({ './state.ts': sources['./state.ts'] }, 'runtime-profile')
+  rejects({ './state.ts': fixture['./state.ts'].replace('import type', 'import') }, 'typecheck', 1484)
+  rejects({ './state.ts': fixture['./state.ts'].replaceAll('./types.js', './not-allowed.js') }, 'typecheck', 2307)
 })

@@ -29,3 +29,26 @@ Web outcomes. Type mismatch, missing type exports and runtime-emitting enum
 declarations fail at checking; otherwise valid JavaScript outside the small
 runtime profile fails separately. This does not establish support for arbitrary
 TypeScript modules, all erasable syntax, or proof of the lowering pipeline.
+
+## Source and emitted module edges
+
+`checkAndEraseTypeScriptFixture` returns the checked emitted JavaScript, plus
+separate `sourceEdges` and `emittedEdges` reports. The first records static
+import/export syntax and virtual source resolution; for example an authored
+`./state.js` specifier can resolve to virtual `./state.ts` during checking.
+The second records the reachable static graph after verbatim TS emission, using
+the actual emitted `.js` names. These are syntax reports, not independent
+proof of type resolution, dynamic imports, or ESM evaluation.
+
+- Explicit `import type` and `export type *` vanish. A mixed import retains its
+  value imports and removes the marked type specifiers.
+- A value import of a type alias is rejected by the pinned checker.
+- An all-inline-type import can emit `import {} from "./types.js"`. This still
+  requests module evaluation and remains an effect-only edge. Even the inert
+  companion is retained if reachable. Both closed execution profiles correctly
+  leave this unsupported until they can preserve the edge.
+- The richer graph worker's `compileStaticGraph(sources, entry)` at `0fdb9e8`
+  can eventually consume the emitted `.js` source map directly, but presently
+  accepts nonempty named imports and top-level statements, not effect-only imports
+  or the setter/entry function profile. Extend its versioned contract to keep
+  ordered dependency edges separate from imported names before connecting it.
