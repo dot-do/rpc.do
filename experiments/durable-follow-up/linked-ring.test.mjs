@@ -7,7 +7,7 @@ import { RpcTarget, newHttpBatchRpcResponse } from 'capnweb'
 import { RPC } from '../../src/index.ts'
 import { http } from '../../src/transports.ts'
 import { compileStaticGraph, runAsyncGraph } from './static-esm-graph.mjs'
-import { linkedEnvelopeFormat, linkedEnvelopeRingCapability, linkedEnvelopeBoundedRingCapability, linkedChordFormat, linkedChordTwoAwaitFormat, linkedChordParallelFormat, linkedTwoChordFormat, linkedFigureEightFormat, linkedStructuralSccFormat, linkedStructuralTwoAwaitFormat, linkedStructuralSequentialAwaitFormat, linkedStructuralTwoAwaitUnifiedFormat, linkedIntrinsicPromiseFormat, linkedIntrinsicThenFormat, describeLinkedModuleCapability, runLinkedModuleDispatch, lowerLinkedModuleEnvelope,
+import { linkedEnvelopeFormat, linkedEnvelopeRingCapability, linkedEnvelopeBoundedRingCapability, linkedChordFormat, linkedChordTwoAwaitFormat, linkedChordParallelFormat, linkedTwoChordFormat, linkedFigureEightFormat, linkedStructuralSccFormat, linkedStructuralTwoAwaitFormat, linkedStructuralSequentialAwaitFormat, linkedStructuralTwoAwaitUnifiedFormat, linkedIntrinsicPromiseFormat, linkedIntrinsicThenFormat, linkedIntrinsicBranchFormat, describeLinkedModuleCapability, runLinkedModuleDispatch, lowerLinkedModuleEnvelope,
   requiredLinkedEnvelopeCapability, runLinkedModuleEnvelope, createLinkedModuleStepper,
   replayLinkedModulePrefix, linkedReplayWitnessFormat } from './linked-module-envelope.mjs'
 
@@ -728,6 +728,50 @@ test('intrinsic then reaction is a distinct scalar job and preserves rejection w
         assert.throws(() => compile({ ...sources, './m1.js': sources['./m1.js'].replace('Promise.resolve(42).then(x => x + 5)', expression) }))
       }
       assert.throws(() => createLinkedModuleStepper({ ...plan, format: linkedIntrinsicPromiseFormat }), /Invalid linked intrinsic then await/)
+    }
+  }
+})
+
+test('intrinsic two-arm reaction selects only one data recipe and gates settlement', () => {
+  for (const [fixture, arm, action] of [
+    ['branch-fulfill', 'fulfill', 'add'], ['branch-recover', 'reject', 'add'],
+    ['branch-pass', 'reject', 'pass'], ['branch-rethrow', 'reject', 'throw-input'], ['branch-throw', 'fulfill', 'throw'],
+  ]) {
+    const sources = Object.fromEntries(['c', 'watch', 'sibling', 'm0', 'm1', 'm2', 'm3'].map((m) => [
+      './' + m + '.js', readFileSync(new URL('./ring-esm-fixtures/' + fixture + '/' + m + '.js', import.meta.url), 'utf8'),
+    ]))
+    const compile = (source) => lowerLinkedModuleEnvelope(compileStaticGraph(source, './c.js',
+      { asyncDag: 'intrinsic-branch-scc', namespaces: true }))
+    const plan = compile(sources)
+    assert.equal(describeLinkedModuleCapability(plan).capability, linkedIntrinsicBranchFormat)
+    const machine = createLinkedModuleStepper(plan)
+    const prefix = []
+    for (const kind of ['start', 'then', 'resume', 'settle']) {
+      const step = machine.step()
+      assert.equal(step.job.kind, kind)
+      assert.deepEqual(replayLinkedModulePrefix(plan, { format: linkedReplayWitnessFormat, envelope: plan, prefix }).next, step)
+      prefix.push(step)
+    }
+    assert.deepEqual(prefix[1].transitions, [['select-handler', './m1.js', arm, action]])
+    for (const step of prefix.slice(0, 3)) assert.equal(step.after.records.find(({ id }) => id === './m0.js').pending, 1)
+    const result = machine.result()
+    const native = JSON.parse(execFileSync('node', ['--max-old-space-size=32',
+      fileURLToPath(new URL('./ring-esm-fixtures/native-intrinsic-promise.mjs', import.meta.url)), fixture],
+    { timeout: 2000, maxBuffer: 8192, env: { PATH: process.env.PATH } }))
+    const { reactionScalar, ...nativeResult } = native
+    const { trace, ...completion } = result
+    assert.deepEqual({ ...completion, observed: trace.map(([, n]) => n) }, nativeResult)
+    assert.equal(prefix[2].job.scalar, reactionScalar ?? nativeResult.rejection)
+    assert.equal(prefix[3].transitions.some(([tag]) => tag === 'release'), native.status === 'ok')
+    assert.deepEqual(result, runLinkedModuleEnvelope(plan))
+    if (fixture === 'branch-pass') {
+      assert.throws(() => compile({ ...sources, './m1.js': 'const undefined = 1; ' + sources['./m1.js'] }),
+        /requires unshadowed undefined/)
+      assert.throws(() => compile({ ...sources, './m1.js': sources['./m1.js'].replace(
+        'undefined)', 'e => { throw other; })') }), /Expected bounded scalar throw/)
+      const malformed = structuredClone(plan)
+      malformed.modules.find(({ url }) => url === './m1.js').steps.find(([op]) => op === 'promise-branch-await')[4] = ['call', 1]
+      assert.throws(() => createLinkedModuleStepper(malformed), /Invalid linked intrinsic branch await/)
     }
   }
 })

@@ -1,6 +1,8 @@
+import { isScalarReaction } from './promise-reaction.mjs'
 import { createSccTransitionStepper } from './reference-scc.mjs'
-import { chordGraphFormat, parallelChordGraphFormat, twoChordGraphFormat, figureEightGraphFormat, structuralSccGraphFormat, intrinsicPromiseGraphFormat, intrinsicThenGraphFormat, describeLinkedModuleOverlap } from './static-esm-graph.mjs'
+import { chordGraphFormat, parallelChordGraphFormat, twoChordGraphFormat, figureEightGraphFormat, structuralSccGraphFormat, intrinsicPromiseGraphFormat, intrinsicThenGraphFormat, intrinsicBranchGraphFormat, describeLinkedModuleOverlap } from './static-esm-graph.mjs'
 
+export const linkedIntrinsicBranchFormat = 'portable-linked-module-intrinsic-branch-scc/1'
 export const linkedIntrinsicThenFormat = 'portable-linked-module-intrinsic-then-scc/1'
 export const linkedIntrinsicPromiseFormat = 'portable-linked-module-intrinsic-promise-scc/1'
 export const linkedStructuralTwoAwaitUnifiedFormat = 'portable-linked-module-closed-scc-two-await-plan/1'
@@ -33,7 +35,7 @@ const ordered = (list, key) => list.every((item, i) => i === 0 || key(list[i - 1
 export function lowerLinkedModuleEnvelope(plan) {
   const modules = describeLinkedModuleOverlap(plan)
   const awaits = modules.reduce((n, m) => n + m.steps.filter(([tag]) => tag === 'pause').length, 0)
-  const format = plan.format === intrinsicThenGraphFormat ? linkedIntrinsicThenFormat : plan.format === intrinsicPromiseGraphFormat ? linkedIntrinsicPromiseFormat : plan.format === structuralSccGraphFormat
+  const format = plan.format === intrinsicBranchGraphFormat ? linkedIntrinsicBranchFormat : plan.format === intrinsicThenGraphFormat ? linkedIntrinsicThenFormat : plan.format === intrinsicPromiseGraphFormat ? linkedIntrinsicPromiseFormat : plan.format === structuralSccGraphFormat
     ? (awaits === 2 ? linkedStructuralTwoAwaitUnifiedFormat : linkedStructuralSccFormat) : plan.format === figureEightGraphFormat ? linkedFigureEightFormat : plan.format === twoChordGraphFormat ? linkedTwoChordFormat : plan.format === parallelChordGraphFormat ? linkedChordParallelFormat : plan.format !== chordGraphFormat ? linkedEnvelopeFormat :
     awaits === 2
       ? linkedChordTwoAwaitFormat : linkedChordFormat
@@ -52,7 +54,8 @@ function admit(envelope) {
   const unifiedTwo = envelope?.format === linkedStructuralTwoAwaitUnifiedFormat
   const intrinsicPromise = envelope?.format === linkedIntrinsicPromiseFormat
   const intrinsicThen = envelope?.format === linkedIntrinsicThenFormat
-  const structural = intrinsicThen || intrinsicPromise || unifiedTwo || sequential || structuralTwo || envelope?.format === linkedStructuralSccFormat
+  const intrinsicBranch = envelope?.format === linkedIntrinsicBranchFormat
+  const structural = intrinsicBranch || intrinsicThen || intrinsicPromise || unifiedTwo || sequential || structuralTwo || envelope?.format === linkedStructuralSccFormat
   const chord = structural || figureEight || twoChords || two || envelope?.format === linkedChordFormat
   assert(shape(envelope, 'entry,format,modules') && (envelope.format === linkedEnvelopeFormat || chord) &&
     moduleId(envelope.entry) && bounded(envelope.modules, 16) && envelope.modules.length, 'Invalid linked envelope')
@@ -218,7 +221,12 @@ function admit(envelope) {
       assert(Array.isArray(op), 'Unsupported linked instruction')
       const [tag, dest, src] = op
       if (tag === 'deferred-import') continue // Validated in full before evaluation.
-      if (tag === 'promise-then-await') {
+      if (tag === 'promise-branch-await') {
+        assert(intrinsicBranch && tuple(op, 5) && typeof dest === 'boolean' &&
+          Number.isInteger(src) && src >= 0 && src <= 9999 && isScalarReaction(op[3]) &&
+          isScalarReaction(op[4]) && ++pauses === 1, 'Invalid linked intrinsic branch await')
+        pausedModules.add(url)
+      } else if (tag === 'promise-then-await') {
         assert(intrinsicThen && tuple(op, 4) && typeof dest === 'boolean' &&
           [src, op[3]].every((x) => Number.isInteger(x) && x >= 0 && x <= 9999) && ++pauses === 1,
         'Invalid linked intrinsic then await')
@@ -228,7 +236,7 @@ function admit(envelope) {
           Number.isInteger(src) && src >= 0 && src <= 9999 && ++pauses === 1, 'Invalid linked intrinsic promise await')
         pausedModules.add(url)
       } else if (tag === 'pause') {
-        assert(!intrinsicPromise && !intrinsicThen && tuple(op, 2) && (dest === 0 || dest === 1) && ++pauses <= 8, 'Linked v1 supports at most eight fixture awaits')
+        assert(!intrinsicPromise && !intrinsicThen && !intrinsicBranch && tuple(op, 2) && (dest === 0 || dest === 1) && ++pauses <= 8, 'Linked v1 supports at most eight fixture awaits')
         pausedModules.add(url)
       }
       else if (tag === 'observe') {
@@ -246,7 +254,7 @@ function admit(envelope) {
     assert(initialization.size === own.size, 'Missing linked initialization')
   }
   let awaitPlan = null
-  let chordTopology = sequential ? 'bounded-closed-scc-single-await-owner' : intrinsicThen ? 'bounded-closed-scc-intrinsic-then' : intrinsicPromise ? 'bounded-closed-scc-intrinsic-promise' : structural ? 'bounded-closed-scc' : figureEight ? 'figure-eight' : twoChords ? 'spanning-cycle-two-chords' : chord ? 'single-tla' : null
+  let chordTopology = sequential ? 'bounded-closed-scc-single-await-owner' : intrinsicBranch ? 'bounded-closed-scc-intrinsic-branch' : intrinsicThen ? 'bounded-closed-scc-intrinsic-then' : intrinsicPromise ? 'bounded-closed-scc-intrinsic-promise' : structural ? 'bounded-closed-scc' : figureEight ? 'figure-eight' : twoChords ? 'spanning-cycle-two-chords' : chord ? 'single-tla' : null
   if (chord) assert(root && [...modules.values()].every(({ m }) => m.steps.length <= 16), 'Expected reachable bounded chord SCC')
   if (root) {
     const required = two || structuralTwo || sequential || unifiedTwo ? 2 : 1
@@ -578,9 +586,10 @@ function createChordStepper(envelope, options) {
   const trace = [], effects = []
   const scalar = (value) => ({ kind: typeof value, value })
   const records = [...modules].map(([id, { m }]) => ({
-    id, requests: m.requests, body: m.steps.map(([tag, v, operand, increment], i) => tag === 'pause' ? ['await', v === 1] :
+    id, requests: m.requests, body: m.steps.map(([tag, v, operand, increment, onRejected], i) => tag === 'pause' ? ['await', v === 1] :
       tag === 'promise-await' ? ['promise-await', v, operand] :
-      tag === 'promise-then-await' ? ['promise-then-await', v, operand, increment] : ['step', i]),
+      tag === 'promise-then-await' ? ['promise-then-await', v, operand, increment] :
+      tag === 'promise-branch-await' ? ['promise-branch-await', v, operand, increment, onRejected] : ['step', i]),
   }))
   const read = ([kind, value]) => kind === 'cell' ? cells.get(value) : { ready: true, value }
   const entry = envelope.entry
@@ -634,6 +643,7 @@ function createChordStepper(envelope, options) {
 // and capability identifiers; the wrapper is opt-in and has no authority.
 export const linkedChordDispatchFormat = 'portable-linked-module-chord-dispatch/1'
 const chordModes = Object.freeze({
+  [linkedIntrinsicBranchFormat]: Object.freeze({ family: 'closed-scc', awaits: 1, topology: 'bounded-closed-scc-intrinsic-branch', reactions: 'split' }),
   [linkedIntrinsicThenFormat]: Object.freeze({ family: 'closed-scc', awaits: 1, topology: 'bounded-closed-scc-intrinsic-then', reactions: 'split' }),
   [linkedIntrinsicPromiseFormat]: Object.freeze({ family: 'closed-scc', awaits: 1, topology: 'bounded-closed-scc-intrinsic-promise', reactions: 'split' }),
   [linkedStructuralTwoAwaitUnifiedFormat]: Object.freeze({ family: 'closed-scc', awaits: 2, topology: null, reactions: 'split' }),

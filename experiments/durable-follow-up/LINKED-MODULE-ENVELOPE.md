@@ -431,3 +431,16 @@ reason reaches the entry. The native comparator checks sibling observations
 and the exact scalar, separately from the actual output gate. No host
 parser evaluation, callable user-provided callback, arbitrary chain,
 thenable assimilation, rejection handler, or external replies are admitted.
+
+`portable-linked-module-intrinsic-branch-scc/1` adds exactly two bounded
+handler slots to one direct intrinsic `.then` expression. A slot is
+unshadowed `undefined` (pass-through), one integer-add recipe, or an arrow
+whose entire body throws either its parameter or a bounded integer literal.
+The single portable reaction selects by incoming fulfillment/rejection
+and applies only that arm. Recovery queues a successful resume, while
+absence and rethrow preserve the rejection scalar and a throwing selected
+arm rejects with its specified scalar. Selection is inspection evidence,
+not callback code; body resume and module settlement remain distinct.
+Native controls include a deliberately throwing unused arm on both
+fulfillment and recovery, explicit absence/rethrow, and a selected literal
+throw. No multi-stage chain, arbitrary call, host Promise or thenable.
