@@ -540,11 +540,19 @@ function createChordStepper(envelope, options) {
     assert(shape(options, 'exportRead') || shape(options, 'fixtureReplies') ||
       shape(options, 'exportRead,fixtureReplies'), 'Invalid linked reader options')
     if (Object.hasOwn(options, 'fixtureReplies')) {
-      assert(awaitPlan?.initiallyReady.length === 2 && tuple(options.fixtureReplies, 2) &&
-        options.fixtureReplies.every((reply) => shape(reply, 'fulfilled,owner') &&
-          typeof reply.fulfilled === 'boolean' && awaitPlan.initiallyReady.includes(reply.owner)) &&
-        options.fixtureReplies[0].owner !== options.fixtureReplies[1].owner, 'Invalid fixture reply sequence')
-      fixtureReplies = options.fixtureReplies.map((reply) => ({ ...reply }))
+      const parallel = awaitPlan?.initiallyReady.length === 2
+      const sequential = awaitPlan?.resuspends && awaitPlan.initiallyReady.length === 1
+      assert((parallel || sequential) && tuple(options.fixtureReplies, 2) &&
+        options.fixtureReplies.every((reply) => (shape(reply, 'fulfilled,occurrence,owner') ||
+          (parallel && shape(reply, 'fulfilled,owner'))) && typeof reply.fulfilled === 'boolean' &&
+          awaitPlan.initiallyReady.includes(reply.owner)), 'Invalid fixture reply sequence')
+      fixtureReplies = options.fixtureReplies.map((reply) => ({
+        owner: reply.owner, occurrence: Object.hasOwn(reply, 'occurrence') ? reply.occurrence : 1,
+        fulfilled: reply.fulfilled,
+      }))
+      assert(parallel ? fixtureReplies[0].owner !== fixtureReplies[1].owner &&
+        fixtureReplies.every((reply) => reply.occurrence === 1) :
+        fixtureReplies.every((reply, index) => reply.occurrence === index + 1), 'Invalid fixture reply occurrence sequence')
     }
   }
   if (options && Object.hasOwn(options, 'exportRead')) {

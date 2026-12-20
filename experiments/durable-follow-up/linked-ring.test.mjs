@@ -588,7 +588,7 @@ test('bounded fixture replies resolve the later active owner first, without forg
     assert.deepEqual({ status: result.status, observed: result.trace.map(([, n]) => n) }, native)
   }
   assert.deepEqual(runLinkedModuleEnvelope(plan).trace.map(([, n]) => n), [3, 1, 2, 9, 8, 7, 8, 7, 3, 7, 0])
-  assert.throws(() => createLinkedModuleStepper(plan, { fixtureReplies: [reply('m2'), reply('m2')] }), /Invalid fixture reply sequence/)
+  assert.throws(() => createLinkedModuleStepper(plan, { fixtureReplies: [reply('m2'), reply('m2')] }), /Invalid fixture reply occurrence sequence/)
   assert.throws(() => createLinkedModuleStepper(plan, { fixtureReplies: [reply('watch'), reply('m1')] }), /Invalid fixture reply sequence/)
   // This owner appears ready structurally but its TLA body encounters TDZ
   // before awaiting. Its actual job cannot be redirected by the script.
@@ -599,4 +599,41 @@ test('bounded fixture replies resolve the later active owner first, without forg
   const before = machine.snapshot()
   assert.throws(() => machine.step(), /Fixture reply targets an inactive await owner/)
   assert.deepEqual(machine.snapshot(), before)
+})
+
+test('manual sequential fixture replies address actual distinct suspension occurrences', () => {
+  const sources = Object.fromEntries(['c', 'watch', 'sibling', 'm0', 'm1', 'm2', 'm3'].map((m) => [
+    './' + m + '.js', readFileSync(new URL('./ring-esm-fixtures/rosette-sequential/' + m + '.js', import.meta.url), 'utf8'),
+  ]))
+  const plan = lowerLinkedModuleEnvelope(compileStaticGraph(sources, './c.js', { asyncDag: 'closed-scc', namespaces: true }))
+  const reply = (occurrence, fulfilled = true) => ({ owner: './m1.js', occurrence, fulfilled })
+  for (const fulfilled of [true, false]) {
+    const options = { fixtureReplies: [reply(1), reply(2, fulfilled)] }
+    const machine = createLinkedModuleStepper(plan, options)
+    const prefix = []
+    for (const [kind, occurrence] of [['start', undefined], ['resume', 1], ['resume', 2], ['settle', undefined]]) {
+      const step = machine.step()
+      assert.deepEqual([step.job.kind, step.job.occurrence], [kind, occurrence])
+      assert.deepEqual(replayLinkedModulePrefix(plan, {
+        format: linkedReplayWitnessFormat, envelope: plan, prefix,
+      }, options).next, step)
+      prefix.push(step)
+    }
+    const [start, first, second] = prefix
+    assert.equal(first.after.queue[0].occurrence, 2)
+    for (const step of [start, first, second]) assert.equal(step.after.records.find(({ id }) => id === './m0.js').pending, 1)
+    assert.equal(machine.step(), null)
+    const result = machine.result()
+    const observed = ({ signals }) => signals.filter(({ kind }) => kind === 'observe').map(({ value }) => value.value)
+    const native = JSON.parse(execFileSync('node', ['--max-old-space-size=32',
+      fileURLToPath(new URL('./ring-esm-fixtures/manual-sequential-replies.mjs', import.meta.url)), fulfilled ? 'success' : 'reject'],
+    { timeout: 2000, maxBuffer: 8192, env: { PATH: process.env.PATH } }))
+    assert.deepEqual({ status: result.status, observed: result.trace.map(([, n]) => n),
+      firstPending: observed(start), secondPending: [...observed(start), ...observed(first)] }, native)
+  }
+  for (const scripted of [[reply(1), reply(1)], [reply(2), reply(1)], [reply(1), reply(3)]]) {
+    assert.throws(() => createLinkedModuleStepper(plan, { fixtureReplies: scripted }), /occurrence sequence/)
+  }
+  assert.throws(() => createLinkedModuleStepper(plan, { fixtureReplies: [reply(1), { ...reply(2), owner: './watch.js' }] }),
+    /Invalid fixture reply sequence/)
 })

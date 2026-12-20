@@ -2,7 +2,7 @@ import assert from 'node:assert/strict'
 import { test } from 'node:test'
 import { execFileSync } from 'node:child_process'
 import { fileURLToPath } from 'node:url'
-import { referenceScc } from './reference-scc.mjs'
+import { referenceScc, createSccTransitionStepper } from './reference-scc.mjs'
 
 const rec = (id, requests, ...body) => ({ id, requests, body })
 const obs = (value) => ['observe', value]
@@ -48,4 +48,22 @@ test('reference compares against native ring fixtures and bounded pair ordering'
   const source = sample(4, true, true)
   source.find(({ id }) => id === 'watcher').body.push(['native', 1])
   assert.throws(() => referenceScc('entry', source), /Invalid reference operation/)
+})
+
+test('addressed replies cannot reuse an earlier occurrence or consume a hidden continuation', () => {
+  const machine = createSccTransitionStepper('parent', [
+    rec('parent', ['child'], obs(0)),
+    rec('child', [], obs(1), ['await', true], obs(2), ['await', true], obs(3)),
+  ], undefined, true, true)
+  machine.step()
+  const reply = (owner, occurrence) => ({ owner, occurrence, fulfilled: true })
+  assert.equal(machine.step(reply('child', 1)).job.occurrence, 1)
+  const pending = machine.snapshot()
+  assert.deepEqual(pending.queue.map(({ url, occurrence }) => [url, occurrence]), [['child', 2]])
+  assert.throws(() => machine.step(reply('child', 1)), /occurrence mismatch/)
+  assert.throws(() => machine.step(reply('parent', 2)), /inactive await owner/)
+  assert.deepEqual(machine.snapshot(), pending)
+  assert.equal(machine.step(reply('child', 2)).job.occurrence, 2)
+  assert.equal(machine.step().job.kind, 'settle')
+  assert.deepEqual(machine.result().trace, [['child', 1], ['child', 2], ['child', 3], ['parent', 0]])
 })

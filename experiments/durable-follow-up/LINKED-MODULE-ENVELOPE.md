@@ -394,3 +394,14 @@ the original FIFO fixture behavior. A native hand-controlled resolver
 confirms the later owner can resume and settle first without prematurely
 releasing the parent. This scheduler experiment has no real host effects,
 authority grants, durable attachments, or general Promise timing.
+
+Fixture replies can also address `{owner, occurrence, fulfilled}` for the
+unified profile's one-owner/two-await case. Occurrences are one-based and
+attached to the concrete suspension as it is queued. Owner occurrence 1
+must be delivered before occurrence 2 for that body, so a stale reply
+cannot consume the subsequent reaction; validation does not advance either
+the program counter or queue on mismatch. The two-owner parallel fixture
+still accepts its previous abbreviated form (occurrence 1 per owner).
+Cross-owner serial scripting is deliberately outside this fixture scope.
+Native deferred controls compare observations before both deliveries and
+the final success/rejection, rather than just the terminal value.

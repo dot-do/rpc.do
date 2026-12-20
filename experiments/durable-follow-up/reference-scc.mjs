@@ -24,7 +24,7 @@ export function createSccTransitionStepper(entry, records, execute, splitReactio
       else if (!(execute && op[0] === 'step' && Number.isSafeInteger(op[1])) && !(op[0] === 'observe' && Number.isSafeInteger(op[1]))) throw Error('Invalid reference operation')
     }
     map.set(id, { id, requests: [...requests], body: body.map((op) => [...op]), hasTla: body.some(([op]) => op === 'await'),
-      phase: 'new', index: null, low: null, root: null, pending: 0, parents: [], order: null, pc: 0 })
+      phase: 'new', occurrences: 0, index: null, low: null, root: null, pending: 0, parents: [], order: null, pc: 0 })
   }
   if (awaits > 2 || !map.has(entry) || [...map.values()].some((m) => m.requests.some((id) => !map.has(id)))) {
     throw Error('Invalid reference graph')
@@ -39,7 +39,7 @@ export function createSccTransitionStepper(entry, records, execute, splitReactio
         // A resumed TLA body can suspend again. Its only promise is still
         // unresolved; queue another body reaction, never a parent settlement.
         if (resumed && splitReactions) transitions.push(['resuspend', m.id, m.pc])
-        jobs.push([m, value, splitReactions ? 'resume' : 'settle'])
+        jobs.push([m, value, splitReactions ? 'resume' : 'settle', ++m.occurrences])
         return
       }
       else if (execute(m.id, value) === 'ReferenceError') {
@@ -120,7 +120,9 @@ export function createSccTransitionStepper(entry, records, execute, splitReactio
     pc: m.pc, order: m.order, pending: m.pending, parents: m.parents.map(({ id }) => id),
   }))
   let started = false, stepIndex = 0
-  const describeJob = ([m, outcome, kind = 'settle']) => ({ kind, url: m.id, outcome })
+  const describeJob = ([m, outcome, kind = 'settle', occurrence]) => ({
+    kind, url: m.id, outcome, ...(manualReplies && kind === 'resume' ? { occurrence } : {}),
+  })
   function snapshot() {
     return { step: stepIndex, records: snapshotRecords(),
       queue: started ? jobs.map(describeJob) : [{ kind: 'start', url: entry }] }
@@ -140,7 +142,9 @@ export function createSccTransitionStepper(entry, records, execute, splitReactio
       if (manualReplies) {
         if (reply !== undefined) {
           index = jobs.findIndex(([owner, , kind]) => owner.id === reply.owner && owner.phase === 'async' && kind === 'resume')
-          if (index < 0 || typeof reply.fulfilled !== 'boolean') throw Error('Fixture reply targets an inactive await owner')
+          if (index < 0) throw Error('Fixture reply targets an inactive await owner')
+          if (jobs[index][3] !== reply.occurrence) throw Error('Fixture reply occurrence mismatch')
+          if (typeof reply.fulfilled !== 'boolean') throw Error('Invalid fixture reply outcome')
         } else {
           index = jobs.findIndex(([, , kind]) => kind !== 'resume')
           if (index < 0) return null
