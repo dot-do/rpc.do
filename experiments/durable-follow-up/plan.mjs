@@ -166,7 +166,25 @@ export function compileProgram(source) {
       throw Error('Unsupported statement ' + s.getText())
     })
   }
-  const code = block(fn.body, new Map())
+  // A final if/else whose arms both return is equivalent to a conditional
+  // return and a final return. No additional wire instruction is required.
+  const last = fn.body.statements.at(-1)
+  let code
+  if (last && ts.isIfStatement(last) && last.elseStatement) {
+    const returnValue = (arm) => {
+      const statement = ts.isBlock(arm) && arm.statements.length === 1 ? arm.statements[0] : arm
+      if (!ts.isReturnStatement(statement)) throw Error('Expected one return per terminal branch')
+      return statement.expression
+    }
+    const locals = new Map()
+    code = block({ statements: fn.body.statements.slice(0, -1) }, locals)
+    code.push(
+      ['when', expr(last.expression, locals), expr(returnValue(last.thenStatement), locals, true)],
+      ['return', expr(returnValue(last.elseStatement), locals, true)],
+    )
+  } else {
+    code = block(fn.body, new Map())
+  }
   if (code.at(-1)?.[0] !== 'return') throw Error('Expected a final return')
   const steps = Array.from(indexCalls(code), ([node, label]) => {
     const op = node[1]
