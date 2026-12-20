@@ -245,3 +245,15 @@ using the pinned canonical SCC and dynamic linkers, then verifies the same
 authored observations across their local and Cap’n Web paths. Neither syntax
 profile requires its own frontend adapter, and checker declarations confer
 no dependency or runtime authority.
+
+The same emitted-source artifact hands off an exact typed function entry to the
+pinned Values Function backend at `8c56c6a`. No module, syntax or formatting
+rewrite occurs after TypeScript 5.9.3 emit. In the held-out fixture, the caller
+suspends evaluating its first argument (before helper entry), then writes the
+resumed value into the captured cell. Only then does the second argument read
+and update it. At the helper pause the arguments are `[5, 10]`; completion
+returns 49 with observations `[5, 10, 19]`. Rejecting the argument pause skips
+the helper and observes only the caller's `finally` value 2. The exact emitted
+entry runs through both pinned replay and stepped backends, not native source
+evaluation. A typed declaration for an ungranted function still fails portable
+lowering: declarations supply checker facts, never runtime authority.
