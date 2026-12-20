@@ -279,3 +279,10 @@ The same negotiated fixture route covers three bounded while-loop iterations.
 All pauses share a label but have distinct step IDs. Stale IDs do not publish
 or consume the current state; the old evaluator and native fixture agree on
 return 10 with observations [6, 7, 8, 20].
+
+A separate negotiated bounded-ring operation shares an HTTP batch with an
+independent sibling operation. Four-node success (including the outbound
+watcher) and five-node language rejection match the pinned native fixture
+expectations. The capability admits closed simple rings of 4–8 nodes; this
+transport gate exercises only 4 and 5. Wrong capability and an invalid chord
+reject without publishing observations.

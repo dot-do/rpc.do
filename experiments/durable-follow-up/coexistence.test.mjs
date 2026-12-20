@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict'
+import { readFileSync } from 'node:fs'
 import { resolve } from 'node:path'
 import { pathToFileURL } from 'node:url'
 import { test } from 'node:test'
@@ -1537,5 +1538,52 @@ for (const loop of [false, true]) test(`owner-stepped Module output feeds ${loop
     assert.deepEqual(stepped, { result: { kind: 'return', value: nativeResult }, observations })
     assert.deepEqual(stepped, { result: { kind: 'return', value: loop ? 10 : 26 }, observations: loop ? [6, 7, 8, 20] : [6, 10] })
     assert.deepEqual(published, [['module', full.trace], ['function', observations]])
+  } finally { globalThis.fetch = saved }
+})
+
+test('bounded ring capability transports four/five nodes with independent sibling profile', async () => {
+  const { compileStaticGraph: compile } = await load('step-linked/static-esm-graph.mjs')
+  const { linkedEnvelopeFormat, linkedEnvelopeBoundedRingCapability: ringCap,
+    requiredLinkedEnvelopeCapability, lowerLinkedModuleEnvelope: lower, runLinkedModuleEnvelope: run } =
+    await load('step-linked/linked-module-envelope.mjs')
+  const plans = [4, 5].map((size) => {
+    const dir = size === 4 ? 'four' : 'five'
+    const src = Object.fromEntries(['c', 'watch', 'sibling', ...Array.from({ length: size }, (_, i) => 'm' + i)]
+      .map((m) => ['./' + m + '.js', readFileSync(resolve(root, 'step-linked/ring-esm-fixtures', dir, m + '.js'), 'utf8')]))
+    return lower(compile(src, './c.js', { asyncDag: 'ring-cycle', namespaces: true }))
+  })
+  const expected = plans.map((p) => run(p))
+  assert.deepEqual(expected.map(({ status, trace }) => [status, trace.map(([, v]) => v)]),
+    [['ok', [3, 2, 1, 0, 9, 8, 2, 8]], ['FixtureRejection', [4, 3, 2, 1, 0, 9]]])
+  const published = []
+  let requests = 0
+  class Endpoint extends RpcTarget {
+    capabilities() { return [linkedEnvelopeFormat, ringCap] }
+    run(version, plan) {
+      assert.equal(requiredLinkedEnvelopeCapability(plan), version)
+      const result = run(plan)
+      published.push([result.status, result.trace])
+      return result
+    }
+    sibling() { return 17 }
+  }
+  const saved = globalThis.fetch, endpoint = new Endpoint()
+  globalThis.fetch = (url, init) => {
+    requests++
+    return newHttpBatchRpcResponse(new Request(url, init), endpoint)
+  }
+  try {
+    const rpc = RPC(http('https://fixture.invalid/bounded-ring'))
+    assert.deepEqual(await rpc.capabilities(), [linkedEnvelopeFormat, ringCap])
+    await assert.rejects(async () => rpc.run(linkedEnvelopeFormat, plans[0]))
+    const chord = copy(plans[0])
+    chord.modules.find((m) => m.url === './m0.js').requests.push('./m2.js')
+    await assert.rejects(async () => rpc.run(ringCap, chord), /closed simple ring/)
+    assert.deepEqual(published, [])
+    const before = requests
+    assert.deepEqual(await Promise.all([rpc.run(ringCap, plans[0]), rpc.sibling(), rpc.run(ringCap, plans[1])]),
+      [expected[0], 17, expected[1]])
+    assert.equal(requests - before, 1)
+    assert.deepEqual(published, expected.map(({ status, trace }) => [status, trace]))
   } finally { globalThis.fetch = saved }
 })
