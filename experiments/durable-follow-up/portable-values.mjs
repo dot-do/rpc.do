@@ -1,4 +1,5 @@
 import ts from 'typescript'
+import { isPortScalar, observeScalar, finishFunction } from './portable-function-port.mjs'
 
 // Closed experimental ECMAScript subset: no host effects, dynamic access or native eval.
 const ops = new Set(['+', '-', '*', '/', '%', '===', '!==', '<', '<=', '>', '>=', '&&', '||', '??'])
@@ -247,12 +248,11 @@ function asObject(value) {
 export function runValues(plan) { return executeValues(plan, false) }
 
 export function runValuesFunction(plan, input) {
-  need(primitive(input))
+  need(isPortScalar(input))
   const observations = []
   const result = executeValues(plan, true, input, observations)
   // An explicit JSON scalar result is required for successful composition.
-  if (result.kind === 'return' || result.kind === 'throw') need(primitive(result.value))
-  return { result, observations }
+  return finishFunction(result, observations, need)
 }
 
 function executeValues(plan, functionPort, input, observations) {
@@ -359,8 +359,7 @@ function executeValues(plan, functionPort, input, observations) {
       else if (op === 'expr') evaluate(a, scopes)
       else if (op === 'observe') {
         const value = evaluate(a, scopes)
-        need(primitive(value) && observations.length < 32)
-        observations.push(value)
+        observeScalar(observations, value, need)
       }
       else if (op === 'return' || op === 'throw') throw new Abrupt(op, evaluate(a, scopes))
       else if (op === 'block') body(a, scopes)

@@ -106,3 +106,17 @@ uses bounded recursive dispatch internally, not serialized native stack
 frames. The JSON checkpoint is a portable pure replay state. This is not
 general async calls or a Promise scheduler, and it does not yet unify the
 synchronous and resumable executors.
+
+## Shared synchronous/resumable Function boundary
+
+Opt into the async Function interface with
+`lowerPause(source, {functionPort: true})`. Start with
+`startPauseFunction(plan, integer)`; settle its paused step using
+`resumePauseFunction(plan, checkpoint, answer)`. The input is a bounded
+integer (narrower than the synchronous Function), and the entry has one
+plain mutable parameter. Statement-only `observe(expr)` records scalars.
+On completion both runners return the same `{result, observations}`
+envelope through shared transitions. Pauses expose no observation tape;
+pure replay rebuilds it from scratch. Checkpoints include input and replies,
+not authentication or deduplication authority. Neither runner dispatches an
+external callback. This reuses the Function boundary, not the evaluator.

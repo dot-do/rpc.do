@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
-import { lowerPause, startPause, resumePause } from './portable-pause.mjs'
+import { lowerPause, startPause, resumePause, startPauseFunction, resumePauseFunction } from './portable-pause.mjs'
 
 const roundTrip = (value) => JSON.parse(JSON.stringify(value))
 
@@ -167,4 +167,29 @@ test('a nested paused helper retains caller operands and the captured cell', asy
   const invalid = roundTrip(plan)
   invalid.helper.unshift(['callHelper'])
   assert.throws(() => startPause(invalid), /Outside/)
+})
+
+test('sync and paused Functions share the scalar completion and buffered observation boundary', async () => {
+  const { lowerValues, runValuesFunction } = await import('./portable-values.mjs')
+  const asyncSource = "export async function run(cell){ try { observe(cell); cell = cell + await pause('delta'); return cell * 1; } finally { observe(cell); } }"
+  // The pause fixture accepts only addition/subtraction; multiplication fails at admission.
+  assert.throws(() => lowerPause(asyncSource, { functionPort: true }), /Outside/)
+  const plan = roundTrip(lowerPause(asyncSource.replace('cell * 1', 'cell'), { functionPort: true }))
+  const stopped = startPauseFunction(plan, 4)
+  assert.equal(stopped.label, 'delta')
+  assert(!Object.hasOwn(stopped, 'observations'))
+  assert.throws(() => startPause(plan), /Outside/)
+  assert.throws(() => resumePauseFunction(plan, roundTrip(stopped.checkpoint), { kind: 'resolve', step: stopped.step + 1, value: 8 }), /Outside/)
+  const output = resumePauseFunction(plan, roundTrip(stopped.checkpoint), { kind: 'resolve', step: stopped.step, value: 8 })
+  const syncSource = 'export function run(cell){ try { observe(cell); cell = cell + 8; return cell; } finally { observe(cell); } }'
+  assert.deepEqual(output, runValuesFunction(lowerValues(syncSource, { functionPort: true }), 4))
+  const nativeTape = []
+  const observe = n => nativeTape.push(n)
+  const pause = async () => 8
+  const native = async (cell) => {
+    try { observe(cell); cell = cell + await pause('delta'); return cell }
+    finally { observe(cell) }
+  }
+  assert.deepEqual(output, { result: { kind: 'return', value: await native(4) }, observations: nativeTape })
+  assert.deepEqual(output, { result: { kind: 'return', value: 12 }, observations: [4, 12] })
 })
