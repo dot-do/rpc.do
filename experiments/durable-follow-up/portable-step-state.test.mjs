@@ -548,7 +548,6 @@ test('labeled ancestor jumps and unlabeled local jumps agree with native paused 
     source.replace('continue outer', 'continue missing'),
     source.replace('inner:', 'outer:'),
     source.replace('inner:while(true)', 'inner:'),
-    source.replace('break outer;', "try { break outer; } finally { await pause('cleanup'); }"),
   ]) assert.throws(() => lowerPause(invalid, { functionPort: true }), /Outside/)
   for (const mutate of [
     (rows) => { rows.find(([op, , label]) => op === 'loopContinue' && label === 'outer')[2] = 'missing' },
@@ -562,5 +561,81 @@ test('labeled ancestor jumps and unlabeled local jumps agree with native paused 
     mutate(invalid.instructions)
     assert.throws(() => startPauseFunction(invalid, 0), /Outside/)
     assert.throws(() => startSteppedPauseFunction(invalid, 0), /Outside/)
+  }
+})
+
+test('labeled pending completion survives paused finally or is replaced by cleanup', async () => {
+  const { startSteppedPauseFunction, resumeSteppedPauseFunction } = await import('./portable-step-state.mjs')
+  const source = (jump, cleanup) => "export async function run(cell){try{outer:while(cell < 2){inner:while(true){cell = cell + 1; try{" +
+    jump + " outer;}finally{" + cleanup + "} } observe(40); } return cell;}finally{observe(cell + 10);}}"
+  const native = async (jump, override, observe, pause) => {
+    let cell = 0
+    try {
+      outer: while (cell < 2) {
+        inner: while (true) {
+          cell++
+          try {
+            if (jump === 'continue') continue outer
+            break outer
+          } finally {
+            const value = await pause('cleanup')
+            if (override === 'return') return value
+            if (override === 'throw') throw value
+            observe(value)
+          }
+        }
+        observe(40)
+      }
+      return cell
+    } finally { observe(cell + 10) }
+  }
+  for (const [jump, override, replies] of [
+    ['continue', null, [7, 8]], ['break', null, [9]], ['continue', 'return', [11]], ['break', 'throw', [13]],
+  ]) {
+    const cleanup = override ? override + " await pause('cleanup');" : "observe(await pause('cleanup'));"
+    const plan = clone(lowerPause(source(jump, cleanup), { functionPort: true }))
+    const observations = []
+    const labels = []
+    const expected = await native(jump, override, (value) => observations.push(value), async (label) => {
+      labels.push(label)
+      return replies[labels.length - 1]
+    }).then((value) => ({ result: {kind: 'return', value}, observations }),
+      (value) => ({ result: {kind: 'throw', value}, observations }))
+    let a = startSteppedPauseFunction(plan, 0)
+    let b = startPauseFunction(plan, 0)
+    let previous
+    for (const [i, value] of replies.entries()) {
+      assert.deepEqual([a.label, a.step], [labels[i], b.step])
+      assert.equal(a.checkpoint.loopPending.label, 'outer')
+      assert.equal(a.checkpoint.loopPending.record.kind, jump)
+      const reply = {kind: 'resolve', value, step: a.step}
+      if (previous !== undefined) assert.throws(() => resumeSteppedPauseFunction(plan, clone(a.checkpoint),
+        { ...reply, step: previous }), /Outside/)
+      previous = a.step
+      for (const mutate of [
+        (p) => { p.label = 'inner' }, (p) => { delete p.label }, (p) => { p.target++ },
+      ]) {
+        const forged = clone(a.checkpoint)
+        mutate(forged.loopPending)
+        assert.throws(() => resumeSteppedPauseFunction(plan, forged, reply), /Outside/)
+      }
+      a = resumeSteppedPauseFunction(plan, clone(a.checkpoint), reply)
+      b = resumePauseFunction(plan, clone(b.checkpoint), reply)
+    }
+    assert.deepEqual(a, expected)
+    assert.deepEqual(b, expected)
+    for (const mutate of [
+      (p) => { p[4] = 'inner' }, (p) => { p[4] = 'missing' }, (p) => { p.pop() }, (p) => { p[1]++ },
+    ]) {
+      const invalid = clone(plan)
+      mutate(invalid.instructions.find(([op]) => op === 'loopProtect'))
+      assert.throws(() => startSteppedPauseFunction(invalid, 0), /Outside/)
+      assert.throws(() => startPauseFunction(invalid, 0), /Outside/)
+    }
+  }
+  for (const [jump, cleanup] of [['continue', 'break outer;'], ['continue', 'continue inner;'], ['continue', "await pause('cleanup');"]]) {
+    const target = cleanup.startsWith('await') ? 'missing' : 'outer'
+    assert.throws(() => lowerPause(source(jump, cleanup).replace(jump + ' outer;', jump + ' ' + target + ';'),
+      { functionPort: true }), /Outside/)
   }
 })

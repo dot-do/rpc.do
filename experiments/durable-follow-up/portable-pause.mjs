@@ -1,5 +1,5 @@
 import ts from 'typescript'
-import { admitLoops, executionStepLimit, loopNestingLimit, pauseOccurrence, validLoopLabel } from './portable-loop-shape.mjs'
+import { admitLoops, executionStepLimit, loopNestingLimit, makeLoopPending, pauseOccurrence, validLoopLabel } from './portable-loop-shape.mjs'
 import { helperOffset } from './portable-helper-location.mjs'
 import { lowerEagerTerm } from './portable-eager-lowering.mjs'
 import { isEagerOperator, applyEagerOperator } from './portable-operators.mjs'
@@ -178,16 +178,17 @@ export function lowerPause(source, { functionPort = false, sync = false } = {}) 
         if (ts.isBreakStatement(control) || ts.isContinueStatement(control)) {
           const name = control.label?.text
           const destination = name === undefined ? scopes.at(-1) : scopes.findLast((scope) => scope.label === name)
-          need(destination && (!cleanupItems || name === undefined))
+          need(destination)
           if (predicate) emit(code, predicate, 0)
           else code.push(['push', true])
           const guard = ['loopIfFalse', -1]
           code.push(guard)
           const breaking = ts.isBreakStatement(control)
           if (cleanupItems) {
-            const save = ['loopProtect', breaking ? -1 : condition, breaking ? 'break' : 'continue', -1]
+            const save = ['loopProtect', breaking ? -1 : destination.condition, breaking ? 'break' : 'continue', -1]
+            if (name !== undefined) save.push(name)
             code.push(save)
-            if (breaking) breaks.push(save)
+            if (breaking) destination.breaks.push(save)
             for (const [index, cleanupItem] of cleanupItems.entries()) {
               if (ts.isReturnStatement(cleanupItem) || ts.isThrowStatement(cleanupItem)) {
                 need(index === cleanupItems.length - 1)
@@ -277,7 +278,7 @@ function validatePlan(plan, functionPort = false) {
       depths.set(target, depth)
     }
     for (const [i, row] of rows.entries()) {
-      need(depths.has(i) && Array.isArray(row) && (row.length === 1 || row.length === 2 || row.length === 3 && ['loopFalse', 'loopBreak', 'loopContinue'].includes(row[0]) || row[0] === 'loopProtect' && row.length === 4))
+      need(depths.has(i) && Array.isArray(row) && (row.length === 1 || row.length === 2 || row.length === 3 && ['loopFalse', 'loopBreak', 'loopContinue'].includes(row[0]) || row[0] === 'loopProtect' && (row.length === 4 || row.length === 5)))
       const depth = depths.get(i)
       const [op, arg] = row
       const next = (d) => edge(i + 1, d)
@@ -385,7 +386,7 @@ function drive(plan, replies, input, tape) {
         if (resolved.kind !== 'return') return resolved
         stack.push(resolved.value)
       } else if (op === 'loopProtect') {
-        loopPending = { record: completion(rows[pc][2], null), target: arg }
+        loopPending = makeLoopPending(rows[pc])
       } else if (op === 'loopResume') {
         const selected = afterCleanup(loopPending.record, completion('normal'))
         need(selected.kind === 'break' || selected.kind === 'continue')

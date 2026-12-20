@@ -1,6 +1,19 @@
+import { completion } from './portable-completion.mjs'
+
 export const executionStepLimit = 2048
 export const loopNestingLimit = 8
 export const validLoopLabel = (name) => typeof name === 'string' && /^[A-Za-z_$][A-Za-z0-9_$]{0,31}$/.test(name)
+
+export function makeLoopPending([, target, kind, , label]) {
+  return { record: completion(kind, null), target, ...(label === undefined ? {} : { label }) }
+}
+
+function resolveLoopDestination(scope, label, need) {
+  need(validLoopLabel(label))
+  while (scope && scope.label !== label) scope = scope.parent
+  need(scope)
+  return scope
+}
 
 // Validate paired while intervals independently of operand-stack admission.
 export function admitLoops(rows, need) {
@@ -48,7 +61,7 @@ export function admitLoops(rows, need) {
     if (['&&', '||', 'ifFalse', 'jump'].includes(op))
       need(!scope && regions.every(({ start, exit }) => target <= start || target >= exit))
     if (!scope) continue
-    const { start, guard: index, exit } = scope
+    const { guard: index, exit } = scope
     need(op !== 'callHelper')
     if (op === 'loopIfFalse') {
       const next = rows[i + 1]
@@ -56,8 +69,10 @@ export function admitLoops(rows, need) {
         (owners[target] === scope || regions.some((region) => region.start === target)))
       if (next?.[0] === 'loopProtect') {
         const [, jump, kind, last] = next
-        need(next.length === 4 && Number.isInteger(last) && last > i + 1 && target === last + 1 &&
-          (kind === 'break' && jump === exit || kind === 'continue' && jump === start) &&
+        need(next.length === 4 || next.length === 5)
+        const destination = next.length === 5 ? resolveLoopDestination(scope, next[4], need) : scope
+        need(Number.isInteger(last) && last > i + 1 && target === last + 1 &&
+          (kind === 'break' && jump === destination.exit || kind === 'continue' && jump === destination.start) &&
           owners[last] === scope && ['loopResume', 'loopReturn', 'loopThrow'].includes(rows[last]?.[0]) && rows[last].length === 1)
         for (const cleanup of rows.slice(i + 2, last))
           need(!cleanup?.[0]?.startsWith('loop') &&
@@ -70,13 +85,9 @@ export function admitLoops(rows, need) {
       localJumps.add(i + 1)
     }
     if (op === 'loopBreak' || op === 'loopContinue') {
-      const label = row[2]
-      let destination = scope
-      if (row.length === 3) {
-        need(validLoopLabel(label))
-        while (destination && destination.label !== label) destination = destination.parent
-      } else need(row.length === 2)
-      need(localJumps.has(i) && destination && target === (op === 'loopBreak' ? destination.exit : destination.start))
+      need(row.length === 2 || row.length === 3)
+      const destination = row.length === 3 ? resolveLoopDestination(scope, row[2], need) : scope
+      need(localJumps.has(i) && target === (op === 'loopBreak' ? destination.exit : destination.start))
     }
   }
   need(rows.every((row, i) => row?.[0] !== 'loopBack' || backEdges.has(i)))

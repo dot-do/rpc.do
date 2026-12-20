@@ -1,5 +1,5 @@
 import { isDeepStrictEqual } from 'node:util'
-import { admitLoops, executionStepLimit, pauseOccurrence } from './portable-loop-shape.mjs'
+import { admitLoops, executionStepLimit, makeLoopPending, pauseOccurrence } from './portable-loop-shape.mjs'
 import { helperOffset } from './portable-helper-location.mjs'
 import { afterCleanup, completion } from './portable-completion.mjs'
 import { observeScalar, finishFunction } from './portable-function-port.mjs'
@@ -165,7 +165,7 @@ function advance(plan, state, reply) {
       state.frame = frame('helper')
       state.steps++
       return null
-    } else if (op === 'loopProtect') state.loopPending = { record: completion(rows[pc][2], null), target: arg }
+    } else if (op === 'loopProtect') state.loopPending = makeLoopPending(rows[pc])
     else if (op === 'loopResume') {
       const selected = afterCleanup(state.loopPending.record, completion('normal'))
       need(selected.kind === 'break' || selected.kind === 'continue')

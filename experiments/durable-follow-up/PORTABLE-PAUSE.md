@@ -321,9 +321,17 @@ A single label on a while loop is represented on its guard instruction.
 Each labeled jump carries the source label in addition to its resolved
 address. Admission reconstructs lexical ancestry from the intervals and
 resolves the label again; matching a valid numeric address alone is not
-enough. Duplicate active labels, unknown labels, labeled nonloops, and
-labeled jumps inside the narrow loop-local try/finally form are rejected.
-Same names in disjoint scopes are independent; stacked labels on one
-loop are outside this profile. The full plan pin includes label metadata.
-These checks validate the executable plan's shape, not compiler
-provenance for a plan supplied by an external issuer.
+enough. Duplicate active labels, unknown labels, and labeled nonloops
+are rejected. Same names in disjoint scopes are independent; stacked
+labels on one loop are outside this profile. The full plan pin includes
+label metadata. These checks validate the executable plan's shape, not
+compiler provenance for a plan supplied by an external issuer.
+
+The narrow loop-local try/finally form can protect a labeled jump.
+The guarded instruction and replayed pending record retain the label
+and resolved destination while finally pauses. Normal cleanup preserves
+the jump; return or throw replaces it. The shape checker resolves the
+protected target from the same lexical ancestry used for direct jumps,
+and stepped restore rejects any changed pending label or destination.
+Jumps from the cleanup block itself, nested cleanup, and loop-local
+catch remain outside this profile.
