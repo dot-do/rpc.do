@@ -1,5 +1,6 @@
 import ts from 'typescript'
 
+export const explicitRequestsGraphFormat = 'portable-esm-static-source-requests/1'
 export const pairedCycleGraphFormat = 'portable-esm-one-await-paired-scc/1'
 export const asyncNamespaceGraphFormat = 'portable-esm-queued-namespace-dag/1'
 export const namespaceGraphFormat = 'portable-esm-static-namespace/1'
@@ -11,7 +12,7 @@ const reserved = (s) => s === 'observe' || s === 'pause'
 function check(ok, message = 'Unsupported syntax') { if (!ok) throw Error(message) }
 const name = (s) => typeof s === 'string' && /^[a-z][a-z0-9]{0,23}$/.test(s) &&
   !('await break case catch class const continue debugger default delete do else enum eval export extends false finally for function if implements import in instanceof interface let new null package private protected public return static super switch this throw true try typeof var void while with yield arguments'.split(' ').includes(s))
-const path = (s) => typeof s === 'string' && /^\.\/[a-z][a-z0-9]{0,23}\.js$/.test(s)
+const path = (s) => typeof s === 'string' && /^\.\/[a-z][a-z0-9]{0,23}\.m?js$/.test(s)
 const number = (n) => Number.isInteger(n) && n >= 0 && n <= 9999
 const key = (module, local) => module + ':' + local
 const dependencies = (m) => m.requests ?? m.imports.map(([source]) => source)
@@ -35,7 +36,9 @@ function value(node, namespaces = false) {
   return ['binding', id(node)]
 }
 
-export function compileStaticGraph(sources, entry, { asyncDag = false, reexports = false, namespaces = false } = {}) {
+export function compileStaticGraph(sources, entry, { asyncDag = false, reexports = false, namespaces = false, sourceRequests = false } = {}) {
+  check(typeof sourceRequests === 'boolean' && (!sourceRequests || !asyncDag), 'Explicit source requests require synchronous profile')
+  if (sourceRequests) namespaces = true
   check(typeof namespaces === 'boolean' && (!namespaces || !asyncDag || asyncDag === 'queued' || asyncDag === 'paired-cycle'), 'Unknown namespace profile')
   if (namespaces) reexports = true
   check(typeof reexports === 'boolean' && (!reexports || !asyncDag || namespaces), 'Async re-exports require the queued namespace profile')
@@ -46,15 +49,19 @@ export function compileStaticGraph(sources, entry, { asyncDag = false, reexports
     check(path(url) && typeof source === 'string' && source.length <= 4096, 'Invalid module source')
     const file = ts.createSourceFile(url, source, ts.ScriptTarget.ESNext, true, ts.ScriptKind.JS)
     check(!file.parseDiagnostics.length && file.statements.length <= 64)
-    const imports = [], bindings = [], steps = [], exports = [], requests = [], namespaceImports = []
+    const imports = [], bindings = [], steps = [], exports = [], requests = [], namespaceImports = [], effectImports = []
     const request = (url) => { if (!requests.includes(url)) requests.push(url) }
     for (const stmt of file.statements) {
       if (ts.isImportDeclaration(stmt)) {
         const c = stmt.importClause
         check(!stmt.attributes && kind(stmt.moduleSpecifier, 'StringLiteral') && path(stmt.moduleSpecifier.text) &&
-          c && !c.isTypeOnly)
+          !c?.isTypeOnly && (c || sourceRequests))
         const dep = stmt.moduleSpecifier.text
         request(dep)
+        if (!c) {
+          effectImports.push(dep)
+          continue
+        }
         if (c.name) {
           check(namespaces)
           imports.push([dep, 'default', id(c.name)])
@@ -63,7 +70,8 @@ export function compileStaticGraph(sources, entry, { asyncDag = false, reexports
           check(namespaces)
           namespaceImports.push([dep, id(c.namedBindings.name)])
         } else if (c.namedBindings) {
-          check(kind(c.namedBindings, 'NamedImports') && c.namedBindings.elements.length)
+          check(kind(c.namedBindings, 'NamedImports') && (sourceRequests || c.namedBindings.elements.length))
+          if (!c.namedBindings.elements.length && !c.name) effectImports.push(dep)
           for (const e of c.namedBindings.elements) {
             check(!e.isTypeOnly)
             imports.push([dep, moduleName(e.propertyName ?? e.name, namespaces), id(e.name)])
@@ -85,7 +93,8 @@ export function compileStaticGraph(sources, entry, { asyncDag = false, reexports
           check(dep)
           exports.push(['star', dep.text])
         } else {
-          check(kind(clause, 'NamedExports') && clause.elements.length)
+          check(kind(clause, 'NamedExports') && (sourceRequests || clause.elements.length))
+          if (!clause.elements.length && dep) effectImports.push(dep.text)
           for (const e of clause.elements) {
             check(!e.isTypeOnly)
             const original = dep ? moduleName(e.propertyName ?? e.name, namespaces) : id(e.propertyName ?? e.name)
@@ -124,9 +133,9 @@ export function compileStaticGraph(sources, entry, { asyncDag = false, reexports
         }
       }
     }
-    return { url, imports, bindings, steps, ...(reexports ? { exports, requests } : {}), ...(namespaces ? { namespaceImports } : {}) }
+    return { url, imports, bindings, steps, ...(reexports ? { exports, requests } : {}), ...(namespaces ? { namespaceImports } : {}), ...(sourceRequests ? { effectImports } : {}) }
   })
-  const format = namespaces
+  const format = sourceRequests ? explicitRequestsGraphFormat : namespaces
     ? (asyncDag === 'paired-cycle' ? pairedCycleGraphFormat : asyncDag ? asyncNamespaceGraphFormat : namespaceGraphFormat)
     : reexports ? reexportGraphFormat
       : asyncDag === 'queued' ? queuedGraphFormat
@@ -139,9 +148,10 @@ export function compileStaticGraph(sources, entry, { asyncDag = false, reexports
 const tuple = (a, len) => Array.isArray(a) && a.length === len
 const bounded = (a) => Array.isArray(a) && a.length <= 128
 function link(plan) {
+  const sourceRequests = plan?.format === explicitRequestsGraphFormat
   const paired = plan?.format === pairedCycleGraphFormat
   const asyncNamespace = paired || plan?.format === asyncNamespaceGraphFormat
-  const namespaces = plan?.format === namespaceGraphFormat || asyncNamespace
+  const namespaces = sourceRequests || plan?.format === namespaceGraphFormat || asyncNamespace
   const reexports = namespaces || plan?.format === reexportGraphFormat
   const isExport = namespaces ? exportedName : name
   const queued = plan?.format === queuedGraphFormat || asyncNamespace
@@ -184,6 +194,13 @@ function link(plan) {
     for (const [n, , exported] of m.bindings) {
       if (exported) explicit.set(n, ['local', n])
     }
+    if (sourceRequests) {
+      check(bounded(m.effectImports), 'Missing effect imports')
+      for (const url of m.effectImports) {
+        check(path(url) && graph.has(url), 'Missing effect module')
+        deps.add(url)
+      }
+    } else check(!Object.hasOwn(m, 'effectImports'), 'Wrong explicit source request profile')
     if (reexports) {
       check(bounded(m.exports) && bounded(m.requests), 'Missing re-export tables')
       for (const e of m.exports) {
@@ -348,7 +365,7 @@ function pairedDependencies(graph, entry, pauses) {
 }
 
 export function runStaticGraph(plan) {
-  check(plan?.format === staticGraphFormat || (plan?.format === reexportGraphFormat || plan?.format === namespaceGraphFormat), 'Expected synchronous artifact')
+  check(plan?.format === staticGraphFormat || (plan?.format === reexportGraphFormat || plan?.format === namespaceGraphFormat || plan?.format === explicitRequestsGraphFormat), 'Expected synchronous artifact')
   const graph = link(plan)
   const visiting = new Set(), evaluated = new Set(), trace = []
   const read = (cell) => {

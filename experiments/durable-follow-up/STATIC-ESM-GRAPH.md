@@ -130,3 +130,22 @@ open, multiple and self SCCs, settlement graphs with multiple modeled
 awaits, general capabilities and Promise scheduling remain outside this
 profile; the older DAG modes still reject SCCs. This restricted graph
 normalization is not a proof of ECMAScript's general async module algorithm.
+
+## Explicit relative source requests
+
+`portable-esm-static-source-requests/1` accepts exact in-memory relative
+`./name.js` and `./name.mjs` module IDs, bare imports, empty named import/
+re-export lists, and the empty export marker that TypeScript may emit.
+Requested modules start in first-appearance order and initialize once;
+`./setup.js` and `./setup.mjs` are distinct IDs. The linker validates the
+declared request set before executing any body. An independent native
+fixture observes both IDs, the selected order, and dedupe of repeated
+requests through different edges.
+
+The integration test also reads the pinned TypeScript frontend Git blob
+at `b89b74dc62226b48ec9b1b8b4bb1a6d8521a509e`: `.mts` emits exact
+`.mjs` IDs and a pure type-only import is erased; `import { type T }`
+retains the module request even when the frontend restricts that companion
+to an inert module. The native side-effect fixture checks an actual effect
+separately. No extension inference, packages, URL resolution, dynamic loader,
+or combined async/bare profile is claimed.
