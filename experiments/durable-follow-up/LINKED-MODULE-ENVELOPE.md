@@ -188,3 +188,28 @@ outside requesters on CycleRoot, including requesters naming a nonroot member.
 Two- and three-member capabilities are unchanged; widths 4–8 require
 `portable-linked-module/1+bounded-ring-scc`. This is not general async SCC
 evaluation or a proof of ECMA-262 parity.
+
+### Chord counterexample: not admitted
+The native chord fixtures have requests m0→m1→m2→m3→m0, with m2
+requesting m0 **before** m3. Entry requests m0, a watcher of m2, then an
+unrelated sibling. Only m3 awaits. On success native observes
+`[3,9,8,2,1,0,2,0]`; on rejection it observes `[3,9]` and rejects.
+Removing only the old ring's m3→m0 edge leaves m0→m1→m2→m0;
+turning that remaining back edge into an ordinary pending dependency would
+leave m0/m1/m2 stalled even after m3 finishes. A valid source request is
+not necessarily an async-parent dependency.
+
+Both source admission and linked-envelope admission still reject the chord
+before creating an execution job. A wider implementation needs a
+source-order DFS evaluation stack and low links, with SCC settlement and
+CycleRoot assigned together. During the source-order walk, distinguish an
+in-progress ancestor from a completed SCC, attach a parent link only to an
+actually async dependency, and preserve pending counts and evaluation order.
+On fulfillment schedule newly ready ancestors in async evaluation order; on
+rejection propagate through those parent links without running their bodies.
+An outside watcher of m2 follows CycleRoot; raw requests still govern
+binding visibility. These are required transitions, not claims the current
+normalized queue already implements them. See ECMA-262
+[InnerModuleEvaluation](https://tc39.es/ecma262/16.0/#sec-innermoduleevaluation)
+and
+[AsyncModuleExecutionFulfilled](https://tc39.es/ecma262/16.0/#sec-async-module-execution-fulfilled).

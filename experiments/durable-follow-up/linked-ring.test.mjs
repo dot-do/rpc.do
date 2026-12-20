@@ -115,3 +115,25 @@ test('bounded four/five-node rings preserve native ordering, gate outsiders, and
     assert.throws(() => compile(ring(9)), /Unsupported SCC width/)
   }
 })
+
+test('one-chord SCC has native behavior but the one-back-edge evaluator rejects it before any job', () => {
+  for (const [fixture, status, observed] of [
+    ['chord-ok', 'ok', [3, 9, 8, 2, 1, 0, 2, 0]],
+    ['chord-reject', 'FixtureRejection', [3, 9]],
+  ]) {
+    const src = Object.fromEntries(['c', 'watch', 'sibling', 'm0', 'm1', 'm2', 'm3'].map((m) => [
+      './' + m + '.js', readFileSync(new URL('./ring-esm-fixtures/' + fixture + '/' + m + '.js', import.meta.url), 'utf8'),
+    ]))
+    const compile = (input) => compileStaticGraph(input, './c.js', { asyncDag: 'ring-cycle', namespaces: true })
+    assert.throws(() => compile(src), /Ring SCC must be closed/)
+    const withoutChord = { ...src, './m2.js': src['./m2.js'].replace("import { val as root } from './m0.js'; ", '') }
+    const forged = lowerLinkedModuleEnvelope(compile(withoutChord))
+    const m2 = forged.modules.find((m) => m.url === './m2.js')
+    m2.requests.unshift('./m0.js')
+    assert.throws(() => runLinkedModuleEnvelope(forged), /closed simple ring/)
+    const native = JSON.parse(execFileSync('node', ['--max-old-space-size=32',
+      fileURLToPath(new URL('./ring-esm-fixtures/native.mjs', import.meta.url)), fixture],
+    { timeout: 2000, maxBuffer: 8192, env: { PATH: process.env.PATH } }))
+    assert.deepEqual(native, { status, observed })
+  }
+})
