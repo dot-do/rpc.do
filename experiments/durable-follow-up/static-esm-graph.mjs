@@ -1,6 +1,8 @@
 import ts from 'typescript'
 
 export const staticGraphFormat = 'portable-esm-static-graph/1'
+export const asyncGraphFormat = 'portable-esm-one-await-dag/1'
+const reserved = (s) => s === 'observe' || s === 'pause'
 function check(ok, message = 'Unsupported syntax') { if (!ok) throw Error(message) }
 const name = (s) => typeof s === 'string' && /^[a-z][a-z0-9]{0,23}$/.test(s) &&
   !('await break case catch class const continue debugger default delete do else enum eval export extends false finally for function if implements import in instanceof interface let new null package private protected public return static super switch this throw true try typeof var void while with yield arguments'.split(' ').includes(s))
@@ -18,7 +20,7 @@ function value(node) {
   return ['binding', id(node)]
 }
 
-export function compileStaticGraph(sources, entry) {
+export function compileStaticGraph(sources, entry, { asyncDag = false } = {}) {
   const entries = Object.entries(sources)
   check(entries.length > 0 && entries.length <= 16 && path(entry), 'Invalid module graph')
   const modules = entries.map(([url, source]) => {
@@ -50,7 +52,14 @@ export function compileStaticGraph(sources, entry) {
       } else {
         check(ts.isExpressionStatement(stmt))
         const e = stmt.expression
-        if (ts.isBinaryExpression(e) && kind(e.operatorToken, 'EqualsToken')) {
+        if (asyncDag && ts.isAwaitExpression(e)) {
+          const call = e.expression
+          check(ts.isCallExpression(call) && !call.questionDotToken && !call.typeArguments &&
+            kind(call.expression, 'Identifier') && call.expression.text === 'pause' && call.arguments.length === 1)
+          const operand = value(call.arguments[0])
+          check(operand[0] === 'number' && (operand[1] === 0 || operand[1] === 1), 'Invalid pause outcome')
+          steps.push(['pause', operand[1]])
+        } else if (ts.isBinaryExpression(e) && kind(e.operatorToken, 'EqualsToken')) {
           steps.push(['write', id(e.left), value(e.right)])
         } else {
           check(ts.isCallExpression(e) && kind(e.expression, 'Identifier') && e.expression.text === 'observe' &&
@@ -61,7 +70,7 @@ export function compileStaticGraph(sources, entry) {
     }
     return { url, imports, bindings, steps }
   })
-  const plan = { format: staticGraphFormat, entry, modules }
+  const plan = { format: asyncDag ? asyncGraphFormat : staticGraphFormat, entry, modules }
   link(plan)
   return plan
 }
@@ -69,7 +78,8 @@ export function compileStaticGraph(sources, entry) {
 const tuple = (a, len) => Array.isArray(a) && a.length === len
 const bounded = (a) => Array.isArray(a) && a.length <= 128
 function link(plan) {
-  check(plan?.format === staticGraphFormat && path(plan.entry) && Array.isArray(plan.modules) &&
+  const asynchronous = plan?.format === asyncGraphFormat
+  check((asynchronous || plan?.format === staticGraphFormat) && path(plan.entry) && Array.isArray(plan.modules) &&
     plan.modules.length > 0 && plan.modules.length <= 16, 'Invalid artifact')
   const graph = new Map(), cells = new Map()
   for (const m of plan.modules) {
@@ -78,16 +88,17 @@ function link(plan) {
     graph.set(m.url, { m, local })
     for (const b of m.bindings) {
       check(tuple(b, 3) && name(b[0]) && typeof b[1] === 'boolean' && typeof b[2] === 'boolean' &&
-        b[0] !== 'observe' && !local.has(b[0]), 'Invalid or duplicate binding')
+        !reserved(b[0]) && !local.has(b[0]), 'Invalid or duplicate binding')
       const cell = { mutable: b[1], exported: b[2], initialized: false, value: undefined }
       cells.set(key(m.url, b[0]), cell)
       local.set(b[0], { cell, own: true })
     }
   }
   check(graph.has(plan.entry), 'Missing entry')
+  let pauses = 0
   for (const { m, local } of graph.values()) {
     for (const i of m.imports) {
-      check(tuple(i, 3) && path(i[0]) && name(i[1]) && name(i[2]) && i[2] !== 'observe' && !local.has(i[2]),
+      check(tuple(i, 3) && path(i[0]) && name(i[1]) && name(i[2]) && !reserved(i[2]) && !local.has(i[2]),
         'Invalid or duplicate import')
       const cell = cells.get(key(i[0], i[1]))
       check(cell?.exported, 'Missing named export')
@@ -100,7 +111,10 @@ function link(plan) {
     const init = new Set()
     for (const op of m.steps) {
       check(Array.isArray(op) && op.length > 0, 'Invalid instruction')
-      if (op[0] === 'observe') {
+      if (op[0] === 'pause') {
+        check(asynchronous && tuple(op, 2) && (op[1] === 0 || op[1] === 1) && ++pauses <= 1,
+          'Expected at most one bounded await in the async profile')
+      } else if (op[0] === 'observe') {
         check(tuple(op, 2))
         checkValue(op[1])
       } else {
@@ -116,10 +130,23 @@ function link(plan) {
     }
     check(init.size === m.bindings.length, 'Missing initialization')
   }
+  if (asynchronous) {
+    const active = new Set(), done = new Set()
+    const dfs = (url) => {
+      check(!active.has(url), 'Async cycles unsupported')
+      if (done.has(url)) return
+      active.add(url)
+      for (const [dep] of graph.get(url).m.imports) dfs(dep)
+      active.delete(url)
+      done.add(url)
+    }
+    for (const url of graph.keys()) dfs(url)
+  }
   return graph
 }
 
 export function runStaticGraph(plan) {
+  check(plan?.format === staticGraphFormat, 'Expected synchronous artifact')
   const graph = link(plan)
   const visiting = new Set(), evaluated = new Set(), trace = []
   const read = (cell) => {
@@ -152,4 +179,79 @@ export function runStaticGraph(plan) {
     if (!(e instanceof ReferenceError) || e.message !== 'TDZ') throw e
     return { status: 'ReferenceError', trace }
   }
+}
+
+// Closed microtask model: one fixture await may suspend once. Dependencies
+// start in requested order; ready synchronous siblings still run. No actual
+// host job loading, Promise assimilation, or untrusted code is performed.
+export function runAsyncGraph(plan) {
+  check(plan?.format === asyncGraphFormat, 'Expected async DAG artifact')
+  const graph = link(plan)
+  const modules = new Map(), jobs = [], trace = []
+  for (const url of graph.keys()) modules.set(url, { status: 'new', next: 0, parents: [] })
+  const read = (cell) => {
+    if (!cell.initialized) throw new ReferenceError('TDZ')
+    return cell.value
+  }
+  function finish(url, status) {
+    const state = modules.get(url)
+    state.status = status
+    for (const parent of state.parents) advance(parent)
+  }
+  function execute(url) {
+    const state = modules.get(url)
+    const { m, local } = graph.get(url)
+    const evaluate = ([tag, value]) => tag === 'number' ? value : read(local.get(value).cell)
+    try {
+      while (state.next < m.steps.length) {
+        const [tag, a, b] = m.steps[state.next++]
+        if (tag === 'pause') {
+          state.status = 'paused'
+          jobs.push(() => a === 0 ? finish(url, 'FixtureRejection') : execute(url))
+          return
+        }
+        if (tag === 'observe') trace.push([url, evaluate(a)])
+        else {
+          const next = evaluate(b)
+          const cell = local.get(a).cell
+          if (tag === 'write') read(cell)
+          cell.value = next
+          cell.initialized = true
+        }
+      }
+    } catch (e) {
+      if (!(e instanceof ReferenceError) || e.message !== 'TDZ') throw e
+      finish(url, 'ReferenceError')
+      return
+    }
+    finish(url, 'ok')
+  }
+  function advance(url) {
+    const state = modules.get(url)
+    if (state.status !== 'waiting') return
+    const dependencies = graph.get(url).m.imports.map(([dep]) => modules.get(dep).status)
+    const error = dependencies.find((s) => s === 'FixtureRejection' || s === 'ReferenceError')
+    if (error) finish(url, error)
+    else if (dependencies.every((s) => s === 'ok')) execute(url)
+  }
+  function start(url) {
+    const state = modules.get(url)
+    if (state.status !== 'new') return
+    state.status = 'starting'
+    for (const dep of new Set(graph.get(url).m.imports.map(([source]) => source))) {
+      modules.get(dep).parents.push(url)
+      start(dep)
+      // A synchronous abrupt completion aborts dependency traversal; an
+      // awaited rejection remains pending until its job runs.
+      const outcome = modules.get(dep).status
+      if (outcome === 'ReferenceError') { finish(url, outcome); return }
+    }
+    state.status = 'waiting'
+    advance(url)
+  }
+  start(plan.entry)
+  for (const job of jobs) job()
+  const { status } = modules.get(plan.entry)
+  check(status === 'ok' || status === 'FixtureRejection' || status === 'ReferenceError', 'Incomplete async graph')
+  return { status, trace }
 }

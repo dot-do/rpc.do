@@ -22,3 +22,21 @@ await. Writes to imported names and const cells are outside this profile.
 The cyclic evaluator has fixture conformance only; it does not establish
 general ECMA-262 linkage and evaluation parity. Neither host behavior nor
 compiler preservation is formally proved.
+
+## Opt-in bounded async DAG wave
+
+`portable-esm-one-await-dag/1` allows a single top-level `await pause(1)`
+(fulfillment) or `await pause(0)` (rejection) across an acyclic graph.
+`pause` is a modeled fixture operation, not a global authority or general
+Promise. A pending sibling does not block an independent sibling from
+starting; dependents wait for completion and are suppressed on rejection.
+All instructions and graph ancestry are checked before interpretation.
+The underlying synchronous profile still rejects awaits and supports its
+existing cycle/TDZ fixtures.
+
+`bun test experiments/durable-follow-up/async-esm-graph.test.mjs` compares
+fulfillment and rejection trace cases to hand-authored native Node fixtures
+and to the same plan over Cap'n Web. It does not establish general ECMA-262
+asynchronous ordering, dynamic import, Promise resolution, job queue timing,
+multiple awaits, or cyclic async module behavior. The interpreter uses one
+bounded local deterministic job, never fetches a module or runs source.
