@@ -39,7 +39,7 @@ The test prints a `digital-specs` comparison of the journal and the provider’s
 To run just the executor handoff, background dispatch and cost checks, use
 
 ```sh
-node --import tsx --test --test-concurrency=1 parity.node.mjs background.node.mjs pipeline.node.mjs volume.node.mjs
+node --import tsx --test --test-concurrency=1 parity.node.mjs background.node.mjs pipeline.node.mjs known-owner.node.mjs volume.node.mjs
 ```
 
 ## What the checks establish
@@ -53,7 +53,7 @@ node --import tsx --test --test-concurrency=1 parity.node.mjs background.node.mj
 | [Second reader](workflow-reader.node.mjs) and [handoff matrix](parity.node.mjs) | Both readers agree on labels, evidence, branch selection and step exhaustion. Sixteen handoffs cover both directions, same-executor recovery and four outcomes. | Two approved Programs. Both readers use the same owner, policy checks, guarded effects and replay code. |
 | [Alarms](workflow.node.mjs), [repair](reconcile.node.mjs) and [billing](receipts.node.mjs) | Reopen timers, reject stale wakes, retry a known failed registration and recover an original receipt after billing. | The local provider supports lookup. An ambiguous bill never permits a second charge. |
 | [Volume](volume.node.mjs) and [background review](background.node.mjs) | Equal deadlines share an alarm. Exact, authorized requests can share an Action. An intentional repeat remains separate. | One small namespace. No aggregate provider quota or load-test claim. |
-| [Batches](pipeline.node.mjs) and [archive](archive.node.mjs) | Late, duplicate, missing and corrupt output, partial acknowledgment and an independently lagging view. | Real local R2 and v4 publication. Pipeline send, file timing and periodic notifications are simulated. |
+| [Batches](pipeline.node.mjs), [owner signals](known-owner.node.mjs) and [archive](archive.node.mjs) | Late, duplicate, missing and corrupt output, partial acknowledgment and an independently lagging view. | Real local R2 and v4 publication. Pipeline send, file timing and periodic notifications are simulated. |
 
 The task, receipt, wake consumption, remaining allowance and Action outcome share one guarded owner batch. Closure or an opt-out suppresses. An incomplete policy holds. Revoked access stops before the protected read. A competing closure after the read forces the owner to reject the stale batch and reconsider the decision. The provider runs a deterministic `ai-functions` Code handler and bills each dispatch to independent SQLite. The amount and model are synthetic. A lost reply leaves the reservation outstanding until a compatible executor can confirm the original receipt.
 

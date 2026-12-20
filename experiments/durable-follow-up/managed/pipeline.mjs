@@ -13,15 +13,32 @@ const marker = 'control/in-flight'
 const prefix = 'execution/'
 const notice = (through) => ({ payload: JSON.stringify({ v: 1, through }) })
 
-// Production-shaped send port. The producer and the consumer both use
-// Pending, which stays durable through send failure or missing output.
-export function batchDelivery({ store, clock, deliver, bucket, stream, stats }) {
+// The owner retains pending work through send failures or missing output.
+// Indexed delivery reads it here. A signaled owner decides when to claim.
+export function batchDelivery({ store, clock, deliver, drain, bucket, stream, stats }) {
+  if (drain && (store || deliver)) throw Error('Use one delivery mode per private inbox')
+
+  // A known owner already has a durable retry alarm. Its private nudge
+  // coalesces behind the same marker used for indexed delivery. It supplies
+  // no identities or authority. A failed send leaves the fallback armed.
+  const reserve = (through) =>
+    bucket.put(marker, JSON.stringify({ through }), {
+      onlyIf: { etagDoesNotMatch: '*' },
+    })
+  async function notify() {
+    const through = clock.now()
+    if (!Number.isSafeInteger(through)) throw Error('Invalid dispatch window')
+    if (!(await reserve(through))) return
+    await stream.send([notice(through)])
+    stats.sends++
+  }
+
   async function due(through) {
     const pending = await store.get('Pending', 'index')
     return (pending?.items ?? []).filter((item) => item.at <= through)
   }
 
-  async function consume(key, through) {
+  async function consume(key, through, wake) {
     const file = await bucket.get(key)
     if (!file) return
     let rows
@@ -40,7 +57,8 @@ export function batchDelivery({ store, clock, deliver, bucket, stream, stats }) 
     }
     // Compare against the trusted intent before looking up any work.
     if (rows.some((row) => row?.payload === notice(through).payload)) {
-      for (const item of await due(through)) await deliver(item)
+      if (wake) await wake()
+      else for (const item of await due(through)) await deliver(item)
     }
     // Crash before this acknowledgment leaves the entire file replayable.
     await bucket.delete(key)
@@ -55,6 +73,29 @@ export function batchDelivery({ store, clock, deliver, bucket, stream, stats }) 
       if (!Number.isSafeInteger(through) || through > now) throw Error('Invalid dispatch window')
       if (now < through + minute) return
       const files = await bucket.list({ prefix, limit: 16 })
+      if (drain) {
+        let delivered = false
+        const wake = async () => {
+          if (delivered) return
+          // A later arrival can reserve its own window during this drain.
+          // Never delete that newer intent when the older call finishes.
+          // The owner's alarm covers a hard stop after removing the marker.
+          await bucket.delete(marker)
+          try {
+            await drain()
+            delivered = true
+          } catch (error) {
+            await reserve(through)
+            throw error
+          }
+        }
+        for (const { key } of files.objects) await consume(key, through, wake)
+        if (!delivered && now >= through + 5 * minute) {
+          stats.fallbacks++
+          await wake()
+        }
+        return
+      }
       for (const { key } of files.objects) await consume(key, through)
       const remaining = await due(through)
       if (remaining.length && now < through + 5 * minute) return
@@ -66,14 +107,22 @@ export function batchDelivery({ store, clock, deliver, bucket, stream, stats }) 
       }
       await bucket.delete(marker)
     }
-    if (!(await due(now)).length) return
+    if (drain || !(await due(now)).length) return
     // One in-flight window per fixture. A production fleet must elect or
     // fence sweepers. A marker is a repair hint, never a completion receipt.
     await bucket.put(marker, JSON.stringify({ through: now }))
     await stream.send([notice(now)])
     stats.sends++
   }
-  return sweep
+  if (!drain) return sweep
+  let active
+  function recover() {
+    active ??= sweep().finally(() => {
+      active = undefined
+    })
+    return active
+  }
+  return Object.assign(recover, { notify })
 }
 
 // Miniflare's Pipeline send() is a no-op. Model one-minute file availability
@@ -95,6 +144,7 @@ export async function pipelineScheduler(options) {
   const bucket = await storage.getR2Bucket('BATCH')
   const stream = {
     async send(batch) {
+      if (fault === 'reject-send') throw Error('stream unavailable')
       if (fault === 'drop-roll') return
       if (fault === 'bad-roll') {
         await bucket.put(prefix + crypto.randomUUID() + '.ndjson', '{')
@@ -109,6 +159,7 @@ export async function pipelineScheduler(options) {
   const unsubscribe = clock.subscribe(sweep)
   return {
     recover: sweep,
+    ...(sweep.notify && { notify: sweep.notify }),
     close() {
       unsubscribe()
       return storage.dispose()

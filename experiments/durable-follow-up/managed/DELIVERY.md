@@ -38,6 +38,16 @@ Miniflare's local Pipeline binding discards sends. The test supplies a simulated
 
 This bounded experiment assumes one sweeper per private namespace and one in-flight window. It has no hosted Pipeline, queue, K2 subscription, cron or retention contract. A multi-owner service needs isolated routes, bounded pages, backpressure, acknowledgment after verified progress, and a durable fallback schedule independent of the sink. Preserve newer queued rows when draining or switching back to direct delivery. A reader from before this experiment cannot process queued F keys. Drain those starts and reconcile outstanding paid attempts before rolling back the reader.
 
+### When the owner can signal readiness
+
+The indexed path discovers work. If a trusted owner already knows when a bounded group is ready, supply `drain` to [the same adapter](pipeline.mjs) in place of `store` and `deliver`. A private binding calls `notify()` after committing work and arming an independent repair alarm. The handler accepts no caller-selected namespace, Action, budget or credentials.
+
+- The first notification conditionally creates the private in-flight marker. Later signals coalesce until its drain begins. The stream still carries only version and time.
+- On matching output, a single sweeper removes the marker immediately before calling `drain()`. It leaves a new marker created during the drain intact. On rejection it conditionally restores the old marker. A hard stop in that interval requires the owner's repair alarm. Missing or corrupt output uses the existing five-minute fallback.
+- The owner selects eligible work on its own clock and enforces leases, limits and current authorization. The notice time identifies the delivery window. It grants no entitlement to execute. A healthy bounded group can use one claim and one completion request with no pending-list calls. A larger group, expired claim or lost acknowledgement may require more calls.
+
+The [known-owner checks](known-owner.node.mjs) cover 32 concurrent notifications, restart, a rejected send, duplicate, missing and malformed files, a later signal during a drain and an ambiguous delivery. Idle sweeps read the private marker in R2 without contacting the owner. The route still requires a periodic sweeper and a repair source at the owner. Use one mode and one supervised sweeper per private inbox. Concurrent sweeps share a promise. Restart the sweeper if a drain stalls indefinitely. Quiesce and drain the old mode before switching. On cutover, reconcile outstanding items once, including future lease deadlines.
+
 ## What changed in the cost test
 
 The [16-Action check](volume.node.mjs) submits 16 independent keys serially to one owner. All have the same two deadlines. Both versions used two physical alarm callbacks. Each checked current eligibility 16 times in total, producing 16 independent judgments and Tasks.
