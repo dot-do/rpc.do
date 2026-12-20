@@ -215,6 +215,20 @@ or pending completions fail. Input and replies still require a trustworthy
 owner; replay validation is neither authority nor external deduplication.
 
 The independent model and regular paused Function agree on the full
-observation and completion for the same qualified plan. The model has no
+observation and completion for the same qualified plan. The model initially had no
 jumps/nested frames, helper, catch, special numeric values, or transport.
 It shares only the agreed language transitions, not the regular dispatch.
+
+The reducer also has an opt-in physical route: call
+`startSteppedPauseFunction(plan, integer)` and then
+`resumeSteppedPauseFunction(plan, checkpoint, reply)` in
+`portable-step-state.mjs`. A trusted local state drains directly through
+the reducer between pauses; restore checks exactly one bounded prefix per
+resume. It uses its own versioned checkpoint, not the older Function
+checkpoint. Version 2 admits only matched forward `&&` and `||` jumps
+with a consistent operand height. The qualified route and the older
+interpreter agree on both pause occurrences and result/observation order;
+a skipped awaited operand issues no pause and the pending completion is
+retained as cleanup pauses. Unselected arbitrary branch/call/handler
+forms remain unsupported. This is not the default route or a replacement
+for the broader interpreter.

@@ -53,3 +53,34 @@ test('rejected reply crosses cleanup; unsupported branch does not admit', () => 
   const branch = lowerPause('export function run(cell) { return cell ? 1 : 2; }', { functionPort: true, sync: true })
   assert.throws(() => startExplicitState(branch, 4), /Outside/)
 })
+
+test('physical stepped route follows the same selected awaits and cleanup chronology', async () => {
+  const { startSteppedPauseFunction, resumeSteppedPauseFunction } = await import('./portable-step-state.mjs')
+  const source = "export async function run(cell){ try { return cell && await pause('selected'); } finally { observe(cell); cell = await pause('cleanup'); observe(cell); } }"
+  const plan = clone(lowerPause(source, { functionPort: true }))
+  for (const input of [0, 4]) {
+    let stepped = startSteppedPauseFunction(plan, input)
+    let old = startPauseFunction(plan, input)
+    const chronology = []
+    while (stepped.kind === 'pause') {
+      assert.equal(old.kind, 'pause')
+      assert.deepEqual([stepped.step, stepped.label], [old.step, old.label])
+      chronology.push(stepped.label)
+      if (stepped.label === 'cleanup') {
+        assert.deepEqual(stepped.checkpoint.pending, { kind: 'return', value: input === 0 ? 0 : 7 })
+        assert.deepEqual(stepped.checkpoint.tape, [input])
+      }
+      const reply = { kind: 'resolve', step: stepped.step, value: stepped.label === 'selected' ? 7 : 9 }
+      stepped = resumeSteppedPauseFunction(plan, clone(stepped.checkpoint), reply)
+      old = resumePauseFunction(plan, clone(old.checkpoint), reply)
+    }
+    assert.deepEqual(chronology, input === 0 ? ['cleanup'] : ['selected', 'cleanup'])
+    assert.deepEqual(stepped, old)
+    assert.deepEqual(stepped, { result: { kind: 'return', value: input === 0 ? 0 : 7 }, observations: [input, 9] })
+  }
+  const malformed = clone(plan)
+  malformed.instructions.find(([op]) => op === '&&')[1] = 0
+  assert.throws(() => startSteppedPauseFunction(malformed, 4), /Outside/)
+  const past = startSteppedPauseFunction(plan, 4)
+  assert.throws(() => resumeSteppedPauseFunction(plan, clone(past.checkpoint), { kind: 'resolve', step: past.step + 1, value: 7 }), /Outside/)
+})

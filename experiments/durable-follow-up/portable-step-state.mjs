@@ -4,28 +4,37 @@ import { observeScalar, finishFunction } from './portable-function-port.mjs'
 import { applyEagerOperator } from './portable-operators.mjs'
 import { pauseFunctionFormat } from './portable-pause.mjs'
 
-const tag = 'explicit-stack-state/1'
+const tag = 'explicit-stack-state/2'
 const need = (ok) => { if (!ok) throw Error('Outside the explicit stack-state profile') }
 const exact = (v, keys) => v && typeof v === 'object' && Object.keys(v).sort().join() === keys
 const integer = (v) => Number.isSafeInteger(v) && Math.abs(v) <= 1_000_000 && !Object.is(v, -0)
 const binary = new Set(['+', '-', '*'])
+const shortCircuit = new Set(['&&', '||'])
 const validLabel = (v) => typeof v === 'string' && /^[a-z][a-z0-9-]{0,15}$/.test(v)
 const pin = (plan) => JSON.stringify([plan.format, plan.initial, plan.instructions, plan.cleanup, plan.helper])
 
 // Independently admit an intentionally strict intersection of the stack
-// plans. No jumps, helper, handlers, or hidden materialized host state.
+// plans. Only forward short-circuit branches; no helper, handlers, or host state.
 function admit(plan) {
   need(exact(plan, 'cleanup,format,helper,initial,instructions') && plan.format === pauseFunctionFormat &&
     plan.initial === null && plan.helper === null)
   function block(rows, cleanup) {
     need(Array.isArray(rows) && rows.length > 0 && rows.length <= 42)
     let depth = 0
+    const joinDepth = new Map()
     for (const [index, row] of rows.entries()) {
-      need(Array.isArray(row))
+      need((!joinDepth.has(index) || joinDepth.get(index) === depth) && Array.isArray(row))
       const [op, arg] = row
       if (op === 'push' || op === 'await') {
-        need(row.length === 2 && (op === 'push' ? integer(arg) : validLabel(arg)))
+        need(row.length === 2 && (op === 'push' ? integer(arg) || typeof arg === 'boolean' : validLabel(arg)))
         depth++
+        continue
+      }
+      if (shortCircuit.has(op)) {
+        need(row.length === 2 && depth >= 1 && Number.isInteger(arg) && arg > index + 1 && arg < rows.length &&
+          (!joinDepth.has(arg) || joinDepth.get(arg) === depth))
+        joinDepth.set(arg, depth)
+        depth--
         continue
       }
       need(row.length === 1)
@@ -89,7 +98,11 @@ function advance(plan, state, reply) {
     else if (op === 'setCell') state.cells.entry = operands.at(-1)
     else if (op === 'observe') observeScalar(state.tape, operands.pop(), need)
     else if (op === 'drop') operands.pop()
-    else if (binary.has(op)) {
+    else if (shortCircuit.has(op)) {
+      const lhs = operands.at(-1)
+      if (op === '&&' ? !lhs : lhs) state.frame.pc = arg - 1
+      else operands.pop()
+    } else if (binary.has(op)) {
       const right = operands.pop()
       const left = operands.pop()
       const value = applyEagerOperator(op, left, right, need)
@@ -140,4 +153,28 @@ export function stepExplicitState(plan, snapshot, reply) {
   const pause = advance(plan, state, reply)
   if (pause) return { ...pause, state }
   return { kind: state.outcome === null ? 'continue' : 'complete', state }
+}
+
+// Qualified physical route: use the same one-step reducer directly. Drain
+// trusted local state between pauses; restore once for each incoming reply.
+function drain(plan, state) {
+  while (state.outcome === null) {
+    const pause = advance(plan, state)
+    if (pause) return { ...pause, checkpoint: state }
+  }
+  return state.outcome
+}
+
+export function startSteppedPauseFunction(plan, input) {
+  return drain(plan, startExplicitState(plan, input))
+}
+
+export function resumeSteppedPauseFunction(plan, checkpoint, reply) {
+  admit(plan)
+  const state = restore(plan, checkpoint)
+  need(state.outcome === null)
+  const pause = advance(plan, state)
+  need(pause !== null && reply !== undefined)
+  advance(plan, state, reply)
+  return drain(plan, state)
 }
