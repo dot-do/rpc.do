@@ -1,7 +1,7 @@
 rpc	267f685047c34e95977abb89f5ef8e21bf5fffeb	experiments/durable-follow-up/portable-values.mjs	portable-values-v1.mjs
 rpc	f64aa858b89263a950163b5b6e2952950577bf5d	experiments/durable-follow-up/portable-values.mjs	portable-values-v2.mjs
-rpc	929d8174ded22f919832c1468a6b0929e9b9bdbb	experiments/durable-follow-up/static-esm-graph.mjs
-rpc	baf3cc1c9957a342ffeff5a7e61fb593102e0283	experiments/durable-follow-up/portable-ts.mjs
+rpc	898f87019739fa81fdcae8fdc0373293f385430d	experiments/durable-follow-up/static-esm-graph.mjs
+rpc	79092bd36c249efe96b219ec083254c4274bd8b4	experiments/durable-follow-up/portable-ts.mjs
 rpc	571b9d1200daba67677bec423cc57422bcc75ebb	experiments/durable-follow-up/portable-esm.mjs
 primitives	bb8a779c056bcf100ac02ad636acb924cc0f44cb	experiments/inline-program/esm-profile.mjs
 rpc	ef8dbea86653d71fe4c2ef3ca48f6d5db05f79fe	experiments/durable-follow-up/portable-values.mjs	portable-values-v5.mjs

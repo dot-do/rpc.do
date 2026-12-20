@@ -1,14 +1,14 @@
 # Portable-program coexistence checkpoint
 
 One Cap’n Web HTTP batch carries twenty-three independently dispatched calls through
-`portable-program-dispatch/1`: nineteen modeled outcomes and four admission or resource failures. The twelve pinned
+`portable-program-dispatch/1`: nineteen modeled outcomes and four admission or resource failures. The thirteen pinned
 profiles remain distinct: `portable-values/1`, `portable-values/2`, `portable-values/5`,
 `portable-esm-static-graph/1`, `portable-esm-static-source-requests/1`,
 `portable-esm-static-reexports/1`,
 `portable-esm-static-namespace/1`,
 `portable-esm-one-await-dag/1`,
 `portable-esm-queued-await-dag/1`, `portable-esm-queued-namespace-dag/1`,
-`portable-esm-one-await-paired-scc/1`, and
+`portable-esm-one-await-paired-scc/1`, `portable-esm-bundle-dynamic-import/1`, and
 `portable-esm-live-binding/1` (the last includes TypeScript after typecheck
 and erasure). A second typed fixture passes its emitted value module graph to
 the pinned static linker itself; it exercises the phase handoff, not a new
@@ -93,6 +93,22 @@ A future durable owner would have to persist the exact admitted program
 and module-instance identity and distinguish resuming that instance from
 starting a new one. The deduplication here is only within one evaluation;
 it does not cover host effects, crash recovery or an external receipt.
+
+## Typed top-level await and bundle-only dynamic imports
+
+The pinned typed fixture retains top-level await through type erasure
+without introducing a helper. Successful completion shows the default
+snapshot and updated live namespace binding; rejected completion suppresses
+the dependent module and retains only its own earlier observation.
+A separately negotiated dynamic bundle profile evaluates the selected
+module lazily, reuses its namespace and does not initialize unused modules.
+A missing in-bundle name is a runtime result with its prior trace,
+not an admission denial. Invalid external/computed/self specifiers and
+type errors are rejected before transport. The six-request mixed batch
+returns those four modeled outcomes and separately rejects a tampered
+relative path and mismatched profile without publishing observations.
+No dynamic host resolver, runtime-loaded source, external permissions or
+general JavaScript module parity is implied.
 
 ## Offline reproduction
 

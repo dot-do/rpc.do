@@ -13,7 +13,7 @@ const load = (file) => import(pathToFileURL(resolve(root, file)))
 const { lowerValues: lowerValuesV1, runValues: runValuesV1 } = await load('portable-values-v1.mjs')
 const { lowerValues, runValues: runValuesV2 } = await load('portable-values-v2.mjs')
 const { lowerValues: lowerValuesV5, runValues: runValuesV5 } = await load('portable-values-v5.mjs')
-const { compileStaticGraph, runStaticGraph, runAsyncGraph } = await load('static-esm-graph.mjs')
+const { compileStaticGraph, runStaticGraph, runAsyncGraph, runDynamicGraph } = await load('static-esm-graph.mjs')
 const { checkAndEraseTypeScriptFixture, compileTypeScriptFixture, explicitEmitProfile } = await load('portable-ts.mjs')
 const { runLinkedFixture } = await load('portable-esm.mjs')
 const { admitEsm } = await load('esm-profile.mjs')
@@ -29,6 +29,7 @@ const reexports = 'portable-esm-static-reexports/1'
 const modules = 'portable-esm-static-graph/1'
 const asyncModules = 'portable-esm-one-await-dag/1'
 const queuedModules = 'portable-esm-queued-await-dag/1'
+const dynamicModules = 'portable-esm-bundle-dynamic-import/1'
 const asyncNamespaces = 'portable-esm-queued-namespace-dag/1'
 const sourceRequests = 'portable-esm-static-source-requests/1'
 const pairedScc = 'portable-esm-one-await-paired-scc/1'
@@ -50,7 +51,7 @@ test('one negotiated Cap’n Web batch transports pinned values, sync/async ESM 
   }
   const mux = createDispatch({
     runValuesV1: audited(runValuesV1), runValuesV2: audited(runValuesV2), runValuesV5: audited(runValuesV5),
-    runStaticGraph: audited(runStaticGraph), runAsyncGraph: audited(runAsyncGraph),
+    runStaticGraph: audited(runStaticGraph), runAsyncGraph: audited(runAsyncGraph), runDynamicGraph: audited(runDynamicGraph),
     admitEsm: audited(admitEsm), runLinkedFixture,
   })
   const observed = []
@@ -179,7 +180,7 @@ test('one negotiated Cap’n Web batch transports pinned values, sync/async ESM 
     for (const [profile, plan, expected] of positive) assert.deepEqual(mux.run(protocol, profile, copy(plan)), expected)
 
     const rpc = RPC(http('https://fixture.invalid/coexistence'))
-    assert.deepEqual(await rpc.capabilities(), { protocol, profiles: [valuesV1, values, latestValues, modules, sourceRequests, reexports, namespaces, asyncModules, queuedModules, asyncNamespaces, pairedScc, typescript] })
+    assert.deepEqual(await rpc.capabilities(), { protocol, profiles: [valuesV1, values, latestValues, modules, sourceRequests, reexports, namespaces, asyncModules, queuedModules, asyncNamespaces, pairedScc, dynamicModules, typescript] })
     const staticPlan = positive.find(([profile]) => profile === modules)[1]
     const v2Plan = positive.find(([profile]) => profile === values)[1]
     const beforeDenied = admissions.length
@@ -312,7 +313,7 @@ test('paused finally preserves or replaces pending completion across versioned t
   })
   const completed = []
   const moduleObservations = []
-  const moduleMux = createDispatch({ runValuesV1, runValuesV2, runValuesV5, runStaticGraph, runAsyncGraph, admitEsm, runLinkedFixture })
+  const moduleMux = createDispatch({ runValuesV1, runValuesV2, runValuesV5, runStaticGraph, runAsyncGraph, runDynamicGraph, admitEsm, runLinkedFixture })
   const route = (version) => {
     if (version === pauseProtocol) return dispatch1
     if (version === cleanupPauseProtocol) return dispatch2
@@ -410,7 +411,7 @@ test('same plan has independent invocation continuations beside restricted async
   const pauseMux = createPauseDispatch({ startPause: startCell, resumePause: resumeCell }, {
     protocol: cellPauseProtocol, profile: cellPauseProfile,
   })
-  const moduleMux = createDispatch({ runValuesV1, runValuesV2, runValuesV5, runStaticGraph, runAsyncGraph, admitEsm, runLinkedFixture })
+  const moduleMux = createDispatch({ runValuesV1, runValuesV2, runValuesV5, runStaticGraph, runAsyncGraph, runDynamicGraph, admitEsm, runLinkedFixture })
   const plan = copy(lowerCell("export async function run(){ let cell = 2; try { cell = cell + await pause('body'); return cell; } finally { await pause('cleanup'); return cell = cell + 3; } }"))
   const prefix = [cellPauseProtocol, cellPauseProfile]
   const scopes = new Map([['left', 'inv-a'], ['right', 'inv-b']])
@@ -536,7 +537,7 @@ test('same plan has independent invocation continuations beside restricted async
 })
 
 test('hermetic .mts emission and literal .mjs/.js effects coexist without duplicate initialization', async () => {
-  const dispatch = createDispatch({ runValuesV1, runValuesV2, runValuesV5, runStaticGraph, runAsyncGraph, admitEsm, runLinkedFixture })
+  const dispatch = createDispatch({ runValuesV1, runValuesV2, runValuesV5, runStaticGraph, runAsyncGraph, runDynamicGraph, admitEsm, runLinkedFixture })
   const published = []
   let requests = 0, completed = 0
   class Endpoint extends RpcTarget {
@@ -626,5 +627,93 @@ test('hermetic .mts emission and literal .mjs/.js effects coexist without duplic
     assert.deepEqual(results.map((r) => r.status), ['fulfilled', 'rejected', 'fulfilled', 'rejected', 'fulfilled'])
     assert.deepEqual(results.filter((r) => r.status === 'fulfilled').map(({ value }) => value), expected)
     assert.deepEqual(published, expected)
+  } finally { globalThis.fetch = saved }
+})
+
+test('typed await and bundle-only dynamic import retain independent traces in one mixed batch', async () => {
+  const dispatch = createDispatch({ runValuesV1, runValuesV2, runValuesV5, runStaticGraph, runAsyncGraph, runDynamicGraph, admitEsm, runLinkedFixture })
+  const published = []
+  let requests = 0
+  class Endpoint extends RpcTarget {
+    capabilities() { return dispatch.capabilities() }
+    run(version, profile, plan) {
+      const result = dispatch.run(version, profile, plan)
+      published.push(result)
+      return result
+    }
+  }
+  const endpoint = new Endpoint()
+  const saved = globalThis.fetch
+  globalThis.fetch = (url, init) => {
+    assert.equal(String(url), 'https://fixture.invalid/typed-await-and-bundle')
+    requests++
+    return newHttpBatchRpcResponse(new Request(url, init), endpoint)
+  }
+  try {
+    const typed = (flag) => ({
+      './types.ts': 'export type Count = number; export type PauseFlag = 0 | 1;',
+      './state.ts': 'import type { Count, PauseFlag } from "./types.js"; declare function pause(flag: PauseFlag): Promise<void>; declare function observe(value: Count): void; export let count: Count = 1; export default count; observe(count); await pause(' + flag + '); count = 8; observe(count);',
+      './entry.ts': 'import snapshot, * as ns from "./state.js"; declare function observe(value: number): void; observe(snapshot); observe(ns.count);',
+    })
+    const typedPlan = (flag) => {
+      const { javascript, entry } = checkAndEraseTypeScriptFixture(typed(flag))
+      assert.deepEqual(Object.keys(javascript).sort(), ['./entry.js', './state.js'])
+      assert.ok(javascript['./state.js'].includes('await pause(' + flag + ');'))
+      assert.doesNotMatch(javascript['./state.js'], /declare|types\.js/)
+      return compileStaticGraph(javascript, entry, { asyncDag: 'queued', namespaces: true })
+    }
+    const success = typedPlan(1), rejected = typedPlan(0)
+    assert.throws(() => typedPlan(2), (e) => e.phase === 'typecheck' && e.codes.includes(2345))
+
+    const sources = (target) => ({
+      './setup.js': 'export const ready = 3; observe(ready);',
+      './data.mjs': 'export let value = 2; observe(value); value = 8;',
+      './unused.mjs': 'observe(99);',
+      './entry.mjs': 'import { ready } from "./setup.js"; observe(ready); const first = await import(' +
+        JSON.stringify(target) + '); observe(first.value); const second = await import("./data.mjs"); observe(first === second); observe(second.value);',
+    })
+    const compile = (bundle) => compileStaticGraph(bundle, './entry.mjs', { dynamic: true })
+    const lazy = compile(sources('./data.mjs')), absent = compile(sources('./missing.mjs'))
+    for (const target of ['https://fixture.invalid/data.mjs', '../data.mjs', './entry.mjs']) {
+      assert.throws(() => compile(sources(target)), /literal bundle import|Invalid dynamic import/)
+    }
+    const computed = sources('./data.mjs')
+    computed['./entry.mjs'] = computed['./entry.mjs'].replace('import("./data.mjs")', 'import("./" + "data.mjs")')
+    assert.throws(() => compile(computed), /literal bundle import/)
+    assert.equal(requests, 0)
+    assert.deepEqual(published, [])
+
+    const expectResult = (status, trace) => ({ completion: [status, ['undefined']], trace })
+    const cases = [
+      { profile: asyncNamespaces, plan: success, expected: expectResult('ok', [observation('./state.js', 1),
+        observation('./state.js', 8), observation('./entry.js', 1), observation('./entry.js', 8)]) },
+      { profile: dynamicModules, plan: lazy, expected: expectResult('ok', [observation('./setup.js', 3),
+        observation('./entry.mjs', 3), observation('./data.mjs', 2), observation('./entry.mjs', 8),
+        ['observe', './entry.mjs', ['boolean', true]], observation('./entry.mjs', 8)]) },
+      { profile: asyncNamespaces, plan: rejected, expected: expectResult('FixtureRejection', [observation('./state.js', 1)]) },
+      { profile: dynamicModules, plan: absent, expected: expectResult('ModuleNotFound', [observation('./setup.js', 3),
+        observation('./entry.mjs', 3)]) },
+    ]
+    for (const { profile, plan, expected } of cases) assert.deepEqual(dispatch.run(protocol, profile, copy(plan)), expected)
+    const forged = copy(lazy)
+    forged.modules.find((m) => m.url === './entry.mjs').steps.find((step) => step[0] === 'dynamic-import')[2] = '../outside.mjs'
+    assert.throws(() => dispatch.run(protocol, dynamicModules, copy(forged)), /Invalid dynamic import/)
+
+    const rpc = RPC(http('https://fixture.invalid/typed-await-and-bundle'))
+    const { profiles } = await rpc.capabilities()
+    assert(profiles.includes(asyncNamespaces) && profiles.includes(dynamicModules))
+    const mixed = [...cases]
+    mixed.splice(2, 0, { profile: dynamicModules, plan: forged, error: /Invalid dynamic import/ })
+    mixed.splice(4, 0, { profile: dynamicModules, plan: rejected, error: /profile mismatch/ })
+    const before = requests
+    const outcomes = await Promise.allSettled(mixed.map(({ profile, plan }) => rpc.run(protocol, profile, copy(plan))))
+    assert.equal(requests - before, 1)
+    for (const [i, { expected, error }] of mixed.entries()) {
+      if (error) {
+        assert.equal(outcomes[i].status, 'rejected')
+        assert.match(String(outcomes[i].reason), error)
+      } else assert.deepEqual(outcomes[i], { status: 'fulfilled', value: expected })
+    }
+    assert.deepEqual(published, cases.map(({ expected }) => expected))
   } finally { globalThis.fetch = saved }
 })

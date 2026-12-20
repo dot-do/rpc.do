@@ -18,7 +18,7 @@ function atom(value) {
   throw Error('unsupported observation value')
 }
 
-export function createDispatch({ runValuesV1, runValuesV2, runValuesV5, runStaticGraph, runAsyncGraph, admitEsm, runLinkedFixture }) {
+export function createDispatch({ runValuesV1, runValuesV2, runValuesV5, runStaticGraph, runAsyncGraph, runDynamicGraph, admitEsm, runLinkedFixture }) {
   const observeModules = (result) => ({
     completion: [result.status, atom(undefined)],
     trace: result.trace.map(([scope, value]) => ['observe', scope, atom(value)]),
@@ -36,6 +36,7 @@ export function createDispatch({ runValuesV1, runValuesV2, runValuesV5, runStati
     ['portable-esm-queued-await-dag/1', (plan) => observeModules(runAsyncGraph(plan))],
     ['portable-esm-queued-namespace-dag/1', (plan) => observeModules(runAsyncGraph(plan))],
     ['portable-esm-one-await-paired-scc/1', (plan) => observeModules(runAsyncGraph(plan))],
+    ['portable-esm-bundle-dynamic-import/1', (plan) => observeModules(runDynamicGraph(plan))],
     ['portable-esm-live-binding/1', (plan) => {
       const trace = []
       runLinkedFixture(admitEsm(plan), (value) => trace.push(['observe', './entry.js', atom(value)]))
