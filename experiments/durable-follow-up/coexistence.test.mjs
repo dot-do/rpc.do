@@ -2047,3 +2047,56 @@ test('two serial chord settlements coexist with independently scoped labeled Fun
       ['default',[7]], ['default',[null]], ['default',[5]], ...parallelRuns.map(({ result }) => ['parallel', result.trace])])
   } finally { globalThis.fetch = saved }
 })
+
+test('structural closed SCC dispatcher admits held-out rosettes and retains legacy ring reader', async () => {
+  const { execFileSync } = await import('node:child_process')
+  const { compileStaticGraph: compile } = await load('two-chord/static-esm-graph.mjs')
+  const { describeLinkedModuleCapability: describe, runLinkedModuleDispatch: dispatch,
+    linkedStructuralSccFormat, linkedEnvelopeBoundedRingCapability, lowerLinkedModuleEnvelope: lower } =
+    await load('two-chord/linked-module-envelope.mjs')
+  const entry = './c.js'
+  const fixture = (name, asyncDag) => lower(compile(Object.fromEntries(
+    ['c','watch','sibling','m0','m1','m2','m3'].map((m) =>
+      ['./'+m+'.js',readFileSync(resolve(root,'two-chord/ring-esm-fixtures',name,m+'.js'),'utf8')])),
+    entry, {asyncDag,namespaces:true}))
+  const names = ['rosette-ok','rosette-reject','four','four']
+  const plans = names.map((name,i)=>fixture(name,i===3?'ring-cycle':'closed-scc'))
+  const requests = plans.map((envelope)=>({envelope,descriptor:describe(envelope)}))
+  assert.deepEqual(requests.map((r)=>r.descriptor.capability),
+    [linkedStructuralSccFormat,linkedStructuralSccFormat,linkedStructuralSccFormat,linkedEnvelopeBoundedRingCapability])
+  assert.equal(requests[0].descriptor.awaits, 1)
+  const published = []
+  class Endpoint extends RpcTarget {
+    capabilities() { return [linkedStructuralSccFormat,linkedEnvelopeBoundedRingCapability] }
+    run(request) {
+      const result = dispatch(request)
+      published.push([request.descriptor.capability, result.status, result.trace])
+      return result
+    }
+  }
+  const saved = globalThis.fetch, endpoint = new Endpoint()
+  globalThis.fetch = (url, init) => newHttpBatchRpcResponse(new Request(url, init), endpoint)
+  try {
+    const rpc = RPC(http('https://fixture.invalid/structural-scc'))
+    assert.deepEqual(await rpc.capabilities(), [linkedStructuralSccFormat,linkedEnvelopeBoundedRingCapability])
+    const budget = copy(requests[0])
+    budget.envelope.modules.find((m)=>m.url==='./m1.js').requests.push('./m2.js')
+    budget.envelope.modules.find((m)=>m.url==='./m2.js').requests.push('./m3.js')
+    await assert.rejects(async()=>rpc.run(budget),/internal edge budget exceeded/)
+    const second = copy(requests[0])
+    second.envelope.modules.find((m)=>m.url==='./m2.js').steps.push(['pause',1])
+    await assert.rejects(async()=>rpc.run(second),/await profile mismatch/)
+    await assert.rejects(async()=>rpc.run({...requests[0],descriptor:requests[3].descriptor}),/descriptor mismatch/)
+    assert.deepEqual(published,[])
+    const results=await Promise.all(requests.map((r)=>rpc.run(r)))
+    assert.deepEqual(results[2],results[3])
+    for (const [i,{status,trace}] of results.entries()) {
+      const native=JSON.parse(execFileSync('node',['--max-old-space-size=32',
+        resolve(root,'two-chord/ring-esm-fixtures/native.mjs'), names[i]],{
+        timeout:2000,maxBuffer:8192,env:{PATH:process.env.PATH},
+      }))
+      assert.deepEqual({status,observed:trace.map(([,n])=>n)},native)
+    }
+    assert.deepEqual(published,results.map(({status,trace},i)=>[requests[i].descriptor.capability,status,trace]))
+  } finally { globalThis.fetch = saved }
+})

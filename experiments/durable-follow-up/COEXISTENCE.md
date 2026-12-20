@@ -349,3 +349,9 @@ their fixture traces but no output. The mixed batch also distinguishes an
 omitted helper argument from explicit null and preserves the later argument
 assignment before the first default throws. A malformed argument bitmap and
 the wrong module capability are rejected before publication.
+
+The same negotiated module dispatcher admits held-out three-lobe rosettes
+under the single-await structural SCC capability, with native success and
+rejection traces. A legacy and a structural ring return the same outcome.
+Over-budget edges, a second await, and a mismatched legacy descriptor fail
+before publication; valid results are recorded per artifact.
