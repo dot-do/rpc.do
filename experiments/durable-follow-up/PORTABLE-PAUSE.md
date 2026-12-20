@@ -417,3 +417,13 @@ explicit replies and occurrence IDs. This fixture has one owned pending
 reaction, not a general Promise or microtask scheduler; Promise values,
 thenables, constructors, and intrinsic replacement are unsupported.
 The older host-pause-only runner rejects this opcode before execution.
+
+The same opt-in recognizes a single fulfillment-only chain
+`await Promise.resolve(integer).then(x => x + literal)` (or a rejected
+base). The callback is lowered to an addition descriptor, not a callable
+host value. The owned `then` reaction applies the existing shared
+arithmetic semantics to fulfillment or passes rejection through unchanged;
+it then schedules a distinct `resume-await` reaction. Neither job takes
+an external reply. Replay recreates both jobs and their values. Captured
+callbacks, custom or optional methods, multiple callback arguments,
+other callback bodies, and general Promise chains remain unsupported.

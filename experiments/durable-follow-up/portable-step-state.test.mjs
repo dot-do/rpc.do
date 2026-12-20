@@ -1179,3 +1179,65 @@ test('settled await only admits pinned intrinsics and preserves abrupt cleanup r
     assert.throws(() => lowerPause(fixture(expr), options), /Outside/)
   }
 })
+
+test('intrinsic then and await are separate internal reactions and do not consume host replies', async () => {
+  const { startSteppedPauseFunction, resumeSteppedPauseFunction } = await import('./portable-step-state.mjs')
+  const options = {functionPort: true, settledAwait: true}
+  const source = "export async function run(cell){try{ cell = await Promise.resolve(cell + await pause('input')).then(x => x + 2); observe(cell); return await Promise.reject(8).then(x => x + 4); } catch { observe(cell + 10); return cell; } finally { observe(await Promise.resolve(1).then(x => x + 5)); }} "
+  const plan = clone(lowerPause(source, options))
+  const tape = []
+  const labels = []
+  const observe = (v) => tape.push(v)
+  const pause = async (label) => { labels.push(label); return 5 }
+  const native = async (cell) => {
+    try {
+      cell = await Promise.resolve(cell + await pause('input')).then(x => x + 2)
+      observe(cell)
+      return await Promise.reject(8).then(x => x + 4)
+    } catch { observe(cell + 10); return cell }
+    finally { observe(await Promise.resolve(1).then(x => x + 5)) }
+  }
+  const expected = {result: {kind:'return', value: await native(3)}, observations:tape}
+  const edge = startSteppedPauseFunction(plan, 3)
+  assert.deepEqual([edge.label], labels)
+  const reply = {kind:'resolve', value:5, step:edge.step}
+  const resumed = stepExplicitState(plan, clone(edge.checkpoint), reply)
+  const kinds = []
+  const settled = []
+  let state = resumed.state
+  for (let n = 0; n < 60 && !state.outcome; n++) {
+    if (state.frame.reaction) {
+      kinds.push(state.frame.reaction.kind)
+      settled.push(state.frame.reaction.settled)
+      const injected = clone(state)
+      injected.frame.reaction.kind = injected.frame.reaction.kind === 'then' ? 'resume-await' : 'then'
+      assert.throws(() => stepExplicitState(plan, injected), /Outside/)
+      assert.throws(() => stepExplicitState(plan, clone(state), reply), /Outside/)
+    }
+    const next = stepExplicitState(plan, clone(state))
+    assert.notEqual(next.kind, 'pause')
+    state = next.state
+  }
+  assert.deepEqual(kinds, ['then','resume-await','then','resume-await','then','resume-await'])
+  assert.deepEqual(settled, [
+    {kind:'resolve',value:8}, {kind:'resolve',value:10},
+    {kind:'reject',value:8}, {kind:'reject',value:8},
+    {kind:'resolve',value:1}, {kind:'resolve',value:6},
+  ])
+  assert.deepEqual(state.replies, [reply])
+  assert.deepEqual(state.outcome, expected)
+  assert.deepEqual(resumeSteppedPauseFunction(plan, clone(edge.checkpoint), reply), expected)
+  assert.throws(() => startPauseFunction(plan, 3), /Outside/)
+  for (const callback of ['x => cell + 2', 'x => x + x', 'x => x + {}', 'async x => x + 2',
+    'function(x){return x + 2}', 'x => x + 2, x => x + 3', 'x => { return x + 2; }']) {
+    assert.throws(() => lowerPause(source.replace('x => x + 2', callback), options), /Outside/)
+  }
+  for (const change of [
+    source.replace('.then(x => x + 2)', '.then?.(x => x + 2)'),
+    source.replace('Promise.resolve(cell', 'Other.resolve(cell'),
+    source.replace('Promise.resolve(cell', 'Promise.resolve?.(cell'),
+  ]) assert.throws(() => lowerPause(change, options), /Outside/)
+  const broken = clone(plan)
+  broken.instructions.find(([op]) => op === 'awaitThenSettled')[2].op = '*'
+  assert.throws(() => startSteppedPauseFunction(broken, 3), /Outside/)
+})

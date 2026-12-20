@@ -5,6 +5,7 @@ import { afterCleanup, completion } from './portable-completion.mjs'
 import { observeScalar, finishFunction } from './portable-function-port.mjs'
 import { applyEagerOperator } from './portable-operators.mjs'
 import { pauseFunctionFormat } from './portable-pause.mjs'
+import { admitSettledAwait, isSettledAwait, makeAwaitReaction, runThenReaction } from './portable-promise-reaction.mjs'
 
 const tag = 'explicit-stack-state/4'
 const need = (ok) => { if (!ok) throw Error('Outside the explicit stack-state profile') }
@@ -43,8 +44,9 @@ function admit(plan) {
         depth++
         continue
       }
-      if (op === 'awaitSettled') {
-        need(row.length === 2 && depth >= 1 && (arg === 'resolve' || arg === 'reject'))
+      if (isSettledAwait(op)) {
+        need(depth >= 1)
+        admitSettledAwait(row, need)
         continue
       }
       if (op === 'loopFalse' || op === 'loopIfFalse') {
@@ -160,9 +162,13 @@ function advance(plan, state, reply) {
     // An internal reaction is a separate deterministic step. A caller
     // cannot see it as a host pause or supply its result.
     need(reply === undefined && reaction.pc === pc)
-    delete state.frame.reaction
-    if (reaction.settled.kind === 'reject') leave(plan, state, completion('throw', reaction.settled.value))
-    else { operands.push(reaction.settled.value); state.frame.pc++ }
+    if (reaction.kind === 'then') state.frame.reaction = runThenReaction(reaction, need)
+    else {
+      need(reaction.kind === 'resume-await')
+      delete state.frame.reaction
+      if (reaction.settled.kind === 'reject') leave(plan, state, completion('throw', reaction.settled.value))
+      else { operands.push(reaction.settled.value); state.frame.pc++ }
+    }
     state.steps++
     return null
   }
@@ -185,10 +191,9 @@ function advance(plan, state, reply) {
     else { operands.push(reply.value); state.frame.pc++ }
   } else {
     need(reply === undefined)
-    if (op === 'awaitSettled') {
+    if (isSettledAwait(op)) {
       const value = operands.pop()
-      need(value === null || typeof value === 'boolean' || integer(value))
-      state.frame.reaction = { kind: 'resume-await', pc, settled: { kind: arg, value } }
+      state.frame.reaction = makeAwaitReaction(rows[pc], pc, value, need)
       state.steps++
       return null
     }
