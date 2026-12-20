@@ -1820,7 +1820,7 @@ test('two serial chord settlements coexist with independently scoped labeled Fun
   const emitted = copy(emitTypeScriptModuleArtifact(typedFixture).moduleArtifact)
   const typed = lowerPause(emitted.javascript[emitted.entry], { functionPort: true })
   const { compileStaticGraph: compileTwoChord } = await load('two-chord/static-esm-graph.mjs')
-  const { linkedTwoChordFormat, lowerLinkedModuleEnvelope: lowerTwoChord,
+  const { linkedFigureEightFormat, linkedTwoChordFormat, lowerLinkedModuleEnvelope: lowerTwoChord,
     requiredLinkedEnvelopeCapability: checkTwoChord, createLinkedModuleStepper: stepTwoChord } =
     await load('two-chord/linked-module-envelope.mjs')
   const twoChordPlans = ['twochord-ok', 'twochord-reject'].map((dir) => {
@@ -1828,6 +1828,17 @@ test('two serial chord settlements coexist with independently scoped labeled Fun
       ['./' + m + '.js', readFileSync(resolve(root, 'two-chord/ring-esm-fixtures', dir, m + '.js'), 'utf8')]))
     return lowerTwoChord(compileTwoChord(src, './c.js', { asyncDag: 'two-chord-cycle', namespaces: true }))
   })
+  const eight = ['eight-ok', 'eight-reject', 'eight-tdz'].map((dir) => {
+    const src = Object.fromEntries(['c', 'watch', 'sibling', 'm0', 'm1', 'm2', 'm3'].map((m) =>
+      ['./' + m + '.js', readFileSync(resolve(root, 'two-chord/ring-esm-fixtures', dir, m + '.js'), 'utf8')]))
+    return lowerTwoChord(compileTwoChord(src, './c.js', { asyncDag: 'figure-eight-cycle', namespaces: true }))
+  })
+  const exportRead = { module: './c.js', export: 'latest', cell: './m1.js:val', type: 'number' }
+  const defaults = ['', 'null'].map((args) => lowerPause(
+    "export async function run(cell){const helper = async (a = 7) => { observe(a); return await pause('body'); };return await helper(" + args + ");}", {functionPort:true}))
+  const failsDefault = lowerPause("export async function run(cell){const helper = async (a = (() => { throw 13; })(), b) => { observe(999); return cell; };try { return await helper(undefined, cell = await pause('argument')); } finally { observe(cell); }}", {functionPort:true})
+  const badBitmap = copy(failsDefault)
+  badBitmap.instructions.find(([op]) => op === 'callHelper')[2] = 1
   const source = "export async function run(cell){try{outer:while(cell < 5){ inner:while(true){ cell = cell + 1; await pause('nested'); if(cell < 2){continue outer;} if(cell < 3){break;} break outer; } observe(cell); } return cell;}finally{observe(cell + 10);}}"
   const fn = lowerPause(source, { functionPort: true })
   const wrong = copy(fn)
@@ -1840,7 +1851,24 @@ test('two serial chord settlements coexist with independently scoped labeled Fun
   const tape = []
   let requests = 0
   class Endpoint extends RpcTarget {
-    capabilities() { return [linkedChordFormat, two, parallel, linkedTwoChordFormat] }
+    capabilities() { return [linkedChordFormat, two, parallel, linkedTwoChordFormat, linkedFigureEightFormat] }
+    runDefault(plan) {
+      const first = start(plan, 0)
+      const result = resume(plan, copy(first.checkpoint), {kind:'resolve', step:first.step, value:first.label === 'body' ? 9 : 5})
+      tape.push(['default', result.observations])
+      return result
+    }
+    runEight(version, plan) {
+      assert.equal(version, linkedFigureEightFormat)
+      assert.equal(checkTwoChord(plan), version)
+      const machine = stepTwoChord(plan, {exportRead})
+      const initial = machine.step()
+      machine.step()
+      assert.equal(machine.step(), null)
+      const result = machine.result()
+      tape.push(['eight', result.trace])
+      return { gate: initial.after.records.find(({id}) => id === './watch.js').phase, result }
+    }
     runTwoChord(version, plan) {
       assert.equal(version, linkedTwoChordFormat)
       assert.equal(checkTwoChord(plan), version)
@@ -1914,7 +1942,7 @@ test('two serial chord settlements coexist with independently scoped labeled Fun
   }
   try {
     const rpc = RPC(http('https://fixture.invalid/serial-chord-and-labels'))
-    assert.deepEqual(await rpc.capabilities(), [linkedChordFormat, two, parallel, linkedTwoChordFormat])
+    assert.deepEqual(await rpc.capabilities(), [linkedChordFormat, two, parallel, linkedTwoChordFormat, linkedFigureEightFormat])
     await assert.rejects(async () => rpc.run(linkedChordFormat, plans[0]))
     const dir = 'chord-ok'
     const olderSource = Object.fromEntries(['c', 'watch', 'sibling', 'm0', 'm1', 'm2', 'm3'].map((m) =>
@@ -1948,11 +1976,16 @@ test('two serial chord settlements coexist with independently scoped labeled Fun
     await assert.rejects(async () => rpc.matrix({ ...request, descriptor: { ...request.descriptor, reactions: 'combined' } }),
       /descriptor mismatch/)
     assert.deepEqual(tape, [])
+    await assert.rejects(async () => rpc.runDefault(badBitmap), /Outside/)
+    await assert.rejects(async () => rpc.runEight(linkedTwoChordFormat, eight[0]))
+    assert.deepEqual(tape, [])
     const before = requests
-    const [success, labels, early, late, sibling, matrixResult, bundleResult, commonChordResult, twoOk, twoReject, typedOk, typedReject, ...parallelRuns] = await Promise.all([
+    const [success, labels, early, late, sibling, matrixResult, bundleResult, commonChordResult, twoOk, twoReject, typedOk, typedReject,
+      eightOk, eightReject, eightTdz, omitted, nullArg, throwDefault, ...parallelRuns] = await Promise.all([
       rpc.run(two, plans[0]), rpc.runLabels(fn), rpc.run(two, plans[1]), rpc.run(two, plans[2]), rpc.sibling(),
       rpc.matrix(request), ...common.map((r) => rpc.common(r)),
       ...twoChordPlans.map((p) => rpc.runTwoChord(linkedTwoChordFormat, p)), rpc.runTyped(typed, false), rpc.runTyped(typed, true),
+      ...eight.map((p) => rpc.runEight(linkedFigureEightFormat, p)), ...[...defaults, failsDefault].map((p) => rpc.runDefault(p)),
       ...parallelPlans.map((p) => rpc.runParallel(parallel, p)),
     ])
     assert.equal(requests - before, 1)
@@ -1988,12 +2021,29 @@ test('two serial chord settlements coexist with independently scoped labeled Fun
       result:{result:{kind:'return',value:49},observations:[5,10,19]} })
     assert.deepEqual(typedReject, { caller:'argument', callee:null, parameters:null,
       result:{result:{kind:'throw',value:'halt'},observations:[2]} })
+    assert.deepEqual([eightOk, eightReject, eightTdz].map(({gate,result}) =>
+      [gate,result.status,result.trace.map(([,n])=>n),result.output?.value]), [
+      ['async','ok',[1,3,3,2,9,8,8,2,2,0],8],
+      ['async','FixtureRejection',[1,3,3,2,9],undefined],
+      ['async','ReferenceError',[1,3,3,2,9],undefined],
+    ])
+    const nativeDefault = (a = 7) => ({result:{kind:'return',value:9},observations:[a]})
+    assert.deepEqual([omitted,nullArg], [nativeDefault(),nativeDefault(null)])
+    const nativeTape = []
+    let cell = 0
+    const nativeThrow = async () => {
+      const helper = async (a = (() => { throw 13 })(), b) => { nativeTape.push(999); return cell }
+      try { return await helper(undefined, cell = await Promise.resolve(5)) } finally { nativeTape.push(cell) }
+    }
+    await assert.rejects(nativeThrow, (x) => x === 13)
+    assert.deepEqual(throwDefault, {result:{kind:'throw',value:13},observations:nativeTape})
     assert.deepEqual(matrixResult, parallelRuns[0].result)
     assert.deepEqual(commonChordResult, matrixResult)
     assert.deepEqual(bundleResult, runCommon(bundle))
     assert.equal(bundleResult.status, 'ok')
     assert.deepEqual(tape, [['module', success.result.trace], ['function', [2, 13]],
       ['module', early.result.trace], ['module', late.result.trace], ['matrix', matrixResult.trace], ['common', bundleResult.trace], ['common', commonChordResult.trace], ['two-chord', twoOk.result.trace], ['two-chord', twoReject.result.trace],
-      ['typed', [5,10,19]], ['typed', [2]], ...parallelRuns.map(({ result }) => ['parallel', result.trace])])
+      ['typed', [5,10,19]], ['typed', [2]], ...[eightOk,eightReject,eightTdz].map(({result})=>['eight',result.trace]),
+      ['default',[7]], ['default',[null]], ['default',[5]], ...parallelRuns.map(({ result }) => ['parallel', result.trace])])
   } finally { globalThis.fetch = saved }
 })

@@ -342,3 +342,10 @@ releases once on success and not on rejection. An unchanged, locally emitted
 TypeScript fixture is lowered to the portable Function plan without running
 the emitted JavaScript. The caller argument rejection never enters the
 helper; the successful body resumes to 49 with observations [5, 10, 19].
+
+The figure-eight profile leaves the outside watcher gated before settlement
+and exposes live value 8 only on success. Expected rejection and TDZ publish
+their fixture traces but no output. The mixed batch also distinguishes an
+omitted helper argument from explicit null and preserves the later argument
+assignment before the first default throws. A malformed argument bitmap and
+the wrong module capability are rejected before publication.
