@@ -84,3 +84,44 @@ test('physical stepped route follows the same selected awaits and cleanup chrono
   const past = startSteppedPauseFunction(plan, 4)
   assert.throws(() => resumeSteppedPauseFunction(plan, clone(past.checkpoint), { kind: 'resolve', step: past.step + 1, value: 7 }), /Outside/)
 })
+
+test('nested helper frame and binding-free handler survive stepped replay', async () => {
+  const { startSteppedPauseFunction, resumeSteppedPauseFunction } = await import('./portable-step-state.mjs')
+  const source = "export async function run(cell) { const helper = async () => { observe(cell); throw await pause('inside'); }; try { return 10 + (cell && await helper()); } catch { observe(cell + 10); return cell + 20; } finally { observe(cell + 30); await pause('cleanup'); } }"
+  const plan = clone(lowerPause(source, { functionPort: true }))
+  for (const input of [0, 1]) {
+    let stepped = startSteppedPauseFunction(plan, input)
+    let old = startPauseFunction(plan, input)
+    const chronology = []
+    while (stepped.kind === 'pause') {
+      assert.deepEqual([stepped.label, stepped.step], [old.label, old.step])
+      chronology.push(stepped.label)
+      if (stepped.label === 'inside') {
+        assert.equal(stepped.checkpoint.frame.phase, 'helper')
+        assert.equal(stepped.checkpoint.caller.phase, 'body')
+        assert.deepEqual(stepped.checkpoint.caller.operands, [10])
+        assert.deepEqual(stepped.checkpoint.cells, { entry: 1 })
+        const untouched = clone(stepped.checkpoint)
+        assert.throws(() => resumeSteppedPauseFunction(plan, stepped.checkpoint,
+          { kind: 'resolve', step: stepped.step + 1, value: 0 }), /Outside/)
+        assert.deepEqual(stepped.checkpoint, untouched)
+        const forged = clone(untouched)
+        forged.caller.operands[0] = 99
+        assert.throws(() => resumeSteppedPauseFunction(plan, forged,
+          { kind: 'resolve', step: stepped.step, value: 0 }), /Outside/)
+      } else {
+        assert.equal(stepped.checkpoint.frame.phase, 'cleanup')
+        assert.equal(stepped.checkpoint.caller, null)
+        assert.deepEqual(stepped.checkpoint.pending, { kind: 'return', value: input ? 21 : 10 })
+      }
+      const reply = { kind: 'resolve', step: stepped.step, value: 7 }
+      stepped = resumeSteppedPauseFunction(plan, clone(stepped.checkpoint), reply)
+      old = resumePauseFunction(plan, clone(old.checkpoint), reply)
+    }
+    assert.deepEqual(chronology, input ? ['inside', 'cleanup'] : ['cleanup'])
+    assert.deepEqual(stepped, old)
+    assert.deepEqual(stepped, input
+      ? { result: { kind: 'return', value: 21 }, observations: [1, 11, 31] }
+      : { result: { kind: 'return', value: 10 }, observations: [30] })
+  }
+})

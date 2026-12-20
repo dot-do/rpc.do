@@ -4,21 +4,25 @@ import { observeScalar, finishFunction } from './portable-function-port.mjs'
 import { applyEagerOperator } from './portable-operators.mjs'
 import { pauseFunctionFormat } from './portable-pause.mjs'
 
-const tag = 'explicit-stack-state/2'
+const tag = 'explicit-stack-state/3'
 const need = (ok) => { if (!ok) throw Error('Outside the explicit stack-state profile') }
 const exact = (v, keys) => v && typeof v === 'object' && Object.keys(v).sort().join() === keys
 const integer = (v) => Number.isSafeInteger(v) && Math.abs(v) <= 1_000_000 && !Object.is(v, -0)
 const binary = new Set(['+', '-', '*'])
 const shortCircuit = new Set(['&&', '||'])
 const validLabel = (v) => typeof v === 'string' && /^[a-z][a-z0-9-]{0,15}$/.test(v)
-const pin = (plan) => JSON.stringify([plan.format, plan.initial, plan.instructions, plan.cleanup, plan.helper])
+const pin = (plan) => JSON.stringify([plan.format, plan.initial, plan.instructions, plan.cleanup, plan.helper,
+  ...(Object.hasOwn(plan, 'handler') ? [plan.handler] : [])])
+const frame = (phase) => ({ phase, pc: 0, operands: [] })
 
 // Independently admit an intentionally strict intersection of the stack
-// plans. Only forward short-circuit branches; no helper, handlers, or host state.
+// plans. One helper frame and binding-free handler; no hidden host state.
 function admit(plan) {
-  need(exact(plan, 'cleanup,format,helper,initial,instructions') && plan.format === pauseFunctionFormat &&
-    plan.initial === null && plan.helper === null)
-  function block(rows, cleanup) {
+  need((exact(plan, 'cleanup,format,helper,initial,instructions') ||
+    exact(plan, 'cleanup,format,handler,helper,initial,instructions')) &&
+    plan.format === pauseFunctionFormat && plan.initial === null)
+  let calls = 0
+  function block(rows, cleanup, helper = false) {
     need(Array.isArray(rows) && rows.length > 0 && rows.length <= 42)
     let depth = 0
     const joinDepth = new Map()
@@ -41,6 +45,10 @@ function admit(plan) {
       if (binary.has(op)) { need(depth >= 2); depth-- }
       else if (op === 'getCell') depth++
       else if (op === 'setCell') need(depth >= 1)
+      else if (op === 'callHelper') {
+        need(!helper && plan.helper !== null && ++calls === 1)
+        depth++
+      }
       else if (op === 'observe' || op === 'drop') { need(depth === 1); depth-- }
       else {
         need((op === 'return' || op === 'throw') && depth === 1 && index === rows.length - 1)
@@ -52,17 +60,34 @@ function admit(plan) {
   }
   block(plan.instructions, false)
   if (plan.cleanup !== null) block(plan.cleanup, true)
+  if (Object.hasOwn(plan, 'handler')) block(plan.handler, false)
+  if (plan.helper !== null) {
+    need(calls === 1)
+    block(plan.helper, false, true)
+  }
 }
 
 function initial(plan, input) {
-  return { format: tag, plan: pin(plan), input, steps: 0, frame: { phase: 'body', pc: 0, operands: [] },
+  return { format: tag, plan: pin(plan), input, steps: 0, frame: frame('body'), caller: null,
     cells: { entry: input }, tape: [], pending: null, outcome: null, replies: [] }
 }
 
 function leave(plan, state, completionRecord) {
-  if (state.frame.phase === 'body' && plan.cleanup !== null) {
+  if (state.frame.phase === 'helper') {
+    need(state.caller !== null)
+    state.frame = state.caller
+    state.caller = null
+    if (completionRecord.kind === 'return') {
+      state.frame.operands.push(completionRecord.value)
+      state.frame.pc++
+      return
+    }
+  }
+  if (state.frame.phase === 'body' && completionRecord.kind === 'throw' && Object.hasOwn(plan, 'handler')) {
+    state.frame = frame('handler')
+  } else if ((state.frame.phase === 'body' || state.frame.phase === 'handler') && plan.cleanup !== null) {
     state.pending = completionRecord
-    state.frame = { phase: 'cleanup', pc: 0, operands: [] }
+    state.frame = frame('cleanup')
   } else {
     const result = state.pending === null ? completionRecord : afterCleanup(state.pending, completionRecord)
     state.outcome = finishFunction(result, state.tape, need)
@@ -71,10 +96,20 @@ function leave(plan, state, completionRecord) {
   }
 }
 
+function codeSection(plan, phase) {
+  const body = plan.instructions.length
+  const cleanup = plan.cleanup?.length ?? 0
+  if (phase === 'body') return [plan.instructions, 0]
+  if (phase === 'cleanup') return [plan.cleanup, body]
+  if (phase === 'helper') return [plan.helper, body + cleanup]
+  need(phase === 'handler')
+  return [plan.handler, body + cleanup + (plan.helper?.length ?? 0)]
+}
+
 function advance(plan, state, reply) {
-  need(state.outcome === null && state.steps < 86)
+  need(state.outcome === null && state.steps < 171)
   const { phase, pc, operands } = state.frame
-  const rows = phase === 'body' ? plan.instructions : plan.cleanup
+  const [rows, offset] = codeSection(plan, phase)
   if (pc === rows.length) {
     need(phase === 'cleanup' && reply === undefined)
     leave(plan, state, completion('normal'))
@@ -83,7 +118,7 @@ function advance(plan, state, reply) {
   }
   const [op, arg] = rows[pc]
   if (op === 'await') {
-    const step = (phase === 'body' ? 0 : plan.instructions.length) + pc
+    const step = offset + pc
     if (reply === undefined) return { kind: 'pause', label: arg, step }
     need(exact(reply, 'kind,step,value') && reply.step === step &&
       (reply.kind === 'resolve' ? integer(reply.value) :
@@ -98,7 +133,13 @@ function advance(plan, state, reply) {
     else if (op === 'setCell') state.cells.entry = operands.at(-1)
     else if (op === 'observe') observeScalar(state.tape, operands.pop(), need)
     else if (op === 'drop') operands.pop()
-    else if (shortCircuit.has(op)) {
+    else if (op === 'callHelper') {
+      need(state.caller === null)
+      state.caller = state.frame
+      state.frame = frame('helper')
+      state.steps++
+      return null
+    } else if (shortCircuit.has(op)) {
       const lhs = operands.at(-1)
       if (op === '&&' ? !lhs : lhs) state.frame.pc = arg - 1
       else operands.pop()
@@ -128,10 +169,10 @@ export function startExplicitState(plan, input) {
 // Reconstruct the entire prefix from the declared input and reply history.
 // State supplied by a transport never supplies trusted cells, frames or tape.
 function restore(plan, snapshot) {
-  need(exact(snapshot, 'cells,format,frame,input,outcome,pending,plan,replies,steps,tape') &&
+  need(exact(snapshot, 'caller,cells,format,frame,input,outcome,pending,plan,replies,steps,tape') &&
     snapshot.format === tag && snapshot.plan === pin(plan) && integer(snapshot.input) &&
-    Number.isInteger(snapshot.steps) && snapshot.steps >= 0 && snapshot.steps <= 86 &&
-    Array.isArray(snapshot.replies) && snapshot.replies.length <= 84)
+    Number.isInteger(snapshot.steps) && snapshot.steps >= 0 && snapshot.steps <= 171 &&
+    Array.isArray(snapshot.replies) && snapshot.replies.length <= 168)
   const state = initial(plan, snapshot.input)
   let used = 0
   while (state.steps < snapshot.steps) {

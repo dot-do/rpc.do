@@ -232,3 +232,16 @@ a skipped awaited operand issues no pause and the pending completion is
 retained as cleanup pauses. Unselected arbitrary branch/call/handler
 forms remain unsupported. This is not the default route or a replacement
 for the broader interpreter.
+
+Stepped state version 3 adds one explicit optional caller frame and
+binding-free handler phase. A helper pause exposes current helper PC,
+caller PC and operands, and the shared entry cell separately. A helper
+return pushes its value back into the caller; a helper throw clears the
+caller slot and routes through the body handler or cleanup as appropriate.
+The handler is pinned and independently admitted, and uses its own
+occurrence offsets. The comparison exercises selected and skipped helper,
+catch, then paused cleanup, and verifies both engines have identical pause
+IDs and final observations. Returned checkpoints are pure data; rejecting
+an incorrect reply leaves the supplied snapshot unchanged. No unrestricted
+frame stack, catch binding, arbitrary conditional tree or job scheduler is
+included.
