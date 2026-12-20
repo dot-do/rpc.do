@@ -1,5 +1,5 @@
 import { isDeepStrictEqual } from 'node:util'
-import { admitLoops, executionStepLimit } from './portable-loop-shape.mjs'
+import { admitLoops, executionStepLimit, pauseOccurrence } from './portable-loop-shape.mjs'
 import { helperOffset } from './portable-helper-location.mjs'
 import { afterCleanup, completion } from './portable-completion.mjs'
 import { observeScalar, finishFunction } from './portable-function-port.mjs'
@@ -82,7 +82,7 @@ function admit(plan) {
     block(plan.helper, false, true)
   }
   if (loops) need([plan.instructions, plan.cleanup, plan.handler].every((rows) =>
-    !rows || rows.every(([op]) => op !== 'await' && op !== 'callHelper')))
+    !rows || rows.every(([op]) => op !== 'callHelper')))
 }
 
 function initial(plan, input) {
@@ -136,7 +136,7 @@ function advance(plan, state, reply) {
   }
   const [op, arg] = rows[pc]
   if (op === 'await') {
-    const step = offset + pc
+    const step = pauseOccurrence(offset + pc, state.replies)
     if (reply === undefined) return { kind: 'pause', label: arg, step }
     need(exact(reply, 'kind,step,value') && reply.step === step &&
       (reply.kind === 'resolve' ? integer(reply.value) :
@@ -192,7 +192,7 @@ function restore(plan, snapshot) {
   need(exact(snapshot, 'caller,cells,format,frame,input,outcome,pending,plan,replies,steps,tape') &&
     snapshot.format === tag && snapshot.plan === pin(plan) && integer(snapshot.input) &&
     Number.isInteger(snapshot.steps) && snapshot.steps >= 0 && snapshot.steps <= executionStepLimit &&
-    Array.isArray(snapshot.replies) && snapshot.replies.length <= 210)
+    Array.isArray(snapshot.replies) && snapshot.replies.length <= executionStepLimit)
   const state = initial(plan, snapshot.input)
   let used = 0
   while (state.steps < snapshot.steps) {

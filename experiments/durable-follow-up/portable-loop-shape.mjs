@@ -13,10 +13,23 @@ export function admitLoops(rows, need) {
     need(back?.[0] === 'loopBack' && back.length === 2 &&
       Number.isInteger(back[1]) && back[1] >= end && back[1] < index)
     for (const op of rows.slice(back[1], exit).map((instruction) => instruction?.[0]))
-      need(!['&&', '||', 'ifFalse', 'jump', 'await', 'callHelper'].includes(op))
+      need(!['&&', '||', 'ifFalse', 'jump', 'callHelper'].includes(op))
     backEdges.add(exit - 1)
     end = exit
   }
   need(rows.every((row, i) => row?.[0] !== 'loopBack' || backEdges.has(i)))
   return backEdges.size > 0
+}
+
+// Every admitted static section and helper range fits below this stride.
+// Preserve the original static numeric ID for the first visit to a site.
+const pauseStride = 256
+export function pauseOccurrence(site, replies, settled = replies.length) {
+  needSite(site)
+  let previous = 0
+  for (let i = 0; i < settled; i++) if (replies[i].step % pauseStride === site) previous++
+  return site + pauseStride * previous
+}
+function needSite(site) {
+  if (!Number.isInteger(site) || site < 0 || site >= pauseStride) throw Error('Pause instruction outside profile')
 }

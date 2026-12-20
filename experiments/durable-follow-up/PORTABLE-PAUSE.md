@@ -268,3 +268,14 @@ Each executed step consumes fuel even on a nonterminating loop; depletion
 is outside source catch/finally. Authored native controls check condition
 side-effect order, repeated body observations, zero iterations, and
 restore mid-loop through a JSON state.
+
+The flat stack `while` profile now also admits modeled pause inside its
+condition or expression-only body. A reply addresses the static instruction
+site plus the number of previously settled replies at that site, calculated
+from the validated replay prefix. The first visit retains its previous
+numeric ID; later iterations use separate IDs even with an identical
+label. Both runners match an authored three-iteration native control and
+reject a prior iteration's reply without changing the supplied checkpoint.
+Execution fuel remains outside source catch/finally. Nested loops,
+break/continue, and plans combining loops with helpers are still rejected.
+No native Promise scheduler is involved.

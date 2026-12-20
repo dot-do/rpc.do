@@ -205,6 +205,53 @@ test('loop fuel is not catchable and cannot be overwritten by finally', async ()
   assert.throws(() => runStackFunction(plan, 0), /Outside/)
   assert.throws(() => startSteppedPauseFunction(plan, 0), /Outside/)
   assert.throws(() => runValuesFunction(lowerValues(infinite, { functionPort: true }), 0), /Outside/)
-  assert.throws(() => lowerPause(infinite.replace('function run', 'async function run'), { functionPort: true }), /Outside/)
   assert.throws(() => lowerPause(infinite.replace('cell = cell;', 'break;'), { functionPort: true, sync: true }), /Outside/)
+})
+
+test('repeated loop pauses have stable distinct occurrences across restores', async () => {
+  const { startSteppedPauseFunction, resumeSteppedPauseFunction } = await import('./portable-step-state.mjs')
+  const source = "export async function run(cell) { try { while (cell < 4) { observe(cell); cell = cell + await pause('delta'); } return cell; } finally { observe(cell + 10); } }"
+  const plan = clone(lowerPause(source, { functionPort: true }))
+  const replies = [1, 1, 2]
+  const tape = []
+  const nativeLabels = []
+  const observe = (value) => tape.push(value)
+  const pause = async (label) => { nativeLabels.push(label); return replies[nativeLabels.length - 1] }
+  const native = async (cell) => {
+    try { while (cell < 4) { observe(cell); cell = cell + await pause('delta') } return cell }
+    finally { observe(cell + 10) }
+  }
+  const expected = { result: { kind: 'return', value: await native(0) }, observations: tape }
+  let stepped = startSteppedPauseFunction(plan, 0)
+  let old = startPauseFunction(plan, 0)
+  const steps = []
+  const labels = []
+  for (const value of replies) {
+    assert.equal(stepped.kind, 'pause')
+    assert.deepEqual([stepped.label, stepped.step], [old.label, old.step])
+    if (steps.length > 0) {
+      const replayed = clone(stepped.checkpoint)
+      const wrong = { kind: 'resolve', step: steps.at(-1), value }
+      assert.throws(() => resumeSteppedPauseFunction(plan, replayed, wrong), /Outside/)
+      assert.deepEqual(replayed, stepped.checkpoint)
+      assert.throws(() => resumePauseFunction(plan, clone(old.checkpoint), wrong), /Outside/)
+    }
+    steps.push(stepped.step)
+    labels.push(stepped.label)
+    const reply = { kind: 'resolve', step: stepped.step, value }
+    stepped = resumeSteppedPauseFunction(plan, clone(stepped.checkpoint), reply)
+    old = resumePauseFunction(plan, clone(old.checkpoint), reply)
+  }
+  assert.equal(new Set(steps).size, 3)
+  assert.deepEqual(labels, nativeLabels)
+  assert.deepEqual(stepped, expected)
+  assert.deepEqual(old, expected)
+  assert.deepEqual(expected, { result: { kind: 'return', value: 4 }, observations: [0, 1, 2, 14] })
+})
+
+test('fuel aborts an async loop without reaching its pause or source rescue', async () => {
+  const { startSteppedPauseFunction } = await import('./portable-step-state.mjs')
+  const plan = lowerPause("export async function run(cell){ try { while (true) { cell = cell; } return await pause('unreachable'); } catch { return 2; } finally { return 3; } }", { functionPort: true })
+  assert.throws(() => startSteppedPauseFunction(plan, 0), /Outside/)
+  assert.throws(() => startPauseFunction(plan, 0), /Outside/)
 })

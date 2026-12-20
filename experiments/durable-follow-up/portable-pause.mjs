@@ -1,5 +1,5 @@
 import ts from 'typescript'
-import { admitLoops, executionStepLimit } from './portable-loop-shape.mjs'
+import { admitLoops, executionStepLimit, pauseOccurrence } from './portable-loop-shape.mjs'
 import { helperOffset } from './portable-helper-location.mjs'
 import { lowerEagerTerm } from './portable-eager-lowering.mjs'
 import { isEagerOperator, applyEagerOperator } from './portable-operators.mjs'
@@ -146,7 +146,7 @@ export function lowerPause(source, { functionPort = false, sync = false } = {}) 
       }
     }
     for (const [i, stmt] of items.entries()) {
-      if (functionPort && sync && ts.isWhileStatement(stmt)) {
+      if (functionPort && ts.isWhileStatement(stmt)) {
         need(i < items.length - 1 && ts.isBlock(stmt.statement) &&
           stmt.statement.statements.length > 0 && stmt.statement.statements.length <= 8)
         const condition = code.length
@@ -269,7 +269,7 @@ function validatePlan(plan, functionPort = false) {
     block(plan.helper, false, true)
   }
   if (loops) need([plan.instructions, plan.cleanup, plan.handler].every((rows) =>
-    !rows || rows.every(([op]) => op !== 'await' && op !== 'callHelper')))
+    !rows || rows.every(([op]) => op !== 'callHelper')))
 }
 
 function validateAnswer(answer, step) {
@@ -293,7 +293,7 @@ function drive(plan, replies, input, tape) {
       const [op, arg] = rows[pc]
       if (op === 'push') stack.push(arg)
       else if (op === 'await') {
-        const step = pc + offset
+        const step = pauseOccurrence(pc + offset, replies, used)
         if (used === replies.length) return { kind: 'pause', step, label: arg }
         const answer = replies[used++]
         validateAnswer(answer, step)
@@ -359,7 +359,7 @@ export function startPause(plan) {
 export function resumePause(plan, checkpoint, answer) {
   validatePlan(plan)
   need(exact(checkpoint, 'format,plan,replies') && checkpoint.format === pauseFormat &&
-    checkpoint.plan === pin(plan) && Array.isArray(checkpoint.replies) && checkpoint.replies.length <= 210)
+    checkpoint.plan === pin(plan) && Array.isArray(checkpoint.replies) && checkpoint.replies.length <= executionStepLimit)
   const previous = drive(plan, checkpoint.replies)
   need(previous.kind === 'pause')
   validateAnswer(answer, previous.step)
@@ -386,7 +386,7 @@ export function resumePauseFunction(plan, checkpoint, answer) {
   validatePlan(plan, true)
   need(exact(checkpoint, 'format,input,plan,replies') && checkpoint.format === pauseFunctionFormat &&
     checkpoint.plan === pin(plan) && numeric(checkpoint.input) &&
-    Array.isArray(checkpoint.replies) && checkpoint.replies.length <= 210)
+    Array.isArray(checkpoint.replies) && checkpoint.replies.length <= executionStepLimit)
   const previous = drive(plan, checkpoint.replies, checkpoint.input, [])
   need(previous.kind === 'pause')
   validateAnswer(answer, previous.step)
