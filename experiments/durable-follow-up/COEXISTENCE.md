@@ -110,6 +110,27 @@ relative path and mismatched profile without publishing observations.
 No dynamic host resolver, runtime-loaded source, external permissions or
 general JavaScript module parity is implied.
 
+## Explicit bounded result-port composition
+
+Existing static ESM plans export observations, not typed result ports, and
+the values profile admits a zero-parameter entry. Neither has a composable
+output/input ABI. This opt-in numeric fixture instead admits two exact
+module plans and one exact Function template under a separate wire version
+and fixture-only authorization. Only the admitted entry point's single
+bounded integer observation is deliberately designated as its count output.
+A fixed, checked literal slot specializes the existing Function IR; its
+own validator still runs. No generic extraction from arbitrary traces or
+arbitrary program rewriting is possible. Both local and wire tests assert
+the named output, input, and completion sequence, not just final arithmetic.
+
+The wire batch rejects unapproved module/template, a different port or
+scope, and an unknown wire version before invoking either interpreter.
+The two valid plans evaluate independently. This is a concrete execution
+boundary experiment, not a general Program link ABI or a proof. A wider
+design should add first-class input/output signatures and an explicit
+value encoding and effect authority contract instead of designating trace
+observations as results.
+
 ## Offline reproduction
 
 Use a local RPC checkout with Bun 1.3+, its installed TypeScript 5.9.3 and

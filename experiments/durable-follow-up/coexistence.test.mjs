@@ -717,3 +717,68 @@ test('typed await and bundle-only dynamic import retain independent traces in on
     assert.deepEqual(published, cases.map(({ expected }) => expected))
   } finally { globalThis.fetch = saved }
 })
+
+test('one explicit module result port feeds a bounded Function invocation', async () => {
+  // This opt-in adapter closes over exact trusted fixture artifacts, not a
+  // convention that every module observation can be consumed as a result.
+  const { createNumericComposition, compositionFormat } = await import('./numeric-composition.mjs')
+  const modulePlan = (input) => compileStaticGraph({
+    './source.js': 'export const count = ' + input + ';',
+    './entry.js': 'import { count } from "./source.js"; observe(count);',
+  }, './entry.js')
+  const entries = [4, 7].map(modulePlan)
+  const template = lowerValuesV5('export function run() { return 0 * 3 + 2; }')
+  const dispatches = []
+  const compose = createNumericComposition({
+    entries, template,
+    runModule(plan) { dispatches.push('module'); return runStaticGraph(plan) },
+    runFunction(plan) { dispatches.push('function'); return runValuesV5(plan) },
+  })
+  const envelope = (module) => ({
+    format: compositionFormat, scope: 'numeric-fixture', module, fn: template,
+    binding: { from: 'count', to: 'input', type: 'bounded-int' },
+  })
+  const expected = [4, 7].map((n) => ({
+    trace: [['module.result', 'count', n], ['function.input', 'input', n], ['function.return', n * 3 + 2]],
+    result: n * 3 + 2,
+  }))
+  assert.deepEqual(entries.map((module) => compose.run(compositionFormat, copy(envelope(module)))), expected)
+  assert.throws(() => compose.run(compositionFormat, envelope(modulePlan(8))), /unapproved module/)
+  assert.deepEqual(dispatches.splice(0), ['module', 'function', 'module', 'function'])
+  const published = []
+  let batches = 0
+  class Endpoint extends RpcTarget {
+    capabilities() { return compose.capabilities() }
+    run(version, plan) {
+      const output = compose.run(version, plan)
+      published.push(output)
+      return output
+    }
+  }
+  const endpoint = new Endpoint()
+  const saved = globalThis.fetch
+  globalThis.fetch = (url, init) => {
+    assert.equal(String(url), 'https://fixture.invalid/numeric-composition')
+    batches++
+    return newHttpBatchRpcResponse(new Request(url, init), endpoint)
+  }
+  try {
+    const rpc = RPC(http('https://fixture.invalid/numeric-composition'))
+    assert.deepEqual(await rpc.capabilities(), {
+      format: compositionFormat, authority: 'admitted-numeric-fixture-only', effects: [],
+    })
+    const invalid = [
+      rpc.run(compositionFormat, { ...envelope(modulePlan(8)) }),
+      rpc.run(compositionFormat, { ...envelope(entries[0]), binding: { from: 'host', to: 'input', type: 'bounded-int' } }),
+      rpc.run(compositionFormat, { ...envelope(entries[0]), fn: lowerValuesV5('export function run() { return 99; }') }),
+      rpc.run(compositionFormat, { ...envelope(entries[0]), scope: 'another-fixture' }),
+      rpc.run('portable-numeric-composition/2', envelope(entries[0])),
+    ]
+    const mixed = await Promise.allSettled([...invalid, ...entries.map((module) => rpc.run(compositionFormat, copy(envelope(module))))])
+    assert.equal(batches, 2) // negotiation, then one mixed batch
+    assert(mixed.slice(0, invalid.length).every((result) => result.status === 'rejected'))
+    assert.deepEqual(mixed.slice(invalid.length), expected.map((value) => ({ status: 'fulfilled', value })))
+    assert.deepEqual(published, expected)
+    assert.deepEqual(dispatches, ['module', 'function', 'module', 'function'])
+  } finally { globalThis.fetch = saved }
+})
