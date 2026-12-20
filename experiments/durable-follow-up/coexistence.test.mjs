@@ -1024,3 +1024,102 @@ test('queued module output resumes a paused Function without re-publishing invoc
 
   } finally { globalThis.fetch = saved }
 })
+
+test('a designated module port selects exactly one await while both arms are admitted', async () => {
+  const { compileStaticGraph: compile } = await load('linked/static-esm-graph.mjs')
+  const { lowerLinkedModuleEnvelope, requiredLinkedEnvelopeCapability, runLinkedModuleEnvelope,
+    linkedEnvelopeDynamicCapability } = await load('linked/linked-module-envelope.mjs')
+  const { lowerPause, startPauseFunction, resumePauseFunction, pauseFunctionFormat } = await load('queued-function/portable-pause.mjs')
+  const cap = 'module-conditional-pause/1'
+  const exportRead = { module: './state.js', export: 'count', cell: './state.js:count', type: 'number' }
+  const wire = (n) => lowerLinkedModuleEnvelope(compile({
+    './state.js': 'export let count = 1; observe(count); await pause(1); count = ' + n + ';',
+    './entry.js': "import * as ns from './state.js'; observe(ns.count);",
+  }, './entry.js', { asyncDag: 'queued', namespaces: true }))
+  const programs = [wire(1), wire(0)]
+  const fn = lowerPause("export async function run(cell){ try { return cell ? await pause('taken') : await pause('alternate'); } finally { observe(cell); } }", { functionPort: true })
+  const canonicalDynamic = lowerLinkedModuleEnvelope(compile({
+    './entry.mjs': "observe(3); const first = await import('./data.mjs'); observe(first.value); const second = await import('./data.mjs'); observe(first === second);",
+    './data.mjs': 'export let value = 2; observe(value); value = 8;',
+    './unused.mjs': 'observe(99);',
+  }, './entry.mjs', { dynamic: true }))
+  assert.equal(requiredLinkedEnvelopeCapability(canonicalDynamic), linkedEnvelopeDynamicCapability)
+  const dynamicExpected = { status: 'ok', trace: [['./entry.mjs', 3], ['./data.mjs', 2], ['./entry.mjs', 8], ['./entry.mjs', true]] }
+  assert.deepEqual(runLinkedModuleEnvelope(canonicalDynamic), dynamicExpected)
+  const published = [], active = new Map()
+  class Endpoint extends RpcTarget {
+    capabilities() { return [cap, pauseFunctionFormat, linkedEnvelopeDynamicCapability] }
+    start(version, invocation, module, plan) {
+      assert.equal(version, cap)
+      assert(!active.has(invocation), 'invocation already active')
+      // The pinned bounded start validates the full IR without dispatch.
+      // Its provisional pause is discarded, never returned or published.
+      startPauseFunction(plan, 0)
+      assert.deepEqual(plan, fn)
+      assert.deepEqual(module, programs[invocation])
+      const output = runLinkedModuleEnvelope(module, { exportRead })
+      const pause = startPauseFunction(plan, output.output.value)
+      const checkpoint = JSON.stringify(pause.checkpoint)
+      active.set(invocation, checkpoint)
+      published.push(['module', invocation, output.trace, pause.label])
+      return { step: pause.step, label: pause.label, checkpoint }
+    }
+    resume(version, invocation, checkpoint, answer) {
+      assert.equal(version, cap)
+      assert.equal(active.get(invocation), checkpoint)
+      const completion = resumePauseFunction(fn, JSON.parse(checkpoint), answer)
+      active.delete(invocation)
+      published.push(['function', invocation, completion.observations])
+      return completion
+    }
+    run(version, module) {
+      assert.equal(version, linkedEnvelopeDynamicCapability)
+      assert.deepEqual(module, canonicalDynamic)
+      const result = runLinkedModuleEnvelope(module)
+      published.push(['dynamic', result.trace])
+      return result
+    }
+  }
+  const saved = globalThis.fetch
+  const endpoint = new Endpoint()
+  let batches = 0
+  globalThis.fetch = (url, init) => {
+    assert.equal(String(url), 'https://fixture.invalid/conditional-pause')
+    batches++
+    return newHttpBatchRpcResponse(new Request(url, init), endpoint)
+  }
+  try {
+    const rpc = RPC(http('https://fixture.invalid/conditional-pause'))
+    assert.deepEqual(await rpc.capabilities(), [cap, pauseFunctionFormat, linkedEnvelopeDynamicCapability])
+    const bad = copy(fn)
+    bad.instructions.find(([op, label]) => op === 'await' && label === 'alternate')[0] = 'unsupported'
+    const [malformed, taken, dynamic, alternate] = await Promise.allSettled([
+      rpc.start(cap, 0, programs[0], bad), rpc.start(cap, 0, programs[0], fn),
+      rpc.run(linkedEnvelopeDynamicCapability, canonicalDynamic), rpc.start(cap, 1, programs[1], fn),
+    ])
+    assert.equal(batches, 2)
+    assert.equal(malformed.status, 'rejected')
+    assert.match(String(malformed.reason), /Outside/)
+    assert.deepEqual([taken.value.label, alternate.value.label], ['taken', 'alternate'])
+    assert.deepEqual(dynamic.value, dynamicExpected)
+    const expected = []
+    for (const [i, { value: pending }] of [taken, alternate].entries()) {
+      const input = 1 - i, tape = [], labels = []
+      const pause = async (label) => { labels.push(label); return 7 + i }
+      const native = async (cell) => { try { return cell ? await pause('taken') : await pause('alternate') } finally { tape.push(cell) } }
+      expected.push({ result: { kind: 'return', value: await native(input) }, observations: tape })
+      assert.deepEqual(labels, [pending.label])
+      const direct = startPauseFunction(fn, input)
+      assert.deepEqual(JSON.parse(pending.checkpoint), direct.checkpoint)
+      assert.deepEqual(resumePauseFunction(fn, direct.checkpoint, { kind: 'resolve', step: direct.step, value: 7 + i }), expected[i])
+    }
+    assert.deepEqual(await Promise.all([taken, alternate].map(({ value: p }, i) =>
+      rpc.resume(cap, i, p.checkpoint, { kind: 'resolve', step: p.step, value: 7 + i }))), expected)
+    assert.deepEqual(published, [
+      ['module', 0, [['./state.js', 1], ['./entry.js', 1]], 'taken'],
+      ['dynamic', dynamicExpected.trace],
+      ['module', 1, [['./state.js', 1], ['./entry.js', 0]], 'alternate'],
+      ['function', 0, [1]], ['function', 1, [0]],
+    ])
+  } finally { globalThis.fetch = saved }
+})

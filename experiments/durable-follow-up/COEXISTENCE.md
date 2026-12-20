@@ -181,6 +181,18 @@ the original checkpoint still reproduces the legal throw and trace,
 privately. This verifies the distinction, not response recovery,
 authenticated authority, or persistence across crashes.
 
+### Conditional suspension and canonical dynamic cohort
+
+One designated module port supplies 1 or 0, choosing only the corresponding
+await label. A malformed instruction in the unselected arm fails the
+pinned bounded Function admission before the module emits observations.
+The fixture's pure preflight reuses the bounded starter and discards its
+provisional pause; it does not publish or dispatch it. Remote completion
+matches both the direct interpreter and a native authored control.
+In the same batch, the canonical linked bundle-import capability lazily
+initializes only the selected module and reuses its namespace. That
+program's observation tape is separate from both Function invocations.
+
 ## Offline reproduction
 
 Use a local RPC checkout with Bun 1.3+, its installed TypeScript 5.9.3 and
