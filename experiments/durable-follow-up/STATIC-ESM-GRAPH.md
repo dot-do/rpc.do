@@ -109,3 +109,24 @@ original default snapshot (1). A source rejection suppresses forwarding
 and importer evaluation; a re-export cycle is rejected without effects.
 The original profiles still work separately. General async SCCs, host
 module loading, and general Promise scheduling remain unsupported.
+
+## Closed two-module async SCC pilot
+
+`portable-esm-one-await-paired-scc/1` recognizes exactly one reachable,
+closed two-node SCC (both members request only each other, and exactly one
+modeled await occurs in the SCC). Following the [CycleRoot semantics in
+ECMA-262 17th edition](https://262.ecma-international.org/17.0/#sec-innermoduleevaluation),
+the first member encountered during source-order DFS gates dependencies
+from outside that cycle. The peer runs first; an outside importer of the
+peer waits for the root, even after the peer's own body completed. An
+unrelated sibling may run while the root is suspended. No new wire opcode
+is required.
+
+Three native controls compare successful completion, rejected await, and
+an early cyclic TDZ read. Unrelated siblings start during a suspended
+await but not after a synchronous evaluation error. A re-export leaving
+the SCC is rejected during artifact admission before observations. Larger,
+open, multiple and self SCCs, settlement graphs with multiple modeled
+awaits, general capabilities and Promise scheduling remain outside this
+profile; the older DAG modes still reject SCCs. This restricted graph
+normalization is not a proof of ECMAScript's general async module algorithm.

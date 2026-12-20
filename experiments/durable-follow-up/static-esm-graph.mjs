@@ -1,5 +1,6 @@
 import ts from 'typescript'
 
+export const pairedCycleGraphFormat = 'portable-esm-one-await-paired-scc/1'
 export const asyncNamespaceGraphFormat = 'portable-esm-queued-namespace-dag/1'
 export const namespaceGraphFormat = 'portable-esm-static-namespace/1'
 export const reexportGraphFormat = 'portable-esm-static-reexports/1'
@@ -35,11 +36,11 @@ function value(node, namespaces = false) {
 }
 
 export function compileStaticGraph(sources, entry, { asyncDag = false, reexports = false, namespaces = false } = {}) {
-  check(typeof namespaces === 'boolean' && (!namespaces || !asyncDag || asyncDag === 'queued'), 'Unknown namespace profile')
+  check(typeof namespaces === 'boolean' && (!namespaces || !asyncDag || asyncDag === 'queued' || asyncDag === 'paired-cycle'), 'Unknown namespace profile')
   if (namespaces) reexports = true
   check(typeof reexports === 'boolean' && (!reexports || !asyncDag || namespaces), 'Async re-exports require the queued namespace profile')
   const entries = Object.entries(sources)
-  check(asyncDag === false || asyncDag === true || asyncDag === 'queued', 'Unknown async profile')
+  check(asyncDag === false || asyncDag === true || asyncDag === 'queued' || (asyncDag === 'paired-cycle' && namespaces), 'Unknown async profile')
   check(entries.length > 0 && entries.length <= 16 && path(entry), 'Invalid module graph')
   const modules = entries.map(([url, source]) => {
     check(path(url) && typeof source === 'string' && source.length <= 4096, 'Invalid module source')
@@ -126,7 +127,7 @@ export function compileStaticGraph(sources, entry, { asyncDag = false, reexports
     return { url, imports, bindings, steps, ...(reexports ? { exports, requests } : {}), ...(namespaces ? { namespaceImports } : {}) }
   })
   const format = namespaces
-    ? (asyncDag ? asyncNamespaceGraphFormat : namespaceGraphFormat)
+    ? (asyncDag === 'paired-cycle' ? pairedCycleGraphFormat : asyncDag ? asyncNamespaceGraphFormat : namespaceGraphFormat)
     : reexports ? reexportGraphFormat
       : asyncDag === 'queued' ? queuedGraphFormat
         : asyncDag ? asyncGraphFormat : staticGraphFormat
@@ -138,7 +139,8 @@ export function compileStaticGraph(sources, entry, { asyncDag = false, reexports
 const tuple = (a, len) => Array.isArray(a) && a.length === len
 const bounded = (a) => Array.isArray(a) && a.length <= 128
 function link(plan) {
-  const asyncNamespace = plan?.format === asyncNamespaceGraphFormat
+  const paired = plan?.format === pairedCycleGraphFormat
+  const asyncNamespace = paired || plan?.format === asyncNamespaceGraphFormat
   const namespaces = plan?.format === namespaceGraphFormat || asyncNamespace
   const reexports = namespaces || plan?.format === reexportGraphFormat
   const isExport = namespaces ? exportedName : name
@@ -274,7 +276,7 @@ function link(plan) {
     for (const op of m.steps) {
       check(Array.isArray(op) && op.length > 0, 'Invalid instruction')
       if (op[0] === 'pause') {
-        check(asynchronous && tuple(op, 2) && (op[1] === 0 || op[1] === 1) && ++pauses <= (queued ? 8 : 1),
+        check(asynchronous && tuple(op, 2) && (op[1] === 0 || op[1] === 1) && ++pauses <= (queued && !paired ? 8 : 1),
           'Exceeded bounded awaits for this async profile')
       } else if (op[0] === 'observe') {
         check(tuple(op, 2))
@@ -292,7 +294,8 @@ function link(plan) {
     }
     check(init.size === m.bindings.length, 'Missing initialization')
   }
-  if (asynchronous) {
+  if (paired) pairedDependencies(graph, plan.entry, pauses)
+  else if (asynchronous) {
     const active = new Set(), done = new Set()
     const dfs = (url) => {
       check(!active.has(url), 'Async cycles unsupported')
@@ -305,6 +308,43 @@ function link(plan) {
     for (const url of graph.keys()) dfs(url)
   }
   return graph
+}
+
+// This is not a general SCC evaluator. Normalize only one isolated two-node
+// cycle: the cycle root is the first member entered, its peer executes
+// first, and incoming edges from outsiders wait for the root.
+function pairedDependencies(graph, entry, pauses) {
+  const reach = (start) => {
+    const seen = new Set()
+    const visit = (url) => {
+      if (seen.has(url)) return
+      seen.add(url)
+      for (const dep of dependencies(graph.get(url).m)) visit(dep)
+    }
+    visit(start)
+    return seen
+  }
+  const reached = reach(entry)
+  const reachability = new Map([...graph.keys()].map((url) => [url, reach(url)]))
+  const peers = new Map()
+  for (const [url, seen] of reachability) {
+    check(!dependencies(graph.get(url).m).includes(url), 'Self cycle unsupported')
+    const reciprocal = [...seen].filter((dep) => dep !== url && reachability.get(dep).has(url))
+    check(reciprocal.length <= 1, 'Only a two-module SCC is supported')
+    if (reciprocal.length) peers.set(url, reciprocal[0])
+  }
+  check(peers.size === 2 && pauses === 1, 'Expected one paired SCC and one modeled await')
+  const root = [...reached].find((url) => peers.has(url))
+  check(root, 'Paired SCC must be reachable')
+  const peer = peers.get(root)
+  for (const [member, other] of [[root, peer], [peer, root]]) {
+    const local = dependencies(graph.get(member).m)
+    check(local.length === 1 && local[0] === other, 'Paired SCC must be closed')
+  }
+  check([root, peer].some((url) => graph.get(url).m.steps.some((op) => op[0] === 'pause')),
+    'Modeled await must be in paired SCC')
+  return (m) => m.url === root ? [peer] : m.url === peer ? [] :
+    dependencies(m).map((dep) => dep === peer ? root : dep)
 }
 
 export function runStaticGraph(plan) {
@@ -351,8 +391,9 @@ export function runStaticGraph(plan) {
 // start in requested order; ready synchronous siblings still run. No actual
 // host job loading, Promise assimilation, or untrusted code is performed.
 export function runAsyncGraph(plan) {
-  check(plan?.format === asyncGraphFormat || plan?.format === queuedGraphFormat || plan?.format === asyncNamespaceGraphFormat, 'Expected async DAG artifact')
+  check(plan?.format === asyncGraphFormat || plan?.format === queuedGraphFormat || plan?.format === asyncNamespaceGraphFormat || plan?.format === pairedCycleGraphFormat, 'Expected async DAG artifact')
   const graph = link(plan)
+  const deps = plan.format === pairedCycleGraphFormat ? pairedDependencies(graph, plan.entry, 1) : dependencies
   const modules = new Map(), jobs = [], trace = [], ready = new Set()
   let order = 0, inJob = false
   for (const url of graph.keys()) modules.set(url, { status: 'new', next: 0, parents: [] })
@@ -400,7 +441,7 @@ export function runAsyncGraph(plan) {
   function advance(url) {
     const state = modules.get(url)
     if (state.status !== 'waiting') return
-    const statuses = dependencies(graph.get(url).m).map((dep) => modules.get(dep).status)
+    const statuses = deps(graph.get(url).m).map((dep) => modules.get(dep).status)
     const error = statuses.find((s) => s === 'FixtureRejection' || s === 'ReferenceError')
     if (error) finish(url, error)
     else if (statuses.every((s) => s === 'ok')) {
@@ -412,7 +453,7 @@ export function runAsyncGraph(plan) {
     const state = modules.get(url)
     if (state.status !== 'new') return
     state.status = 'starting'
-    for (const dep of new Set(dependencies(graph.get(url).m))) {
+    for (const dep of new Set(deps(graph.get(url).m))) {
       modules.get(dep).parents.push(url)
       start(dep)
       // A synchronous abrupt completion aborts dependency traversal; an
