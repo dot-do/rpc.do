@@ -1,14 +1,16 @@
 # Portable-program coexistence checkpoint
 
-One Cap’n Web HTTP batch carries thirteen independently dispatched calls through
-`portable-program-dispatch/1`: twelve admitted, one malformed. The six pinned
-profiles remain distinct: `portable-values/1`, `portable-values/2`,
-`portable-esm-static-graph/1`, `portable-esm-one-await-dag/1`,
+One Cap’n Web HTTP batch carries nineteen independently dispatched calls through
+`portable-program-dispatch/1`: sixteen modeled outcomes and three admission or resource failures. The eight pinned
+profiles remain distinct: `portable-values/1`, `portable-values/2`, `portable-values/5`,
+`portable-esm-static-graph/1`, `portable-esm-static-reexports/1`,
+`portable-esm-one-await-dag/1`,
 `portable-esm-queued-await-dag/1`, and
 `portable-esm-live-binding/1` (the last includes TypeScript after typecheck
 and erasure). A second typed fixture passes its emitted value module graph to
 the pinned static linker itself; it exercises the phase handoff, not a new
-execution profile. The same transport negotiates older and newer values profiles
+execution profile. An explicitly selected Program-emit frontend inlines a
+const enum before lowering a test artifact. No emitted JS is run. The same transport negotiates older and newer values profiles
 without treating their plan formats as interchangeable. Transport does not evaluate source, load code, or define language
 semantics. The fixture endpoint admits no network or filesystem capabilities
 from a submitted artifact.
@@ -23,8 +25,10 @@ observes only its fixed entry module. Values produce no external trace. The
 fixture publishes a request's modeled observations only after its runner
 returns. A modeled async rejection retains its own trace prefix. Unknown protocol, unknown capability and mismatched artifact format are
 rejected before admission. A malformed
-instruction in a later async module returns an RPC error, contributes no
-observation to the batch, and does not stop independent siblings. This is not an atomic guarantee across separate programs in a batch.
+instruction in a later async module, forged re-export request list, or
+resource-exhausting values program returns an RPC error and contributes no
+observation to the batch, without stopping independent siblings. Language-level
+throw and async rejection are completion results, not transport failures. This is not an atomic guarantee across separate programs in a batch.
 
 This test exercises existing independent implementations without merging them.
 It checks pinned direct runs and wire runs against fixed expected results;
