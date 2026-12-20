@@ -97,6 +97,35 @@ test('global undefined semantics and catchable language errors across frames', (
 test('resource and validation failures cannot be intercepted by language catch', () => {
   assert.throws(() => execute('const f = () => { return f(); }; try { return f(); } catch (e) { return 7; }'),
     /Outside portable values profile/)
-  assert.throws(() => execute('try { return notsupported.x; } catch (e) { return 7; }'),
+  assert.throws(() => execute('try { return new Proxy(null, null); } catch (e) { return 7; }'),
     /Outside portable values profile/)
+})
+
+test('bounded ordinary objects preserve aliasing, key conversion and evaluation order', () => {
+  const cases = [
+    ['const a = { x: 1 }; const b = a; b.x = 9; return a.x;', 9],
+    ['const a = { x: 1 }; const b = { x: 1 }; return a !== b;', true],
+    ['const a = {}; const b = { a: a }; b.a.self = a; return a.self === a;', true],
+    ['let n = 0; const o = { [n = 1]: (n = n + 2), [n = n + 3]: (n = n + 4) }; return o[1] * 10 + o[6] + n;', 50],
+    ['let n = 0; const o = {}; const get = () => { n = 1; return o; }; get()[n = n + 2] = (n = n + 4); return o["3"] * 10 + n;', 77],
+    ['const o = { [false]: 1, [null]: 2, [undefined]: 3, [0 / (0 - 1)]: 4 }; return o["false"] + o["null"] + o["undefined"] + o[0];', 10],
+    ['const o = { x: 1, x: 4 }; return o.x + (o.missing === undefined);', 5],
+    ['let n = 0; try { null.x = (n = 5); } catch (e) { return n; } return 9;', 5],
+    ['const x = { n: 1 }; const f = (a) => { a.n = a.n + 2; }; f(x); return x.n;', 3],
+  ]
+  for (const [body, value] of cases) assert.deepEqual(execute(body), { kind: 'return', value }, body)
+})
+
+test('prototypes, descriptors, coercion hooks and proxies are not modeled', () => {
+  for (const body of [
+    'return { get x() { return 1; } }.x;',
+    'return { ...{} };',
+    'return new Proxy({}, {});',
+    'return { "__proto__": {} };',
+    'return {}["constructor"];',
+    'return {} + 1;',
+    'return {}[{}];',
+    'return (1).x;',
+    'return { x: 1 };',
+  ]) assert.throws(() => execute(body), /Outside portable values profile/, body)
 })

@@ -5,8 +5,14 @@ const ops = new Set(['+', '-', '*', '/', '%', '===', '!==', '<', '<=', '>', '>='
 const id = /^[a-z][a-z0-9]{0,15}$/
 const keyword = new Set('await break case catch class const continue debugger default delete do else enum export extends false finally for function if implements import in instanceof interface let new null package private protected public return static super switch this throw true try typeof var void while with yield eval arguments'.split(' '))
 const validId = (n) => typeof n === 'string' && id.test(n) && !keyword.has(n)
-const format = 'portable-values/2'
+const format = 'portable-values/3'
 const need = (ok) => { if (!ok) throw new Error('Outside portable values profile') }
+const excludedKeys = new Set([
+  '__proto__', 'constructor', 'hasOwnProperty', 'isPrototypeOf', 'propertyIsEnumerable',
+  'toLocaleString', 'toString', 'valueOf', '__defineGetter__', '__defineSetter__',
+  '__lookupGetter__', '__lookupSetter__',
+])
+const acceptableKey = (text) => typeof text === 'string' && text.length <= 128 && !excludedKeys.has(text)
 const isString = (v) => typeof v === 'string' && v.length <= 128
 const primitive = (v) => v === null || typeof v === 'boolean' || isString(v) ||
   typeof v === 'number' && Number.isFinite(v) && !Object.is(v, -0)
@@ -32,6 +38,17 @@ export function lowerValues(source) {
     if (n.kind === ts.SyntaxKind.FalseKeyword) return ['lit', false]
     if (n.kind === ts.SyntaxKind.NullKeyword) return ['lit', null]
     if (ts.isIdentifier(n)) return ['get', name(n)]
+    if (ts.isObjectLiteralExpression(n)) {
+      need(n.properties.length <= 16)
+      return ['object', n.properties.map((property) => {
+        need(ts.isPropertyAssignment(property) && !property.questionToken && !property.exclamationToken)
+        return [keyExpression(property.name, d + 1), expr(property.initializer, d + 1)]
+      })]
+    }
+    if (ts.isPropertyAccessExpression(n) || ts.isElementAccessExpression(n)) {
+      const [receiver, key] = member(n, d + 1)
+      return ['member', receiver, key]
+    }
     if (ts.isArrowFunction(n)) {
       need(!n.modifiers?.length && !n.type && !n.typeParameters && n.parameters.length <= 2 && ts.isBlock(n.body))
       const params = n.parameters.map((p) => {
@@ -46,7 +63,13 @@ export function lowerValues(source) {
     }
     if (ts.isBinaryExpression(n)) {
       const operator = n.operatorToken.getText()
-      if (operator === '=') return ['assign', name(n.left), expr(n.right, d + 1)]
+      if (operator === '=') {
+        if (ts.isPropertyAccessExpression(n.left) || ts.isElementAccessExpression(n.left)) {
+          const [receiver, key] = member(n.left, d + 1)
+          return ['setMember', receiver, key, expr(n.right, d + 1)]
+        }
+        return ['assign', name(n.left), expr(n.right, d + 1)]
+      }
       need(ops.has(operator))
       // JS prohibits mixing bare ?? with && or ||, even on a skipped branch.
       const bare = (x) => ts.isBinaryExpression(x) && x.operatorToken.getText()
@@ -56,6 +79,17 @@ export function lowerValues(source) {
       return ['binary', operator, expr(n.left, d + 1), expr(n.right, d + 1)]
     }
     throw new Error('Outside portable values profile')
+  }
+  function keyExpression(n, d) {
+    if (ts.isComputedPropertyName(n)) return expr(n.expression, d + 1)
+    need(ts.isIdentifier(n) || ts.isStringLiteral(n))
+    need(acceptableKey(n.text))
+    return ['lit', n.text]
+  }
+  function member(n, d) {
+    need(!n.questionDotToken)
+    return [expr(n.expression, d + 1), ts.isPropertyAccessExpression(n)
+      ? keyExpression(n.name, d + 1) : expr(n.argumentExpression, d + 1)]
   }
   function block(n, d) {
     need(ts.isBlock(n) && d < 32)
@@ -101,6 +135,16 @@ function validate(plan) {
     } else if (op === 'call') {
       need(v.length === 3 && Array.isArray(b) && b.length <= 2)
       e(a, d + 1); for (const arg of b) e(arg, d + 1)
+    } else if (op === 'member' || op === 'setMember') {
+      need(v.length === (op === 'member' ? 3 : 4))
+      e(a, d + 1); e(b, d + 1)
+      if (op === 'setMember') e(c, d + 1)
+    } else if (op === 'object') {
+      need(v.length === 2 && Array.isArray(a) && a.length <= 16)
+      for (const entry of a) {
+        need(Array.isArray(entry) && entry.length === 2)
+        e(entry[0], d + 1); e(entry[1], d + 1)
+      }
     } else need(false)
   }
   function blockCheck(v, d, parameters = []) {
@@ -135,7 +179,19 @@ class LanguageFault {
   constructor(name) { this.name = name }
 }
 const fault = (name) => new Abrupt('throw', new LanguageFault(name))
-const opaque = (value) => value instanceof Closure || value instanceof LanguageFault
+class ObjectValue { properties = new Map() }
+const opaque = (value) => value instanceof Closure || value instanceof LanguageFault || value instanceof ObjectValue
+function toPropertyKey(value) {
+  need(!opaque(value))
+  const key = String(value)
+  need(acceptableKey(key))
+  return key
+}
+function asObject(value) {
+  if (value === null || value === undefined) throw fault('TypeError')
+  need(value instanceof ObjectValue) // Primitive boxing and exotic objects are not modeled.
+  return value.properties
+}
 
 export function runValues(plan) {
   validate(plan)
@@ -168,6 +224,24 @@ export function runValues(plan) {
         if (error instanceof Abrupt && error.kind === 'return') return error.value
         throw error
       } finally { frames-- }
+    }
+    if (op === 'object') {
+      const object = new ObjectValue()
+      for (const [key, value] of a) {
+        const property = toPropertyKey(evaluate(key, scopes))
+        object.properties.set(property, evaluate(value, scopes))
+      }
+      return object
+    }
+    if (op === 'member' || op === 'setMember') {
+      const receiver = evaluate(a, scopes)
+      const key = toPropertyKey(evaluate(l, scopes))
+      if (op === 'member') return asObject(receiver).get(key)
+      const value = evaluate(r, scopes)
+      const properties = asObject(receiver)
+      need(properties.has(key) || properties.size < 16)
+      properties.set(key, value)
+      return value
     }
     if (op === 'get') return lookup(scopes, a).value
     if (op === 'assign') {
