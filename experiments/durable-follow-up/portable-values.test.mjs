@@ -129,3 +129,46 @@ test('prototypes, descriptors, coercion hooks and proxies are not modeled', () =
     'return { x: 1 };',
   ]) assert.throws(() => execute(body), /Outside portable values profile/, body)
 })
+
+test('authored native controls agree for dense arrays and loop completions', () => {
+  const controls = [
+    [
+      'const a = [1, undefined]; const b = a; b[1] = 7; b[2] = 9; return a.length * 100 + a[1] * 10 + a[2];',
+      () => { const a = [1, undefined]; const b = a; b[1] = 7; b[2] = 9; return a.length * 100 + a[1] * 10 + a[2] },
+    ],
+    [
+      'let i = 0; const a = [i = 1, i = i + 2]; return a[0] * 100 + a[1] * 10 + i;',
+      () => { let i = 0; const a = [i = 1, i = i + 2]; return a[0] * 100 + a[1] * 10 + i },
+    ],
+    [
+      'let i = 0; let sum = 0; while (i < 6) { i = i + 1; if (i === 2) { continue; } if (i === 5) { break; } sum = sum + i; } return sum;',
+      () => { let i = 0; let sum = 0; while (i < 6) { i = i + 1; if (i === 2) { continue } if (i === 5) { break } sum = sum + i } return sum },
+    ],
+    [
+      'const a = []; let i = 0; while (i < 3) { let j = i; a[i] = () => { return j; }; i = i + 1; } return a[0]() * 100 + a[1]() * 10 + a[2]();',
+      () => { const a = []; let i = 0; while (i < 3) { let j = i; a[i] = () => j; i = i + 1 } return a[0]() * 100 + a[1]() * 10 + a[2]() },
+    ],
+    [
+      'let i = 0; let s = 0; while (i < 3) { i = i + 1; let j = 0; while (j < 4) { j = j + 1; try { if (j === 2) { continue; } if (j === 4) { break; } s = s + i * j; } catch (e) { return 90; } } } return s;',
+      () => { let i = 0; let s = 0; while (i < 3) { i = i + 1; let j = 0; while (j < 4) { j = j + 1; try { if (j === 2) { continue } if (j === 4) { break } s = s + i * j } catch { return 90 } } } return s },
+    ],
+    [
+      'try { while (true) { throw 8; } } catch (e) { return e; }',
+      () => { try { while (true) { throw 8 } } catch (e) { return e } },
+    ],
+    ['while (true) { return 4; }', () => { while (true) { return 4 } }],
+  ]
+  for (const [source, native] of controls) assert.deepEqual(execute(source), { kind: 'return', value: native() })
+})
+
+test('holes, labels and escaped loop completions reject; limits escape catch', () => {
+  for (const source of [
+    'return [1,,2].length;', 'const a = []; a[2] = 9; return a[0];', 'const a = []; a.length = 9;',
+    'break;', 'continue;', 'loop: while (true) { break loop; }',
+    'while (true) { const f = () => { break; }; return 0; }',
+    'try { while (true) { continue; } } catch (e) { return 9; }',
+  ]) assert.throws(() => execute(source), /Outside portable values profile/, source)
+  const plan = lowerValues('export function run() { return 4; }')
+  plan.code.push(['continue'])
+  assert.throws(() => runValues(plan), /Outside portable values profile/)
+})

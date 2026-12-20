@@ -5,7 +5,7 @@ const ops = new Set(['+', '-', '*', '/', '%', '===', '!==', '<', '<=', '>', '>='
 const id = /^[a-z][a-z0-9]{0,15}$/
 const keyword = new Set('await break case catch class const continue debugger default delete do else enum export extends false finally for function if implements import in instanceof interface let new null package private protected public return static super switch this throw true try typeof var void while with yield eval arguments'.split(' '))
 const validId = (n) => typeof n === 'string' && id.test(n) && !keyword.has(n)
-const format = 'portable-values/3'
+const format = 'portable-values/4'
 const need = (ok) => { if (!ok) throw new Error('Outside portable values profile') }
 const excludedKeys = new Set([
   '__proto__', 'constructor', 'hasOwnProperty', 'isPrototypeOf', 'propertyIsEnumerable',
@@ -38,6 +38,10 @@ export function lowerValues(source) {
     if (n.kind === ts.SyntaxKind.FalseKeyword) return ['lit', false]
     if (n.kind === ts.SyntaxKind.NullKeyword) return ['lit', null]
     if (ts.isIdentifier(n)) return ['get', name(n)]
+    if (ts.isArrayLiteralExpression(n)) {
+      need(n.elements.length <= 16)
+      return ['array', n.elements.map((element) => expr(element, d + 1))]
+    }
     if (ts.isObjectLiteralExpression(n)) {
       need(n.properties.length <= 16)
       return ['object', n.properties.map((property) => {
@@ -91,10 +95,10 @@ export function lowerValues(source) {
     return [expr(n.expression, d + 1), ts.isPropertyAccessExpression(n)
       ? keyExpression(n.name, d + 1) : expr(n.argumentExpression, d + 1)]
   }
-  function block(n, d) {
+  function block(n, d, loops = 0) {
     need(ts.isBlock(n) && d < 32)
     return n.statements.map((s) => {
-      if (ts.isBlock(s)) return ['block', block(s, d + 1)]
+      if (ts.isBlock(s)) return ['block', block(s, d + 1, loops)]
       if (ts.isVariableStatement(s)) {
         const l = s.declarationList
         need(!s.modifiers?.length && l.declarations.length === 1 && [ts.NodeFlags.Let, ts.NodeFlags.Const].includes(l.flags & ts.NodeFlags.BlockScoped))
@@ -105,10 +109,15 @@ export function lowerValues(source) {
       if (ts.isReturnStatement(s)) return ['return', expr(s.expression, d + 1)]
       if (ts.isThrowStatement(s)) return ['throw', expr(s.expression, d + 1)]
       if (ts.isExpressionStatement(s)) return ['expr', expr(s.expression, d + 1)]
-      if (ts.isIfStatement(s)) return ['if', expr(s.expression, d + 1), block(s.thenStatement, d + 1), s.elseStatement ? block(s.elseStatement, d + 1) : []]
+      if (ts.isIfStatement(s)) return ['if', expr(s.expression, d + 1), block(s.thenStatement, d + 1, loops), s.elseStatement ? block(s.elseStatement, d + 1, loops) : []]
+      if (ts.isWhileStatement(s)) return ['while', expr(s.expression, d + 1), block(s.statement, d + 1, loops + 1)]
+      if (ts.isBreakStatement(s) || ts.isContinueStatement(s)) {
+        need(loops > 0 && !s.label)
+        return [ts.isBreakStatement(s) ? 'break' : 'continue']
+      }
       if (ts.isTryStatement(s)) {
         need(!s.finallyBlock && s.catchClause?.variableDeclaration && !s.catchClause.variableDeclaration.type)
-        return ['try', block(s.tryBlock, d + 1), name(s.catchClause.variableDeclaration.name), block(s.catchClause.block, d + 1)]
+        return ['try', block(s.tryBlock, d + 1, loops), name(s.catchClause.variableDeclaration.name), block(s.catchClause.block, d + 1, loops)]
       }
       throw new Error('Outside portable values profile')
     })
@@ -139,6 +148,9 @@ function validate(plan) {
       need(v.length === (op === 'member' ? 3 : 4))
       e(a, d + 1); e(b, d + 1)
       if (op === 'setMember') e(c, d + 1)
+    } else if (op === 'array') {
+      need(v.length === 2 && Array.isArray(a) && a.length <= 16)
+      for (const element of a) e(element, d + 1)
     } else if (op === 'object') {
       need(v.length === 2 && Array.isArray(a) && a.length <= 16)
       for (const entry of a) {
@@ -147,7 +159,7 @@ function validate(plan) {
       }
     } else need(false)
   }
-  function blockCheck(v, d, parameters = []) {
+  function blockCheck(v, d, parameters = [], loops = 0) {
     tick(d); need(Array.isArray(v))
     const names = new Set(parameters)
     for (const s of v) {
@@ -155,9 +167,11 @@ function validate(plan) {
       const [op, x, y, z] = s
       if (op === 'decl') { need(s.length === 4 && validId(x) && !names.has(x) && typeof y === 'boolean'); names.add(x); e(z, d + 1) }
       else if (['return', 'throw', 'expr'].includes(op)) { need(s.length === 2); e(x, d + 1) }
-      else if (op === 'block') { need(s.length === 2); blockCheck(x, d + 1) }
-      else if (op === 'if') { need(s.length === 4); e(x, d + 1); blockCheck(y, d + 1); blockCheck(z, d + 1) }
-      else if (op === 'try') { need(s.length === 4 && validId(y)); blockCheck(x, d + 1); blockCheck(z, d + 1, [y]) }
+      else if (op === 'block') { need(s.length === 2); blockCheck(x, d + 1, [], loops) }
+      else if (op === 'if') { need(s.length === 4); e(x, d + 1); blockCheck(y, d + 1, [], loops); blockCheck(z, d + 1, [], loops) }
+      else if (op === 'while') { need(s.length === 3); e(x, d + 1); blockCheck(y, d + 1, [], loops + 1) }
+      else if (op === 'break' || op === 'continue') need(s.length === 1 && loops > 0)
+      else if (op === 'try') { need(s.length === 4 && validId(y)); blockCheck(x, d + 1, [], loops); blockCheck(z, d + 1, [y], loops) }
       else need(false)
     }
   }
@@ -180,7 +194,14 @@ class LanguageFault {
 }
 const fault = (name) => new Abrupt('throw', new LanguageFault(name))
 class ObjectValue { properties = new Map() }
-const opaque = (value) => value instanceof Closure || value instanceof LanguageFault || value instanceof ObjectValue
+class ArrayValue { constructor(elements) { this.elements = elements } }
+const opaque = (value) => value instanceof Closure || value instanceof LanguageFault || value instanceof ObjectValue || value instanceof ArrayValue
+function arrayIndex(key) {
+  need(/^(0|[1-9][0-9]{0,9})$/.test(key))
+  const index = Number(key)
+  need(index < 4294967295)
+  return index
+}
 function toPropertyKey(value) {
   need(!opaque(value))
   const key = String(value)
@@ -225,6 +246,7 @@ export function runValues(plan) {
         throw error
       } finally { frames-- }
     }
+    if (op === 'array') return new ArrayValue(a.map((element) => evaluate(element, scopes)))
     if (op === 'object') {
       const object = new ObjectValue()
       for (const [key, value] of a) {
@@ -236,8 +258,17 @@ export function runValues(plan) {
     if (op === 'member' || op === 'setMember') {
       const receiver = evaluate(a, scopes)
       const key = toPropertyKey(evaluate(l, scopes))
-      if (op === 'member') return asObject(receiver).get(key)
+      if (op === 'member') {
+        if (receiver instanceof ArrayValue) return key === 'length' ? receiver.elements.length : receiver.elements[arrayIndex(key)]
+        return asObject(receiver).get(key)
+      }
       const value = evaluate(r, scopes)
+      if (receiver instanceof ArrayValue) {
+        const index = arrayIndex(key)
+        need(index < 16 && index <= receiver.elements.length)
+        receiver.elements[index] = value
+        return value
+      }
       const properties = asObject(receiver)
       need(properties.has(key) || properties.size < 16)
       properties.set(key, value)
@@ -288,7 +319,16 @@ export function runValues(plan) {
       else if (op === 'return' || op === 'throw') throw new Abrupt(op, evaluate(a, scopes))
       else if (op === 'block') body(a, scopes)
       else if (op === 'if') body(evaluate(a, scopes) ? b : c, scopes)
-      else if (op === 'try') {
+      else if (op === 'break' || op === 'continue') throw new Abrupt(op)
+      else if (op === 'while') {
+        while (evaluate(a, scopes)) {
+          try { body(b, scopes) } catch (error) {
+            if (!(error instanceof Abrupt)) throw error
+            if (error.kind === 'break') break
+            if (error.kind !== 'continue') throw error
+          }
+        }
+      } else if (op === 'try') {
         try { body(a, scopes) } catch (error) {
           // JS abrupt throw completions are catchable; validation/resource
           // errors are outside the modeled language and must escape.

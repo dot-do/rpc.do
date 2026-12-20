@@ -1,6 +1,6 @@
 # Portable values profile, wave 1
 
-`portable-values/3` is an experimental pure profile. The established
+`portable-values/4` is an experimental pure profile. The established
 TypeScript parser reads one ESM function; the compiler never evaluates source.
 All bounded JSON IR nodes are validated before interpretation. The input to
 the interpreter is a JSON data object, not an arbitrary live JS object.
@@ -17,7 +17,7 @@ and const-write faults are catchable as opaque, truthy, identity-bearing
 values; if uncaught, they become diagnostic completion tags. Validation
 and execution limits are not catchable by source programs.
 
-Unsupported: arrays, exotic objects and object-to-primitive coercions; Error properties, construction, coercion or reflection; general Function objects, dynamic this, generators, loops, unary opcodes, finally, destructuring,
+Unsupported: sparse arrays, exotic objects and object-to-primitive coercions; Error properties, construction, coercion or reflection; general Function objects, dynamic this, generators, for/do loops, unary opcodes, finally, destructuring,
 modules beyond the wrapper, async, primitive literal forms outside this
 profile, and host access. This is bounded conformance evidence; no ECMA-262
 proof, full JS implementation, or Cap'n Web integration claim. A preservation
@@ -71,3 +71,23 @@ writing updates one object location without changing the bijection. Show
 the receiver, key and RHS evaluation sequence before the corresponding
 heap read/write. Excluded keys and unsupported object semantics do not
 establish a preservation claim. Only controlled tests, no machine proof.
+
+## Dense arrays and while loops
+
+The array profile covers dense literals, length reads, index reads, ordinary
+overwrite, and append at the current length. Explicit undefined occupies an
+index; elisions and sparse writes are rejected, not treated as undefined.
+Array lengths are capped at 16. Direct length writes, non-index properties,
+array methods, iterator/spread, and sparse/exotic descriptor semantics are
+outside scope. Instance identity and mutability use the same heap relation
+as objects. Index coercion uses primitive-to-string followed by canonical
+index validation (including numeric -0 mapped to "0").
+
+While bodies are blocks and allocate fresh lexical cells each iteration.
+Unlabeled break and continue resolve to the innermost loop, cannot escape a
+function, and cannot be caught as exceptions. Returning or throwing crosses
+loop boundaries unchanged. Every condition evaluation consumes budget even
+for empty bodies; budget exhaustion is not a catchable language exception.
+Authored static native cases check the dense scope; no arbitrary source
+evaluation or sparse parity claim. The preservation argument adds induction
+on finite loop iterations and the associated abrupt completion kinds.
