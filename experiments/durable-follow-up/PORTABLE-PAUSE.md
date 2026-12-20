@@ -279,3 +279,13 @@ reject a prior iteration's reply without changing the supplied checkpoint.
 Execution fuel remains outside source catch/finally. Nested loops,
 break/continue, and plans combining loops with helpers are still rejected.
 No native Promise scheduler is involved.
+
+Flat Function loops also accept unlabeled `break` and `continue`, either
+directly or under a single-statement `if` block. Admission ties each
+jump to its owning loop's exit or condition entry, with an empty operand
+stack. A continued iteration does not consume a pause occurrence at a
+site it never visited. Break does not skip cleanup that surrounds the
+whole loop. The compiler rejects nested loops, labels, else/multi-statement
+control arms, and try/finally *inside* the loop body: cleanup across a
+jump has not been lowered there. Authored comparisons cover jumps before
+and after a repeated pause, with exact cleanup and observation order.

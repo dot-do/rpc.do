@@ -205,7 +205,7 @@ test('loop fuel is not catchable and cannot be overwritten by finally', async ()
   assert.throws(() => runStackFunction(plan, 0), /Outside/)
   assert.throws(() => startSteppedPauseFunction(plan, 0), /Outside/)
   assert.throws(() => runValuesFunction(lowerValues(infinite, { functionPort: true }), 0), /Outside/)
-  assert.throws(() => lowerPause(infinite.replace('cell = cell;', 'break;'), { functionPort: true, sync: true }), /Outside/)
+  assert.throws(() => lowerPause(infinite.replace('cell = cell;', 'break named;'), { functionPort: true, sync: true }), /Outside/)
 })
 
 test('repeated loop pauses have stable distinct occurrences across restores', async () => {
@@ -254,4 +254,53 @@ test('fuel aborts an async loop without reaching its pause or source rescue', as
   const plan = lowerPause("export async function run(cell){ try { while (true) { cell = cell; } return await pause('unreachable'); } catch { return 2; } finally { return 3; } }", { functionPort: true })
   assert.throws(() => startSteppedPauseFunction(plan, 0), /Outside/)
   assert.throws(() => startPauseFunction(plan, 0), /Outside/)
+})
+
+test('break and continue before and after pause preserve loop order and final cleanup', async () => {
+  const { startSteppedPauseFunction, resumeSteppedPauseFunction } = await import('./portable-step-state.mjs')
+  const source = "export async function run(cell){ try { while (cell < 5) { cell = cell + 1; if (cell === 1) { continue; } await pause('tick'); if (cell === 2) { continue; } if (cell === 4) { break; } observe(cell); } return cell; } finally { observe(cell + 10); } }"
+  const plan = clone(lowerPause(source, { functionPort: true }))
+  const labels = []
+  const observations = []
+  const observe = (value) => observations.push(value)
+  const pause = async (label) => { labels.push(label); return 0 }
+  const native = async (cell) => {
+    try {
+      while (cell < 5) {
+        cell++
+        if (cell === 1) continue
+        await pause('tick')
+        if (cell === 2) continue
+        if (cell === 4) break
+        observe(cell)
+      }
+      return cell
+    } finally { observe(cell + 10) }
+  }
+  const expected = { result: { kind: 'return', value: await native(0) }, observations }
+  let stepped = startSteppedPauseFunction(plan, 0)
+  let old = startPauseFunction(plan, 0)
+  const occurrences = []
+  while (stepped.kind === 'pause') {
+    assert.deepEqual([stepped.label, stepped.step], [old.label, old.step])
+    occurrences.push([stepped.label, stepped.step])
+    const reply = { kind: 'resolve', value: 0, step: stepped.step }
+    stepped = resumeSteppedPauseFunction(plan, clone(stepped.checkpoint), reply)
+    old = resumePauseFunction(plan, clone(old.checkpoint), reply)
+  }
+  assert.deepEqual(occurrences.map(([label]) => label), labels)
+  assert.equal(new Set(occurrences.map(([, step]) => step)).size, 3)
+  assert.deepEqual(stepped, old)
+  assert.deepEqual(stepped, expected)
+  assert.deepEqual(expected, { result: { kind: 'return', value: 4 }, observations: [3, 14] })
+
+  for (const body of [
+    'try { break; } finally { observe(cell); }',
+    'while (true) { break; }',
+    'break named;',
+  ]) assert.throws(() => lowerPause(source.replace('await pause(\'tick\');', body), { functionPort: true }), /Outside/)
+  const invalid = clone(plan)
+  invalid.instructions.find(([op]) => op === 'loopBreak')[1] = 0
+  assert.throws(() => startSteppedPauseFunction(invalid, 0), /Outside/)
+  assert.throws(() => startPauseFunction(invalid, 0), /Outside/)
 })

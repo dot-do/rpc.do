@@ -4,6 +4,7 @@ export const executionStepLimit = 2048
 // expression-statement form. This is independent of stack-height admission.
 export function admitLoops(rows, need) {
   const backEdges = new Set()
+  const localJumps = new Set()
   let end = 0
   for (const [index, row] of rows.entries()) {
     if (row?.[0] !== 'loopFalse') continue
@@ -12,12 +13,26 @@ export function admitLoops(rows, need) {
     const back = rows[exit - 1]
     need(back?.[0] === 'loopBack' && back.length === 2 &&
       Number.isInteger(back[1]) && back[1] >= end && back[1] < index)
-    for (const op of rows.slice(back[1], exit).map((instruction) => instruction?.[0]))
+    for (let i = back[1]; i < exit; i++) {
+      const [op, target] = rows[i] ?? []
       need(!['&&', '||', 'ifFalse', 'jump', 'callHelper'].includes(op))
+      if (op === 'loopIfFalse') {
+        const next = rows[i + 1]
+        need(i > index && target === i + 2 && target < exit && rows[i].length === 2 &&
+          ['loopBreak', 'loopContinue'].includes(next?.[0]))
+        localJumps.add(i)
+        localJumps.add(i + 1)
+      }
+      if (op === 'loopBreak' || op === 'loopContinue') {
+        need(localJumps.has(i) && rows[i].length === 2 &&
+          target === (op === 'loopBreak' ? exit : back[1]))
+      }
+    }
     backEdges.add(exit - 1)
     end = exit
   }
   need(rows.every((row, i) => row?.[0] !== 'loopBack' || backEdges.has(i)))
+  need(rows.every((row, i) => !['loopIfFalse', 'loopBreak', 'loopContinue'].includes(row?.[0]) || localJumps.has(i)))
   return backEdges.size > 0
 }
 

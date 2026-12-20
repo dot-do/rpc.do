@@ -153,9 +153,33 @@ export function lowerPause(source, { functionPort = false, sync = false } = {}) 
         emit(code, stmt.expression, 0)
         const exit = ['loopFalse', -1]
         code.push(exit)
-        for (const item of stmt.statement.statements) statementEffect(item)
+        const breaks = []
+        for (const item of stmt.statement.statements) {
+          let control = item
+          let predicate = null
+          if (ts.isIfStatement(item)) {
+            need(!item.elseStatement && ts.isBlock(item.thenStatement) && item.thenStatement.statements.length === 1)
+            control = item.thenStatement.statements[0]
+            predicate = item.expression
+          }
+          if (ts.isBreakStatement(control) || ts.isContinueStatement(control)) {
+            need(!control.label)
+            if (predicate) emit(code, predicate, 0)
+            else code.push(['push', true])
+            code.push(['loopIfFalse', code.length + 2])
+            if (ts.isBreakStatement(control)) {
+              const forward = ['loopBreak', -1]
+              breaks.push(forward)
+              code.push(forward)
+            } else code.push(['loopContinue', condition])
+          } else {
+            need(predicate === null)
+            statementEffect(item)
+          }
+        }
         code.push(['loopBack', condition])
         exit[1] = code.length
+        for (const jump of breaks) jump[1] = exit[1]
       } else if (ts.isExpressionStatement(stmt) && (isCleanup || i < items.length - 1)) {
         statementEffect(stmt)
       } else {
@@ -224,6 +248,10 @@ function validatePlan(plan, functionPort = false) {
         need(row.length === 2 && Number.isInteger(arg) && arg > i + 1 && arg < rows.length)
         edge(arg, d)
       }
+      function targetLoopContinuation(targetIndex, stackHeight) {
+        need(row.length === 2 && Number.isInteger(targetIndex) && targetIndex > i && targetIndex < rows.length)
+        edge(targetIndex, stackHeight)
+      }
       if (unary.has(op)) {
         need(row.length === 2 && (op === 'push' ? numeric(arg) || typeof arg === 'boolean' : validLabel(arg)))
         next(depth + 1)
@@ -235,7 +263,14 @@ function validatePlan(plan, functionPort = false) {
         need(depth === 1)
         target(0)
         next(0)
-      } else if (functionPort && op === 'loopBack') {
+      } else if (functionPort && op === 'loopIfFalse') {
+        need(depth === 1)
+        targetLoopContinuation(arg, 0)
+        next(0)
+      } else if (functionPort && op === 'loopBreak') {
+        need(depth === 0)
+        targetLoopContinuation(arg, 0)
+      } else if (functionPort && (op === 'loopBack' || op === 'loopContinue')) {
         need(depth === 0 && depths.get(arg) === 0)
       } else if (functionPort && op === 'jump') {
         target(depth)
@@ -305,8 +340,8 @@ function drive(plan, replies, input, tape) {
         const resolved = runBlock(plan.helper, helperOffset(plan, phase, pc), 'helper')
         if (resolved.kind !== 'return') return resolved
         stack.push(resolved.value)
-      } else if (op === 'jump' || op === 'loopBack') pc = arg - 1
-      else if (op === 'ifFalse' || op === 'loopFalse') { if (!stack.pop()) pc = arg - 1 }
+      } else if (op === 'jump' || op === 'loopBack' || op === 'loopBreak' || op === 'loopContinue') pc = arg - 1
+      else if (op === 'ifFalse' || op === 'loopFalse' || op === 'loopIfFalse') { if (!stack.pop()) pc = arg - 1 }
       else if (shortCircuit.has(op)) {
         const lhs = stack.at(-1)
         if (op === '&&' ? !lhs : lhs) pc = arg - 1

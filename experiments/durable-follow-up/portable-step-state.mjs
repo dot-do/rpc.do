@@ -10,7 +10,7 @@ const tag = 'explicit-stack-state/3'
 const need = (ok) => { if (!ok) throw Error('Outside the explicit stack-state profile') }
 const exact = (v, keys) => v && typeof v === 'object' && Object.keys(v).sort().join() === keys
 const integer = (v) => Number.isSafeInteger(v) && Math.abs(v) <= 1_000_000 && !Object.is(v, -0)
-const binary = new Set(['+', '-', '*', '<'])
+const binary = new Set(['+', '-', '*', '<', '==='])
 const shortCircuit = new Set(['&&', '||'])
 const validLabel = (v) => typeof v === 'string' && /^[a-z][a-z0-9-]{0,15}$/.test(v)
 const pin = (plan) => JSON.stringify([plan.format, plan.initial, plan.instructions, plan.cleanup, plan.helper,
@@ -40,14 +40,19 @@ function admit(plan) {
         depth++
         continue
       }
-      if (op === 'loopFalse') {
+      if (op === 'loopFalse' || op === 'loopIfFalse') {
         need(depth === 1)
         joinDepth.set(arg, 0)
         depth--
         continue
       }
-      if (op === 'loopBack') {
+      if (op === 'loopBack' || op === 'loopContinue') {
         need(depth === 0 && depths.get(arg) === 0)
+        continue
+      }
+      if (op === 'loopBreak') {
+        need(depth === 0)
+        joinDepth.set(arg, 0)
         continue
       }
       if (shortCircuit.has(op)) {
@@ -157,8 +162,8 @@ function advance(plan, state, reply) {
       state.frame = frame('helper')
       state.steps++
       return null
-    } else if (op === 'loopBack') state.frame.pc = arg - 1
-    else if (op === 'loopFalse') { if (!operands.pop()) state.frame.pc = arg - 1 }
+    } else if (op === 'loopBack' || op === 'loopBreak' || op === 'loopContinue') state.frame.pc = arg - 1
+    else if (op === 'loopFalse' || op === 'loopIfFalse') { if (!operands.pop()) state.frame.pc = arg - 1 }
     else if (shortCircuit.has(op)) {
       const lhs = operands.at(-1)
       if (op === '&&' ? !lhs : lhs) state.frame.pc = arg - 1
