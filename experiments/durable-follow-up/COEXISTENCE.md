@@ -321,3 +321,9 @@ branch rejects; the independently started peer retains its expected trace
 while blocked dependents do not run. Wrong profile tags and replay witnesses
 with false pending ownership are rejected without publication. The serial
 path remains pinned independently; this is not a general SCC scheduler.
+
+The mixed cohort also checks matrix-based dispatch against direct parallel
+dispatch. A descriptor claiming combined reactions for the split-reaction
+plan is rejected without entering the publication tape. The labeled-cleanup
+cohort confirms two pending outer continues survive suspension, an altered
+inner label is refused, and the terminal tape matches authored native logic.
