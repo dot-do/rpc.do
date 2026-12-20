@@ -7,7 +7,9 @@ import { test } from 'node:test'
 import { RpcTarget, newHttpBatchRpcResponse } from 'capnweb'
 import { RPC } from '../../src/index.ts'
 import { http } from '../../src/transports.ts'
-import { checkAndEraseTypeScriptFixture, dynamicImportProfile, explicitEmitProfile } from './portable-ts.mjs'
+import { checkAndEraseTypeScriptFixture, dynamicImportProfile, explicitEmitProfile,
+  emitTypeScriptModuleArtifact, typedModuleArtifactFormat, typedCheckerGraphFormat,
+  typedDiagnosticsFormat } from './portable-ts.mjs'
 
 const linkerCommit = '0fdb9e83f577b1b4b5798150ef252cc93f0996b9'
 const linkerPath = 'experiments/durable-follow-up/static-esm-graph.mjs'
@@ -230,8 +232,18 @@ test('typed literal dynamic imports distinguish an unresolved type from an absen
         'import("./state.mjs")', 'import("./" + "state.mjs")'
       ),
     }, options), (error) => error.phase === 'runtime-profile')
-    const artifacts = [success, absent].map(({ javascript, entry }) =>
-      JSON.stringify(compileStaticGraph(javascript, entry, { dynamic: true })))
+    const originals = [success, absent]
+    const emitted = [typed('./state.mjs'), declarations].map((sources) =>
+      emitTypeScriptModuleArtifact(sources, options))
+    const artifacts = emitted.map((result, i) => {
+      const { javascript, entry } = checkModuleSeparation(result, originals[i])
+      assert.equal(result.checkerGraph.checkerOnlyDynamicContracts.length, i)
+      if (i === 1) assert.ok(result.checkerGraph.semanticInputs.virtualSources.includes('./missing.d.mts'))
+      const bytes = JSON.stringify(compileStaticGraph(javascript, entry, { dynamic: true }))
+      assert.equal(bytes, JSON.stringify(compileStaticGraph(
+        originals[i].javascript, originals[i].entry, { dynamic: true })))
+      return bytes
+    })
     const expected = [
       { status: 'ok', trace: [['./entry.mjs', 3], ['./state.mjs', 2], ['./entry.mjs', 8],
         ['./entry.mjs', true], ['./entry.mjs', 8]] },
@@ -334,7 +346,13 @@ test('typed paired async SCC retains its cycle and await through the canonical e
       assert.match(checked.javascript['./state.js'], new RegExp('await pause\\(' + flag + '\\);'))
       assert.doesNotMatch(Object.values(checked.javascript).join('\n'), /(?:types\.js|declare function)/)
       assert.ok(!Object.hasOwn(checked.javascript, './types.js'))
-      return compileStaticGraph(checked.javascript, checked.entry, { asyncDag: 'paired-cycle', namespaces: true })
+      const emitted = emitTypeScriptModuleArtifact(graph)
+      const { javascript, entry } = checkModuleSeparation(emitted, checked)
+      assert.ok(emitted.checkerGraph.semanticInputs.virtualSources.includes('./types.ts'))
+      const profile = { asyncDag: 'paired-cycle', namespaces: true }
+      const plan = compileStaticGraph(javascript, entry, profile)
+      assert.equal(JSON.stringify(plan), JSON.stringify(compileStaticGraph(checked.javascript, checked.entry, profile)))
+      return plan
     })
     const expected = [
       { status: 'ok', trace: [['./sibling.js', 2], ['./state.js', 1], ['./state.js', 8], ['./entry.js', 8]] },
@@ -363,3 +381,20 @@ test('typed paired async SCC retains its cycle and await through the canonical e
     rmSync(scratch, { recursive: true, force: true })
   }
 })
+
+
+function checkModuleSeparation(result, baseline) {
+  const executable = JSON.stringify(result.moduleArtifact)
+  const parsed = JSON.parse(executable)
+  assert.deepEqual(parsed, {
+    format: typedModuleArtifactFormat,
+    entry: baseline.entry,
+    javascript: baseline.javascript,
+  })
+  assert.equal(result.checkerGraph.format, typedCheckerGraphFormat)
+  assert.equal(result.checkerGraph.compiler, 'typescript@5.9.3')
+  assert.equal(result.diagnostics.format, typedDiagnosticsFormat)
+  assert.equal(typeof result.diagnostics.sourceMaps[baseline.entry], 'string')
+  assert.doesNotMatch(executable, /"typeQueryEdges"|"semanticInputs"|"sourceMaps"|lib\.es2022/)
+  return parsed
+}

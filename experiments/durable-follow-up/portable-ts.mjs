@@ -248,6 +248,39 @@ export function checkAndEraseTypeScriptFixture(sources, { emitProfile, dynamicPr
     emitProfile: emitProfile ?? 'ts-5.9.3-erasable/1' }
 }
 
+export const typedModuleArtifactFormat = 'portable-emitted-esm-source/1'
+export const typedCheckerGraphFormat = 'portable-typescript-checker-graph/1'
+export const typedDiagnosticsFormat = 'portable-typescript-diagnostics/1'
+
+/**
+ * The linker receives only the emitted ESM source map and its entry ID.
+ * Checker and diagnostic artifacts are optional local evidence, not part
+ * of invocation identity or something a runtime should interpret.
+ */
+export function emitTypeScriptModuleArtifact(sources, options) {
+  const checked = checkAndEraseTypeScriptFixture(sources, options)
+  return {
+    moduleArtifact: Object.freeze({
+      format: typedModuleArtifactFormat,
+      entry: checked.entry,
+      javascript: Object.freeze({ ...checked.javascript }),
+    }),
+    checkerGraph: {
+      format: typedCheckerGraphFormat,
+      compiler: 'typescript@' + TS_VERSION,
+      emitProfile: checked.emitProfile,
+      sourceEdges: checked.sourceEdges,
+      typeQueryEdges: checked.typeQueryEdges,
+      checkerOnlyDynamicContracts: checked.dynamicEdges.filter((edge) => edge.checkerOnly),
+      semanticInputs: checked.semanticInputs,
+    },
+    diagnostics: {
+      format: typedDiagnosticsFormat,
+      sourceMaps: checked.sourceMaps,
+    },
+  }
+}
+
 export function compileTypeScriptFixture(sources, options) {
   const frontend = checkAndEraseTypeScriptFixture(sources, options)
   try {

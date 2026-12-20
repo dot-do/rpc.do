@@ -229,3 +229,19 @@ state 1 then 8, and the downstream live alias 8; rejection stops after state
 admits the typed read but does not prove eventual initialization. All three
 canonical artifacts reproduce their authored expected outcomes in a single
 in-process Cap’n Web batch.
+
+### Versioned frontend artifacts
+
+`emitTypeScriptModuleArtifact` has one syntax-independent handoff:
+`portable-emitted-esm-source/1` carries exactly `{format, entry, javascript}`.
+Send only this part to a linker, not as an executable Program to a runner.
+The separate `portable-typescript-checker-graph/1` records compiler pin,
+emit profile, checker source edges, type queries, declaration-only dynamic
+contracts, and semantic inputs. The local `portable-typescript-diagnostics/1`
+sidecar contains inline-source maps; it does not travel across the linker or
+RPC boundary. Already-emitted source bytes and relative names are preserved.
+The test compares raw versus serialized-front-end compiled artifact bytes
+using the pinned canonical SCC and dynamic linkers, then verifies the same
+authored observations across their local and Cap’n Web paths. Neither syntax
+profile requires its own frontend adapter, and checker declarations confer
+no dependency or runtime authority.
