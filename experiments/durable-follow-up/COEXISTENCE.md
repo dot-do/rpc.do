@@ -314,3 +314,10 @@ Wrong capabilities cannot execute either profile. The valid labeled ancestor
 jump retains the pinned expected tape, while a label/target mismatch rejects
 without publication beside a successful sibling. This is serial SCC coverage,
 not support for parallel TLA inside a component.
+
+The mixed batch separately negotiates the bounded parallel-chord profile.
+Both body reactions precede the two owned settlement jobs, even when either
+branch rejects; the independently started peer retains its expected trace
+while blocked dependents do not run. Wrong profile tags and replay witnesses
+with false pending ownership are rejected without publication. The serial
+path remains pinned independently; this is not a general SCC scheduler.

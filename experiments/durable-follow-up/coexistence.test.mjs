@@ -1734,6 +1734,15 @@ test('two serial chord settlements coexist with independently scoped labeled Fun
   const { linkedChordFormat, linkedChordTwoAwaitFormat: two, requiredLinkedEnvelopeCapability,
     lowerLinkedModuleEnvelope: lower, runLinkedModuleEnvelope: run, createLinkedModuleStepper: stepper } =
     await load('chord-linked/linked-module-envelope.mjs')
+  const { linkedChordParallelFormat: parallel, requiredLinkedEnvelopeCapability: checkParallel,
+    lowerLinkedModuleEnvelope: lowerParallel, createLinkedModuleStepper: parallelStepper,
+    replayLinkedModulePrefix: replayParallel, linkedReplayWitnessFormat } = await load('parallel-linked/linked-module-envelope.mjs')
+  const { compileStaticGraph: compileParallel } = await load('parallel-linked/static-esm-graph.mjs')
+  const parallelPlans = ['parallel-ok', 'parallel-reject', 'parallel-right-reject'].map((dir) => {
+    const src = Object.fromEntries(['c', 'watch', 'sibling', 'm0', 'm1', 'm2', 'm3'].map((m) =>
+      ['./' + m + '.js', readFileSync(resolve(root, 'parallel-linked/ring-esm-fixtures', dir, m + '.js'), 'utf8')]))
+    return lowerParallel(compileParallel(src, './c.js', { asyncDag: 'parallel-chord-cycle', namespaces: true }))
+  })
   const { lowerPause } = await load('stepped-function/portable-pause.mjs')
   const { startSteppedPauseFunction: start, resumeSteppedPauseFunction: resume } =
     await load('stepped-function/portable-step-state.mjs')
@@ -1749,7 +1758,20 @@ test('two serial chord settlements coexist with independently scoped labeled Fun
   const tape = []
   let requests = 0
   class Endpoint extends RpcTarget {
-    capabilities() { return [linkedChordFormat, two] }
+    capabilities() { return [linkedChordFormat, two, parallel] }
+    verifyParallel(plan, witness) {
+      assert.equal(checkParallel(plan), parallel)
+      return replayParallel(plan, witness)
+    }
+    runParallel(version, plan) {
+      assert.equal(version, parallel)
+      assert.equal(checkParallel(plan), parallel)
+      const machine = parallelStepper(plan), jobs = []
+      for (let step = machine.step(); step; step = machine.step()) jobs.push(step)
+      const result = machine.result()
+      tape.push(['parallel', result.trace])
+      return { jobs, result }
+    }
     run(version, plan) {
       assert.equal(requiredLinkedEnvelopeCapability(plan), version)
       const machine = stepper(plan)
@@ -1780,7 +1802,7 @@ test('two serial chord settlements coexist with independently scoped labeled Fun
   }
   try {
     const rpc = RPC(http('https://fixture.invalid/serial-chord-and-labels'))
-    assert.deepEqual(await rpc.capabilities(), [linkedChordFormat, two])
+    assert.deepEqual(await rpc.capabilities(), [linkedChordFormat, two, parallel])
     await assert.rejects(async () => rpc.run(linkedChordFormat, plans[0]))
     const dir = 'chord-ok'
     const olderSource = Object.fromEntries(['c', 'watch', 'sibling', 'm0', 'm1', 'm2', 'm3'].map((m) =>
@@ -1792,9 +1814,21 @@ test('two serial chord settlements coexist with independently scoped labeled Fun
     assert.equal(bad.status, 'rejected')
     assert.match(bad.reason.message, /Outside/)
     assert.deepEqual(tape, [])
+    await assert.rejects(async () => rpc.runParallel(two, parallelPlans[0]))
+    await assert.rejects(async () => rpc.runParallel(parallel, { ...parallelPlans[0], format: two }))
+    const parallelReference = parallelStepper(parallelPlans[0])
+    const first = parallelReference.step()
+    const badOwnership = copy(first)
+    const owner = badOwnership.after.records.find(({ id }) => id === './m0.js')
+    assert.equal(owner.pending, 2)
+    owner.pending = 1
+    await assert.rejects(async () => rpc.verifyParallel(parallelPlans[0],
+      { format: linkedReplayWitnessFormat, envelope: parallelPlans[0], prefix: [badOwnership] }), /prefix mismatch/)
+    assert.deepEqual(tape, [])
     const before = requests
-    const [success, labels, early, late, sibling] = await Promise.all([
+    const [success, labels, early, late, sibling, ...parallelRuns] = await Promise.all([
       rpc.run(two, plans[0]), rpc.runLabels(fn), rpc.run(two, plans[1]), rpc.run(two, plans[2]), rpc.sibling(),
+      ...parallelPlans.map((p) => rpc.runParallel(parallel, p)),
     ])
     assert.equal(requests - before, 1)
     assert.equal(sibling, 17)
@@ -1807,7 +1841,15 @@ test('two serial chord settlements coexist with independently scoped labeled Fun
       [['./c.js', './m3.js', './m0.js'], 'FixtureRejection', [3, 9, 8, 2, 1, 0]],
     ])
     assert.deepEqual([success, early, late].map((r) => r.result), plans.map((p) => run(p)))
+    assert.deepEqual(parallelRuns.map(({ result }) => [result.status, result.trace.map(([, n]) => n)]), [
+      ['ok', [2, 3, 9, 6, 8, 1, 0, 6, 0]],
+      ['FixtureRejection', [2, 3, 9, 8]],
+      ['FixtureRejection', [2, 3, 9, 6, 1]],
+    ])
+    for (const {jobs} of parallelRuns) assert.deepEqual(jobs.map(({ job }) => [job.kind, job.url]), [
+      ['start','./c.js'], ['resume','./m2.js'], ['resume','./m3.js'], ['settle','./m2.js'], ['settle','./m3.js'],
+    ])
     assert.deepEqual(tape, [['module', success.result.trace], ['function', [2, 13]],
-      ['module', early.result.trace], ['module', late.result.trace]])
+      ['module', early.result.trace], ['module', late.result.trace], ...parallelRuns.map(({ result }) => ['parallel', result.trace])])
   } finally { globalThis.fetch = saved }
 })
