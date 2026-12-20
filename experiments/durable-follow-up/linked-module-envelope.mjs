@@ -1,6 +1,7 @@
 import { describeLinkedModuleOverlap } from './static-esm-graph.mjs'
 
 export const linkedEnvelopeFormat = 'portable-linked-module/1'
+export const linkedEnvelopeRingCapability = linkedEnvelopeFormat + '+ring-scc'
 export const linkedEnvelopePairedCapability = linkedEnvelopeFormat + '+paired-scc'
 export const linkedEnvelopeDynamicAwaitCapability = linkedEnvelopeFormat + '+bundle-import-await'
 export const linkedEnvelopeDynamicCapability = linkedEnvelopeFormat + '+bundle-import'
@@ -60,30 +61,39 @@ function admit(envelope) {
     reachable.set(url, result)
     return result
   }
-  const paired = new Map()
+  const cyclic = new Map()
   for (const [url, { m }] of modules) {
-    assert(!m.requests.includes(url), 'Linked v1 requires acyclic requests or a closed two-module SCC')
+    assert(!m.requests.includes(url), 'Linked v1 requires acyclic requests or a closed two- or three-module SCC')
     const peers = [...lineage(url)].filter((node) => node !== url && lineage(node).has(url))
-    assert(peers.length < 2, 'Linked v1 requires acyclic requests or a closed two-module SCC')
-    if (peers.length) paired.set(url, peers[0])
+    assert(peers.length <= 2, 'Linked v1 requires acyclic requests or a closed two- or three-module SCC')
+    if (peers.length) cyclic.set(url, peers)
   }
-  let root, peer
-  if (paired.size) {
-    assert(paired.size === 2, 'Linked v1 requires acyclic requests or one paired SCC')
-    root = [...lineage(envelope.entry)].find((url) => paired.has(url))
+  let root, last
+  const ring = new Set()
+  if (cyclic.size) {
+    assert((cyclic.size === 2 || cyclic.size === 3) &&
+      [...cyclic.values()].every((peers) => peers.length === cyclic.size - 1),
+      'Linked v1 requires acyclic requests or one closed SCC')
+    root = [...lineage(envelope.entry)].find((url) => cyclic.has(url))
     assert(root, 'Linked paired SCC must be reachable')
-    peer = paired.get(root)
-    for (const [member, other] of [[root, peer], [peer, root]]) {
+    let member = root
+    do {
+      assert(cyclic.has(member) && !ring.has(member), 'Linked SCC must form one closed directed ring')
+      ring.add(member)
+      last = member
       const req = modules.get(member).m.requests
-      assert(req.length === 1 && req[0] === other, 'Linked v1 requires acyclic requests or a closed two-module SCC')
-    }
+      assert(req.length === 1 && cyclic.has(req[0]), cyclic.size === 2 ?
+        'Linked v1 requires acyclic requests or a closed two-module SCC' :
+        'Linked v1 requires acyclic requests or a closed three-module SCC')
+      member = req[0]
+    } while (member !== root)
+    assert(ring.size === cyclic.size, 'Incomplete linked SCC ring')
   }
-  // The closed pair's peer runs first. Outside the pair, an edge to either
-  // member observes the DFS CycleRoot outcome, not the peer's raw completion.
+  // Cut only the DFS back edge to the root. Outside requests wait on the
+  // CycleRoot, while raw dependencies still govern linked cell provenance.
   const scheduled = new Map([...modules].map(([url, { m }]) => [url,
-    !root ? m.requests :
-      url === root ? [peer] : url === peer ? [] :
-        [...new Set(m.requests.map((dep) => dep === peer ? root : dep))],
+    !root ? m.requests : url === last ? [] : ring.has(url) ? m.requests :
+      [...new Set(m.requests.map((dep) => ring.has(dep) ? root : dep))],
   ]))
   let pauses = 0, imports = 0
   const pausedModules = new Set(), deferredTargets = new Set()
@@ -154,7 +164,7 @@ function admit(envelope) {
     assert(initialization.size === own.size, 'Missing linked initialization')
   }
   if (root) {
-    assert(!imports && pauses === 1 && (pausedModules.has(root) || pausedModules.has(peer)),
+    assert(!imports && pauses === 1 && [...ring].some((url) => pausedModules.has(url)),
       'Linked paired SCC requires one modeled await in the pair and no deferred imports')
   }
   if (imports) {
@@ -167,12 +177,13 @@ function admit(envelope) {
       assert(!m.requests.includes(envelope.entry), 'Deferred profile forbids static dependencies on entry')
     }
   }
-  return { modules, cells, scope: lineage(envelope.entry), imports, pauses, scheduled, paired: !!root }
+  return { modules, cells, scope: lineage(envelope.entry), imports, pauses, scheduled, sccSize: ring.size }
 }
 
 export function requiredLinkedEnvelopeCapability(envelope) {
-  const { imports, pauses, paired } = admit(envelope)
-  if (paired) return linkedEnvelopePairedCapability
+  const { imports, pauses, sccSize } = admit(envelope)
+  if (sccSize === 3) return linkedEnvelopeRingCapability
+  if (sccSize === 2) return linkedEnvelopePairedCapability
   if (imports) return pauses ? linkedEnvelopeDynamicAwaitCapability : linkedEnvelopeDynamicCapability
   return pauses > 1 ? linkedEnvelopeQueuedCapability : linkedEnvelopeFormat
 }

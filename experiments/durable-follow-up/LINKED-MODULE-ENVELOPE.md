@@ -122,3 +122,22 @@ CycleRoot while an unrelated sibling starts; rejection propagates without an
 export read. Open pairs, larger SCCs, and unreachable cyclic dynamic
 targets are rejected before observations. This is restricted parity
 evidence, not general async SCC scheduling or a formal proof.
+
+## Three-module closed directed ring
+
+`portable-linked-module/1+ring-scc` extends the previous proof shape by one
+vertex, not by accepting arbitrary strongly connected graphs. Each of the
+three members has exactly one requested module, another member of the
+same ring. It is the sole reachable cycle and has exactly one modeled
+await. In DFS from the first-entered member, every edge except the last
+visits a fresh member. The last is a back edge to CycleRoot. Cutting only
+that edge produces the dependency chain; outside edges still wait for
+CycleRoot, preserving order without changing raw cell provenance. This
+structural argument does not cover chords, outgoing edges, multiple
+cycles, or generic async evaluation records.
+
+The new native-backed control checks root await with sibling progress,
+nonroot await rejection, and an early cyclic TDZ. A chord and a larger
+ring reject during admission. The existing paired capability remains
+separate and its endpoint declines the new specialization. All use the
+same envelope shape and typed export-read contract.

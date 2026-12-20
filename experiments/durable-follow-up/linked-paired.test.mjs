@@ -27,6 +27,7 @@ test('canonical SCC keeps the raw graph and schedules outside aliases through Cy
   class Endpoint extends RpcTarget {
     capabilities() { return [linkedEnvelopeFormat, linkedEnvelopePairedCapability] }
     run(plan, descriptor) {
+      assert.equal(requiredLinkedEnvelopeCapability(plan), linkedEnvelopePairedCapability, 'Endpoint only accepts paired SCCs')
       const result = runLinkedModuleEnvelope(plan, { exportRead: descriptor })
       observed.push(...result.trace)
       return result
@@ -74,7 +75,7 @@ test('canonical SCC keeps the raw graph and schedules outside aliases through Cy
     const larger = structuredClone(plans[0])
     larger.modules.find((module) => module.url === './core.js').requests = ['./sibling.js']
     larger.modules.find((module) => module.url === './sibling.js').requests = ['./peer.js']
-    await assert.rejects(async () => rpc.run(larger, descriptor), /closed two-module SCC/)
+    await assert.rejects(async () => rpc.run(larger, descriptor), /only accepts paired SCCs/)
     assert.deepEqual(observed, [])
     const before = requests
     assert.deepEqual(await Promise.all(plans.map((plan) => rpc.run(plan, descriptor))), withOutput)
