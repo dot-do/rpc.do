@@ -1,4 +1,5 @@
 import ts from 'typescript'
+import { completion, handlerAccepts, afterCleanup } from './portable-completion.mjs'
 import { observeScalar, finishFunction } from './portable-function-port.mjs'
 
 export const pauseFormat = 'portable-await-fixture/4'
@@ -251,7 +252,7 @@ function drive(plan, replies, input, tape) {
         if (used === replies.length) return { kind: 'pause', step, label: arg }
         const answer = replies[used++]
         validateAnswer(answer, step)
-        if (answer.kind === 'reject') return { kind: 'throw', value: answer.value }
+        if (answer.kind === 'reject') return completion('throw', answer.value)
         stack.push(answer.value)
       } else if (op === 'callHelper') {
         // The caller's operand stack remains live while the bounded nested
@@ -275,21 +276,21 @@ function drive(plan, replies, input, tape) {
       else if (op === 'observe') observeScalar(tape, stack.pop(), need)
       else if (op === 'getCell') stack.push(cell)
       else if (op === 'setCell') cell = stack.at(-1)
-      else return { kind: op, value: stack.pop() }
+      else return completion(op, stack.pop())
     }
-    return { kind: 'normal' }
+    return completion('normal')
   }
   const pending = runBlock(plan.instructions, 0)
   if (pending.kind === 'pause') return pending
   let result = pending
-  if (result.kind === 'throw' && Object.hasOwn(plan, 'handler')) {
+  if (handlerAccepts(result, Object.hasOwn(plan, 'handler'))) {
     result = runBlock(plan.handler, plan.instructions.length + (plan.cleanup?.length ?? 0) + (plan.helper?.length ?? 0))
     if (result.kind === 'pause') return result
   }
   if (plan.cleanup !== null) {
     const cleanup = runBlock(plan.cleanup, plan.instructions.length)
     if (cleanup.kind === 'pause') return cleanup
-    if (cleanup.kind !== 'normal') result = cleanup
+    result = afterCleanup(result, cleanup)
   }
   need(used === replies.length)
   return result

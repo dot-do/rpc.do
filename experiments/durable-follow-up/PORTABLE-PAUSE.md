@@ -167,3 +167,16 @@ cleanup. The handler's instructions have disjoint offsets and are included
 in plan validation and pinning even on a nonthrowing run. No catch
 binding, dynamic helper, multiple helper calls, or Promise scheduler
 is implemented by this profile.
+
+## Shared completion algebra
+
+The tree and stack evaluators share construction of language completions,
+handler selection (only throw enters catch), and cleanup precedence.
+The tree uses an internal wrapper to propagate a completion across its
+recursive statements; the stack returns an explicit completion from a
+frame. Out-of-language admission and execution errors do not become
+throw completions, and pause does not enter the cleanup-combination
+operation. An authored native control checks the same source in both
+engines through observation, caught throw, return and cleanup. The
+suspended-helper tests exercise the same transitions after replay.
+This does not unify lexical, heap, frame or evaluation implementations.

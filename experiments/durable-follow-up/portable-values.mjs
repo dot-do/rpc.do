@@ -1,4 +1,5 @@
 import ts from 'typescript'
+import { completion, handlerAccepts, afterCleanup } from './portable-completion.mjs'
 import { isPortScalar, observeScalar, finishFunction } from './portable-function-port.mjs'
 
 // Closed experimental ECMAScript subset: no host effects, dynamic access or native eval.
@@ -213,7 +214,9 @@ function validate(plan, functionPort = false) {
 }
 
 class Abrupt {
-  constructor(kind, value) { this.kind = kind; this.value = value }
+  constructor(kind, value) { this.completion = completion(kind, value) }
+  get kind() { return this.completion.kind }
+  get value() { return this.completion.value }
 }
 
 // Runtime-only values cannot be injected as literals or sent over the wire.
@@ -378,22 +381,19 @@ function executeValues(plan, functionPort, input, observations) {
           }
         }
       } else if (op === 'try') {
-        let pending
-        try {
-          try { body(a, scopes) } catch (error) {
-            if (!(error instanceof Abrupt) || error.kind !== 'throw' || c === null) throw error
-            body(c, scopes, b === null ? [] : [[b, error.value]])
+        function capture(run) {
+          try { run(); return completion('normal') } catch (error) {
+            if (!(error instanceof Abrupt)) throw error
+            return error.completion
           }
-        } catch (error) {
-          // Resource and validation limits are not language completions: the
-          // interpreter stops rather than continuing page code in finally.
-          if (!(error instanceof Abrupt)) throw error
-          pending = error
         }
-        // Abrupt cleanup replaces the pending completion. Normal cleanup
-        // leaves it untouched, including a previously captured return value.
-        if (cleanup !== null) body(cleanup, scopes)
-        if (pending) throw pending
+        let pending = capture(() => body(a, scopes))
+        if (handlerAccepts(pending, c !== null)) {
+          const thrown = pending.value
+          pending = capture(() => body(c, scopes, b === null ? [] : [[b, thrown]]))
+        }
+        if (cleanup !== null) pending = afterCleanup(pending, capture(() => body(cleanup, scopes)))
+        if (pending.kind !== 'normal') throw new Abrupt(pending.kind, pending.value)
       }
     }
   }

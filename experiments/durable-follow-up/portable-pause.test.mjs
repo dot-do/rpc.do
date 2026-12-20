@@ -334,3 +334,34 @@ test('runtime arithmetic limit is outside catch and cleanup completion', () => {
   assert.throws(() => resumePauseFunction(plan, roundTrip(pending.checkpoint),
     { kind: 'resolve', step: pending.step, value: 10 }), /Outside/)
 })
+
+test('one completion algebra catches language throws but never converts host aborts', async () => {
+  const { lowerValues, runValuesFunction } = await import('./portable-values.mjs')
+  const { runStackFunction } = await import('./portable-pause.mjs')
+  const { completion, afterCleanup } = await import('./portable-completion.mjs')
+  const source = 'export function run(cell) { try { observe(cell); throw cell + 1; } catch { observe(cell + 2); return cell + 3; } finally { observe(cell + 4); } }'
+  const stack = roundTrip(lowerPause(source, { functionPort: true, sync: true }))
+  const tree = roundTrip(lowerValues(source, { functionPort: true }))
+  const nativeTrace = []
+  const observe = (value) => nativeTrace.push(value)
+  const native = (cell) => {
+    try { observe(cell); throw cell + 1 }
+    catch { observe(cell + 2); return cell + 3 }
+    finally { observe(cell + 4) }
+  }
+  const expected = { result: { kind: 'return', value: native(4) }, observations: nativeTrace }
+  assert.deepEqual(runStackFunction(stack, 4), expected)
+  assert.deepEqual(runValuesFunction(tree, 4), expected)
+  assert.deepEqual(expected, { result: { kind: 'return', value: 7 }, observations: [4, 6, 8] })
+
+  // In both engines the entire artifact is admitted before a source catch
+  // may run; corrupting the protected block is an out-of-language abort.
+  const corruptStack = roundTrip(stack)
+  corruptStack.instructions.unshift(['unsupported'])
+  const corruptTree = roundTrip(tree)
+  corruptTree.code[0][1].unshift(['unsupported'])
+  assert.throws(() => runStackFunction(corruptStack, 4), /Outside/)
+  assert.throws(() => runValuesFunction(corruptTree, 4), /Outside/)
+  assert.throws(() => afterCleanup(completion('throw', 5), { kind: 'host-abort' }), /Expected language/)
+  assert.throws(() => afterCleanup(completion('return', 5), { kind: 'pause' }), /Expected language/)
+})
