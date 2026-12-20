@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
-import { lowerValues, runValues } from './portable-values.mjs'
+import { lowerValues, runValues, runValuesFunction } from './portable-values.mjs'
 
 const execute = (body) => runValues(JSON.parse(JSON.stringify(lowerValues('export function run() {' + body + '}'))))
 const cases = [
@@ -205,4 +205,35 @@ test('uncatchable faults cannot be swallowed by abrupt finally', () => {
   const plan = lowerValues('export function run(){ try { return 1; } finally { return 7; } }')
   plan.code[0][4].push(['bad'])
   assert.throws(() => runValues(plan), /Outside portable values profile/)
+})
+
+test('module-derived input yields independent function result and ordered observations', () => {
+  const fixtureModule = { count: 7 }
+  const plan = JSON.parse(JSON.stringify(lowerValues(
+    'export function run(input) { observe(input); let n = input + 1; observe(n); return n * 2; }',
+    { functionPort: true },
+  )))
+  const observations = []
+  const native = (input) => { observations.push(input); const n = input + 1; observations.push(n); return n * 2 }
+  const result = { kind: 'return', value: native(fixtureModule.count) }
+  assert.deepEqual(runValuesFunction(plan, fixtureModule.count), { result, observations })
+  assert.deepEqual(runValuesFunction(plan, 1), { result: { kind: 'return', value: 4 }, observations: [1, 2] })
+  assert.throws(() => runValues(plan), /Outside/)
+  assert.throws(() => runValuesFunction(plan, fixtureModule), /Outside/)
+})
+
+test('function effects are closed, bounded, and validated before execution', () => {
+  const lower = (src) => lowerValues('export function run(input) {' + src + '}', { functionPort: true })
+  for (const src of [
+    'observe?.(input); return input;',
+    'let observe = input; return input;',
+    'return observe(input);',
+    'observe(input); return input; import("https://example.test");',
+  ]) assert.throws(() => lower(src), /Outside/)
+  assert.deepEqual(runValuesFunction(lower('return fetch(input);'), 'external'),
+    { result: { kind: 'ReferenceError', value: undefined }, observations: [] })
+  assert.throws(() => runValuesFunction(lower('observe(0 / 0); return input;'), 1), /Outside/)
+  assert.throws(() => runValuesFunction(lower('let n = 0; while (n < 33) { observe(n); n = n + 1; } return n;'), 1), /Outside/)
+  assert.deepEqual(runValuesFunction(lower('observe(input); throw 4;'), false),
+    { result: { kind: 'throw', value: 4 }, observations: [false] })
 })

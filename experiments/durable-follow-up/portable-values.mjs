@@ -6,6 +6,7 @@ const id = /^[a-z][a-z0-9]{0,15}$/
 const keyword = new Set('await break case catch class const continue debugger default delete do else enum export extends false finally for function if implements import in instanceof interface let new null package private protected public return static super switch this throw true try typeof var void while with yield eval arguments'.split(' '))
 const validId = (n) => typeof n === 'string' && id.test(n) && !keyword.has(n)
 const format = 'portable-values/5'
+const functionFormat = 'portable-values-function/1'
 const need = (ok) => { if (!ok) throw new Error('Outside portable values profile') }
 const excludedKeys = new Set([
   '__proto__', 'constructor', 'hasOwnProperty', 'isPrototypeOf', 'propertyIsEnumerable',
@@ -17,15 +18,21 @@ const isString = (v) => typeof v === 'string' && v.length <= 128
 const primitive = (v) => v === null || typeof v === 'boolean' || isString(v) ||
   typeof v === 'number' && Number.isFinite(v) && !Object.is(v, -0)
 
-export function lowerValues(source) {
+export function lowerValues(source, { functionPort = false } = {}) {
   need(typeof source === 'string' && source.length <= 4096)
   const file = ts.createSourceFile('fixture.mjs', source, ts.ScriptTarget.ESNext, true, ts.ScriptKind.JS)
   need(file.parseDiagnostics.length === 0 && file.statements.length === 1)
   const [fn] = file.statements
   need(ts.isFunctionDeclaration(fn) && fn.name?.text === 'run' &&
     fn.modifiers?.length === 1 && fn.modifiers[0].kind === ts.SyntaxKind.ExportKeyword &&
-    !fn.asteriskToken && !fn.type && !fn.typeParameters && !fn.parameters.length && fn.body)
-  const name = (n) => { need(n && ts.isIdentifier(n) && validId(n.text)); return n.text }
+    !fn.asteriskToken && !fn.type && !fn.typeParameters && fn.parameters.length === (functionPort ? 1 : 0) && fn.body)
+  const name = (n) => { need(n && ts.isIdentifier(n) && validId(n.text) && (!functionPort || n.text !== 'observe')); return n.text }
+  let parameter
+  if (functionPort) {
+    const [p] = fn.parameters
+    need(!p.type && !p.initializer && !p.dotDotDotToken && !p.questionToken && !p.modifiers?.length)
+    parameter = name(p.name)
+  }
   function expr(n, d) {
     need(n && d < 32)
     if (ts.isParenthesizedExpression(n)) return expr(n.expression, d + 1)
@@ -108,7 +115,14 @@ export function lowerValues(source) {
       }
       if (ts.isReturnStatement(s)) return ['return', expr(s.expression, d + 1)]
       if (ts.isThrowStatement(s)) return ['throw', expr(s.expression, d + 1)]
-      if (ts.isExpressionStatement(s)) return ['expr', expr(s.expression, d + 1)]
+      if (ts.isExpressionStatement(s)) {
+        const call = s.expression
+        if (functionPort && ts.isCallExpression(call) && ts.isIdentifier(call.expression) && call.expression.text === 'observe') {
+          need(!call.questionDotToken && !call.typeArguments && call.arguments.length === 1)
+          return ['observe', expr(call.arguments[0], d + 1)]
+        }
+        return ['expr', expr(call, d + 1)]
+      }
       if (ts.isIfStatement(s)) return ['if', expr(s.expression, d + 1), block(s.thenStatement, d + 1, loops), s.elseStatement ? block(s.elseStatement, d + 1, loops) : []]
       if (ts.isWhileStatement(s)) return ['while', expr(s.expression, d + 1), block(s.statement, d + 1, loops + 1)]
       if (ts.isBreakStatement(s) || ts.isContinueStatement(s)) {
@@ -128,13 +142,17 @@ export function lowerValues(source) {
       throw new Error('Outside portable values profile')
     })
   }
-  const plan = { format, code: block(fn.body, 0) }
-  validate(plan)
+  const code = block(fn.body, 0)
+  const plan = functionPort ? { format: functionFormat, parameter, code } : { format, code }
+  validate(plan, functionPort)
   return plan
 }
 
-function validate(plan) {
-  need(plan?.format === format && Object.keys(plan).sort().join() === 'code,format')
+function validate(plan, functionPort = false) {
+  need(functionPort
+    ? plan?.format === functionFormat && Object.keys(plan).sort().join() === 'code,format,parameter' &&
+      validId(plan.parameter) && plan.parameter !== 'observe'
+    : plan?.format === format && Object.keys(plan).sort().join() === 'code,format')
   let budget = 256
   const tick = (d) => need(--budget >= 0 && d < 32)
   function e(v, d) {
@@ -172,7 +190,7 @@ function validate(plan) {
       tick(d); need(Array.isArray(s))
       const [op, x, y, z, cleanup] = s
       if (op === 'decl') { need(s.length === 4 && validId(x) && !names.has(x) && typeof y === 'boolean'); names.add(x); e(z, d + 1) }
-      else if (['return', 'throw', 'expr'].includes(op)) { need(s.length === 2); e(x, d + 1) }
+      else if (['return', 'throw', 'expr'].includes(op) || functionPort && op === 'observe') { need(s.length === 2); e(x, d + 1) }
       else if (op === 'block') { need(s.length === 2); blockCheck(x, d + 1, [], loops) }
       else if (op === 'if') { need(s.length === 4); e(x, d + 1); blockCheck(y, d + 1, [], loops); blockCheck(z, d + 1, [], loops) }
       else if (op === 'while') { need(s.length === 3); e(x, d + 1); blockCheck(y, d + 1, [], loops + 1) }
@@ -187,7 +205,7 @@ function validate(plan) {
       else need(false)
     }
   }
-  blockCheck(plan.code, 0)
+  blockCheck(plan.code, 0, functionPort ? [plan.parameter] : [])
 }
 
 class Abrupt {
@@ -226,8 +244,19 @@ function asObject(value) {
   return value.properties
 }
 
-export function runValues(plan) {
-  validate(plan)
+export function runValues(plan) { return executeValues(plan, false) }
+
+export function runValuesFunction(plan, input) {
+  need(primitive(input))
+  const observations = []
+  const result = executeValues(plan, true, input, observations)
+  // An explicit JSON scalar result is required for successful composition.
+  if (result.kind === 'return' || result.kind === 'throw') need(primitive(result.value))
+  return { result, observations }
+}
+
+function executeValues(plan, functionPort, input, observations) {
+  validate(plan, functionPort)
   let budget = 2048
   let frames = 0
   const tick = () => need(--budget >= 0)
@@ -328,6 +357,11 @@ export function runValues(plan) {
       tick()
       if (op === 'decl') Object.assign(inner.get(a), { value: evaluate(c, scopes), ready: true })
       else if (op === 'expr') evaluate(a, scopes)
+      else if (op === 'observe') {
+        const value = evaluate(a, scopes)
+        need(primitive(value) && observations.length < 32)
+        observations.push(value)
+      }
       else if (op === 'return' || op === 'throw') throw new Abrupt(op, evaluate(a, scopes))
       else if (op === 'block') body(a, scopes)
       else if (op === 'if') body(evaluate(a, scopes) ? b : c, scopes)
@@ -360,7 +394,7 @@ export function runValues(plan) {
       }
     }
   }
-  try { body(plan.code, []); return { kind: 'return', value: undefined } }
+  try { body(plan.code, [], functionPort ? [[plan.parameter, input]] : []); return { kind: 'return', value: undefined } }
   catch (error) {
     if (error instanceof Abrupt) {
       if (error.kind === 'throw' && error.value instanceof LanguageFault)

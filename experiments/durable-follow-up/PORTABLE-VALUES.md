@@ -108,3 +108,21 @@ The preservation step relates pending completion kind and value, and
 compares the state and completion after cleanup. The tests use authored
 native counterparts and verify normal cleanup, abrupt overrides, optional
 bindings, and limits. There is no proof claim.
+
+## Composable bounded Function port
+
+The opt-in `lowerValues(source, {functionPort: true})` entry emits the
+`portable-values-function/1` profile. An entry takes exactly one plain
+scalar parameter. `runValuesFunction(plan, scalar)` yields a completion
+record under `result` separately from the ordered `observations` list.
+`observe(expr)` is a reserved statement-only intrinsic, not a first-class
+host reference. It buffers at most 32 scalar values in memory; parsing,
+lowering, admission, and interpretation dispatch no external I/O. Input,
+observations and explicit returned or thrown values use the bounded JSON
+scalar profile. Opaque objects, undefined and nonfinite numeric payloads
+cannot silently cross this port. Runtime fault completions remain
+diagnostic tags, not ordinary successful results.
+
+The synchronous no-argument Values profile and `runValues(plan)` remain
+unchanged. This seam accepts a scalar from a caller's module runner; it does
+not itself link a module, run an async task, or add external authority.
