@@ -7,7 +7,7 @@ import { RpcTarget, newHttpBatchRpcResponse } from 'capnweb'
 import { RPC } from '../../src/index.ts'
 import { http } from '../../src/transports.ts'
 import { compileStaticGraph, runAsyncGraph } from './static-esm-graph.mjs'
-import { linkedEnvelopeFormat, linkedEnvelopeRingCapability, linkedEnvelopeBoundedRingCapability, linkedChordFormat, linkedChordTwoAwaitFormat, linkedChordParallelFormat, linkedTwoChordFormat, linkedFigureEightFormat, linkedStructuralSccFormat, linkedStructuralTwoAwaitFormat, linkedStructuralSequentialAwaitFormat, linkedStructuralTwoAwaitUnifiedFormat, linkedIntrinsicPromiseFormat, describeLinkedModuleCapability, runLinkedModuleDispatch, lowerLinkedModuleEnvelope,
+import { linkedEnvelopeFormat, linkedEnvelopeRingCapability, linkedEnvelopeBoundedRingCapability, linkedChordFormat, linkedChordTwoAwaitFormat, linkedChordParallelFormat, linkedTwoChordFormat, linkedFigureEightFormat, linkedStructuralSccFormat, linkedStructuralTwoAwaitFormat, linkedStructuralSequentialAwaitFormat, linkedStructuralTwoAwaitUnifiedFormat, linkedIntrinsicPromiseFormat, linkedIntrinsicThenFormat, describeLinkedModuleCapability, runLinkedModuleDispatch, lowerLinkedModuleEnvelope,
   requiredLinkedEnvelopeCapability, runLinkedModuleEnvelope, createLinkedModuleStepper,
   replayLinkedModulePrefix, linkedReplayWitnessFormat } from './linked-module-envelope.mjs'
 
@@ -679,6 +679,55 @@ test('intrinsic settled Promise TLA preserves scalar rejection and separate modu
       assert.throws(() => compile({ ...sources, './m1.js': 'Promise.resolve = fake; ' + sources['./m1.js'] }))
       assert.throws(() => createLinkedModuleStepper({ ...plan, format: linkedStructuralSccFormat }), /Invalid linked intrinsic promise await/)
       assert.throws(() => createLinkedModuleStepper(plan, { fixtureReplies: [] }), /Invalid fixture reply sequence/)
+    }
+  }
+})
+
+test('intrinsic then reaction is a distinct scalar job and preserves rejection without handler', () => {
+  for (const fixture of ['then-ok', 'then-reject']) {
+    const sources = Object.fromEntries(['c', 'watch', 'sibling', 'm0', 'm1', 'm2', 'm3'].map((m) => [
+      './' + m + '.js', readFileSync(new URL('./ring-esm-fixtures/' + fixture + '/' + m + '.js', import.meta.url), 'utf8'),
+    ]))
+    const compile = (source) => lowerLinkedModuleEnvelope(compileStaticGraph(source, './c.js',
+      { asyncDag: 'intrinsic-then-scc', namespaces: true }))
+    const plan = compile(sources)
+    assert.equal(describeLinkedModuleCapability(plan).capability, linkedIntrinsicThenFormat)
+    const port = { module: './c.js', export: 'latest', cell: './m1.js:val', type: 'number' }
+    const options = { exportRead: port }
+    const machine = createLinkedModuleStepper(plan, options)
+    const prefix = []
+    for (const kind of ['start', 'then', 'resume', 'settle']) {
+      const step = machine.step()
+      assert.equal(step.job.kind, kind)
+      assert.deepEqual(replayLinkedModulePrefix(plan, { format: linkedReplayWitnessFormat, envelope: plan, prefix },
+        options).next, step)
+      prefix.push(step)
+    }
+    assert.ok(prefix[0].signals.some(({ kind, module }) => kind === 'observe' && module === './sibling.js'))
+    assert.deepEqual(prefix[1].signals, [])
+    assert.equal(prefix[1].job.scalar, 42)
+    assert.equal(prefix[1].job.increment, 5)
+    for (const step of prefix.slice(0, 3)) assert.equal(step.after.records.find(({ id }) => id === './m0.js').pending, 1)
+    assert.equal(machine.step(), null)
+    const result = machine.result()
+    assert.deepEqual(result, runLinkedModuleEnvelope(plan, options))
+    const native = JSON.parse(execFileSync('node', ['--max-old-space-size=32',
+      fileURLToPath(new URL('./ring-esm-fixtures/native-intrinsic-promise.mjs', import.meta.url)), fixture],
+    { timeout: 2000, maxBuffer: 8192, env: { PATH: process.env.PATH } }))
+    const { reactionScalar, ...nativeResult } = native
+    const { trace, output, ...completion } = result
+    assert.deepEqual({ ...completion, observed: trace.map(([, n]) => n) }, nativeResult)
+    assert.equal(prefix[2].job.scalar, reactionScalar ?? nativeResult.rejection)
+    assert.deepEqual(output, fixture === 'then-ok' ? { ...port, value: 8 } : undefined)
+    if (fixture === 'then-ok') {
+      for (const expression of ["Promise.resolve(42)['then'](x => x + 5)",
+        'Promise.resolve(42).then(x => x + val)', 'Promise.resolve(42).then(x => z + 5)',
+        'Promise.resolve(42).then(x => observe(x))', 'Promise.resolve(42).then(x => x + 1, x => x + 2)',
+        'Promise.resolve(42).then(async x => x + 5)', 'Promise.resolve(42).then?.(x => x + 5)',
+        'Promise.resolve(42).then(x => ({ then: x }))', 'Promise.resolve(42).then(x => x + 5).then(x => x + 5)']) {
+        assert.throws(() => compile({ ...sources, './m1.js': sources['./m1.js'].replace('Promise.resolve(42).then(x => x + 5)', expression) }))
+      }
+      assert.throws(() => createLinkedModuleStepper({ ...plan, format: linkedIntrinsicPromiseFormat }), /Invalid linked intrinsic then await/)
     }
   }
 })

@@ -1,5 +1,7 @@
 const fixture = process.argv[2]
 const choices = {
+  'then-ok': () => import('./then-ok/c.js'),
+  'then-reject': () => import('./then-reject/c.js'),
   'promise-ok': () => import('./promise-ok/c.js'),
   'promise-reject': () => import('./promise-reject/c.js'),
 }
@@ -13,4 +15,5 @@ catch (error) {
   rejection = error
   status = 'PromiseRejection'
 }
-process.stdout.write(JSON.stringify({ status, observed, rejection }))
+const reactionScalar = fixture === 'then-ok' ? await Promise.resolve(42).then(x => x + 5) : undefined
+process.stdout.write(JSON.stringify({ status, observed, rejection, reactionScalar }))

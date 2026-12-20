@@ -419,3 +419,15 @@ thenables, computed/optional access, dynamic values, redefinitions,
 assigned await results and generic Promise timing are not admitted.
 Native controls distinguish body reaction and parent gating via observable
 sibling order and both fulfilled and rejected traces.
+
+`portable-linked-module-intrinsic-then-scc/1` extends the intrinsic
+integer experiment to a single literal Promise construction followed by
+exactly one fulfillment handler of AST form `x => x + literal`, then an
+await expression statement. The queue contains three distinct jobs after
+DFS start: fulfillment reaction (or rejected pass-through), owned await
+resume, and module settlement. The fulfillment result is the sum of two
+bounded integers; on rejection, addition never runs and the original
+reason reaches the entry. The native comparator checks sibling observations
+and the exact scalar, separately from the actual output gate. No host
+parser evaluation, callable user-provided callback, arbitrary chain,
+thenable assimilation, rejection handler, or external replies are admitted.
