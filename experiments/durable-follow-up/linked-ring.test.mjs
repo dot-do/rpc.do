@@ -7,7 +7,7 @@ import { RpcTarget, newHttpBatchRpcResponse } from 'capnweb'
 import { RPC } from '../../src/index.ts'
 import { http } from '../../src/transports.ts'
 import { compileStaticGraph, runAsyncGraph } from './static-esm-graph.mjs'
-import { linkedEnvelopeFormat, linkedEnvelopeRingCapability, linkedEnvelopeBoundedRingCapability, lowerLinkedModuleEnvelope,
+import { linkedEnvelopeFormat, linkedEnvelopeRingCapability, linkedEnvelopeBoundedRingCapability, linkedChordFormat, lowerLinkedModuleEnvelope,
   requiredLinkedEnvelopeCapability, runLinkedModuleEnvelope } from './linked-module-envelope.mjs'
 
 test('three-module closed SCC cuts only its back edge and gates outside dependents', async () => {
@@ -136,4 +136,47 @@ test('one-chord SCC has native behavior but the one-back-edge evaluator rejects 
     { timeout: 2000, maxBuffer: 8192, env: { PATH: process.env.PATH } }))
     assert.deepEqual(native, { status, observed })
   }
+})
+
+test('negotiated live-cell chord dispatch matches native success, reject and TDZ', async () => {
+  const expected = [
+    ['chord-ok', 'ok', [3, 9, 8, 2, 1, 0, 2, 0]],
+    ['chord-reject', 'FixtureRejection', [3, 9]],
+    ['chord-tdz', 'ReferenceError', [9]],
+  ]
+  const output = { module: './c.js', export: 'latest', cell: './m3.js:val', type: 'number' }
+  const plans = expected.map(([fixture]) => {
+    const src = Object.fromEntries(['c', 'watch', 'sibling', 'm0', 'm1', 'm2', 'm3'].map((m) => [
+      './' + m + '.js', readFileSync(new URL('./ring-esm-fixtures/' + fixture + '/' + m + '.js', import.meta.url), 'utf8'),
+    ]))
+    src['./c.js'] += "export { val as latest } from './m3.js';"
+    return lowerLinkedModuleEnvelope(compileStaticGraph(src, './c.js', { asyncDag: 'chord-cycle', namespaces: true }))
+  })
+  class Endpoint extends RpcTarget {
+    capabilities() { return [linkedChordFormat] }
+    run(plan, descriptor) {
+      if (requiredLinkedEnvelopeCapability(plan) !== linkedChordFormat) throw Error('Unsupported profile')
+      return runLinkedModuleEnvelope(plan, { exportRead: descriptor })
+    }
+  }
+  const endpoint = new Endpoint()
+  const saved = globalThis.fetch
+  globalThis.fetch = (url, init) => newHttpBatchRpcResponse(new Request(url, init), endpoint)
+  try {
+    const rpc = RPC(http('https://fixture.invalid/chord'))
+    assert.deepEqual(await rpc.capabilities(), [linkedChordFormat])
+    const results = await Promise.all(plans.map((plan) => rpc.run(plan, output)))
+    for (const [i, [fixture, status, observed]] of expected.entries()) {
+      const native = JSON.parse(execFileSync('node', ['--max-old-space-size=32',
+        fileURLToPath(new URL('./ring-esm-fixtures/native.mjs', import.meta.url)), fixture],
+      { timeout: 2000, maxBuffer: 8192, env: { PATH: process.env.PATH } }))
+      assert.deepEqual(native, { status, observed })
+      assert.deepEqual(results[i], runLinkedModuleEnvelope(plans[i], { exportRead: output }))
+      assert.deepEqual({ status: results[i].status, observed: results[i].trace.map(([, n]) => n) }, native)
+    }
+    assert.deepEqual(results[0].output, { ...output, value: 8 })
+    assert.equal(results[1].output, undefined)
+    assert.equal(results[2].output, undefined)
+    await assert.rejects(async () => rpc.run({ ...plans[0], format: 'unknown' }, output), /Invalid linked envelope/)
+  } finally { globalThis.fetch = saved }
 })

@@ -3,6 +3,7 @@ import ts from 'typescript'
 export const namespaceExportsGraphFormat = 'portable-esm-namespace-export/1'
 export const dynamicGraphFormat = 'portable-esm-bundle-dynamic-import/1'
 export const explicitRequestsGraphFormat = 'portable-esm-static-source-requests/1'
+export const chordGraphFormat = 'portable-esm-one-await-chord-scc/1'
 export const ringCycleGraphFormat = 'portable-esm-one-await-ring-scc/1'
 export const pairedCycleGraphFormat = 'portable-esm-one-await-paired-scc/1'
 export const asyncNamespaceGraphFormat = 'portable-esm-queued-namespace-dag/1'
@@ -64,11 +65,11 @@ export function compileStaticGraph(sources, entry, { asyncDag = false, reexports
   if (dynamic) sourceRequests = true
   check(typeof sourceRequests === 'boolean' && (!sourceRequests || !asyncDag), 'Explicit source requests require synchronous profile')
   if (sourceRequests) namespaces = true
-  check(typeof namespaces === 'boolean' && (!namespaces || !asyncDag || asyncDag === 'queued' || asyncDag === 'paired-cycle' || asyncDag === 'ring-cycle'), 'Unknown namespace profile')
+  check(typeof namespaces === 'boolean' && (!namespaces || !asyncDag || asyncDag === 'queued' || asyncDag === 'paired-cycle' || asyncDag === 'ring-cycle' || asyncDag === 'chord-cycle'), 'Unknown namespace profile')
   if (namespaces) reexports = true
   check(typeof reexports === 'boolean' && (!reexports || !asyncDag || namespaces), 'Async re-exports require the queued namespace profile')
   const entries = Object.entries(sources)
-  check(asyncDag === false || asyncDag === true || asyncDag === 'queued' || ((asyncDag === 'paired-cycle' || asyncDag === 'ring-cycle') && namespaces), 'Unknown async profile')
+  check(asyncDag === false || asyncDag === true || asyncDag === 'queued' || ((asyncDag === 'paired-cycle' || asyncDag === 'ring-cycle' || asyncDag === 'chord-cycle') && namespaces), 'Unknown async profile')
   check(entries.length > 0 && entries.length <= 16 && path(entry), 'Invalid module graph')
   const modules = entries.map(([url, source]) => {
     check(path(url) && typeof source === 'string' && source.length <= 4096, 'Invalid module source')
@@ -173,7 +174,7 @@ export function compileStaticGraph(sources, entry, { asyncDag = false, reexports
     return { url, imports, bindings, steps, ...(reexports ? { exports, requests } : {}), ...(namespaces ? { namespaceImports } : {}), ...(sourceRequests ? { effectImports } : {}) }
   })
   const format = namespaceExports ? namespaceExportsGraphFormat : dynamic ? dynamicGraphFormat : sourceRequests ? explicitRequestsGraphFormat : namespaces
-    ? (asyncDag === 'ring-cycle' ? ringCycleGraphFormat : asyncDag === 'paired-cycle' ? pairedCycleGraphFormat : asyncDag ? asyncNamespaceGraphFormat : namespaceGraphFormat)
+    ? (asyncDag === 'chord-cycle' ? chordGraphFormat : asyncDag === 'ring-cycle' ? ringCycleGraphFormat : asyncDag === 'paired-cycle' ? pairedCycleGraphFormat : asyncDag ? asyncNamespaceGraphFormat : namespaceGraphFormat)
     : reexports ? reexportGraphFormat
       : asyncDag === 'queued' ? queuedGraphFormat
         : asyncDag ? asyncGraphFormat : staticGraphFormat
@@ -190,7 +191,8 @@ function link(plan) {
   const sourceRequests = namespaceExports || dynamic || plan?.format === explicitRequestsGraphFormat
   const paired = plan?.format === pairedCycleGraphFormat
   const ring = plan?.format === ringCycleGraphFormat
-  const asyncNamespace = paired || ring || plan?.format === asyncNamespaceGraphFormat
+  const chord = plan?.format === chordGraphFormat
+  const asyncNamespace = paired || ring || chord || plan?.format === asyncNamespaceGraphFormat
   const namespaces = sourceRequests || plan?.format === namespaceGraphFormat || asyncNamespace
   const reexports = namespaces || plan?.format === reexportGraphFormat
   const isExport = namespaces ? exportedName : name
@@ -399,7 +401,7 @@ function link(plan) {
     check(init.size === m.bindings.length, 'Missing initialization')
   }
   if (paired || ring) cycleDependencies(graph, plan.entry, pauses, ring ? 3 : 2, ring ? 8 : 2)
-  else if (asynchronous || dynamic) {
+  else if (!chord && (asynchronous || dynamic)) {
     if (dynamic) {
       for (const { m } of graph.values()) {
         check(!dependencies(m).includes(plan.entry), 'Dynamic profile forbids static dependencies on entry')
@@ -671,7 +673,7 @@ export function runDynamicGraph(plan) {
 // exposing the mutable cells themselves. Only overlapping queued profiles
 // are admitted; non-overlapping profiles cannot silently change semantics.
 export function describeLinkedModuleOverlap(plan) {
-  check(plan?.format === asyncNamespaceGraphFormat || plan?.format === queuedGraphFormat || plan?.format === dynamicGraphFormat || plan?.format === pairedCycleGraphFormat || plan?.format === ringCycleGraphFormat, 'No linked successor adapter for this source profile')
+  check(plan?.format === asyncNamespaceGraphFormat || plan?.format === queuedGraphFormat || plan?.format === dynamicGraphFormat || plan?.format === pairedCycleGraphFormat || plan?.format === ringCycleGraphFormat || plan?.format === chordGraphFormat, 'No linked successor adapter for this source profile')
   const { graph, namespaceBindings } = link(plan)
   const ids = new Map()
   for (const [url, { local }] of graph) {

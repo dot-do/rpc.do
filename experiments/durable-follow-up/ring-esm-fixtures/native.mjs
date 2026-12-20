@@ -1,4 +1,5 @@
 const fixtures = {
+  'chord-tdz': () => import('./chord-tdz/c.js'),
   'chord-ok': () => import('./chord-ok/c.js'),
   'chord-reject': () => import('./chord-reject/c.js'),
   four: () => import('./four/c.js'),

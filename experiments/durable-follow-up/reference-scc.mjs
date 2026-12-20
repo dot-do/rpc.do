@@ -1,6 +1,11 @@
 // Experimental scheduler oracle, not a wire admission/execution path.
 // Closed inert operations only: observe scalar, and at most one modeled await.
 export function referenceScc(entry, records) {
+  return runSccTransitions(entry, records)
+}
+
+// Optional local body driver; never populated from a serialized program.
+export function runSccTransitions(entry, records, execute) {
   if (!Array.isArray(records) || !records.length || records.length > 16) throw Error('Invalid reference records')
   const map = new Map()
   let awaits = 0
@@ -10,7 +15,7 @@ export function referenceScc(entry, records) {
     for (const op of body) {
       if (!Array.isArray(op) || op.length !== 2) throw Error('Invalid reference operation')
       if (op[0] === 'await' && typeof op[1] === 'boolean') awaits++
-      else if (!(op[0] === 'observe' && Number.isSafeInteger(op[1]))) throw Error('Invalid reference operation')
+      else if (!(execute && op[0] === 'step' && Number.isSafeInteger(op[1])) && !(op[0] === 'observe' && Number.isSafeInteger(op[1]))) throw Error('Invalid reference operation')
     }
     map.set(id, { id, requests: [...requests], body: body.map((op) => [...op]), hasTla: body.some(([op]) => op === 'await'),
       phase: 'new', index: null, low: null, root: null, pending: 0, parents: [], order: null, pc: 0 })
@@ -20,11 +25,16 @@ export function referenceScc(entry, records) {
   }
   let index = 0, order = 0
   const stack = [], jobs = [], trace = [], transitions = []
-  function body(m) {
+  function body(m, resumed = false) {
     while (m.pc < m.body.length) {
       const [op, value] = m.body[m.pc++]
       if (op === 'observe') trace.push([m.id, value])
-      else { jobs.push([m, value]); return }
+      else if (op === 'await') { jobs.push([m, value]); return }
+      else if (execute(m.id, value) === 'ReferenceError') {
+        if (m.hasTla && !resumed) jobs.push([m, 'ReferenceError'])
+        else reject(m, 'ReferenceError')
+        return
+      }
     }
     m.phase = 'ok'
   }
@@ -35,7 +45,7 @@ export function referenceScc(entry, records) {
     stack.push(m)
     for (const id of m.requests) {
       let dep = map.get(id)
-      visit(dep)
+      if (visit(dep) || dep.phase === 'ReferenceError') { reject(m, 'ReferenceError'); return true }
       if (dep.root === null) m.low = Math.min(m.low, dep.low)
       else dep = dep.root
       if (dep.order !== null && dep.phase !== 'ok') {
@@ -48,6 +58,7 @@ export function referenceScc(entry, records) {
       m.order = order++
       if (!m.pending) body(m)
     } else body(m)
+    if (m.phase === 'ReferenceError') return true
     if (m.index === m.low) {
       let member
       do {
@@ -58,14 +69,14 @@ export function referenceScc(entry, records) {
       } while (member !== m)
     }
   }
-  function reject(m) {
-    if (m.phase === 'FixtureRejection') return
-    m.phase = 'FixtureRejection'
+  function reject(m, error = 'FixtureRejection') {
+    if (m.phase === error) return
+    m.phase = error
     transitions.push(['reject', m.id])
-    for (const parent of m.parents) reject(parent)
+    for (const parent of m.parents) reject(parent, error)
   }
   function fulfill(m) {
-    body(m)
+    body(m, true)
     const ready = new Set()
     function gather(dep) {
       for (const parent of dep.parents) {
@@ -76,8 +87,10 @@ export function referenceScc(entry, records) {
         }
       }
     }
+    if (m.phase !== 'ok') return
     gather(m)
     for (const parent of [...ready].sort((a, b) => a.order - b.order)) {
+      if (parent.phase !== 'async') continue
       transitions.push(['release', parent.id])
       body(parent)
     }
@@ -85,11 +98,11 @@ export function referenceScc(entry, records) {
   visit(map.get(entry))
   while (jobs.length) {
     const [m, ok] = jobs.shift()
-    if (ok) fulfill(m)
-    else reject(m)
+    if (ok === true) fulfill(m)
+    else reject(m, ok === false ? 'FixtureRejection' : ok)
   }
   const status = map.get(entry).phase
-  if (status !== 'ok' && status !== 'FixtureRejection') throw Error('Stalled reference scheduler')
+  if (status !== 'ok' && status !== 'FixtureRejection' && status !== 'ReferenceError') throw Error('Stalled reference scheduler')
   return { status, trace, transitions, records: [...map.values()].map((m) => ({
     id: m.id, phase: m.phase, index: m.index, low: m.low, root: m.root?.id ?? null,
     order: m.order, pending: m.pending, parents: m.parents.map(({ id }) => id),

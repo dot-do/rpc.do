@@ -228,3 +228,16 @@ general promises, or dispatch. It does not change canonical admission. Before
 using it for dispatch, independently check its transitions with the canonical
 live-cell body and abrupt-completion behavior; pin how source-ordered requests
 and future async host jobs enter the common record.
+
+The opt-in `portable-linked-module-chord/1` profile now connects the transition
+oracle to the canonical defining-cell model. It admits exactly one closed
+reachable SCC of 3–4 modules with one extra internal request, at most 16
+steps/module, exactly one modeled await within the SCC, and no deferred
+import. Clients must negotiate this exact profile. Existing ring admission
+remains unchanged; linked job stepping/replay is not implemented for the
+chord profile. The executor runs the stored body against its actual cells.
+Only an entry that settles successfully can expose the designated export;
+its descriptor checks the export-to-defining-cell provenance. The native
+TDZ control exposed that a failure in the TLA body before its first await
+still rejects asynchronously: unrelated sibling 9 executes, and no dependent
+body runs. This is a bounded differential control, not full SCC parity.

@@ -1,5 +1,7 @@
-import { describeLinkedModuleOverlap } from './static-esm-graph.mjs'
+import { runSccTransitions } from './reference-scc.mjs'
+import { chordGraphFormat, describeLinkedModuleOverlap } from './static-esm-graph.mjs'
 
+export const linkedChordFormat = 'portable-linked-module-chord/1'
 export const linkedEnvelopeFormat = 'portable-linked-module/1'
 export const linkedEnvelopeRingCapability = linkedEnvelopeFormat + '+ring-scc'
 export const linkedEnvelopeBoundedRingCapability = linkedEnvelopeFormat + '+bounded-ring-scc'
@@ -19,13 +21,14 @@ const assert = (ok, why) => { if (!ok) throw Error(why) }
 const ordered = (list, key) => list.every((item, i) => i === 0 || key(list[i - 1]) < key(item))
 
 export function lowerLinkedModuleEnvelope(plan) {
-  const envelope = { format: linkedEnvelopeFormat, entry: plan.entry, modules: describeLinkedModuleOverlap(plan) }
+  const envelope = { format: plan.format === chordGraphFormat ? linkedChordFormat : linkedEnvelopeFormat, entry: plan.entry, modules: describeLinkedModuleOverlap(plan) }
   admit(envelope)
   return envelope
 }
 
 function admit(envelope) {
-  assert(shape(envelope, 'entry,format,modules') && envelope.format === linkedEnvelopeFormat &&
+  const chord = envelope?.format === linkedChordFormat
+  assert(shape(envelope, 'entry,format,modules') && (envelope.format === linkedEnvelopeFormat || chord) &&
     moduleId(envelope.entry) && bounded(envelope.modules, 16) && envelope.modules.length, 'Invalid linked envelope')
   const modules = new Map(), cells = new Map()
   for (const m of envelope.modules) {
@@ -79,6 +82,17 @@ function admit(envelope) {
       'Linked v1 requires acyclic requests or one closed SCC')
     root = [...lineage(envelope.entry)].find((url) => cyclic.has(url))
     assert(root, cyclic.size === 2 ? 'Linked paired SCC must be reachable' : 'Linked SCC must be reachable')
+    if (chord) {
+      assert(cyclic.size >= 3 && cyclic.size <= 4, 'Chord SCC width unsupported')
+      let extra = 0
+      for (const url of cyclic.keys()) {
+        const req = modules.get(url).m.requests
+        assert(req.length >= 1 && req.length <= 2 && req.every((d) => cyclic.has(d)), 'Chord SCC must be closed')
+        extra += req.length - 1
+        ring.add(url)
+      }
+      assert(extra === 1, 'Expected exactly one chord')
+    } else {
     let member = root
     do {
       assert(cyclic.has(member) && !ring.has(member), 'Linked SCC must form one closed directed ring')
@@ -91,6 +105,7 @@ function admit(envelope) {
       member = req[0]
     } while (member !== root)
     assert(ring.size === cyclic.size, 'Incomplete linked SCC ring')
+    }
   }
   // Cut only the DFS back edge to the root. Outside requests wait on the
   // CycleRoot, while raw dependencies still govern linked cell provenance.
@@ -166,6 +181,7 @@ function admit(envelope) {
     }
     assert(initialization.size === own.size, 'Missing linked initialization')
   }
+  if (chord) assert(root && [...modules.values()].every(({ m }) => m.steps.length <= 16), 'Expected reachable bounded chord SCC')
   if (root) {
     assert(!imports && pauses === 1 && [...ring].some((url) => pausedModules.has(url)),
       'Linked SCC requires one modeled await in the ring and no deferred imports')
@@ -185,6 +201,7 @@ function admit(envelope) {
 
 export function requiredLinkedEnvelopeCapability(envelope) {
   const { imports, pauses, sccSize } = admit(envelope)
+  if (envelope.format === linkedChordFormat) return linkedChordFormat
   if (sccSize >= 4) return linkedEnvelopeBoundedRingCapability
   if (sccSize === 3) return linkedEnvelopeRingCapability
   if (sccSize === 2) return linkedEnvelopePairedCapability
@@ -193,6 +210,7 @@ export function requiredLinkedEnvelopeCapability(envelope) {
 }
 
 export function createLinkedModuleStepper(envelope, options = undefined) {
+  assert(envelope?.format !== linkedChordFormat, 'Chord profile has no linked Job Stepper')
   const { modules, cells, scope, scheduled, cycleRoot } = admit(envelope)
   const entry = envelope.entry
   // Do not retain arrays owned by the caller across step boundaries. Only
@@ -373,6 +391,7 @@ export function createLinkedModuleStepper(envelope, options = undefined) {
 }
 
 export function runLinkedModuleEnvelope(envelope, options = undefined) {
+  if (envelope?.format === linkedChordFormat) return runChordEnvelope(envelope, options)
   const machine = createLinkedModuleStepper(envelope, options)
   while (machine.step() !== null) { /* drain exactly the explicit jobs */ }
   return machine.result()
@@ -411,4 +430,37 @@ export function replayLinkedModulePrefix(envelope, witness, options = undefined)
   const snapshot = machine.snapshot()
   const next = machine.step()
   return { snapshot, observations, next, result: next === null ? machine.result() : null }
+}
+
+function runChordEnvelope(envelope, options) {
+  const { modules, cells, scope } = admit(envelope)
+  let descriptor
+  if (options !== undefined) {
+    assert(shape(options, 'exportRead') && shape(options.exportRead, 'cell,export,module,type'), 'Invalid export read descriptor')
+    descriptor = options.exportRead
+    assert(scope.has(descriptor.module) && ['number', 'boolean'].includes(descriptor.type) &&
+      modules.get(descriptor.module).m.exports.some(([n, id]) => n === descriptor.export && id === descriptor.cell),
+    'Invalid chord export read provenance')
+  }
+  const trace = []
+  const records = [...modules].map(([id, { m }]) => ({
+    id, requests: m.requests, body: m.steps.map(([tag, v], i) => tag === 'pause' ? ['await', v === 1] : ['step', i]),
+  }))
+  const read = ([kind, value]) => kind === 'cell' ? cells.get(value) : { ready: true, value }
+  const { status } = runSccTransitions(envelope.entry, records, (id, index) => {
+    const [tag, dest, src] = modules.get(id).m.steps[index]
+    const value = read(tag === 'observe' ? dest : src)
+    if (!value.ready) return 'ReferenceError'
+    if (tag === 'observe') trace.push([id, value.value])
+    else {
+      const target = cells.get(dest)
+      if (tag === 'write' && !target.ready) return 'ReferenceError'
+      target.ready = true
+      target.value = value.value
+    }
+  })
+  if (status !== 'ok' || !descriptor) return { status, trace }
+  const value = cells.get(descriptor.cell)
+  assert(value.ready && typeof value.value === descriptor.type, 'Chord export read scalar type mismatch')
+  return { status, trace, output: { ...descriptor, value: value.value } }
 }
