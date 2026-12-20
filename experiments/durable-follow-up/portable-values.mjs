@@ -129,6 +129,14 @@ class Closure {
   constructor(params, code, scopes) { Object.assign(this, { params, code, scopes }) }
 }
 
+// A language-level Error object can be caught as an opaque identity. The
+// fixture has no reflection, constructors, properties or coercion for it.
+class LanguageFault {
+  constructor(name) { this.name = name }
+}
+const fault = (name) => new Abrupt('throw', new LanguageFault(name))
+const opaque = (value) => value instanceof Closure || value instanceof LanguageFault
+
 export function runValues(plan) {
   validate(plan)
   let budget = 2048
@@ -137,10 +145,11 @@ export function runValues(plan) {
   const lookup = (scopes, key) => {
     for (let i = scopes.length - 1; i >= 0; i--) if (scopes[i].has(key)) {
       const cell = scopes[i].get(key)
-      if (!cell.ready) throw new Abrupt('ReferenceError')
+      if (!cell.ready) throw fault('ReferenceError')
       return cell
     }
-    throw new Abrupt('ReferenceError')
+    if (key === 'undefined') return { ready: true, mutable: false, value: undefined }
+    throw fault('ReferenceError')
   }
   function evaluate([op, a, l, r], scopes) {
     tick()
@@ -149,7 +158,7 @@ export function runValues(plan) {
     if (op === 'call') {
       const callee = evaluate(a, scopes)
       const args = l.map((arg) => evaluate(arg, scopes))
-      if (!(callee instanceof Closure)) throw new Abrupt('TypeError')
+      if (!(callee instanceof Closure)) throw fault('TypeError')
       need(frames < 32)
       frames++
       try {
@@ -164,7 +173,7 @@ export function runValues(plan) {
     if (op === 'assign') {
       const value = evaluate(l, scopes)
       const cell = lookup(scopes, a)
-      if (!cell.mutable) throw new Abrupt('TypeError')
+      if (!cell.mutable) throw fault('TypeError')
       cell.value = value
       return value
     }
@@ -173,9 +182,8 @@ export function runValues(plan) {
     if (a === '||') return x || evaluate(r, scopes)
     if (a === '??') return x ?? evaluate(r, scopes)
     const y = evaluate(r, scopes)
-    // Equality/Boolean operators preserve identity/truthiness; coercing a
-    // closure to a primitive would require modeling ECMAScript Function objects.
-    need(a === '===' || a === '!==' || !(x instanceof Closure || y instanceof Closure))
+    // Identity and truthiness need no object-to-primitive coercion.
+    need(a === '===' || a === '!==' || !(opaque(x) || opaque(y)))
     switch (a) {
       case '+': {
         const value = x + y
@@ -208,8 +216,8 @@ export function runValues(plan) {
       else if (op === 'if') body(evaluate(a, scopes) ? b : c, scopes)
       else if (op === 'try') {
         try { body(a, scopes) } catch (error) {
-          // Only explicit thrown primitive values are catchable in this profile.
-          // JS Error objects (and all object operations) remain unsupported.
+          // JS abrupt throw completions are catchable; validation/resource
+          // errors are outside the modeled language and must escape.
           if (!(error instanceof Abrupt) || error.kind !== 'throw') throw error
           body(c, scopes, [[b, error.value]])
         }
@@ -219,7 +227,9 @@ export function runValues(plan) {
   try { body(plan.code, []); return { kind: 'return', value: undefined } }
   catch (error) {
     if (error instanceof Abrupt) {
-      need(!(error.value instanceof Closure))
+      if (error.kind === 'throw' && error.value instanceof LanguageFault)
+        return { kind: error.value.name, value: undefined }
+      need(!opaque(error.value))
       return { kind: error.kind, value: error.value }
     }
     throw error

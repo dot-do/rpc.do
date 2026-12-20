@@ -81,3 +81,22 @@ test('closures reject unsupported forms and cap recursion', () => {
     'const f = () => { return f(); }; return f();',
   ]) assert.throws(() => execute(body), /Outside portable values profile/, body)
 })
+
+test('global undefined semantics and catchable language errors across frames', () => {
+  for (const [body, value] of [
+    ['return undefined;', undefined],
+    ['const undefined = 9; return undefined;', 9],
+    ['try { undefined = 3; } catch (e) { return 6; } return 8;', 6],
+    ['try { { let a = a; } } catch (e) { return 7; } return 8;', 7],
+    ['const f = () => { return missing; }; const g = () => { return f(); }; try { return g(); } catch (e) { return e === e; }', true],
+    ['try { const f = 0; return f(); } catch (e) { return 4; }', 4],
+    ['try { { let a = a; } } catch (e) { try { { let b = b; } } catch (f) { return e !== f; } }', true],
+  ]) assert.deepEqual(execute(body), { kind: 'return', value }, body)
+})
+
+test('resource and validation failures cannot be intercepted by language catch', () => {
+  assert.throws(() => execute('const f = () => { return f(); }; try { return f(); } catch (e) { return 7; }'),
+    /Outside portable values profile/)
+  assert.throws(() => execute('try { return notsupported.x; } catch (e) { return 7; }'),
+    /Outside portable values profile/)
+})

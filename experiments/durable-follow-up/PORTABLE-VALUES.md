@@ -12,12 +12,12 @@ comparison and strict equality; left-to-right evaluation, operand-preserving
 short circuit including nullish fallback; block scoped initialized let/const,
 assignment, lexical shadowing/TDZ; if/else, return, explicit primitive
 throw/try/catch. Numeric runtime results may include NaN, infinity or negative
-zero: no JSON encoding of those results is promised. Runtime unresolved/TDZ
-and const-write faults are returned as diagnostic completion tags. Catching
-those faults as first-class ECMAScript Error objects is unsupported (explicit
-primitive throws are the only modeled catchable completions).
+zero: no JSON encoding of those results is promised. The global undefined binding is available unless shadowed. Runtime unresolved/TDZ
+and const-write faults are catchable as opaque, truthy, identity-bearing
+values; if uncaught, they become diagnostic completion tags. Validation
+and execution limits are not catchable by source programs.
 
-Unsupported: arrays/objects and their coercions; JS Error objects; general Function objects, dynamic this, generators, loops, unary opcodes, finally, destructuring,
+Unsupported: arrays/objects and their coercions; Error properties, construction, coercion or reflection; general Function objects, dynamic this, generators, loops, unary opcodes, finally, destructuring,
 modules beyond the wrapper, async, primitive literal forms outside this
 profile, and host access. This is bounded conformance evidence; no ECMA-262
 proof, full JS implementation, or Cap'n Web integration claim. A preservation
