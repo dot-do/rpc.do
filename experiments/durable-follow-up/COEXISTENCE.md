@@ -131,6 +131,22 @@ design should add first-class input/output signatures and an explicit
 value encoding and effect authority contract instead of designating trace
 observations as results.
 
+## Linked module cell to Function argument
+
+A separately negotiated linked composition picks an explicit reachable
+export and exact defining cell; module evaluation returns it apart from
+its observation trace. The pinned TypeScript fixture is not edited. Its
+module observes a sibling value of 3 last, but the output cell is 8. The
+Function gets 8 as an actual argument (no literal substitution), observes
+8 and 9, then returns 18. An authored native control and the direct and
+Cap’n Web executions agree on the ordered trace. A legal module rejection
+does not send a Function argument. Forged cell provenance, a different port
+and an older Function profile fail before either interpreter is invoked.
+
+Only exact fixture artifacts with a single declared binding are admitted.
+That check is fixture policy, not production identity or a general graph
+ABI; there is no external effect or dynamic host call.
+
 ## Offline reproduction
 
 Use a local RPC checkout with Bun 1.3+, its installed TypeScript 5.9.3 and

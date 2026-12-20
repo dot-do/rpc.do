@@ -782,3 +782,104 @@ test('one explicit module result port feeds a bounded Function invocation', asyn
     assert.deepEqual(dispatches, ['module', 'function', 'module', 'function'])
   } finally { globalThis.fetch = saved }
 })
+
+test('unchanged typed emission feeds a named module cell into a true Function argument', async () => {
+  const { readFileSync } = await import('node:fs')
+  const { compileStaticGraph: compileLinkedSource } = await load('linked/static-esm-graph.mjs')
+  const { lowerLinkedModuleEnvelope, runLinkedModuleEnvelope } = await load('linked/linked-module-envelope.mjs')
+  const { lowerValues: lowerFunction, runValuesFunction } = await load('portable-values-v6.mjs')
+  const { linkedCompositionFormat, createLinkedFunctionComposition } = await import('./linked-function-composition.mjs')
+  const fixture = JSON.parse(readFileSync(resolve(root, 'typed-linked-fixture.json'), 'utf8'))
+  const lower = (javascript) => lowerLinkedModuleEnvelope(compileLinkedSource(
+    javascript, fixture.entry, { asyncDag: 'queued', namespaces: true },
+  ))
+  const module = lower(fixture.javascript)
+  const rejected = lower({ ...fixture.javascript, './state.js': fixture.javascript['./state.js'].replace('pause(1)', 'pause(0)') })
+  const fn = lowerFunction('export function run(input) { observe(input); let n = input + 1; observe(n); return n * 2; }', { functionPort: true })
+  const exportRead = { module: './state.js', export: 'count', cell: './state.js:count', type: 'number' }
+  const trace = [
+    ['module.observe', './state.js', 1], ['module.observe', './sibling.js', 3], ['module.observe', './state.js', 8],
+    ['module.observe', './entry.js', 8], ['module.observe', './entry.js', 8], ['module.observe', './entry.js', 3],
+  ]
+  const expected = { completion: ['function', 'return', 18], trace: [
+    ...trace, ['module.output', './state.js:count', 8], ['function.input', 'input', 8],
+    ['function.observe', 8], ['function.observe', 9], ['function.return', 18],
+  ] }
+  // Authored native control (not evaluation of either submitted artifact).
+  // The last module observation is the sibling's 3, not the output cell's 8.
+  const nativeTrace = []
+  let count = 1
+  const state = (async () => {
+    nativeTrace.push(['module.observe', './state.js', count])
+    await Promise.resolve()
+    count = 8
+    nativeTrace.push(['module.observe', './state.js', count])
+  })()
+  nativeTrace.push(['module.observe', './sibling.js', 3])
+  await state
+  nativeTrace.push(['module.observe', './entry.js', count], ['module.observe', './entry.js', count],
+    ['module.observe', './entry.js', 3], ['module.output', './state.js:count', count], ['function.input', 'input', count])
+  const nativeFn = (input) => {
+    nativeTrace.push(['function.observe', input], ['function.observe', input + 1])
+    return (input + 1) * 2
+  }
+  const nativeResult = nativeFn(count)
+  nativeTrace.push(['function.return', nativeResult])
+  assert.deepEqual({ completion: ['function', 'return', nativeResult], trace: nativeTrace }, expected)
+  const stopped = { completion: ['module', 'FixtureRejection'], trace: trace.slice(0, 2) }
+  const invoked = []
+  const compose = createLinkedFunctionComposition({
+    entries: [module, rejected], fn, exportRead,
+    runModule(...args) { invoked.push('module'); return runLinkedModuleEnvelope(...args) },
+    runFunction(...args) { invoked.push('function'); return runValuesFunction(...args) },
+  })
+  const envelope = (program) => ({
+    format: linkedCompositionFormat, module: program, fn, scope: 'linked-function-fixture',
+    binding: { exportRead, parameter: 'input', type: 'number' },
+  })
+  assert.deepEqual(compose.run(linkedCompositionFormat, copy(envelope(module))), expected)
+  assert.deepEqual(compose.run(linkedCompositionFormat, copy(envelope(rejected))), stopped)
+  assert.deepEqual(invoked.splice(0), ['module', 'function', 'module'])
+
+  const published = []
+  let batches = 0
+  class Endpoint extends RpcTarget {
+    capabilities() { return compose.capabilities() }
+    run(version, plan) {
+      const result = compose.run(version, plan)
+      published.push(result)
+      return result
+    }
+  }
+  const endpoint = new Endpoint()
+  const saved = globalThis.fetch
+  globalThis.fetch = (url, init) => {
+    assert.equal(String(url), 'https://fixture.invalid/linked-function')
+    batches++
+    return newHttpBatchRpcResponse(new Request(url, init), endpoint)
+  }
+  try {
+    const rpc = RPC(http('https://fixture.invalid/linked-function'))
+    assert.deepEqual((await rpc.capabilities()).binding.exportRead, exportRead)
+    const malformed = copy(envelope(module))
+    malformed.module.modules.find(({ url }) => url === './state.js').exports[0][1] = './sibling.js:ready'
+    const forgedPort = copy(envelope(module))
+    forgedPort.binding.exportRead.cell = './entry.js:live'
+    const older = copy(envelope(module))
+    older.fn.format = 'portable-values/5'
+    const outcomes = await Promise.allSettled([
+      rpc.run(linkedCompositionFormat, malformed),
+      rpc.run(linkedCompositionFormat, envelope(module)),
+      rpc.run(linkedCompositionFormat, forgedPort),
+      rpc.run(linkedCompositionFormat, envelope(rejected)),
+      rpc.run(linkedCompositionFormat, older),
+    ])
+    assert.equal(batches, 2)
+    assert.deepEqual(outcomes.map((x) => x.status), ['rejected', 'fulfilled', 'rejected', 'fulfilled', 'rejected'])
+    assert.match(String(outcomes[0].reason), /unapproved linked module/)
+    assert.match(String(outcomes[2].reason), /unapproved explicit port/)
+    assert.match(String(outcomes[4].reason), /unapproved Function/)
+    assert.deepEqual(published, [expected, stopped])
+    assert.deepEqual(invoked, ['module', 'function', 'module'])
+  } finally { globalThis.fetch = saved }
+})

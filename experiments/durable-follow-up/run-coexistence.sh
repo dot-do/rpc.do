@@ -10,6 +10,8 @@ while IFS=$'\t' read -r owner commit path target; do
     primitives) repo=$PRIMITIVES_REPO ;;
     *) echo "Unrecognized fixture owner: $owner" >&2; exit 1 ;;
   esac
+  destination="$fixtures/${target:-${path##*/}}"
+  mkdir -p "$(dirname -- "$destination")"
   git -C "$repo" show "$commit:$path" > "$fixtures/${target:-${path##*/}}"
 done < coexistence-revisions.tsv
 COEXISTENCE_INPUTS="$fixtures" bun test ./coexistence.test.mjs
