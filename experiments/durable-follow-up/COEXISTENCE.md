@@ -1,9 +1,10 @@
 # Portable-program coexistence checkpoint
 
-One Cap’n Web HTTP batch carries nineteen independently dispatched calls through
-`portable-program-dispatch/1`: sixteen modeled outcomes and three admission or resource failures. The eight pinned
+One Cap’n Web HTTP batch carries twenty independently dispatched calls through
+`portable-program-dispatch/1`: seventeen modeled outcomes and three admission or resource failures. The nine pinned
 profiles remain distinct: `portable-values/1`, `portable-values/2`, `portable-values/5`,
 `portable-esm-static-graph/1`, `portable-esm-static-reexports/1`,
+`portable-esm-static-namespace/1`,
 `portable-esm-one-await-dag/1`,
 `portable-esm-queued-await-dag/1`, and
 `portable-esm-live-binding/1` (the last includes TypeScript after typecheck
@@ -34,6 +35,23 @@ This test exercises existing independent implementations without merging them.
 It checks pinned direct runs and wire runs against fixed expected results;
 it does not establish a general cross-implementation equivalence theorem or
 full JS/TypeScript parity.
+
+## Pause/checkpoint wire boundary
+
+A separate `portable-program-pause/1` capability negotiates bounded
+`start` and `resume` of `portable-await-fixture/1` artifacts. An explicit
+JSON checkpoint can cross the wire and is checked against the exact plan
+and the next logical instruction. Same-label pauses remain distinct by
+step. A single batch compares normal completion, legal supplied rejection,
+wrong step and plan, malformed JSON, forged reply step, wrong checkpoint
+version, malformed plan, and unsupported capability version.
+
+The endpoint is held in memory, runs no external effects, authenticates no
+answers, and stores no authoritative checkpoint. Replaying the same valid
+checkpoint deliberately returns the same result again. Neither stale
+checkpoint detection, continuation authority, exactly-once delivery nor
+crash/deploy recovery follows from these observations. Those require an
+owner-held receipt/checkpoint and explicit replay policy outside this test.
 
 ## Offline reproduction
 

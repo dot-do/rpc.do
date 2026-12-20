@@ -1,6 +1,8 @@
 // Unify observation shape, not language semantics. All runners supplied here
 // are trusted, pinned local implementations; nothing loads from a submitted plan.
 export const protocol = 'portable-program-dispatch/1'
+export const pauseProtocol = 'portable-program-pause/1'
+export const pauseProfile = 'portable-await-fixture/1'
 
 function atom(value) {
   if (value === undefined) return ['undefined']
@@ -24,6 +26,7 @@ export function createDispatch({ runValuesV1, runValuesV2, runValuesV5, runStati
     ['portable-values/5', (plan) => observeValues(runValuesV5(plan))],
     ['portable-esm-static-graph/1', (plan) => observeModules(runStaticGraph(plan))],
     ['portable-esm-static-reexports/1', (plan) => observeModules(runStaticGraph(plan))],
+    ['portable-esm-static-namespace/1', (plan) => observeModules(runStaticGraph(plan))],
     ['portable-esm-one-await-dag/1', (plan) => observeModules(runAsyncGraph(plan))],
     ['portable-esm-queued-await-dag/1', (plan) => observeModules(runAsyncGraph(plan))],
     ['portable-esm-live-binding/1', (plan) => {
@@ -40,4 +43,31 @@ export function createDispatch({ runValuesV1, runValuesV2, runValuesV5, runStati
       return handlers.get(profile)(plan)
     },
   }
+}
+
+// Checkpoint transport, not authority. Replies and snapshots remain untrusted
+// JSON data; this closed fixture hosts no effects and persists no state.
+export function createPauseDispatch({ startPause, resumePause }) {
+  const check = (version, profile, plan) => {
+    if (version !== pauseProtocol || profile !== pauseProfile) throw Error('unsupported pause capability')
+    if (!plan || plan.format !== profile) throw Error('pause profile mismatch')
+  }
+  return {
+    capabilities: () => ({ protocol: pauseProtocol, profile: pauseProfile, checkpoint: 'json/1' }),
+    start(version, profile, plan) {
+      check(version, profile, plan)
+      return encodeCheckpoint(startPause(plan))
+    },
+    resume(version, profile, plan, jsonCheckpoint, answer) {
+      check(version, profile, plan)
+      if (typeof jsonCheckpoint !== 'string' || jsonCheckpoint.length > 16384) throw Error('invalid checkpoint JSON')
+      return encodeCheckpoint(resumePause(plan, JSON.parse(jsonCheckpoint), answer))
+    },
+  }
+}
+
+function encodeCheckpoint(result) {
+  if (result.kind !== 'pause') return result
+  const { checkpoint, ...rest } = result
+  return { ...rest, checkpoint: JSON.stringify(checkpoint) }
 }

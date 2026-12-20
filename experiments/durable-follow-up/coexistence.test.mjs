@@ -5,7 +5,7 @@ import { test } from 'node:test'
 import { RpcTarget, newHttpBatchRpcResponse } from 'capnweb'
 import { RPC } from '../../src/index.ts'
 import { http } from '../../src/transports.ts'
-import { createDispatch, protocol } from './coexistence.mjs'
+import { createDispatch, createPauseDispatch, protocol, pauseProfile, pauseProtocol } from './coexistence.mjs'
 
 const root = process.env.COEXISTENCE_INPUTS
 if (!root) throw Error('Run through run-coexistence.sh to resolve pinned inputs')
@@ -17,10 +17,12 @@ const { compileStaticGraph, runStaticGraph, runAsyncGraph } = await load('static
 const { checkAndEraseTypeScriptFixture, compileTypeScriptFixture, explicitEmitProfile } = await load('portable-ts.mjs')
 const { runLinkedFixture } = await load('portable-esm.mjs')
 const { admitEsm } = await load('esm-profile.mjs')
+const { lowerPause, startPause, resumePause } = await load('portable-pause.mjs')
 const copy = (value) => JSON.parse(JSON.stringify(value))
 const valuesV1 = 'portable-values/1'
 const values = 'portable-values/2'
 const latestValues = 'portable-values/5'
+const namespaces = 'portable-esm-static-namespace/1'
 const reexports = 'portable-esm-static-reexports/1'
 const modules = 'portable-esm-static-graph/1'
 const asyncModules = 'portable-esm-one-await-dag/1'
@@ -106,6 +108,13 @@ test('one negotiated Cap’n Web batch transports pinned values, sync/async ESM 
       './barrel.js': "export * from './left.js'; export * from './right.js'; observe(4);",
       './entry.js': "import { value } from './barrel.js'; observe(value);",
     }, './entry.js', { reexports: true })
+    const namespacePlan = compileStaticGraph({
+      './core.js': 'export let count = 1; export default count; count = 8; observe(count);',
+      './barrel.js': "export * from './core.js'; export * from './right.js';",
+      './right.js': 'export const count = 15; export const extra = 7;',
+      './live.js': "import { count as value } from './core.js'; export { value as default };",
+      './entry.js': "import snapshot, * as ns from './core.js'; import live from './live.js'; import * as mixed from './barrel.js'; observe(snapshot); observe(ns.default); observe(ns.count); observe(live); observe('count' in mixed); observe('default' in mixed); observe(mixed.extra);",
+    }, './entry.js', { namespaces: true })
     const resolved = [observation('./a.js', 1), observation('./b.js', 3), observation('./a.js', 2), observation('./c.js', 2), observation('./c.js', 3)]
     const rejected = resolved.slice(0, 2)
     const positive = [
@@ -134,6 +143,10 @@ test('one negotiated Cap’n Web batch transports pinned values, sync/async ESM 
         observation('./barrel.js', 4), observation('./entry.js', 8),
       ] }],
       [typescript, enumResult.plan, { completion: ['ok', ['undefined']], trace: [observation('./entry.js', 1), observation('./entry.js', 7)] }],
+      [namespaces, namespacePlan, { completion: ['ok', ['undefined']], trace: [
+        observation('./core.js', 8),
+        ...[1, 1, 8, 8, false, false, 7].map((v) => ['observe', './entry.js', [typeof v, typeof v === 'number' ? String(v) : v]]),
+      ] }],
       [valuesV1, lowerValuesV1('export function run() { return 0 / (0 - 1); }'), { completion: ['return', ['number', '-0']], trace: [] }],
       [values, lowerValues('export function run() { return 0 / 0; }'), { completion: ['return', ['number', 'NaN']], trace: [] }],
       [values, lowerValues('export function run() { throw 4; }'), { completion: ['throw', ['number', '4']], trace: [] }],
@@ -148,7 +161,7 @@ test('one negotiated Cap’n Web batch transports pinned values, sync/async ESM 
     for (const [profile, plan, expected] of positive) assert.deepEqual(mux.run(protocol, profile, copy(plan)), expected)
 
     const rpc = RPC(http('https://fixture.invalid/coexistence'))
-    assert.deepEqual(await rpc.capabilities(), { protocol, profiles: [valuesV1, values, latestValues, modules, reexports, asyncModules, queuedModules, typescript] })
+    assert.deepEqual(await rpc.capabilities(), { protocol, profiles: [valuesV1, values, latestValues, modules, reexports, namespaces, asyncModules, queuedModules, typescript] })
     const staticPlan = positive.find(([profile]) => profile === modules)[1]
     const v2Plan = positive.find(([profile]) => profile === values)[1]
     const beforeDenied = admissions.length
@@ -186,5 +199,84 @@ test('one negotiated Cap’n Web batch transports pinned values, sync/async ESM 
     // its siblings. A modeled language rejection keeps its own trace prefix.
     assert.deepEqual(observed, positive.flatMap(([, , expected]) => expected.trace))
 
+  } finally { globalThis.fetch = oldFetch }
+})
+
+test('pause/start and resume preserve ordered steps and JSON checkpoints over Cap’n Web', async () => {
+  const mux = createPauseDispatch({ startPause, resumePause })
+  const published = []
+  const publish = (result) => {
+    const { checkpoint: _checkpoint, ...event } = result
+    published.push(event)
+    return result
+  }
+  class Endpoint extends RpcTarget {
+    capabilities() { return mux.capabilities() }
+    start(...args) { return publish(mux.start(...args)) }
+    resume(...args) { return publish(mux.resume(...args)) }
+  }
+  const server = new Endpoint()
+  const oldFetch = globalThis.fetch
+  let batches = 0
+  globalThis.fetch = (url, init) => {
+    assert.equal(String(url), 'https://fixture.invalid/pause')
+    batches++
+    return newHttpBatchRpcResponse(new Request(url, init), server)
+  }
+  try {
+    const plan = copy(lowerPause("export async function run() { return 10 - (await pause('step') - await pause('step')); }"))
+    const other = lowerPause("export async function run() { return await pause('different'); }")
+    const fixtureArgs = [pauseProtocol, pauseProfile, plan]
+    assert.equal(batches, 0)
+
+    // Verify direct semantics independently of the RPC envelope.
+    const directOne = startPause(plan)
+    const answerOne = { kind: 'resolve', step: directOne.step, value: 7 }
+    const directTwo = resumePause(plan, copy(directOne.checkpoint), answerOne)
+    const answerTwo = { kind: 'resolve', step: directTwo.step, value: 2 }
+    assert.deepEqual([directOne.label, directTwo.label], ['step', 'step'])
+    assert.notEqual(directOne.step, directTwo.step)
+    const directFinal = resumePause(plan, copy(directTwo.checkpoint), answerTwo)
+    assert.deepEqual(directFinal, { kind: 'return', value: 5 })
+
+    const rpc = RPC(http('https://fixture.invalid/pause'))
+    assert.deepEqual(await rpc.capabilities(), { protocol: pauseProtocol, profile: pauseProfile, checkpoint: 'json/1' })
+    const first = await rpc.start(...fixtureArgs)
+    assert.equal(typeof first.checkpoint, 'string')
+    assert.deepEqual(JSON.parse(first.checkpoint), directOne.checkpoint)
+    assert.deepEqual({ kind: first.kind, step: first.step, label: first.label }, { kind: 'pause', step: directOne.step, label: 'step' })
+    const second = await rpc.resume(...fixtureArgs, first.checkpoint, answerOne)
+    assert.deepEqual(JSON.parse(second.checkpoint), directTwo.checkpoint)
+    assert.deepEqual({ kind: second.kind, step: second.step, label: second.label }, { kind: 'pause', step: directTwo.step, label: 'step' })
+    const malformed = copy(plan)
+    malformed.instructions.splice(-1, 0, ['unsupported'])
+    const forged = JSON.parse(first.checkpoint)
+    forged.replies.push({ ...answerOne, step: first.step + 1 })
+    const wrongVersion = JSON.parse(first.checkpoint)
+    wrongVersion.format = 'portable-await-fixture/2'
+    const before = batches
+    const settled = await Promise.allSettled([
+      rpc.resume(...fixtureArgs, second.checkpoint, answerTwo),
+      rpc.resume(...fixtureArgs, second.checkpoint, answerOne),
+      rpc.resume(...fixtureArgs, first.checkpoint, { kind: 'reject', step: first.step, value: 'denied' }),
+      rpc.resume(pauseProtocol, pauseProfile, other, first.checkpoint, answerOne),
+      rpc.resume(...fixtureArgs, JSON.stringify(forged), answerOne),
+      rpc.resume(...fixtureArgs, JSON.stringify(wrongVersion), answerOne),
+      rpc.resume(...fixtureArgs, '{', answerOne),
+      rpc.start(pauseProtocol, pauseProfile, malformed),
+      rpc.start('portable-program-pause/2', pauseProfile, plan),
+    ])
+    assert.equal(batches - before, 1)
+    assert.deepEqual(settled[0], { status: 'fulfilled', value: directFinal })
+    assert.deepEqual(settled[2], { status: 'fulfilled', value: { kind: 'throw', value: 'denied' } })
+    assert.deepEqual(settled.map((r) => r.status), ['fulfilled', 'rejected', 'fulfilled', 'rejected',
+      'rejected', 'rejected', 'rejected', 'rejected', 'rejected'])
+    assert.deepEqual(published, [
+      { kind: 'pause', step: first.step, label: 'step' }, { kind: 'pause', step: second.step, label: 'step' },
+      directFinal, { kind: 'throw', value: 'denied' },
+    ])
+    // Explicit negative control: replay is allowed in this stateless fixture.
+    assert.deepEqual(await rpc.resume(...fixtureArgs, second.checkpoint, answerTwo), directFinal)
+    assert.equal(published.length, 5)
   } finally { globalThis.fetch = oldFetch }
 })
