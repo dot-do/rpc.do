@@ -1113,3 +1113,69 @@ test('dense literal argument spread preserves caller order and explicit undefine
   assert.deepEqual(startSteppedPauseFunction(defaultPlan, 0), {result: {kind: 'return', value: 8}, observations: []})
   assert.throws(() => lowerPause(emptyAndDefault.replace('[undefined]', '[1,2]'), {functionPort: true}), /Outside/)
 })
+
+test('settled await creates an internal replayable reaction, not a host reply', async () => {
+  const { startSteppedPauseFunction, resumeSteppedPauseFunction } = await import('./portable-step-state.mjs')
+  const source = "export async function run(cell){try{observe(cell); false && await Promise.reject(99); cell = cell + await Promise.resolve(2); observe(cell); return await Promise.reject(8);}catch{observe(cell + 10); return cell;}finally{observe(await pause('cleanup')); observe(cell + await Promise.resolve(1));}}"
+  const options = {functionPort: true, settledAwait: true}
+  const plan = clone(lowerPause(source, options))
+  assert.throws(() => lowerPause(source, {functionPort: true}), /Outside/)
+  assert.throws(() => startPauseFunction(plan, 3), /Outside/)
+  let state = startExplicitState(plan, 3)
+  const jobs = []
+  let paused
+  for (let n = 0; n < 60; n++) {
+    const step = stepExplicitState(plan, clone(state))
+    if (step.kind === 'pause') { paused = step; break }
+    state = step.state
+    if (state.frame?.reaction) {
+      jobs.push(state.frame.reaction)
+      assert.equal(state.replies.length, 0)
+      assert.equal(state.frame.reaction.pc, state.frame.pc)
+      assert.throws(() => stepExplicitState(plan, clone(state), {kind:'resolve', value: 7, step: 0}), /Outside/)
+      const forged = clone(state)
+      forged.frame.reaction.settled.value++
+      assert.throws(() => stepExplicitState(plan, forged), /Outside/)
+    }
+  }
+  assert.deepEqual(jobs.map((job) => job.settled), [{kind:'resolve',value:2}, {kind:'reject',value:8}])
+  assert(jobs.every((job) => job.kind === 'resume-await'))
+  assert.equal(paused?.label, 'cleanup')
+  const edge = startSteppedPauseFunction(plan, 3)
+  assert.deepEqual(edge.checkpoint, paused.state)
+  const tape = []
+  const labels = []
+  const observe = (v) => tape.push(v)
+  const pause = async (label) => { labels.push(label); return 7 }
+  const native = async (cell) => {
+    try {
+      observe(cell); false && await Promise.reject(99)
+      cell = cell + await Promise.resolve(2)
+      observe(cell)
+      return await Promise.reject(8)
+    } catch { observe(cell + 10); return cell }
+    finally { observe(await pause('cleanup')); observe(cell + await Promise.resolve(1)) }
+  }
+  const value = await native(3)
+  assert.deepEqual(labels, [edge.label])
+  const reply = {kind:'resolve', value:7, step:edge.step}
+  assert.deepEqual(resumeSteppedPauseFunction(plan, clone(edge.checkpoint), reply),
+    {result:{kind:'return',value},observations:tape})
+  assert.deepEqual(tape, [3,5,15,7,6])
+})
+
+test('settled await only admits pinned intrinsics and preserves abrupt cleanup replacement', async () => {
+  const { startSteppedPauseFunction } = await import('./portable-step-state.mjs')
+  const options = {functionPort: true, settledAwait: true}
+  const fixture = (expression) => 'export async function run(cell){try{return await ' + expression + ';}finally{return await Promise.reject(false);}}'
+  const plan = clone(lowerPause(fixture('Promise.resolve(null)'), options))
+  const native = async () => { try { return await Promise.resolve(null) } finally { return await Promise.reject(false) } }
+  const expected = await native().then(() => assert.fail('expected rejection'), (value) => ({result:{kind:'throw',value},observations:[]}))
+  assert.deepEqual(startSteppedPauseFunction(plan, 0), expected)
+  const invalid = clone(plan)
+  invalid.instructions.find(([op]) => op === 'awaitSettled')[1] = 'host'
+  assert.throws(() => startSteppedPauseFunction(invalid, 0), /Outside/)
+  for (const expr of ['new Promise(cell)', 'Promise.resolve({ then(){} })', 'Promise.resolve()', "Promise['resolve'](1)", 'Promise.any(1)', 'Promise.resolve?.(1)', 'Promise.resolve = 9']) {
+    assert.throws(() => lowerPause(fixture(expr), options), /Outside/)
+  }
+})

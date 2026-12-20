@@ -15,8 +15,8 @@ const unary = new Set(['push', 'await'])
 const isBinary = (op, functionPort) => functionPort ? isEagerOperator(op) : op === '+' || op === '-'
 const shortCircuit = new Set(['&&', '||'])
 
-export function lowerPause(source, { functionPort = false, sync = false } = {}) {
-  need(!sync || functionPort)
+export function lowerPause(source, { functionPort = false, sync = false, settledAwait = false } = {}) {
+  need((!sync || functionPort) && (!settledAwait || functionPort && !sync))
   need(typeof source === 'string' && source.length <= 1024)
   const file = ts.createSourceFile('pause-fixture.mjs', source, ts.ScriptTarget.ESNext, true, ts.ScriptKind.JS)
   need(!file.parseDiagnostics.length && file.statements.length === 1)
@@ -270,6 +270,15 @@ export function lowerPause(source, { functionPort = false, sync = false } = {}) 
           supplied === full ? ['callHelper', arity] : ['callHelper', arity, supplied])
         return
       }
+      if (settledAwait && ts.isCallExpression(call) && !call.questionDotToken && !call.typeArguments &&
+          ts.isPropertyAccessExpression(call.expression) && !call.expression.questionDotToken &&
+          ts.isIdentifier(call.expression.expression) && call.expression.expression.text === 'Promise' &&
+          (call.expression.name.text === 'resolve' || call.expression.name.text === 'reject')) {
+        need(call.arguments.length === 1)
+        emit(instructions, call.arguments[0], depth + 1)
+        instructions.push(['awaitSettled', call.expression.name.text])
+        return
+      }
       need(ts.isCallExpression(call) && !call.questionDotToken && !call.typeArguments &&
         ts.isIdentifier(call.expression) && call.expression.text === 'pause' && call.arguments.length === 1 &&
         ts.isStringLiteral(call.arguments[0]) && validLabel(call.arguments[0].text))
@@ -387,13 +396,13 @@ export function lowerPause(source, { functionPort = false, sync = false } = {}) 
   const handler = protectedBlock && last.catchClause ? statements(last.catchClause.block.statements, false) : null
   const plan = { format: functionPort ? pauseFunctionFormat : pauseFormat, initial, instructions, cleanup, helper,
     ...(handler === null ? {} : { handler }) }
-  validatePlan(plan, functionPort)
+  validatePlan(plan, functionPort, settledAwait)
   return plan
 }
 
 const exact = (obj, keys) => obj && typeof obj === 'object' && Object.keys(obj).sort().join() === keys
 
-function validatePlan(plan, functionPort = false) {
+function validatePlan(plan, functionPort = false, settledAwait = false) {
   need((exact(plan, 'cleanup,format,helper,initial,instructions') ||
     functionPort && exact(plan, 'cleanup,format,handler,helper,initial,instructions')) &&
     plan.format === (functionPort ? pauseFunctionFormat : pauseFormat) &&
@@ -480,6 +489,9 @@ function validatePlan(plan, functionPort = false) {
         next(depth + 1)
       } else if (op === 'setCell') {
         need(row.length === 1 && (functionPort || plan.initial !== null) && depth >= 1)
+        next(depth)
+      } else if (op === 'awaitSettled') {
+        need(functionPort && settledAwait && row.length === 2 && depth >= 1 && (arg === 'resolve' || arg === 'reject'))
         next(depth)
       } else if (functionPort && op === 'pushNull') {
         need(row.length === 1)

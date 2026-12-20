@@ -402,3 +402,18 @@ pauses and rejections still happen before callee entry. Holes, nested
 spreads, computed iterable expressions, and custom iterators are not
 modeled; the compiler rejects them and oversized flat argument lists
 before producing a plan.
+
+The stepped Function compiler optionally admits
+`await Promise.resolve(value)` and `await Promise.reject(value)`
+with `{functionPort: true, settledAwait: true}`. The intrinsic is
+recognized from syntax, not called in the host. After evaluating the
+bounded integer, boolean, or null operand, the machine parks a
+serializable `resume-await` reaction on the frame. A separate internal
+step delivers its resolution or language throw. Low-level stepping can
+observe the two transitions; the ordinary drain runs both without a
+caller reply. Replay reconstructs the job and rejects supplied replies
+or altered jobs. Separate modeled host pauses keep their existing
+explicit replies and occurrence IDs. This fixture has one owned pending
+reaction, not a general Promise or microtask scheduler; Promise values,
+thenables, constructors, and intrinsic replacement are unsupported.
+The older host-pause-only runner rejects this opcode before execution.

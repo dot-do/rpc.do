@@ -43,6 +43,10 @@ function admit(plan) {
         depth++
         continue
       }
+      if (op === 'awaitSettled') {
+        need(row.length === 2 && depth >= 1 && (arg === 'resolve' || arg === 'reject'))
+        continue
+      }
       if (op === 'loopFalse' || op === 'loopIfFalse') {
         need(depth === 1)
         joinDepth.set(arg, 0)
@@ -151,7 +155,17 @@ function codeSection(plan, phase, caller) {
 
 function advance(plan, state, reply) {
   need(state.outcome === null && state.steps < executionStepLimit)
-  const { phase, pc, operands } = state.frame
+  const { phase, pc, operands, reaction } = state.frame
+  if (reaction) {
+    // An internal reaction is a separate deterministic step. A caller
+    // cannot see it as a host pause or supply its result.
+    need(reply === undefined && reaction.pc === pc)
+    delete state.frame.reaction
+    if (reaction.settled.kind === 'reject') leave(plan, state, completion('throw', reaction.settled.value))
+    else { operands.push(reaction.settled.value); state.frame.pc++ }
+    state.steps++
+    return null
+  }
   const [rows, offset] = codeSection(plan, phase, state.caller)
   if (pc === rows.length) {
     need(phase === 'cleanup' && reply === undefined)
@@ -171,6 +185,13 @@ function advance(plan, state, reply) {
     else { operands.push(reply.value); state.frame.pc++ }
   } else {
     need(reply === undefined)
+    if (op === 'awaitSettled') {
+      const value = operands.pop()
+      need(value === null || typeof value === 'boolean' || integer(value))
+      state.frame.reaction = { kind: 'resume-await', pc, settled: { kind: arg, value } }
+      state.steps++
+      return null
+    }
     if (op === 'push') operands.push(arg)
     else if (op === 'pushNull') operands.push(null)
     else if (op === 'getCell') operands.push(state.cells.entry)
