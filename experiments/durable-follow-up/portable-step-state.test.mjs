@@ -296,7 +296,7 @@ test('break and continue before and after pause preserve loop order and final cl
 
   for (const body of [
     'try { break; } catch { observe(cell); }',
-    'while (true) { break; }',
+    'while (true) { while (true) { break; } }',
     'break named;',
   ]) assert.throws(() => lowerPause(source.replace('await pause(\'tick\');', body), { functionPort: true }), /Outside/)
   const invalid = clone(plan)
@@ -369,4 +369,56 @@ test('paused cleanup keeps or replaces an explicitly pending loop target', async
     preserve.replace("observe(await pause('continue'));", 'try { observe(cell); } finally { observe(cell); }'),
     preserve.replace('try { continue; }', 'try { observe(cell); continue; }'),
   ]) assert.throws(() => lowerPause(source, { functionPort: true }), /Outside/)
+})
+
+test('nested loops keep break and continue local and replay distinct inner visits', async () => {
+  const { startSteppedPauseFunction, resumeSteppedPauseFunction } = await import('./portable-step-state.mjs')
+  const source = "export async function run(cell){ try { while (cell < 8) { cell = cell + 1; while (cell % 3 < 2) { cell = cell + 1; await pause('inner'); if (cell % 3 < 2) { continue; } break; } observe(cell); } return cell; } finally { observe(cell + 10); } }"
+  const plan = clone(lowerPause(source, { functionPort: true }))
+  const observations = []
+  const labels = []
+  const observe = (value) => observations.push(value)
+  const pause = async (label) => { labels.push(label); return 0 }
+  const native = async (cell) => {
+    try {
+      while (cell < 8) {
+        cell++
+        while (cell % 3 < 2) {
+          cell++
+          await pause('inner')
+          if (cell % 3 < 2) continue
+          break
+        }
+        observe(cell)
+      }
+      return cell
+    } finally { observe(cell + 10) }
+  }
+  const expected = { result: { kind: 'return', value: await native(0) }, observations }
+  let a = startSteppedPauseFunction(plan, 0)
+  let b = startPauseFunction(plan, 0)
+  const seen = []
+  while (a.kind === 'pause') {
+    assert.deepEqual([a.label, a.step], [b.label, b.step])
+    if (seen.length) assert.throws(() =>
+      resumeSteppedPauseFunction(plan, clone(a.checkpoint), { kind: 'resolve', value: 0, step: seen.at(-1)[1] }), /Outside/)
+    seen.push([a.label, a.step])
+    const reply = { kind: 'resolve', value: 0, step: a.step }
+    a = resumeSteppedPauseFunction(plan, clone(a.checkpoint), reply)
+    b = resumePauseFunction(plan, clone(b.checkpoint), reply)
+  }
+  assert.deepEqual(a, b)
+  assert.deepEqual(a, expected)
+  assert.deepEqual(expected, { result: { kind: 'return', value: 8 }, observations: [2, 5, 8, 18] })
+  assert.deepEqual(seen.map(([label]) => label), labels)
+  assert.equal(new Set(seen.map(([, id]) => id)).size, 5)
+
+  for (const targetType of ['loopBreak', 'loopContinue']) {
+    const invalid = clone(plan)
+    const outerExit = invalid.instructions.find(([op]) => op === 'loopFalse')[1]
+    invalid.instructions.find(([op]) => op === targetType)[1] =
+      targetType === 'loopBreak' ? outerExit : 0
+    assert.throws(() => startSteppedPauseFunction(invalid, 0), /Outside/)
+    assert.throws(() => startPauseFunction(invalid, 0), /Outside/)
+  }
 })

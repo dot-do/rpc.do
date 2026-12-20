@@ -145,65 +145,70 @@ export function lowerPause(source, { functionPort = false, sync = false } = {}) 
         code.push(['drop'])
       }
     }
+    function loop(stmt, level) {
+      need(level <= 2 && ts.isBlock(stmt.statement) &&
+        stmt.statement.statements.length > 0 && stmt.statement.statements.length <= 8)
+      const condition = code.length
+      emit(code, stmt.expression, 0)
+      const exit = ['loopFalse', -1]
+      code.push(exit)
+      const breaks = []
+      for (const item of stmt.statement.statements) {
+        if (ts.isWhileStatement(item)) { loop(item, level + 1); continue }
+        let control = item
+        let predicate = null
+        if (ts.isIfStatement(item)) {
+          need(!item.elseStatement && ts.isBlock(item.thenStatement) && item.thenStatement.statements.length === 1)
+          control = item.thenStatement.statements[0]
+          predicate = item.expression
+        }
+        let cleanupItems = null
+        if (ts.isTryStatement(control)) {
+          need(!control.catchClause && control.finallyBlock && control.tryBlock.statements.length === 1 &&
+            control.finallyBlock.statements.length > 0 && control.finallyBlock.statements.length <= 8)
+          cleanupItems = control.finallyBlock.statements
+          control = control.tryBlock.statements[0]
+          need(ts.isBreakStatement(control) || ts.isContinueStatement(control))
+        }
+        if (ts.isBreakStatement(control) || ts.isContinueStatement(control)) {
+          need(!control.label)
+          if (predicate) emit(code, predicate, 0)
+          else code.push(['push', true])
+          const guard = ['loopIfFalse', -1]
+          code.push(guard)
+          const breaking = ts.isBreakStatement(control)
+          if (cleanupItems) {
+            const save = ['loopProtect', breaking ? -1 : condition, breaking ? 'break' : 'continue', -1]
+            code.push(save)
+            if (breaking) breaks.push(save)
+            for (const [index, cleanupItem] of cleanupItems.entries()) {
+              if (ts.isReturnStatement(cleanupItem) || ts.isThrowStatement(cleanupItem)) {
+                need(index === cleanupItems.length - 1)
+                emit(code, cleanupItem.expression, 0)
+                code.push([ts.isReturnStatement(cleanupItem) ? 'loopReturn' : 'loopThrow'])
+              } else statementEffect(cleanupItem)
+            }
+            if (!['loopReturn', 'loopThrow'].includes(code.at(-1)[0])) code.push(['loopResume'])
+            save[3] = code.length - 1
+          } else {
+            const jump = [breaking ? 'loopBreak' : 'loopContinue', breaking ? -1 : condition]
+            if (breaking) breaks.push(jump)
+            code.push(jump)
+          }
+          guard[1] = code.length
+        } else {
+          need(predicate === null)
+          statementEffect(item)
+        }
+      }
+      code.push(['loopBack', condition])
+      exit[1] = code.length
+      for (const jump of breaks) jump[1] = exit[1]
+    }
     for (const [i, stmt] of items.entries()) {
       if (functionPort && ts.isWhileStatement(stmt)) {
-        need(i < items.length - 1 && ts.isBlock(stmt.statement) &&
-          stmt.statement.statements.length > 0 && stmt.statement.statements.length <= 8)
-        const condition = code.length
-        emit(code, stmt.expression, 0)
-        const exit = ['loopFalse', -1]
-        code.push(exit)
-        const breaks = []
-        for (const item of stmt.statement.statements) {
-          let control = item
-          let predicate = null
-          if (ts.isIfStatement(item)) {
-            need(!item.elseStatement && ts.isBlock(item.thenStatement) && item.thenStatement.statements.length === 1)
-            control = item.thenStatement.statements[0]
-            predicate = item.expression
-          }
-          let cleanupItems = null
-          if (ts.isTryStatement(control)) {
-            need(!control.catchClause && control.finallyBlock && control.tryBlock.statements.length === 1 &&
-              control.finallyBlock.statements.length > 0 && control.finallyBlock.statements.length <= 8)
-            cleanupItems = control.finallyBlock.statements
-            control = control.tryBlock.statements[0]
-            need(ts.isBreakStatement(control) || ts.isContinueStatement(control))
-          }
-          if (ts.isBreakStatement(control) || ts.isContinueStatement(control)) {
-            need(!control.label)
-            if (predicate) emit(code, predicate, 0)
-            else code.push(['push', true])
-            const guard = ['loopIfFalse', -1]
-            code.push(guard)
-            const breaking = ts.isBreakStatement(control)
-            if (cleanupItems) {
-              const save = ['loopProtect', breaking ? -1 : condition, breaking ? 'break' : 'continue', -1]
-              code.push(save)
-              if (breaking) breaks.push(save)
-              for (const [index, cleanupItem] of cleanupItems.entries()) {
-                if (ts.isReturnStatement(cleanupItem) || ts.isThrowStatement(cleanupItem)) {
-                  need(index === cleanupItems.length - 1)
-                  emit(code, cleanupItem.expression, 0)
-                  code.push([ts.isReturnStatement(cleanupItem) ? 'loopReturn' : 'loopThrow'])
-                } else statementEffect(cleanupItem)
-              }
-              if (!['loopReturn', 'loopThrow'].includes(code.at(-1)[0])) code.push(['loopResume'])
-              save[3] = code.length - 1
-            } else {
-              const jump = [breaking ? 'loopBreak' : 'loopContinue', breaking ? -1 : condition]
-              if (breaking) breaks.push(jump)
-              code.push(jump)
-            }
-            guard[1] = code.length
-          } else {
-            need(predicate === null)
-            statementEffect(item)
-          }
-        }
-        code.push(['loopBack', condition])
-        exit[1] = code.length
-        for (const jump of breaks) jump[1] = exit[1]
+        need(i < items.length - 1)
+        loop(stmt, 1)
       } else if (ts.isExpressionStatement(stmt) && (isCleanup || i < items.length - 1)) {
         statementEffect(stmt)
       } else {

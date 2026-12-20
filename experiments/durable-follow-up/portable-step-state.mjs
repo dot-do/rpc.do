@@ -10,7 +10,7 @@ const tag = 'explicit-stack-state/4'
 const need = (ok) => { if (!ok) throw Error('Outside the explicit stack-state profile') }
 const exact = (v, keys) => v && typeof v === 'object' && Object.keys(v).sort().join() === keys
 const integer = (v) => Number.isSafeInteger(v) && Math.abs(v) <= 1_000_000 && !Object.is(v, -0)
-const binary = new Set(['+', '-', '*', '<', '==='])
+const binary = new Set(['+', '-', '*', '%', '<', '==='])
 const shortCircuit = new Set(['&&', '||'])
 const validLabel = (v) => typeof v === 'string' && /^[a-z][a-z0-9-]{0,15}$/.test(v)
 const pin = (plan) => JSON.stringify([plan.format, plan.initial, plan.instructions, plan.cleanup, plan.helper,

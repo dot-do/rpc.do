@@ -302,3 +302,15 @@ unrelated jumps into the loop interior, nested cleanup, a loop-local
 catch, multiple protected statements, or loop jumps from cleanup.
 Native controls cover preserving continue/break and overriding with
 return/throw; no general try nesting, labels, or job scheduling is claimed.
+
+The while profile now admits two levels of lexical loop nesting. Before
+admission, paired guard/back-edge operands define ordered noncrossing
+loop intervals. A local break, continue, or protected cleanup target is
+checked against the innermost containing interval, not the adjacent
+instruction or outer loop. Third-level nesting and labeled jumps remain
+unsupported. The native test distinguishes inner break from an outer
+exit, checks continued inner iterations, and compares restoration across
+five visits to one inner pause site. The occurrence representation is
+static site plus validated site-visit ordinal along the nested execution,
+not a tuple of loop counters. Previous-visit replies are rejected, and
+the full plan pin still includes every nested instruction.
