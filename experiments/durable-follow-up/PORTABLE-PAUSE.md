@@ -289,3 +289,16 @@ whole loop. The compiler rejects nested loops, labels, else/multi-statement
 control arms, and try/finally *inside* the loop body: cleanup across a
 jump has not been lowered there. Authored comparisons cover jumps before
 and after a repeated pause, with exact cleanup and observation order.
+
+A narrower nested-cleanup seam now admits `try { break; }` or
+`try { continue; }` inside the flat loop, with a straight-line
+`finally` that may pause, observe, or end with return/throw. The pending
+loop completion and its admitted target are separate from the outer
+Function completion. A normal cleanup jumps to the saved target; an
+abrupt cleanup discards it and follows the outer handler/cleanup path.
+Version 4 stepped snapshots retain this pending record across a pause
+and reject a changed target on restore. The validator does not admit
+unrelated jumps into the loop interior, nested cleanup, a loop-local
+catch, multiple protected statements, or loop jumps from cleanup.
+Native controls cover preserving continue/break and overriding with
+return/throw; no general try nesting, labels, or job scheduling is claimed.

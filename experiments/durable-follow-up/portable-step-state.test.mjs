@@ -295,7 +295,7 @@ test('break and continue before and after pause preserve loop order and final cl
   assert.deepEqual(expected, { result: { kind: 'return', value: 4 }, observations: [3, 14] })
 
   for (const body of [
-    'try { break; } finally { observe(cell); }',
+    'try { break; } catch { observe(cell); }',
     'while (true) { break; }',
     'break named;',
   ]) assert.throws(() => lowerPause(source.replace('await pause(\'tick\');', body), { functionPort: true }), /Outside/)
@@ -303,4 +303,70 @@ test('break and continue before and after pause preserve loop order and final cl
   invalid.instructions.find(([op]) => op === 'loopBreak')[1] = 0
   assert.throws(() => startSteppedPauseFunction(invalid, 0), /Outside/)
   assert.throws(() => startPauseFunction(invalid, 0), /Outside/)
+})
+
+test('paused cleanup keeps or replaces an explicitly pending loop target', async () => {
+  const { startSteppedPauseFunction, resumeSteppedPauseFunction } = await import('./portable-step-state.mjs')
+  const preserve = "export async function run(cell){ try { while (cell < 3) { cell = cell + 1; if (cell < 2) { try { continue; } finally { observe(await pause('continue')); } } try { break; } finally { observe(await pause('break')); } } return cell; } finally { observe(cell + 20); } }"
+  const keep = async (cell, observe, pause) => {
+    try {
+      while (cell < 3) {
+        cell++
+        if (cell < 2) { try { continue } finally { observe(await pause('continue')) } }
+        try { break } finally { observe(await pause('break')) }
+      }
+      return cell
+    } finally { observe(cell + 20) }
+  }
+  const override = (token) => "export async function run(cell){ try { while (cell < 2) { try { continue; } finally { " + token +
+    " await pause('override'); } } return cell; } finally { observe(cell + 10); } }"
+  const replace = (shouldThrow) => async (cell, observe, pause) => {
+    try {
+      while (cell < 2) {
+        try { continue }
+        finally {
+          const value = await pause('override')
+          if (shouldThrow) throw value
+          return value
+        }
+      }
+      return cell
+    } finally { observe(cell + 10) }
+  }
+  for (const [source, native, pendingKinds, replies] of [
+    [preserve, keep, ['continue', 'break'], [7, 8]],
+    [override('return'), replace(false), ['continue'], [9]],
+    [override('throw'), replace(true), ['continue'], [9]],
+  ]) {
+    const plan = clone(lowerPause(source, { functionPort: true }))
+    const observations = []
+    const labels = []
+    const expected = await native(0, (value) => observations.push(value), async (label) => {
+      labels.push(label)
+      return replies[labels.length - 1]
+    }).then((value) => ({ result: { kind: 'return', value }, observations }),
+      (value) => ({ result: { kind: 'throw', value }, observations }))
+    let stepped = startSteppedPauseFunction(plan, 0)
+    let old = startPauseFunction(plan, 0)
+    for (let index = 0; index < replies.length; index++) {
+      assert.deepEqual([stepped.step, stepped.label], [old.step, labels[index]])
+      assert.equal(stepped.checkpoint.loopPending.record.kind, pendingKinds[index])
+      const forged = clone(stepped.checkpoint)
+      forged.loopPending.target++
+      const reply = { kind: 'resolve', value: replies[index], step: stepped.step }
+      assert.throws(() => resumeSteppedPauseFunction(plan, forged, reply), /Outside/)
+      stepped = resumeSteppedPauseFunction(plan, clone(stepped.checkpoint), reply)
+      old = resumePauseFunction(plan, clone(old.checkpoint), reply)
+    }
+    assert.deepEqual(stepped, old)
+    assert.deepEqual(stepped, expected)
+  }
+  const bad = clone(lowerPause(preserve, { functionPort: true }))
+  bad.instructions.find(([op]) => op === 'loopProtect')[1]++
+  assert.throws(() => startSteppedPauseFunction(bad, 0), /Outside/)
+  for (const source of [
+    preserve.replace("observe(await pause('continue'));", 'break;'),
+    preserve.replace("observe(await pause('continue'));", 'try { observe(cell); } finally { observe(cell); }'),
+    preserve.replace('try { continue; }', 'try { observe(cell); continue; }'),
+  ]) assert.throws(() => lowerPause(source, { functionPort: true }), /Outside/)
 })

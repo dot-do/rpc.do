@@ -5,6 +5,7 @@ export const executionStepLimit = 2048
 export function admitLoops(rows, need) {
   const backEdges = new Set()
   const localJumps = new Set()
+  const regions = []
   let end = 0
   for (const [index, row] of rows.entries()) {
     if (row?.[0] !== 'loopFalse') continue
@@ -18,8 +19,19 @@ export function admitLoops(rows, need) {
       need(!['&&', '||', 'ifFalse', 'jump', 'callHelper'].includes(op))
       if (op === 'loopIfFalse') {
         const next = rows[i + 1]
-        need(i > index && target === i + 2 && target < exit && rows[i].length === 2 &&
-          ['loopBreak', 'loopContinue'].includes(next?.[0]))
+        need(i > index && target < exit && rows[i].length === 2)
+        if (next?.[0] === 'loopProtect') {
+          const [, jump, kind, last] = next
+          need(next.length === 4 && Number.isInteger(last) && last > i + 1 && target === last + 1 &&
+            (kind === 'break' && jump === exit || kind === 'continue' && jump === back[1]) &&
+            ['loopResume', 'loopReturn', 'loopThrow'].includes(rows[last]?.[0]) && rows[last].length === 1)
+          for (const cleanup of rows.slice(i + 2, last))
+            need(!cleanup?.[0]?.startsWith('loop') &&
+              !['&&', '||', 'ifFalse', 'jump', 'callHelper', 'return', 'throw'].includes(cleanup?.[0]))
+          localJumps.add(last)
+        } else {
+          need(target === i + 2 && ['loopBreak', 'loopContinue'].includes(next?.[0]))
+        }
         localJumps.add(i)
         localJumps.add(i + 1)
       }
@@ -28,11 +40,16 @@ export function admitLoops(rows, need) {
           target === (op === 'loopBreak' ? exit : back[1]))
       }
     }
+    regions.push([back[1], exit])
     backEdges.add(exit - 1)
     end = exit
   }
   need(rows.every((row, i) => row?.[0] !== 'loopBack' || backEdges.has(i)))
-  need(rows.every((row, i) => !['loopIfFalse', 'loopBreak', 'loopContinue'].includes(row?.[0]) || localJumps.has(i)))
+  need(rows.every((row, i) => !['loopIfFalse', 'loopBreak', 'loopContinue', 'loopProtect', 'loopResume', 'loopReturn', 'loopThrow'].includes(row?.[0]) || localJumps.has(i)))
+  for (const row of rows) {
+    if (['&&', '||', 'ifFalse', 'jump'].includes(row?.[0]))
+      need(regions.every(([begin, finish]) => row[1] <= begin || row[1] >= finish))
+  }
   return backEdges.size > 0
 }
 

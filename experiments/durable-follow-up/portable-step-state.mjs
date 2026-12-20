@@ -6,7 +6,7 @@ import { observeScalar, finishFunction } from './portable-function-port.mjs'
 import { applyEagerOperator } from './portable-operators.mjs'
 import { pauseFunctionFormat } from './portable-pause.mjs'
 
-const tag = 'explicit-stack-state/3'
+const tag = 'explicit-stack-state/4'
 const need = (ok) => { if (!ok) throw Error('Outside the explicit stack-state profile') }
 const exact = (v, keys) => v && typeof v === 'object' && Object.keys(v).sort().join() === keys
 const integer = (v) => Number.isSafeInteger(v) && Math.abs(v) <= 1_000_000 && !Object.is(v, -0)
@@ -46,6 +46,7 @@ function admit(plan) {
         depth--
         continue
       }
+      if (op === 'loopReturn' || op === 'loopThrow') { need(depth === 1); depth--; continue }
       if (op === 'loopBack' || op === 'loopContinue') {
         need(depth === 0 && depths.get(arg) === 0)
         continue
@@ -62,6 +63,7 @@ function admit(plan) {
         depth--
         continue
       }
+      if (op === 'loopProtect' || op === 'loopResume') { need(depth === 0); continue }
       need(row.length === 1)
       if (binary.has(op)) { need(depth >= 2); depth-- }
       else if (op === 'getCell') depth++
@@ -92,10 +94,11 @@ function admit(plan) {
 
 function initial(plan, input) {
   return { format: tag, plan: pin(plan), input, steps: 0, frame: frame('body'), caller: null,
-    cells: { entry: input }, tape: [], pending: null, outcome: null, replies: [] }
+    cells: { entry: input }, tape: [], pending: null, loopPending: null, outcome: null, replies: [] }
 }
 
 function leave(plan, state, completionRecord) {
+  state.loopPending = null
   if (state.frame.phase === 'helper') {
     need(state.caller !== null)
     state.frame = state.caller
@@ -162,6 +165,16 @@ function advance(plan, state, reply) {
       state.frame = frame('helper')
       state.steps++
       return null
+    } else if (op === 'loopProtect') state.loopPending = { record: completion(rows[pc][2], null), target: arg }
+    else if (op === 'loopResume') {
+      const selected = afterCleanup(state.loopPending.record, completion('normal'))
+      need(selected.kind === 'break' || selected.kind === 'continue')
+      state.frame.pc = state.loopPending.target - 1
+      state.loopPending = null
+    } else if (op === 'loopReturn' || op === 'loopThrow') {
+      leave(plan, state, afterCleanup(state.loopPending.record, completion(op === 'loopReturn' ? 'return' : 'throw', operands.pop())))
+      state.steps++
+      return null
     } else if (op === 'loopBack' || op === 'loopBreak' || op === 'loopContinue') state.frame.pc = arg - 1
     else if (op === 'loopFalse' || op === 'loopIfFalse') { if (!operands.pop()) state.frame.pc = arg - 1 }
     else if (shortCircuit.has(op)) {
@@ -194,7 +207,7 @@ export function startExplicitState(plan, input) {
 // Reconstruct the entire prefix from the declared input and reply history.
 // State supplied by a transport never supplies trusted cells, frames or tape.
 function restore(plan, snapshot) {
-  need(exact(snapshot, 'caller,cells,format,frame,input,outcome,pending,plan,replies,steps,tape') &&
+  need(exact(snapshot, 'caller,cells,format,frame,input,loopPending,outcome,pending,plan,replies,steps,tape') &&
     snapshot.format === tag && snapshot.plan === pin(plan) && integer(snapshot.input) &&
     Number.isInteger(snapshot.steps) && snapshot.steps >= 0 && snapshot.steps <= executionStepLimit &&
     Array.isArray(snapshot.replies) && snapshot.replies.length <= executionStepLimit)

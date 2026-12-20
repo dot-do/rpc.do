@@ -162,16 +162,40 @@ export function lowerPause(source, { functionPort = false, sync = false } = {}) 
             control = item.thenStatement.statements[0]
             predicate = item.expression
           }
+          let cleanupItems = null
+          if (ts.isTryStatement(control)) {
+            need(!control.catchClause && control.finallyBlock && control.tryBlock.statements.length === 1 &&
+              control.finallyBlock.statements.length > 0 && control.finallyBlock.statements.length <= 8)
+            cleanupItems = control.finallyBlock.statements
+            control = control.tryBlock.statements[0]
+            need(ts.isBreakStatement(control) || ts.isContinueStatement(control))
+          }
           if (ts.isBreakStatement(control) || ts.isContinueStatement(control)) {
             need(!control.label)
             if (predicate) emit(code, predicate, 0)
             else code.push(['push', true])
-            code.push(['loopIfFalse', code.length + 2])
-            if (ts.isBreakStatement(control)) {
-              const forward = ['loopBreak', -1]
-              breaks.push(forward)
-              code.push(forward)
-            } else code.push(['loopContinue', condition])
+            const guard = ['loopIfFalse', -1]
+            code.push(guard)
+            const breaking = ts.isBreakStatement(control)
+            if (cleanupItems) {
+              const save = ['loopProtect', breaking ? -1 : condition, breaking ? 'break' : 'continue', -1]
+              code.push(save)
+              if (breaking) breaks.push(save)
+              for (const [index, cleanupItem] of cleanupItems.entries()) {
+                if (ts.isReturnStatement(cleanupItem) || ts.isThrowStatement(cleanupItem)) {
+                  need(index === cleanupItems.length - 1)
+                  emit(code, cleanupItem.expression, 0)
+                  code.push([ts.isReturnStatement(cleanupItem) ? 'loopReturn' : 'loopThrow'])
+                } else statementEffect(cleanupItem)
+              }
+              if (!['loopReturn', 'loopThrow'].includes(code.at(-1)[0])) code.push(['loopResume'])
+              save[3] = code.length - 1
+            } else {
+              const jump = [breaking ? 'loopBreak' : 'loopContinue', breaking ? -1 : condition]
+              if (breaking) breaks.push(jump)
+              code.push(jump)
+            }
+            guard[1] = code.length
           } else {
             need(predicate === null)
             statementEffect(item)
@@ -240,7 +264,7 @@ function validatePlan(plan, functionPort = false) {
       depths.set(target, depth)
     }
     for (const [i, row] of rows.entries()) {
-      need(depths.has(i) && Array.isArray(row) && (row.length === 1 || row.length === 2))
+      need(depths.has(i) && Array.isArray(row) && (row.length === 1 || row.length === 2 || row[0] === 'loopProtect' && row.length === 4))
       const depth = depths.get(i)
       const [op, arg] = row
       const next = (d) => edge(i + 1, d)
@@ -262,6 +286,12 @@ function validatePlan(plan, functionPort = false) {
       } else if (functionPort && op === 'loopFalse') {
         need(depth === 1)
         target(0)
+        next(0)
+      } else if (functionPort && (op === 'loopProtect' || op === 'loopResume')) {
+        need(depth === 0)
+        next(0)
+      } else if (functionPort && (op === 'loopReturn' || op === 'loopThrow')) {
+        need(depth === 1)
         next(0)
       } else if (functionPort && op === 'loopIfFalse') {
         need(depth === 1)
@@ -323,6 +353,7 @@ function drive(plan, replies, input, tape) {
   let cell = plan.format === pauseFunctionFormat ? input : plan.initial
   function runBlock(rows, offset, phase) {
     const stack = []
+    let loopPending = null
     for (let pc = 0; pc < rows.length; pc++) {
       need(--fuel >= 0)
       const [op, arg] = rows[pc]
@@ -340,6 +371,15 @@ function drive(plan, replies, input, tape) {
         const resolved = runBlock(plan.helper, helperOffset(plan, phase, pc), 'helper')
         if (resolved.kind !== 'return') return resolved
         stack.push(resolved.value)
+      } else if (op === 'loopProtect') {
+        loopPending = { record: completion(rows[pc][2], null), target: arg }
+      } else if (op === 'loopResume') {
+        const selected = afterCleanup(loopPending.record, completion('normal'))
+        need(selected.kind === 'break' || selected.kind === 'continue')
+        pc = loopPending.target - 1
+        loopPending = null
+      } else if (op === 'loopReturn' || op === 'loopThrow') {
+        return afterCleanup(loopPending.record, completion(op === 'loopReturn' ? 'return' : 'throw', stack.pop()))
       } else if (op === 'jump' || op === 'loopBack' || op === 'loopBreak' || op === 'loopContinue') pc = arg - 1
       else if (op === 'ifFalse' || op === 'loopFalse' || op === 'loopIfFalse') { if (!stack.pop()) pc = arg - 1 }
       else if (shortCircuit.has(op)) {
