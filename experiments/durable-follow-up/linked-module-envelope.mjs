@@ -1,6 +1,7 @@
 import { describeLinkedModuleOverlap } from './static-esm-graph.mjs'
 
 export const linkedEnvelopeFormat = 'portable-linked-module/1'
+export const linkedEnvelopeQueuedCapability = linkedEnvelopeFormat + '+queued-await'
 const name = (x) => typeof x === 'string' && /^[a-z][a-z0-9]{0,23}$/.test(x)
 const moduleId = (x) => typeof x === 'string' && /^\.\/[a-z][a-z0-9]{0,23}\.m?js$/.test(x)
 const tuple = (x, n) => Array.isArray(x) && x.length === n
@@ -79,7 +80,7 @@ function admit(envelope) {
     for (const op of m.steps) {
       assert(Array.isArray(op), 'Unsupported linked instruction')
       const [tag, dest, src] = op
-      if (tag === 'pause') assert(tuple(op, 2) && (dest === 0 || dest === 1) && ++pauses <= 1, 'Linked v1 supports at most one await')
+      if (tag === 'pause') assert(tuple(op, 2) && (dest === 0 || dest === 1) && ++pauses <= 8, 'Linked v1 supports at most eight fixture awaits')
       else if (tag === 'observe') {
         assert(tuple(op, 2), 'Invalid observe')
         validateValue(dest)
@@ -95,6 +96,13 @@ function admit(envelope) {
     assert(initialization.size === own.size, 'Missing linked initialization')
   }
   return { modules, cells, scope: reachable.get(envelope.entry) }
+}
+
+export function requiredLinkedEnvelopeCapability(envelope) {
+  const { modules } = admit(envelope)
+  let awaits = 0
+  for (const { m } of modules.values()) for (const step of m.steps) if (step[0] === 'pause') awaits++
+  return awaits > 1 ? linkedEnvelopeQueuedCapability : linkedEnvelopeFormat
 }
 
 export function runLinkedModuleEnvelope(envelope, options = undefined) {
@@ -171,7 +179,7 @@ export function runLinkedModuleEnvelope(envelope, options = undefined) {
     if (ok) evaluate(url)
     else states.get(url).phase = 'FixtureRejection'
     // DFS insertion order models the deterministic ready-ancestor ordering
-    // of this admitted single-await, acyclic profile.
+    // of this admitted bounded FIFO await, acyclic profile.
     for (const [order, waiting] of waits) if (ready(waiting)) waits.delete(order)
   }
   const { phase } = states.get(envelope.entry)

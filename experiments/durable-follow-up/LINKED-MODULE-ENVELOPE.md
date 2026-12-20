@@ -9,17 +9,17 @@ syntax. Every observation/write addresses a cell validated against the
 linked shape. Namespace aliases refer to the target's exported table;
 the export table survives forwarding without copying cell values.
 
-The sole migration adapter reads the older bounded queued async namespace
-profile, calls its existing link admission, and normalizes one acyclic
-cross-section with at most one fixture await. No other input profile
+The migration adapter reads the older bounded queued async and async
+namespace profiles, calls the existing link admission, and normalizes an
+acyclic cross-section with up to eight fixture awaits. No other input profile
 silently falls back or coerces to the format. This adapter covers namespace
 reads and membership resolved after linking, not first-class objects.
 The reference envelope executor and pinned legacy executor use different
 state representations. They agree with the native authored fixture for
 success/rejection, live alias mutation, and source-ordered sibling
 evaluation. The pinned TypeScript emitter artifact is consumed unmodified.
-Prior artifacts keep their own old readers. General multi-await,
-async SCC, dynamic imports, namespaces as values, and arbitrary JS
+Prior artifacts keep their own old readers. Async SCC, dynamic imports,
+namespaces as values, general Promise semantics, and arbitrary JS
 remain outside this first linked envelope migration.
 
 The envelope validator checks shape, order, dependency reachability, and
@@ -47,3 +47,21 @@ not a source-translation attestation or an authorization to access a
 different artifact. A caller requiring provenance across deploy revisions
 must independently pin the expected envelope revision. No array or object
 projection, host I/O, or stale cache read is introduced.
+
+## Queued support negotiation
+
+Both single-await and queued artifacts keep envelope format
+`portable-linked-module/1`. A peer supporting the gated queued subset
+advertises `portable-linked-module/1+queued-await` in addition to the
+existing base capability. `requiredLinkedEnvelopeCapability(envelope)`
+validates the candidate and selects the capability before dispatch. The
+base capability is still sufficient for zero/one modeled await. Older
+readers that receive a queued artifact without negotiation reject it
+before any trace; no shape fallback is defined.
+
+A native overlap case exercises serial pauses in one module while a
+sibling suspends independently, then a sibling rejection that stops the
+entry while permitting already-started work. The same linked scalar
+descriptor returns 6 after successful completion, not the last trace
+value 4; it returns no output after rejection. A cycle and an over-budget
+envelope are rejected before observations.

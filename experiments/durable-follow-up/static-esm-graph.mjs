@@ -656,10 +656,10 @@ export function runDynamicGraph(plan) {
 }
 
 // Legacy reader adapter: export resolved cell identity and namespaces without
-// exposing the mutable cells themselves. Only the overlapping queued profile
-// is admitted; non-overlapping profiles cannot silently change semantics.
+// exposing the mutable cells themselves. Only overlapping queued profiles
+// are admitted; non-overlapping profiles cannot silently change semantics.
 export function describeLinkedModuleOverlap(plan) {
-  check(plan?.format === asyncNamespaceGraphFormat, 'No linked successor adapter for this source profile')
+  check(plan?.format === asyncNamespaceGraphFormat || plan?.format === queuedGraphFormat, 'No linked successor adapter for this source profile')
   const { graph, namespaceBindings } = link(plan)
   const ids = new Map()
   for (const [url, { local }] of graph) {
