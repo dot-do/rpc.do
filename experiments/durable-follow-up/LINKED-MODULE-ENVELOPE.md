@@ -271,3 +271,24 @@ after the other body's rejection; it must not release dependents of a
 failed CycleRoot. Native fixtures cover success and either branch rejecting;
 the checked step prefix distinguishes start, body reactions, and settlements.
 This models two immediate fixture jobs, not general Promise/host timing.
+
+### Chord capability matrix
+`portable-linked-module-chord-dispatch/1` wraps the unchanged canonical
+envelope with one exact, independently recomputed descriptor per artifact.
+The receiver revalidates raw requests, SCC size and closure, defining cells,
+await count, and actual source-order DFS topology; the descriptor is not a
+credential. Wrong version, capability, topology, width, and surplus fields
+reject before that artifact executes.
+
+| Existing envelope capability | Awaits | Validated topology | Reactions |
+| --- | ---: | --- | --- |
+| `portable-linked-module-chord/1` | 1 | Single TLA | Combined |
+| `portable-linked-module-chord-two-await/1` | 2 | One DFS ancestry chain | Combined |
+| `portable-linked-module-chord-parallel-await/1` | 2 | Separate branches requesting active ancestors | Split |
+
+All rows use the same canonical transition scheduler within the previous
+3–4 member, closed one-chord bounds. Existing readers still take bare
+envelopes and do not recognize the wrapper; bare-envelope validation is
+unchanged. A fixture sends all three descriptor/envelope pairs through one
+local Cap'n Web call and compares native traces. The matrix defines
+per-artifact admission, not atomic mixed-batch execution.

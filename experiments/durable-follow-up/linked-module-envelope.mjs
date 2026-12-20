@@ -189,14 +189,15 @@ function admit(envelope) {
     }
     assert(initialization.size === own.size, 'Missing linked initialization')
   }
+  let chordTopology = chord ? 'single-tla' : null
   if (chord) assert(root && [...modules.values()].every(({ m }) => m.steps.length <= 16), 'Expected reachable bounded chord SCC')
   if (root) {
     const required = two ? 2 : 1
     assert(!imports && pauses === required && pausedModules.size === required &&
       [...pausedModules].every((url) => ring.has(url)), 'Linked SCC await profile mismatch')
     if (two) {
-      // Only admit TLA modules on one source-order DFS ancestry chain. The
-      // descendant job must settle before the ancestor's TLA body starts.
+      // Compute topology from the original source-order request walk, not
+      // from the sender descriptor or the queue's scheduled dependencies.
       const visited = new Set(), active = new Set(), ancestors = new Set()
       let nested = false
       function walk(url) {
@@ -213,6 +214,7 @@ function admit(envelope) {
         ancestors.delete(url)
       }
       walk(envelope.entry)
+      chordTopology = nested ? 'serial-dfs-ancestry' : 'parallel-dfs-branches'
       assert(parallel ? !nested : nested, parallel ? 'Parallel chord awaits require separate DFS branches' : 'Two chord awaits require one DFS ancestry chain')
     }
   }
@@ -226,7 +228,7 @@ function admit(envelope) {
       assert(!m.requests.includes(envelope.entry), 'Deferred profile forbids static dependencies on entry')
     }
   }
-  return { modules, cells, scope: lineage(envelope.entry), imports, pauses, scheduled, sccSize: ring.size, cycleRoot: new Map([...modules.keys()].map((url) => [url, ring.has(url) ? root : url])) }
+  return { modules, cells, scope: lineage(envelope.entry), imports, pauses, scheduled, chordTopology, sccSize: ring.size, cycleRoot: new Map([...modules.keys()].map((url) => [url, ring.has(url) ? root : url])) }
 }
 
 export function requiredLinkedEnvelopeCapability(envelope) {
@@ -516,4 +518,31 @@ function createChordStepper(envelope, options) {
     return { ...base, output: { ...descriptor, value: value.value } }
   }
   return { snapshot, step, result }
+}
+
+// Versioned handoff matrix. Existing envelopes retain their original format
+// and capability identifiers; the wrapper is opt-in and has no authority.
+export const linkedChordDispatchFormat = 'portable-linked-module-chord-dispatch/1'
+const chordModes = Object.freeze({
+  [linkedChordFormat]: Object.freeze({ awaits: 1, topology: 'single-tla', reactions: 'combined' }),
+  [linkedChordTwoAwaitFormat]: Object.freeze({ awaits: 2, topology: 'serial-dfs-ancestry', reactions: 'combined' }),
+  [linkedChordParallelFormat]: Object.freeze({ awaits: 2, topology: 'parallel-dfs-branches', reactions: 'split' }),
+})
+
+export function describeLinkedChordCapability(envelope) {
+  // Do not accept topology from the sender. Admission checks actual source-
+  // ordered requests, SCC size/closure, cell provenance and await placement.
+  const { sccSize, pauses, chordTopology } = admit(envelope)
+  const capability = envelope.format
+  assert(Object.hasOwn(chordModes, capability), 'Expected negotiated chord envelope')
+  const mode = chordModes[capability]
+  assert(pauses === mode.awaits && chordTopology === mode.topology, 'Chord matrix admission mismatch')
+  return { format: linkedChordDispatchFormat, capability, width: sccSize, ...mode }
+}
+
+export function runLinkedChordDispatch(request, options = undefined) {
+  assert(shape(request, 'descriptor,envelope'), 'Invalid chord dispatch handoff')
+  const verified = describeLinkedChordCapability(request.envelope)
+  assert(exactRecord(verified, request.descriptor), 'Chord dispatch descriptor mismatch')
+  return runLinkedModuleEnvelope(request.envelope, options)
 }
