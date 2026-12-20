@@ -125,3 +125,45 @@ test('nested helper frame and binding-free handler survive stepped replay', asyn
       : { result: { kind: 'return', value: 10 }, observations: [30] })
   }
 })
+
+test('sequential helper calls share cells but restore distinct caller frames and reply sites', async () => {
+  const { startSteppedPauseFunction, resumeSteppedPauseFunction } = await import('./portable-step-state.mjs')
+  const source = "export async function run(cell) { const helper = async () => { observe(cell); cell = cell + await pause('delta'); return cell; }; return await helper() + await helper(); }"
+  const plan = clone(lowerPause(source, { functionPort: true }))
+  const original = startSteppedPauseFunction(plan, 3)
+  assert.deepEqual(original.checkpoint.caller.operands, [])
+  const second = resumeSteppedPauseFunction(plan, clone(original.checkpoint),
+    { kind: 'resolve', step: original.step, value: 4 })
+  assert.equal(second.label, original.label)
+  assert.notEqual(second.step, original.step)
+  assert.deepEqual(second.checkpoint.caller.operands, [7])
+  assert.deepEqual(second.checkpoint.cells, { entry: 7 })
+  const preserved = clone(second.checkpoint)
+  assert.throws(() => resumeSteppedPauseFunction(plan, second.checkpoint,
+    { kind: 'resolve', step: original.step, value: 6 }), /Outside/)
+  assert.deepEqual(second.checkpoint, preserved)
+  const result = resumeSteppedPauseFunction(plan, clone(second.checkpoint),
+    { kind: 'resolve', step: second.step, value: 6 })
+  const initialOld = startPauseFunction(plan, 3)
+  assert.equal(original.step, initialOld.step)
+  const secondOld = resumePauseFunction(plan, clone(initialOld.checkpoint), { kind: 'resolve', step: initialOld.step, value: 4 })
+  assert.equal(second.step, secondOld.step)
+  assert.deepEqual(result, resumePauseFunction(plan, clone(secondOld.checkpoint), { kind: 'resolve', step: secondOld.step, value: 6 }))
+
+  const observations = []
+  const trace = []
+  const pause = async (label) => { trace.push(label); return trace.length === 1 ? 4 : 6 }
+  const native = async (initialCell) => {
+    let cell = initialCell
+    const helper = async () => { observations.push(cell); cell += await pause('delta'); return cell }
+    return await helper() + await helper()
+  }
+  assert.deepEqual(result, { result: { kind: 'return', value: await native(3) }, observations })
+  assert.deepEqual(result, { result: { kind: 'return', value: 20 }, observations: [3, 7] })
+  assert.deepEqual(trace, [original.label, second.label])
+  for (const bad of [
+    source.replace('return cell; };', 'return await helper(); };'),
+    source.replace('await helper() + await helper()', 'await helper() + await helper() + await helper()'),
+    source.replace('await helper() + await helper()', 'await Promise.all([helper(), helper()])'),
+  ]) assert.throws(() => lowerPause(bad, { functionPort: true }), /Outside/)
+})

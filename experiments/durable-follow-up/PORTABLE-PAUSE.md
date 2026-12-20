@@ -245,3 +245,14 @@ IDs and final observations. Returned checkpoints are pure data; rejecting
 an incorrect reply leaves the supplied snapshot unchanged. No unrestricted
 frame stack, catch binding, arbitrary conditional tree or job scheduler is
 included.
+
+The paired stack and stepped profiles now support up to two statically
+bound **sequential** calls to the same helper. There is still at most one
+active callee and one saved caller; each invocation starts a fresh frame
+but reuses the entry's captured cell. Static call-site ranges disambiguate
+the same pause label across calls without changing first-site occurrence
+IDs. The second snapshot keeps the first return on its caller operand
+stack, and restore rejects a reply addressed to the first call. The
+authored native control mutates shared state and agrees with both runtimes.
+A third call site, recursion, or concurrent calls remain outside the
+profile and fail admission.

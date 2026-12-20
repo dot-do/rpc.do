@@ -1,4 +1,5 @@
 import ts from 'typescript'
+import { helperOffset } from './portable-helper-location.mjs'
 import { lowerEagerTerm } from './portable-eager-lowering.mjs'
 import { isEagerOperator, applyEagerOperator } from './portable-operators.mjs'
 import { completion, handlerAccepts, afterCleanup } from './portable-completion.mjs'
@@ -228,7 +229,7 @@ function validatePlan(plan, functionPort = false) {
         need(row.length === 1 && (functionPort || plan.initial !== null) && depth >= 1)
         next(depth)
       } else if (op === 'callHelper') {
-        need(!isHelper && ++calls === 1 && plan.helper !== null && row.length === 1)
+        need(!isHelper && ++calls <= 2 && plan.helper !== null && row.length === 1)
         next(depth + 1)
       } else {
         need((op === 'return' || op === 'throw') && i === rows.length - 1 && row.length === 1 && depth === 1)
@@ -241,7 +242,7 @@ function validatePlan(plan, functionPort = false) {
   if (plan.cleanup !== null) block(plan.cleanup, true)
   if (Object.hasOwn(plan, 'handler')) block(plan.handler, false)
   if (plan.helper !== null) {
-    need((functionPort || plan.initial !== null) && calls === 1)
+    need((functionPort || plan.initial !== null) && calls >= 1)
     block(plan.helper, false, true)
   }
 }
@@ -259,7 +260,7 @@ function validateAnswer(answer, step) {
 function drive(plan, replies, input, tape) {
   let used = 0
   let cell = plan.format === pauseFunctionFormat ? input : plan.initial
-  function runBlock(rows, offset) {
+  function runBlock(rows, offset, phase) {
     const stack = []
     for (let pc = 0; pc < rows.length; pc++) {
       const [op, arg] = rows[pc]
@@ -274,7 +275,7 @@ function drive(plan, replies, input, tape) {
       } else if (op === 'callHelper') {
         // The caller's operand stack remains live while the bounded nested
         // frame steps. Pure replay reconstructs both from the reply journal.
-        const resolved = runBlock(plan.helper, plan.instructions.length + (plan.cleanup?.length ?? 0))
+        const resolved = runBlock(plan.helper, helperOffset(plan, phase, pc), 'helper')
         if (resolved.kind !== 'return') return resolved
         stack.push(resolved.value)
       } else if (op === 'jump') pc = arg - 1
@@ -302,15 +303,15 @@ function drive(plan, replies, input, tape) {
     }
     return completion('normal')
   }
-  const pending = runBlock(plan.instructions, 0)
+  const pending = runBlock(plan.instructions, 0, 'body')
   if (pending.kind === 'pause') return pending
   let result = pending
   if (handlerAccepts(result, Object.hasOwn(plan, 'handler'))) {
-    result = runBlock(plan.handler, plan.instructions.length + (plan.cleanup?.length ?? 0) + (plan.helper?.length ?? 0))
+    result = runBlock(plan.handler, plan.instructions.length + (plan.cleanup?.length ?? 0) + (plan.helper?.length ?? 0), 'handler')
     if (result.kind === 'pause') return result
   }
   if (plan.cleanup !== null) {
-    const cleanup = runBlock(plan.cleanup, plan.instructions.length)
+    const cleanup = runBlock(plan.cleanup, plan.instructions.length, 'cleanup')
     if (cleanup.kind === 'pause') return cleanup
     result = afterCleanup(result, cleanup)
   }
@@ -331,7 +332,7 @@ export function startPause(plan) {
 export function resumePause(plan, checkpoint, answer) {
   validatePlan(plan)
   need(exact(checkpoint, 'format,plan,replies') && checkpoint.format === pauseFormat &&
-    checkpoint.plan === pin(plan) && Array.isArray(checkpoint.replies) && checkpoint.replies.length <= 168)
+    checkpoint.plan === pin(plan) && Array.isArray(checkpoint.replies) && checkpoint.replies.length <= 210)
   const previous = drive(plan, checkpoint.replies)
   need(previous.kind === 'pause')
   validateAnswer(answer, previous.step)
@@ -358,7 +359,7 @@ export function resumePauseFunction(plan, checkpoint, answer) {
   validatePlan(plan, true)
   need(exact(checkpoint, 'format,input,plan,replies') && checkpoint.format === pauseFunctionFormat &&
     checkpoint.plan === pin(plan) && numeric(checkpoint.input) &&
-    Array.isArray(checkpoint.replies) && checkpoint.replies.length <= 168)
+    Array.isArray(checkpoint.replies) && checkpoint.replies.length <= 210)
   const previous = drive(plan, checkpoint.replies, checkpoint.input, [])
   need(previous.kind === 'pause')
   validateAnswer(answer, previous.step)

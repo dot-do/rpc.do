@@ -1,4 +1,5 @@
 import { isDeepStrictEqual } from 'node:util'
+import { helperOffset } from './portable-helper-location.mjs'
 import { afterCleanup, completion } from './portable-completion.mjs'
 import { observeScalar, finishFunction } from './portable-function-port.mjs'
 import { applyEagerOperator } from './portable-operators.mjs'
@@ -46,7 +47,7 @@ function admit(plan) {
       else if (op === 'getCell') depth++
       else if (op === 'setCell') need(depth >= 1)
       else if (op === 'callHelper') {
-        need(!helper && plan.helper !== null && ++calls === 1)
+        need(!helper && plan.helper !== null && ++calls <= 2)
         depth++
       }
       else if (op === 'observe' || op === 'drop') { need(depth === 1); depth-- }
@@ -62,7 +63,7 @@ function admit(plan) {
   if (plan.cleanup !== null) block(plan.cleanup, true)
   if (Object.hasOwn(plan, 'handler')) block(plan.handler, false)
   if (plan.helper !== null) {
-    need(calls === 1)
+    need(calls >= 1)
     block(plan.helper, false, true)
   }
 }
@@ -96,20 +97,20 @@ function leave(plan, state, completionRecord) {
   }
 }
 
-function codeSection(plan, phase) {
+function codeSection(plan, phase, caller) {
   const body = plan.instructions.length
   const cleanup = plan.cleanup?.length ?? 0
   if (phase === 'body') return [plan.instructions, 0]
   if (phase === 'cleanup') return [plan.cleanup, body]
-  if (phase === 'helper') return [plan.helper, body + cleanup]
+  if (phase === 'helper') return [plan.helper, helperOffset(plan, caller.phase, caller.pc)]
   need(phase === 'handler')
   return [plan.handler, body + cleanup + (plan.helper?.length ?? 0)]
 }
 
 function advance(plan, state, reply) {
-  need(state.outcome === null && state.steps < 171)
+  need(state.outcome === null && state.steps < 214)
   const { phase, pc, operands } = state.frame
-  const [rows, offset] = codeSection(plan, phase)
+  const [rows, offset] = codeSection(plan, phase, state.caller)
   if (pc === rows.length) {
     need(phase === 'cleanup' && reply === undefined)
     leave(plan, state, completion('normal'))
@@ -171,8 +172,8 @@ export function startExplicitState(plan, input) {
 function restore(plan, snapshot) {
   need(exact(snapshot, 'caller,cells,format,frame,input,outcome,pending,plan,replies,steps,tape') &&
     snapshot.format === tag && snapshot.plan === pin(plan) && integer(snapshot.input) &&
-    Number.isInteger(snapshot.steps) && snapshot.steps >= 0 && snapshot.steps <= 171 &&
-    Array.isArray(snapshot.replies) && snapshot.replies.length <= 168)
+    Number.isInteger(snapshot.steps) && snapshot.steps >= 0 && snapshot.steps <= 214 &&
+    Array.isArray(snapshot.replies) && snapshot.replies.length <= 210)
   const state = initial(plan, snapshot.input)
   let used = 0
   while (state.steps < snapshot.steps) {
