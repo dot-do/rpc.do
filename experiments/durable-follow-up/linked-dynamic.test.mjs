@@ -86,7 +86,7 @@ test('canonical envelope defers literal bundle edges and distinguishes missing f
     await assert.rejects(async () => rpc.run(bad), /Invalid deferred bundle import/)
     const mixed = structuredClone(plans[0])
     mixed.modules.find((module) => module.url === './entry.mjs').steps.push(['pause', 1])
-    await assert.rejects(async () => rpc.run(mixed), /cannot mix/)
+    await assert.rejects(async () => rpc.run(mixed), /deferred target dependency graph/)
     assert.deepEqual(observed, [])
     const before = requests
     assert.deepEqual(await Promise.all(plans.map((plan) => rpc.run(plan))), expected)

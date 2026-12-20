@@ -1,6 +1,7 @@
 import { describeLinkedModuleOverlap } from './static-esm-graph.mjs'
 
 export const linkedEnvelopeFormat = 'portable-linked-module/1'
+export const linkedEnvelopeDynamicAwaitCapability = linkedEnvelopeFormat + '+bundle-import-await'
 export const linkedEnvelopeDynamicCapability = linkedEnvelopeFormat + '+bundle-import'
 export const linkedEnvelopeQueuedCapability = linkedEnvelopeFormat + '+queued-await'
 const name = (x) => typeof x === 'string' && /^[a-z][a-z0-9]{0,23}$/.test(x)
@@ -53,6 +54,7 @@ function admit(envelope) {
     return result
   }
   let pauses = 0, imports = 0
+  const pausedModules = new Set(), deferredTargets = new Set()
   for (const [url, { m, own }] of modules) {
     const graph = lineage(url)
     const visible = new Set(own)
@@ -81,6 +83,7 @@ function admit(envelope) {
         !declared.has(op[1]) && !deferred.has(op[1]) && moduleId(op[2]) && op[2] !== url &&
         ++imports <= 8, 'Invalid deferred bundle import')
       deferred.add(op[1])
+      if (modules.has(op[2])) deferredTargets.add(op[2])
     }
     const validateValue = (v) => {
       if (tuple(v, 3) && (v[0] === 'deferred-member' || v[0] === 'deferred-has')) {
@@ -100,7 +103,10 @@ function admit(envelope) {
       assert(Array.isArray(op), 'Unsupported linked instruction')
       const [tag, dest, src] = op
       if (tag === 'deferred-import') continue // Validated in full before evaluation.
-      if (tag === 'pause') assert(tuple(op, 2) && (dest === 0 || dest === 1) && ++pauses <= 8, 'Linked v1 supports at most eight fixture awaits')
+      if (tag === 'pause') {
+        assert(tuple(op, 2) && (dest === 0 || dest === 1) && ++pauses <= 8, 'Linked v1 supports at most eight fixture awaits')
+        pausedModules.add(url)
+      }
       else if (tag === 'observe') {
         assert(tuple(op, 2), 'Invalid observe')
         validateValue(dest)
@@ -116,7 +122,11 @@ function admit(envelope) {
     assert(initialization.size === own.size, 'Missing linked initialization')
   }
   if (imports) {
-    assert(!pauses, 'Deferred bundle imports cannot mix with modeled await jobs')
+    assert(pauses <= 1, 'Deferred bundle imports admit at most one modeled await')
+    for (const url of pausedModules) {
+      assert(!lineage(envelope.entry).has(url) && [...deferredTargets].some((target) => lineage(target).has(url)),
+        'Modeled await must be in a deferred target dependency graph')
+    }
     for (const { m } of modules.values()) {
       assert(!m.requests.includes(envelope.entry), 'Deferred profile forbids static dependencies on entry')
     }
@@ -126,7 +136,8 @@ function admit(envelope) {
 
 export function requiredLinkedEnvelopeCapability(envelope) {
   const { imports, pauses } = admit(envelope)
-  return imports ? linkedEnvelopeDynamicCapability : pauses > 1 ? linkedEnvelopeQueuedCapability : linkedEnvelopeFormat
+  if (imports) return pauses ? linkedEnvelopeDynamicAwaitCapability : linkedEnvelopeDynamicCapability
+  return pauses > 1 ? linkedEnvelopeQueuedCapability : linkedEnvelopeFormat
 }
 
 export function runLinkedModuleEnvelope(envelope, options = undefined) {
@@ -145,7 +156,7 @@ export function runLinkedModuleEnvelope(envelope, options = undefined) {
   }
   const trace = [], namespaces = new Map(), states = new Map(), pending = [], waits = new Map()
   for (const url of modules.keys()) states.set(url, { phase: 'unstarted', pc: 0 })
-  let sequence = 0
+  let sequence = 0, waitingImport
   const read = (id) => {
     const cell = cells.get(id)
     if (!cell.ready) throw new ReferenceError('TDZ')
@@ -174,18 +185,17 @@ export function runLinkedModuleEnvelope(envelope, options = undefined) {
         const [tag, dest, src] = m.steps[state.pc++]
         if (tag === 'pause') {
           state.phase = 'paused'
-          pending.push([url, dest])
+          pending.push({ kind: 'pause', url, fulfilled: dest })
           return
         }
         if (tag === 'deferred-import') {
-          // Existence is checked only when this instruction runs.
-          if (!modules.has(src)) { state.phase = 'ModuleNotFound'; return }
-          start(src)
-          const outcome = states.get(src).phase
-          if (outcome === 'ReferenceError') { state.phase = outcome; return }
-          assert(outcome === 'ok', 'Unsupported deferred module completion')
-          if (!namespaceCache.has(src)) namespaceCache.set(src, new Map(modules.get(src).m.exports))
-          namespaces.set(dest, namespaceCache.get(src))
+          // Existence is checked only when this instruction runs. Keep
+          // the next program counter, but resume through the same job queue
+          // rather than continuing the importer inside target evaluation.
+          state.phase = 'import-wait'
+          waitingImport = { url, alias: dest, target: src }
+          if (modules.has(src)) start(src)
+          return
         } else if (tag === 'observe') trace.push([url, evalOperand(dest)])
         else {
           const next = evalOperand(src), cell = cells.get(dest)
@@ -220,13 +230,30 @@ export function runLinkedModuleEnvelope(envelope, options = undefined) {
     state.phase = 'waiting'
     if (!ready(url)) waits.set(sequence++, url)
   }
+  function notifyImporter() {
+    if (!waitingImport) return
+    const { target } = waitingImport
+    const outcome = states.get(target)?.phase ?? 'ModuleNotFound'
+    if (outcome === 'ok' || outcome === 'ReferenceError' || outcome === 'FixtureRejection' || outcome === 'ModuleNotFound') {
+      pending.push({ kind: 'import-complete', ...waitingImport, outcome })
+      waitingImport = undefined
+    }
+  }
   start(envelope.entry)
-  for (const [url, ok] of pending) {
-    if (ok) evaluate(url)
-    else states.get(url).phase = 'FixtureRejection'
-    // DFS insertion order models the deterministic ready-ancestor ordering
-    // of this admitted bounded FIFO await, acyclic profile.
+  notifyImporter()
+  for (const job of pending) {
+    const { url } = job
+    if (job.kind === 'pause') {
+      if (job.fulfilled) evaluate(url)
+      else states.get(url).phase = 'FixtureRejection'
+    } else if (job.outcome === 'ok') {
+      if (!namespaceCache.has(job.target)) namespaceCache.set(job.target, new Map(modules.get(job.target).m.exports))
+      namespaces.set(job.alias, namespaceCache.get(job.target))
+      evaluate(url)
+    } else states.get(url).phase = job.outcome
+    // DFS insertion order models ready ancestors of the admitted DAG.
     for (const [order, waiting] of waits) if (ready(waiting)) waits.delete(order)
+    notifyImporter()
   }
   const { phase } = states.get(envelope.entry)
   assert(phase === 'ok' || phase === 'FixtureRejection' || phase === 'ReferenceError' || phase === 'ModuleNotFound', 'Incomplete linked evaluation')

@@ -76,11 +76,30 @@ resolver, and the already linked static dependencies of a target are
 evaluated on demand. A per-run namespace cache preserves successful
 identity. Missing targets and TDZ during target execution are separate
 outcomes, with the earlier trace preserved. Unchosen bundled modules do
-not execute. Invalid specifiers, static or runtime cycles, and mixing
-deferred imports with modeled pause jobs are outside the profile.
+not execute. Invalid specifiers and static or runtime cycles are outside the profile.
+Deferred imports mixed with modeled pause jobs need the combined capability
+described below.
 
 The same linked envelope declares `portable-linked-module/1+bundle-import`
 as an additive required capability. The native-backed checked cases use
 a successful repeat, a missing target and an evaluated target's TDZ. No
 general dynamic resolver, import-thenable semantics, interleaving with
 general jobs, or failure-cache retries are claimed.
+
+## Deferred target suspension
+
+`portable-linked-module/1+bundle-import-await` negotiates the exact same
+envelope with one modeled pause in a deferred target or its static
+dependency graph. The pause must be outside the entry's static startup
+graph; all requested graphs still must be acyclic. Nested dynamic imports
+remain unavailable. Deferred steps suspend the entry's program counter;
+the target completes its dependency work through the same queue before an
+explicit import-completion job exposes the cached namespace and resumes
+the importer. A target failure settles the importer without running its
+next instruction.
+
+The authored native comparison checks direct target suspension, an
+awaiting deferred dependency while an independent sibling runs, then
+failure to resume on rejection. A repeated import observes one target
+evaluation and a shared namespace. No timestamps, real I/O, arbitrary
+Promise assimilation, or general microtask parity are inferred.

@@ -59,7 +59,7 @@ function value(node, namespaces = false, dynamic = false, namespaceExports = fal
 export function compileStaticGraph(sources, entry, { asyncDag = false, reexports = false, namespaces = false, sourceRequests = false, dynamic = false, namespaceExports = false } = {}) {
   check(typeof namespaceExports === 'boolean' && (!namespaceExports || (!dynamic && !asyncDag)), 'Unknown namespace exports profile')
   if (namespaceExports) sourceRequests = true
-  check(typeof dynamic === 'boolean' && (!dynamic || !asyncDag), 'Invalid dynamic profile')
+  check((typeof dynamic === 'boolean' || dynamic === 'queued') && (!dynamic || !asyncDag), 'Invalid dynamic profile')
   if (dynamic) sourceRequests = true
   check(typeof sourceRequests === 'boolean' && (!sourceRequests || !asyncDag), 'Explicit source requests require synchronous profile')
   if (sourceRequests) namespaces = true
@@ -153,7 +153,7 @@ export function compileStaticGraph(sources, entry, { asyncDag = false, reexports
       } else {
         check(ts.isExpressionStatement(stmt))
         const e = stmt.expression
-        if (asyncDag && ts.isAwaitExpression(e)) {
+        if ((asyncDag || dynamic === 'queued') && ts.isAwaitExpression(e)) {
           const call = e.expression
           check(ts.isCallExpression(call) && !call.questionDotToken && !call.typeArguments &&
             kind(call.expression, 'Identifier') && call.expression.text === 'pause' && call.arguments.length === 1)
@@ -378,7 +378,7 @@ function link(plan) {
       check(Array.isArray(op) && op.length > 0, 'Invalid instruction')
       if (op[0] === 'dynamic-import') continue // Entire instruction validated above.
       if (op[0] === 'pause') {
-        check(asynchronous && tuple(op, 2) && (op[1] === 0 || op[1] === 1) && ++pauses <= (queued && !paired ? 8 : 1),
+        check((asynchronous || dynamic) && tuple(op, 2) && (op[1] === 0 || op[1] === 1) && ++pauses <= (queued && !paired ? 8 : 1),
           'Exceeded bounded awaits for this async profile')
       } else if (op[0] === 'observe') {
         check(tuple(op, 2))
@@ -597,6 +597,8 @@ export function runAsyncGraph(plan) {
 export function runDynamicGraph(plan) {
   check(plan?.format === dynamicGraphFormat, 'Expected literal dynamic import artifact')
   const { graph, namespaceBindings } = link(plan)
+  check([...graph.values()].every(({ m }) => !m.steps.some(([tag]) => tag === 'pause')),
+    'Queued dynamic imports require the linked envelope reader')
   const trace = [], evaluated = new Set(), namespaceCache = new Map(), loading = new Set()
   const read = (cell) => {
     if (!cell.initialized) throw new ReferenceError('TDZ')
