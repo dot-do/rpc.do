@@ -362,3 +362,9 @@ traces; parallel rejection preserves already-started work, and false
 one-await or same-body requests publish nothing. In the same batch, a
 separate Function uses its post-argument capture and earlier initialized
 parameter to bind [7, 7] and matches native return and observations.
+
+The same-body sequential capability exposes start, resume, resume, settle.
+It initializes the cell once, gates the parent until the terminal job,
+and publishes the live output only after successful settlement. Scalar
+default conditionals select only the expected arm; the other input catches
+a TDZ without entering the helper. Malformed dormant arms are rejected.

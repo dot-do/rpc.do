@@ -2052,7 +2052,7 @@ test('structural closed SCC dispatcher admits held-out rosettes and retains lega
   const { execFileSync } = await import('node:child_process')
   const { compileStaticGraph: compile } = await load('two-chord/static-esm-graph.mjs')
   const { describeLinkedModuleCapability: describe, runLinkedModuleDispatch: dispatch,
-    linkedStructuralSccFormat, linkedStructuralTwoAwaitFormat, linkedEnvelopeBoundedRingCapability,
+    linkedStructuralSccFormat, linkedStructuralTwoAwaitFormat, linkedStructuralSequentialAwaitFormat, linkedEnvelopeBoundedRingCapability,
     createLinkedModuleStepper: stepper, lowerLinkedModuleEnvelope: lower } =
     await load('two-chord/linked-module-envelope.mjs')
   const entry = './c.js'
@@ -2060,24 +2060,44 @@ test('structural closed SCC dispatcher admits held-out rosettes and retains lega
     ['c','watch','sibling','m0','m1','m2','m3'].map((m) =>
       ['./'+m+'.js',readFileSync(resolve(root,'two-chord/ring-esm-fixtures',name,m+'.js'),'utf8')])),
     entry, {asyncDag,namespaces:true}))
-  const names = ['rosette-ok','rosette-reject','four','four','rosette-two-parallel','rosette-two-reject','rosette-two-serial']
+  const names = ['rosette-ok','rosette-reject','four','four','rosette-two-parallel','rosette-two-reject','rosette-two-serial','rosette-sequential','rosette-sequential-reject']
   const plans = names.map((name,i)=>fixture(name,i===3?'ring-cycle':'closed-scc'))
   const requests = plans.map((envelope)=>({envelope,descriptor:describe(envelope)}))
   assert.deepEqual(requests.map((r)=>r.descriptor.capability),
     [linkedStructuralSccFormat,linkedStructuralSccFormat,linkedStructuralSccFormat,linkedEnvelopeBoundedRingCapability,
-      ...Array(3).fill(linkedStructuralTwoAwaitFormat)])
+      ...Array(3).fill(linkedStructuralTwoAwaitFormat), ...Array(2).fill(linkedStructuralSequentialAwaitFormat)])
   assert.equal(requests[0].descriptor.awaits, 1)
   const { lowerPause } = await load('stepped-function/portable-pause.mjs')
   const { startSteppedPauseFunction: start, resumeSteppedPauseFunction: resume } = await load('stepped-function/portable-step-state.mjs')
   const fn = lowerPause("export async function run(cell){const helper = async (a = cell, b = a) => { observe(a); observe(b); observe(cell); return await pause('body'); };return await helper(undefined, cell = cell + 3);}", {functionPort:true})
+  const expr = lowerPause("export async function run(cell){const helper = async (a = (cell < 2 ? cell + 3 : b + 1), b = a * 2) => {observe(b); return await pause('body');}; try {return await helper();} catch {observe(cell); return 51;} finally {observe(12);} }", {functionPort:true})
+  const malformedExpr = copy(expr)
+  malformedExpr.helper[0][3][3][2][1] = 2
+  const port = { module:'./c.js', export:'latest', cell:'./m1.js:val', type:'number' }
   const published = []
   class Endpoint extends RpcTarget {
-    capabilities() { return [linkedStructuralSccFormat,linkedStructuralTwoAwaitFormat,linkedEnvelopeBoundedRingCapability] }
+    capabilities() { return [linkedStructuralSccFormat,linkedStructuralTwoAwaitFormat,linkedStructuralSequentialAwaitFormat,linkedEnvelopeBoundedRingCapability] }
     defaults(plan) {
       const first = start(plan, 4)
       const result = resume(plan, copy(first.checkpoint), {kind:'resolve',step:first.step,value:15})
       published.push(['default',result])
       return { parameters:first.checkpoint.frame.parameters,result }
+    }
+    expression(plan, input) {
+      const first = start(plan, input)
+      const result = first.kind === 'pause' ?
+        resume(plan, copy(first.checkpoint), {kind:'resolve',step:first.step,value:7}) : first
+      published.push(['expression',result])
+      return { paused:first.kind === 'pause',result }
+    }
+    sequential(request) {
+      assert.equal(request.descriptor.capability,linkedStructuralSequentialAwaitFormat)
+      const result = dispatch(request, {exportRead:port})
+      const machine=stepper(request.envelope,{exportRead:port}), jobs=[]
+      for (let job=machine.step();job;job=machine.step()) jobs.push(job)
+      assert.deepEqual(machine.result(),result)
+      published.push([request.descriptor.capability,result.status,result.trace])
+      return {jobs,result}
     }
     jobs(request) {
       assert.equal(request.descriptor.capability, linkedStructuralTwoAwaitFormat)
@@ -2098,7 +2118,7 @@ test('structural closed SCC dispatcher admits held-out rosettes and retains lega
   globalThis.fetch = (url, init) => newHttpBatchRpcResponse(new Request(url, init), endpoint)
   try {
     const rpc = RPC(http('https://fixture.invalid/structural-scc'))
-    assert.deepEqual(await rpc.capabilities(), [linkedStructuralSccFormat,linkedStructuralTwoAwaitFormat,linkedEnvelopeBoundedRingCapability])
+    assert.deepEqual(await rpc.capabilities(), [linkedStructuralSccFormat,linkedStructuralTwoAwaitFormat,linkedStructuralSequentialAwaitFormat,linkedEnvelopeBoundedRingCapability])
     const budget = copy(requests[0])
     budget.envelope.modules.find((m)=>m.url==='./m1.js').requests.push('./m2.js')
     budget.envelope.modules.find((m)=>m.url==='./m2.js').requests.push('./m3.js')
@@ -2115,8 +2135,12 @@ test('structural closed SCC dispatcher admits held-out rosettes and retains lega
     await assert.rejects(async()=>rpc.jobs(sameBody),/await profile mismatch/)
     await assert.rejects(async()=>rpc.run({...requests[4],envelope:{...requests[4].envelope,format:linkedStructuralSccFormat}}),/await profile mismatch/)
     assert.deepEqual(published,[])
+    await assert.rejects(async()=>rpc.expression(malformedExpr,1),/Outside/)
+    await assert.rejects(async()=>rpc.sequential({...requests[7],descriptor:requests[4].descriptor}))
+    assert.deepEqual(published,[])
     const all=await Promise.all([...requests.slice(0,4).map((r)=>rpc.run(r)),
-      ...requests.slice(4).map((r)=>rpc.jobs(r)), rpc.defaults(fn)])
+      ...requests.slice(4,7).map((r)=>rpc.jobs(r)), ...requests.slice(7).map((r)=>rpc.sequential(r)),
+      rpc.defaults(fn), rpc.expression(expr,1), rpc.expression(expr,2)])
     const orders = all.slice(4,7).map((r)=>r.order)
     const parallel = ['start:c','resume:m1','resume:m2','settle:m1','settle:m2']
     assert.deepEqual(orders,[parallel,parallel,['start:c','resume:m1','settle:m1','resume:m2','settle:m2']])
@@ -2124,8 +2148,29 @@ test('structural closed SCC dispatcher admits held-out rosettes and retains lega
     const observations = []
     const helper = async (a=cell,b=a) => { observations.push(a,b,cell); return 15 }
     const expected = await helper(undefined, cell = cell+3)
-    assert.deepEqual(all[7],{parameters:[7,7],result:{result:{kind:'return',value:expected},observations}})
-    const results = [...all.slice(0,4),...all.slice(4,7).map((r)=>r.result)]
+    assert.deepEqual(all[9],{parameters:[7,7],result:{result:{kind:'return',value:expected},observations}})
+    for (const [i,{jobs,result}] of all.slice(7,9).entries()) {
+      assert.deepEqual(jobs.map(({job})=>job.kind),['start','resume','resume','settle'])
+      assert.equal(jobs.flatMap(({signals})=>signals).filter(({kind,cell})=>kind==='init'&&cell===port.cell).length,1)
+      for (const step of jobs.slice(0,3)) {
+        assert.equal(step.after.records.find(({id})=>id==='./m0.js').pending,1)
+        assert.equal(step.transitions.filter(([tag,id])=>tag==='release'&&id==='./m0.js').length,0)
+      }
+      assert.equal(jobs[3].transitions.filter(([tag,id])=>tag==='release'&&id==='./m0.js').length,i===0?1:0)
+      assert.deepEqual(result.output,i===0?{...port,value:10}:undefined)
+    }
+    for (const [i,input] of [1,2].entries()) {
+      const observations=[]
+      let paused=false
+      const helper=async(a=(input<2?input+3:b+1),b=a*2)=>{observations.push(b);paused=true;return 7}
+      const native=async()=>{try{return await helper()}catch(error){
+        assert.equal(error.name,'ReferenceError');observations.push(input);return 51
+      }finally{observations.push(12)}}
+      assert.deepEqual(all[10+i],{paused: input===1,
+        result:{result:{kind:'return',value:await native()},observations}})
+      assert.equal(paused,input===1)
+    }
+    const results = [...all.slice(0,4),...all.slice(4,9).map((r)=>r.result)]
     assert.deepEqual(results[2],results[3])
     for (const [i,{status,trace}] of results.entries()) {
       const native=JSON.parse(execFileSync('node',['--max-old-space-size=32',
@@ -2135,6 +2180,6 @@ test('structural closed SCC dispatcher admits held-out rosettes and retains lega
       assert.deepEqual({status,observed:trace.map(([,n])=>n)},native)
     }
     assert.deepEqual(published,[...results.map(({status,trace},i)=>[requests[i].descriptor.capability,status,trace]),
-      ['default',all[7].result]])
+      ['default',all[9].result],['expression',all[10].result],['expression',all[11].result]])
   } finally { globalThis.fetch = saved }
 })
