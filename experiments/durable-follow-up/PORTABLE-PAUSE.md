@@ -135,3 +135,13 @@ arithmetic and assignment, observations, returns, throws, and finally
 overrides. This does not route existing general Values programs through
 the stack VM; closures, objects, arrays, loops, and other forms still
 require migration before replacing that evaluator.
+
+The synchronous overlap also admits Boolean literals and operand-valued
+`&&`/`||`. Each short-circuit instruction is a forward jump that preserves
+the left value on the skip path; the selected RHS takes its place on
+the other path. The validator requires identical stack depth at every
+jump target and still admits every arm before execution. Authored tests
+compare mutation and observation order across both evaluators and require
+a paused RHS to remain unrequested when skipped. Older readers without the
+new instructions fail admission; this fixture makes no wire compatibility
+or complete JavaScript semantics claim.

@@ -8,6 +8,7 @@ const numeric = (v) => Number.isSafeInteger(v) && Math.abs(v) <= 1_000_000 && !O
 const validLabel = (v) => typeof v === 'string' && /^[a-z][a-z0-9-]{0,15}$/.test(v)
 const unary = new Set(['push', 'await'])
 const binary = new Set(['+', '-'])
+const shortCircuit = new Set(['&&', '||'])
 
 export function lowerPause(source, { functionPort = false, sync = false } = {}) {
   need(!sync || functionPort)
@@ -61,6 +62,8 @@ export function lowerPause(source, { functionPort = false, sync = false } = {}) 
     if (ts.isNumericLiteral(n)) {
       need(/^(0|[1-9][0-9]{0,5})$/.test(n.getText()) && numeric(Number(n.text)))
       instructions.push(['push', Number(n.text)])
+    } else if (n.kind === ts.SyntaxKind.TrueKeyword || n.kind === ts.SyntaxKind.FalseKeyword) {
+      instructions.push(['push', n.kind === ts.SyntaxKind.TrueKeyword])
     } else if (ts.isIdentifier(n)) {
       need(cellName && n.text === cellName)
       instructions.push(['getCell'])
@@ -72,10 +75,17 @@ export function lowerPause(source, { functionPort = false, sync = false } = {}) 
         instructions.push(['setCell'])
         return
       }
-      need(binary.has(op))
+      need(binary.has(op) || shortCircuit.has(op))
       emit(instructions, n.left, depth + 1)
-      emit(instructions, n.right, depth + 1)
-      instructions.push([op])
+      if (shortCircuit.has(op)) {
+        const branch = [op, -1]
+        instructions.push(branch)
+        emit(instructions, n.right, depth + 1)
+        branch[1] = instructions.length
+      } else {
+        emit(instructions, n.right, depth + 1)
+        instructions.push([op])
+      }
     } else if (ts.isAwaitExpression(n)) {
       need(!sync)
       const call = n.expression
@@ -133,12 +143,19 @@ function validatePlan(plan, functionPort = false) {
   function block(rows, isCleanup, isHelper = false) {
     need(Array.isArray(rows) && rows.length >= 2 && rows.length <= 42)
     let depth = 0
+    const joinDepth = new Map()
     for (const [i, row] of rows.entries()) {
+      need(!joinDepth.has(i) || joinDepth.get(i) === depth)
       need(Array.isArray(row) && (row.length === 1 || row.length === 2))
       const [op, arg] = row
       if (unary.has(op)) {
-        need(row.length === 2 && (op === 'push' ? numeric(arg) : validLabel(arg)))
+        need(row.length === 2 && (op === 'push' ? numeric(arg) || typeof arg === 'boolean' : validLabel(arg)))
         depth++
+      } else if (shortCircuit.has(op)) {
+        need(row.length === 2 && depth >= 1 && Number.isInteger(arg) && arg > i + 1 && arg < rows.length)
+        need(!joinDepth.has(arg) || joinDepth.get(arg) === depth)
+        joinDepth.set(arg, depth)
+        depth--
       } else if (binary.has(op)) {
         need(row.length === 1 && depth >= 2)
         depth--
@@ -199,6 +216,10 @@ function drive(plan, replies, input, tape) {
         const resolved = runBlock(plan.helper, plan.instructions.length + (plan.cleanup?.length ?? 0))
         if (resolved.kind !== 'return') return resolved
         stack.push(resolved.value)
+      } else if (shortCircuit.has(op)) {
+        const lhs = stack.at(-1)
+        if (op === '&&' ? !lhs : lhs) pc = arg - 1
+        else stack.pop()
       } else if (binary.has(op)) {
         const right = stack.pop()
         const left = stack.pop()

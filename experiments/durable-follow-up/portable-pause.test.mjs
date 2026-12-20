@@ -229,3 +229,31 @@ test('same synchronous Function source runs to completion in both engines', asyn
   assert.throws(() => lowerPause("export function run(cell) { return cell + await pause('x'); }",
     { functionPort: true, sync: true }), /Outside/)
 })
+
+test('common VM overlap preserves short-circuit effects and ordered observations', async () => {
+  const { lowerValues, runValuesFunction } = await import('./portable-values.mjs')
+  const { runStackFunction } = await import('./portable-pause.mjs')
+  const src = 'export function run(cell) { try { observe(false && (cell = 90)); observe(cell); observe(true || (cell = 91)); observe(cell); observe(cell && (cell = cell + 2)); observe(false || (cell = cell + 4)); return cell; } finally { observe(cell + 1); } }'
+  const tree = lowerValues(src, { functionPort: true })
+  const stack = roundTrip(lowerPause(src, { functionPort: true, sync: true }))
+  for (const [input, value, observations] of [
+    [0, 4, [false, 0, true, 0, 0, 4, 5]],
+    [3, 9, [false, 3, true, 3, 5, 9, 10]],
+  ]) {
+    const expected = { result: { kind: 'return', value }, observations }
+    assert.deepEqual(runStackFunction(stack, input), expected)
+    assert.deepEqual(runValuesFunction(tree, input), expected)
+  }
+  const malformed = roundTrip(stack)
+  const branch = malformed.instructions.find(([op]) => op === '&&')
+  branch[1] = 0
+  assert.throws(() => runStackFunction(malformed, 3), /Outside/)
+})
+
+test('a skipped operand does not request a portable pause', () => {
+  const plan = lowerPause("export async function run(cell){ return (false && await pause('unselected')) || await pause('selected'); }", { functionPort: true })
+  const first = startPauseFunction(plan, 4)
+  assert.equal(first.label, 'selected')
+  const out = resumePauseFunction(plan, roundTrip(first.checkpoint), { kind: 'resolve', step: first.step, value: 9 })
+  assert.deepEqual(out, { result: { kind: 'return', value: 9 }, observations: [] })
+})
