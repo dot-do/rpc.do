@@ -18,8 +18,8 @@ The reference envelope executor and pinned legacy executor use different
 state representations. They agree with the native authored fixture for
 success/rejection, live alias mutation, and source-ordered sibling
 evaluation. The pinned TypeScript emitter artifact is consumed unmodified.
-Prior artifacts keep their own old readers. Async SCC, dynamic imports,
-namespaces as values, general Promise semantics, and arbitrary JS
+Prior artifacts keep their own old readers. Async SCC, dynamic imports
+outside the literal bundle profile, namespaces as values, general Promise semantics, and arbitrary JS
 remain outside this first linked envelope migration.
 
 The envelope validator checks shape, order, dependency reachability, and
@@ -65,3 +65,22 @@ entry while permitting already-started work. The same linked scalar
 descriptor returns 6 after successful completion, not the last trace
 value 4; it returns no output after rejection. A cycle and an over-budget
 envelope are rejected before observations.
+
+## Deferred bundle edges
+
+An entry-local literal import migrates to an explicit bounded
+`deferred-import` instruction, not an eager static request. The runner
+validates the plan before any effects but checks target presence only when
+the instruction executes. One admitted in-memory bundle is the only
+resolver, and the already linked static dependencies of a target are
+evaluated on demand. A per-run namespace cache preserves successful
+identity. Missing targets and TDZ during target execution are separate
+outcomes, with the earlier trace preserved. Unchosen bundled modules do
+not execute. Invalid specifiers, static or runtime cycles, and mixing
+deferred imports with modeled pause jobs are outside the profile.
+
+The same linked envelope declares `portable-linked-module/1+bundle-import`
+as an additive required capability. The native-backed checked cases use
+a successful repeat, a missing target and an evaluated target's TDZ. No
+general dynamic resolver, import-thenable semantics, interleaving with
+general jobs, or failure-cache retries are claimed.

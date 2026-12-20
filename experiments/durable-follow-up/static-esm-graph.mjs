@@ -659,14 +659,14 @@ export function runDynamicGraph(plan) {
 // exposing the mutable cells themselves. Only overlapping queued profiles
 // are admitted; non-overlapping profiles cannot silently change semantics.
 export function describeLinkedModuleOverlap(plan) {
-  check(plan?.format === asyncNamespaceGraphFormat || plan?.format === queuedGraphFormat, 'No linked successor adapter for this source profile')
+  check(plan?.format === asyncNamespaceGraphFormat || plan?.format === queuedGraphFormat || plan?.format === dynamicGraphFormat, 'No linked successor adapter for this source profile')
   const { graph, namespaceBindings } = link(plan)
   const ids = new Map()
   for (const [url, { local }] of graph) {
     for (const [name, { cell, own }] of local) if (own) ids.set(cell, key(url, name))
   }
   const names = (cells) => [...cells].map(([name, cell]) => [name, ids.get(cell)]).sort()
-  return [...graph].map(([url, { m, local, ns, nsSources }]) => ({
+  return [...graph].map(([url, { m, local, ns, nsSources, dynamicAliases }]) => ({
     url,
     requests: [...dependencies(m)],
     cells: [...local].filter(([, { own }]) => own).map(([, { cell }]) => [ids.get(cell), cell.mutable]).sort(),
@@ -677,12 +677,17 @@ export function describeLinkedModuleOverlap(plan) {
       const lowerValue = ([kind, x, member]) => {
         if (kind === 'number') return ['number', x]
         if (kind === 'binding') return ['cell', ids.get(local.get(x).cell)]
+        if (kind === 'namespace-same') return ['deferred-same', x, member]
+        if (dynamicAliases.has(x) && (kind === 'namespace-get' || kind === 'namespace-has')) {
+          return [kind === 'namespace-get' ? 'deferred-member' : 'deferred-has', x, member]
+        }
         if (kind === 'namespace-has') return ['boolean', ns.get(x).has(member)]
         check(kind === 'namespace-get', 'No operand adapter')
         return ['cell', ids.get(ns.get(x).get(member))]
       }
       if (tag === 'observe') return [tag, lowerValue(a)]
       if (tag === 'pause') return [tag, a]
+      if (tag === 'dynamic-import') return ['deferred-import', a, b]
       return [tag, ids.get(local.get(a).cell), lowerValue(b)]
     }),
   })).sort((a, b) => a.url < b.url ? -1 : a.url === b.url ? 0 : 1)

@@ -1,6 +1,7 @@
 import { describeLinkedModuleOverlap } from './static-esm-graph.mjs'
 
 export const linkedEnvelopeFormat = 'portable-linked-module/1'
+export const linkedEnvelopeDynamicCapability = linkedEnvelopeFormat + '+bundle-import'
 export const linkedEnvelopeQueuedCapability = linkedEnvelopeFormat + '+queued-await'
 const name = (x) => typeof x === 'string' && /^[a-z][a-z0-9]{0,23}$/.test(x)
 const moduleId = (x) => typeof x === 'string' && /^\.\/[a-z][a-z0-9]{0,23}\.m?js$/.test(x)
@@ -51,7 +52,7 @@ function admit(envelope) {
     reachable.set(url, result)
     return result
   }
-  let pauses = 0
+  let pauses = 0, imports = 0
   for (const [url, { m, own }] of modules) {
     const graph = lineage(url)
     const visible = new Set(own)
@@ -71,7 +72,25 @@ function admit(envelope) {
       assert(tuple(ns, 2) && name(ns[0]) && moduleId(ns[1]) && graph.has(ns[1]), 'Invalid linked namespace')
       pairs(modules.get(ns[1]).m.exports, exported, true)
     }
+    const deferred = new Set()
+    const declared = new Set([...m.aliases.map(([n]) => n), ...m.namespaces.map(([n]) => n),
+      ...m.cells.map(([id]) => id.slice(url.length + 1))])
+    for (const op of m.steps) {
+      if (op?.[0] !== 'deferred-import') continue
+      assert(tuple(op, 3) && url === envelope.entry && name(op[1]) && op[1] !== 'observe' && op[1] !== 'pause' &&
+        !declared.has(op[1]) && !deferred.has(op[1]) && moduleId(op[2]) && op[2] !== url &&
+        ++imports <= 8, 'Invalid deferred bundle import')
+      deferred.add(op[1])
+    }
     const validateValue = (v) => {
+      if (tuple(v, 3) && (v[0] === 'deferred-member' || v[0] === 'deferred-has')) {
+        assert(deferred.has(v[1]) && exported(v[2]), 'Invalid deferred namespace operand')
+        return
+      }
+      if (tuple(v, 3) && v[0] === 'deferred-same') {
+        assert(deferred.has(v[1]) && deferred.has(v[2]), 'Invalid deferred namespace identity')
+        return
+      }
       assert(tuple(v, 2) && ((v[0] === 'cell' && visible.has(v[1])) ||
         (v[0] === 'boolean' && typeof v[1] === 'boolean') ||
         (v[0] === 'number' && Number.isInteger(v[1]) && v[1] >= 0 && v[1] <= 9999)), 'Invalid linked operand')
@@ -80,6 +99,7 @@ function admit(envelope) {
     for (const op of m.steps) {
       assert(Array.isArray(op), 'Unsupported linked instruction')
       const [tag, dest, src] = op
+      if (tag === 'deferred-import') continue // Validated in full before evaluation.
       if (tag === 'pause') assert(tuple(op, 2) && (dest === 0 || dest === 1) && ++pauses <= 8, 'Linked v1 supports at most eight fixture awaits')
       else if (tag === 'observe') {
         assert(tuple(op, 2), 'Invalid observe')
@@ -95,14 +115,18 @@ function admit(envelope) {
     }
     assert(initialization.size === own.size, 'Missing linked initialization')
   }
-  return { modules, cells, scope: reachable.get(envelope.entry) }
+  if (imports) {
+    assert(!pauses, 'Deferred bundle imports cannot mix with modeled await jobs')
+    for (const { m } of modules.values()) {
+      assert(!m.requests.includes(envelope.entry), 'Deferred profile forbids static dependencies on entry')
+    }
+  }
+  return { modules, cells, scope: reachable.get(envelope.entry), imports, pauses }
 }
 
 export function requiredLinkedEnvelopeCapability(envelope) {
-  const { modules } = admit(envelope)
-  let awaits = 0
-  for (const { m } of modules.values()) for (const step of m.steps) if (step[0] === 'pause') awaits++
-  return awaits > 1 ? linkedEnvelopeQueuedCapability : linkedEnvelopeFormat
+  const { imports, pauses } = admit(envelope)
+  return imports ? linkedEnvelopeDynamicCapability : pauses > 1 ? linkedEnvelopeQueuedCapability : linkedEnvelopeFormat
 }
 
 export function runLinkedModuleEnvelope(envelope, options = undefined) {
@@ -119,7 +143,7 @@ export function runLinkedModuleEnvelope(envelope, options = undefined) {
     assert(binding[1] === spec.cell, 'Export read cell provenance mismatch')
     exportRead = { module: spec.module, export: spec.export, cell: spec.cell, type: spec.type }
   }
-  const trace = [], states = new Map(), pending = [], waits = new Map()
+  const trace = [], namespaces = new Map(), states = new Map(), pending = [], waits = new Map()
   for (const url of modules.keys()) states.set(url, { phase: 'unstarted', pc: 0 })
   let sequence = 0
   const read = (id) => {
@@ -127,7 +151,20 @@ export function runLinkedModuleEnvelope(envelope, options = undefined) {
     if (!cell.ready) throw new ReferenceError('TDZ')
     return cell.value
   }
-  const evalOperand = ([kind, value]) => kind === 'cell' ? read(value) : value
+  const awaitBinding = (name) => {
+    if (!namespaces.has(name)) throw new ReferenceError('TDZ')
+    return namespaces.get(name)
+  }
+  const evalOperand = ([kind, value, property]) => {
+    if (kind === 'cell') return read(value)
+    if (kind === 'deferred-same') return awaitBinding(value) === awaitBinding(property)
+    if (kind === 'deferred-member' || kind === 'deferred-has') {
+      const id = awaitBinding(value).get(property)
+      return kind === 'deferred-has' ? id !== undefined : id === undefined ? undefined : read(id)
+    }
+    return value
+  }
+  const namespaceCache = new Map()
 
   function evaluate(url) {
     const state = states.get(url)
@@ -140,7 +177,16 @@ export function runLinkedModuleEnvelope(envelope, options = undefined) {
           pending.push([url, dest])
           return
         }
-        if (tag === 'observe') trace.push([url, evalOperand(dest)])
+        if (tag === 'deferred-import') {
+          // Existence is checked only when this instruction runs.
+          if (!modules.has(src)) { state.phase = 'ModuleNotFound'; return }
+          start(src)
+          const outcome = states.get(src).phase
+          if (outcome === 'ReferenceError') { state.phase = outcome; return }
+          assert(outcome === 'ok', 'Unsupported deferred module completion')
+          if (!namespaceCache.has(src)) namespaceCache.set(src, new Map(modules.get(src).m.exports))
+          namespaces.set(dest, namespaceCache.get(src))
+        } else if (tag === 'observe') trace.push([url, evalOperand(dest)])
         else {
           const next = evalOperand(src), cell = cells.get(dest)
           if (tag === 'write') read(dest)
@@ -183,7 +229,7 @@ export function runLinkedModuleEnvelope(envelope, options = undefined) {
     for (const [order, waiting] of waits) if (ready(waiting)) waits.delete(order)
   }
   const { phase } = states.get(envelope.entry)
-  assert(phase === 'ok' || phase === 'FixtureRejection' || phase === 'ReferenceError', 'Incomplete linked evaluation')
+  assert(phase === 'ok' || phase === 'FixtureRejection' || phase === 'ReferenceError' || phase === 'ModuleNotFound', 'Incomplete linked evaluation')
   if (phase !== 'ok' || !exportRead) return { status: phase, trace }
   const value = read(exportRead.cell)
   assert(typeof value === exportRead.type, 'Export read scalar type mismatch')
