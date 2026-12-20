@@ -1,6 +1,6 @@
 import { isDeepStrictEqual } from 'node:util'
 import { admitLoops, executionStepLimit, makeLoopPending, pauseOccurrence } from './portable-loop-shape.mjs'
-import { admitRestRead, bindHelperParameters, helperCallShape, helperDefaultPrefix, helperOffset, readRest } from './portable-helper-location.mjs'
+import { admitRestRead, bindHelperParameters, helperCallShape, helperDefaultPrefix, helperOffset, isRestRead, readRest } from './portable-helper-location.mjs'
 import { afterCleanup, completion } from './portable-completion.mjs'
 import { observeScalar, finishFunction } from './portable-function-port.mjs'
 import { applyEagerOperator } from './portable-operators.mjs'
@@ -75,7 +75,7 @@ function admit(plan) {
         depth += 1 - count
         continue
       }
-      if (['getRestLength', 'getRestIndex', 'checkRestMissing'].includes(op)) {
+      if (isRestRead(op)) {
         admitRestRead(row, helper, rows, need)
         depth++
         continue
@@ -175,7 +175,7 @@ function advance(plan, state, reply) {
     else if (op === 'pushNull') operands.push(null)
     else if (op === 'getCell') operands.push(state.cells.entry)
     else if (op === 'getHelperParam') operands.push(state.frame.parameters[arg])
-    else if (['getRestLength', 'getRestIndex', 'checkRestMissing'].includes(op)) operands.push(readRest(rows[pc], state.frame.rest))
+    else if (isRestRead(op)) operands.push(readRest(rows[pc], state.frame.rest))
     else if (op === 'setCell') state.cells.entry = operands.at(-1)
     else if (op === 'observe') observeScalar(state.tape, operands.pop(), need)
     else if (op === 'drop') operands.pop()

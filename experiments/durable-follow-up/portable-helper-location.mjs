@@ -26,32 +26,44 @@ export function helperOffset(plan, phase, pc) {
 
 // Missing arguments are represented by unset bits, never by JSON null.
 // The helper's default prefix is inert until argument evaluation has finished.
-const countBits = (mask) => (mask & 1) + ((mask >> 1) & 1)
+const countBits = (mask) => (mask & 1) + ((mask >> 1) & 1) + ((mask >> 2) & 1)
 const scalar = (x) => x === null || typeof x === 'boolean' ||
   Number.isSafeInteger(x) && x >= 0 && x <= 999999 && !Object.is(x, -0)
 
 export const helperRestLimit = 3
+const restUndefinedKind = 'portable-rest-undefined'
+const restReads = new Set(['getRestLength', 'getRestIndex', 'checkRestMissing', 'checkRestPresent'])
+export const isRestRead = (op) => restReads.has(op)
 
 export function helperCallShape(row, functionPort, body, need) {
   need(Array.isArray(body))
   const rest = body[0]?.[0] === 'helperRest'
   if (row.length === 1) {
     need(!rest)
-    return { arity: 0, mask: 0, count: 0, restCount: null }
+    return { arity: 0, mask: 0, count: 0, restCount: null, undefinedMask: 0 }
   }
   const [, arity, supplied, restCount] = row
   need(functionPort && Number.isInteger(arity) && arity <= 2 && arity >= (rest ? 0 : 1))
   const full = (1 << arity) - 1
-  if (rest) need(row.length === 4 && Number.isInteger(restCount) && restCount >= 0 && restCount <= helperRestLimit)
-  else need(row.length === 2 || row.length === 3 && supplied < full)
+  let undefinedMask = 0
+  if (rest) {
+    need(Number.isInteger(restCount) && restCount >= 0 && restCount <= helperRestLimit)
+    need(row.length === 4 || row.length === 5)
+    if (row.length === 5) {
+      undefinedMask = row[4]
+      need(Number.isInteger(undefinedMask) && undefinedMask > 0 && undefinedMask < (1 << restCount))
+    }
+  } else need(row.length === 2 || row.length === 3 && supplied < full)
   const mask = row.length === 2 ? full : supplied
   need(Number.isInteger(mask) && mask >= 0 && mask <= full)
   const { pc, defaults } = helperDefaultPrefix(body, arity, need)
   need((mask | defaults) === full)
   if (rest) for (const entry of body.slice(pc)) {
-    if (entry?.[0] === 'getRestIndex') need(Number.isInteger(entry[1]) && entry[1] >= 0 && entry[1] < restCount)
+    if (entry?.[0] === 'getRestIndex') need(Number.isInteger(entry[1]) && entry[1] >= 0 &&
+      entry[1] < restCount && !(undefinedMask & (1 << entry[1])))
   }
-  return { arity, mask, count: countBits(mask) + (rest ? restCount : 0), restCount: rest ? restCount : null }
+  return { arity, mask, count: countBits(mask) + (rest ? restCount - countBits(undefinedMask) : 0),
+    restCount: rest ? restCount : null, undefinedMask }
 }
 
 export function admitRestRead(row, helper, body, need) {
@@ -62,7 +74,9 @@ export function admitRestRead(row, helper, body, need) {
 
 export function readRest([op, index], rest) {
   if (op === 'getRestLength') return rest.length
-  return op === 'checkRestMissing' ? index >= rest.length : rest[index]
+  if (op === 'checkRestPresent') return index < rest.length
+  if (op === 'checkRestMissing') return index >= rest.length || rest[index]?.kind === restUndefinedKind
+  return rest[index]
 }
 
 const defaultOperators = new Set(['+', '-', '*', '%', '<', '==='])
@@ -134,7 +148,7 @@ export function helperDefaultPrefix(body, arity, need) {
 }
 
 export function bindHelperParameters(stack, row, body, capture, need) {
-  const { arity, mask, count, restCount } = helperCallShape(row, true, body, need)
+  const { arity, mask, count, restCount, undefinedMask } = helperCallShape(row, true, body, need)
   const { pc } = helperDefaultPrefix(body, arity, need)
   const supplied = stack.splice(stack.length - count, count)
   const parameters = []
@@ -151,5 +165,7 @@ export function bindHelperParameters(stack, row, body, capture, need) {
     if (result.error) return result
     parameters.push(result.value)
   }
-  return { parameters, pc, rest: restCount === null ? null : supplied.slice(nextSupplied) }
+  const rest = restCount === null ? null : Array.from({ length: restCount }, (_, index) =>
+    undefinedMask & (1 << index) ? { kind: restUndefinedKind } : supplied[nextSupplied++])
+  return { parameters, pc, rest }
 }

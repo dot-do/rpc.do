@@ -382,11 +382,14 @@ await, and other effects are not admitted inside these trees.
 
 A final helper formal may collect up to three extra evaluated scalar
 arguments in a fresh, dense, read-only frame array. This is a bounded
-rest binding, not an exposed general array value. The helper can read
-`r.length`, a literal index guaranteed present at every static call
-site, or compare such an index to `undefined` to test absence without
-encoding it as null. Actual null entries stay present. Admission checks
-arity, masks, counts, frame scope, and definite index presence before
-running; replay reconstructs the array and rejects modified contents.
-Raw undefined rest operands, direct out-of-range reads, array identity,
-mutation, dynamic indexing, and spread are outside the profile.
+rest binding, not an exposed general array value. A literal
+`undefined` rest operand creates a present, tagged frame entry rather
+than null or a hole. Both absent and undefined entries satisfy
+`r[i] === undefined`; `i in r` distinguishes them, and real null is
+present and does not compare equal to undefined. A raw index read must
+be present and a scalar at every static call site. Admission checks
+arity, masks, counts, frame scope, and safe index reads before running;
+replay reconstructs the array and rejects modified contents.
+Undefined caller input/replies, direct reads of undefined or
+out-of-range indices, array identity, mutation, dynamic indexing, and
+spread are outside the profile.

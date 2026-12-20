@@ -1,6 +1,6 @@
 import ts from 'typescript'
 import { admitLoops, executionStepLimit, loopNestingLimit, makeLoopPending, pauseOccurrence, validLoopLabel } from './portable-loop-shape.mjs'
-import { admitRestRead, bindHelperParameters, helperCallShape, helperDefaultPrefix, helperOffset, helperRestLimit, isHelperDefaultOperator, readRest } from './portable-helper-location.mjs'
+import { admitRestRead, bindHelperParameters, helperCallShape, helperDefaultPrefix, helperOffset, helperRestLimit, isHelperDefaultOperator, isRestRead, readRest } from './portable-helper-location.mjs'
 import { lowerEagerTerm } from './portable-eager-lowering.mjs'
 import { isEagerOperator, applyEagerOperator } from './portable-operators.mjs'
 import { completion, handlerAccepts, afterCleanup } from './portable-completion.mjs'
@@ -138,11 +138,14 @@ export function lowerPause(source, { functionPort = false, sync = false } = {}) 
     need(instructions.length < 42)
   }
   const isRestName = (node) => loweringHelper && helperRestName && ts.isIdentifier(node) && node.text === helperRestName
+  function restIndexLiteral(node) {
+    need(ts.isNumericLiteral(node) && /^[0-9]$/.test(node.getText()) && Number(node.text) < helperRestLimit)
+    return Number(node.text)
+  }
   function restIndex(node) {
     if (!ts.isElementAccessExpression(node) || !isRestName(node.expression)) return undefined
-    need(!node.questionDotToken && ts.isNumericLiteral(node.argumentExpression) &&
-      /^[0-9]$/.test(node.argumentExpression.getText()) && Number(node.argumentExpression.text) < helperRestLimit)
-    return Number(node.argumentExpression.text)
+    need(!node.questionDotToken)
+    return restIndexLiteral(node.argumentExpression)
   }
 
   function emit(instructions, n, depth) {
@@ -178,6 +181,10 @@ export function lowerPause(source, { functionPort = false, sync = false } = {}) 
       join[1] = instructions.length
     } else if (ts.isBinaryExpression(n)) {
       const op = n.operatorToken.getText()
+      if (op === 'in' && isRestName(n.right)) {
+        instructions.push(['checkRestPresent', restIndexLiteral(n.left)])
+        return
+      }
       if (op === '===' && loweringHelper && helperRestName) {
         const undefinedIdentifier = (x) => ts.isIdentifier(x) && x.text === 'undefined'
         const index = undefinedIdentifier(n.right) ? restIndex(n.left) :
@@ -228,8 +235,12 @@ export function lowerPause(source, { functionPort = false, sync = false } = {}) 
         const full = (1 << arity) - 1
         if (helperRestName) {
           const rest = call.arguments.slice(arity)
-          for (const argument of rest) emit(instructions, argument, depth + 1)
-          instructions.push(['callHelper', arity, supplied, rest.length])
+          let undefinedMask = 0
+          for (const [index, argument] of rest.entries()) {
+            if (ts.isIdentifier(argument) && argument.text === 'undefined') undefinedMask |= 1 << index
+            else emit(instructions, argument, depth + 1)
+          }
+          instructions.push(['callHelper', arity, supplied, rest.length, ...(undefinedMask ? [undefinedMask] : [])])
         } else instructions.push(arity === 0 ? ['callHelper'] :
           supplied === full ? ['callHelper', arity] : ['callHelper', arity, supplied])
         return
@@ -393,7 +404,7 @@ function validatePlan(plan, functionPort = false) {
     }
     for (const [i, row] of rows.entries()) {
       if (i < prefix) continue
-      need(depths.has(i) && Array.isArray(row) && (row.length === 1 || row.length === 2 || row.length === 3 && ['loopFalse', 'loopBreak', 'loopContinue', 'callHelper'].includes(row[0]) || row[0] === 'loopProtect' && (row.length === 4 || row.length === 5) || row[0] === 'callHelper' && row.length === 4))
+      need(depths.has(i) && Array.isArray(row) && (row.length === 1 || row.length === 2 || row.length === 3 && ['loopFalse', 'loopBreak', 'loopContinue', 'callHelper'].includes(row[0]) || row[0] === 'loopProtect' && (row.length === 4 || row.length === 5) || row[0] === 'callHelper' && (row.length === 4 || row.length === 5)))
       const depth = depths.get(i)
       const [op, arg] = row
       const next = (d) => edge(i + 1, d)
@@ -454,7 +465,7 @@ function validatePlan(plan, functionPort = false) {
           (parameterCount === undefined || parameterCount === arity))
         parameterCount = arity
         next(depth + 1 - count)
-      } else if (['getRestLength', 'getRestIndex', 'checkRestMissing'].includes(op)) {
+      } else if (isRestRead(op)) {
         need(functionPort)
         admitRestRead(row, isHelper, rows, need)
         next(depth + 1)
@@ -517,7 +528,7 @@ function drive(plan, replies, input, tape) {
         stack.push(resolved.value)
       } else if (op === 'pushNull') stack.push(null)
       else if (op === 'getHelperParam') stack.push(parameters[arg])
-      else if (['getRestLength', 'getRestIndex', 'checkRestMissing'].includes(op)) stack.push(readRest(rows[pc], rest))
+      else if (isRestRead(op)) stack.push(readRest(rows[pc], rest))
       else if (op === 'loopProtect') {
         loopPending = makeLoopPending(rows[pc])
       } else if (op === 'loopResume') {

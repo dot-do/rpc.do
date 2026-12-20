@@ -1016,3 +1016,47 @@ test('empty rest and null entries are distinguishable without general undefined 
     if (!actual) assert.throws(() => lowerPause(source.replace('r[0] === undefined', 'r[0]'), {functionPort: true}), /Outside/)
   }
 })
+
+test('rest frames keep present undefined distinct from null and absent indices', async () => {
+  const { startSteppedPauseFunction, resumeSteppedPauseFunction } = await import('./portable-step-state.mjs')
+  const source = (actual) => "export async function run(cell){const helper = async (...r) => {observe(r.length); observe(0 in r); observe(1 in r); observe(r[0] === undefined); observe(r[1] === undefined); return await pause('body');}; return await helper(" + actual + ");}"
+  for (const [actual, values] of [['', []], ['undefined, null', [undefined, null]], ['null', [null]]]) {
+    const tape = []
+    const observe = (v) => tape.push(v)
+    const native = async (...r) => {
+      observe(r.length); observe(0 in r); observe(1 in r); observe(r[0] === undefined); observe(r[1] === undefined)
+      return 6
+    }
+    const expected = {result: {kind: 'return', value: await native(...values)}, observations: tape}
+    const plan = clone(lowerPause(source(actual), {functionPort: true}))
+    const a = startSteppedPauseFunction(plan, 0)
+    const b = startPauseFunction(plan, 0)
+    assert.deepEqual([a.label, a.step], [b.label, b.step])
+    const encoded = values.map((v) => v === undefined ? {kind: 'portable-rest-undefined'} : v)
+    assert.deepEqual(a.checkpoint.frame.rest, encoded)
+    const reply = {kind: 'resolve', value: 6, step: a.step}
+    assert.deepEqual(resumeSteppedPauseFunction(plan, clone(a.checkpoint), reply), expected)
+    assert.deepEqual(resumePauseFunction(plan, clone(b.checkpoint), reply), expected)
+    assert.throws(() => startSteppedPauseFunction(plan, undefined), /Outside/)
+    assert.throws(() => startPauseFunction(plan, undefined), /Outside/)
+    assert.throws(() => resumeSteppedPauseFunction(plan, clone(a.checkpoint), {...reply, value: undefined}), /Outside/)
+    assert.throws(() => resumePauseFunction(plan, clone(b.checkpoint), {...reply, value: undefined}), /Outside/)
+    if (actual === 'undefined, null') {
+      for (const entry of [null, {kind:'fake'}, {kind:'portable-rest-undefined',extra:1}]) {
+        const forged = clone(a.checkpoint)
+        forged.frame.rest[0] = entry
+        assert.throws(() => resumeSteppedPauseFunction(plan, forged, reply), /Outside/)
+      }
+      for (const mutate of [
+        (p) => { p.instructions.find(([op]) => op === 'callHelper')[4] = 4 },
+        (p) => { p.instructions[0] = ['push', {kind:'portable-rest-undefined'}] },
+      ]) {
+        const changed = clone(plan)
+        mutate(changed)
+        assert.throws(() => startSteppedPauseFunction(changed, 0), /Outside/)
+        assert.throws(() => startPauseFunction(changed, 0), /Outside/)
+      }
+      assert.throws(() => lowerPause(source(actual).replace('observe(r[0] === undefined)', 'observe(r[0])'), {functionPort: true}), /Outside/)
+    }
+  }
+})
