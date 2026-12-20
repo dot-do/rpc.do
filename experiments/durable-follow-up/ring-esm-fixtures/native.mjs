@@ -1,4 +1,6 @@
 const fixtures = {
+  four: () => import('./four/c.js'),
+  five: () => import('./five/c.js'),
   resolve: () => import('./resolve/c.js'),
   reject: () => import('./reject/c.js'),
   tdz: () => import('./tdz/c.js'),

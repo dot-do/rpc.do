@@ -2,6 +2,8 @@ import { describeLinkedModuleOverlap } from './static-esm-graph.mjs'
 
 export const linkedEnvelopeFormat = 'portable-linked-module/1'
 export const linkedEnvelopeRingCapability = linkedEnvelopeFormat + '+ring-scc'
+export const linkedEnvelopeBoundedRingCapability = linkedEnvelopeFormat + '+bounded-ring-scc'
+
 export const linkedEvaluationRecordFormat = 'portable-linked-evaluation-record/1'
 export const linkedEnvelopePairedCapability = linkedEnvelopeFormat + '+paired-scc'
 export const linkedEnvelopeDynamicAwaitCapability = linkedEnvelopeFormat + '+bundle-import-await'
@@ -64,19 +66,19 @@ function admit(envelope) {
   }
   const cyclic = new Map()
   for (const [url, { m }] of modules) {
-    assert(!m.requests.includes(url), 'Linked v1 requires acyclic requests or a closed two- or three-module SCC')
+    assert(!m.requests.includes(url), 'Linked v1 requires acyclic requests or a closed SCC of 2–8 modules')
     const peers = [...lineage(url)].filter((node) => node !== url && lineage(node).has(url))
-    assert(peers.length <= 2, 'Linked v1 requires acyclic requests or a closed two- or three-module SCC')
+    assert(peers.length < 8, 'Linked v1 requires acyclic requests or a closed SCC of 2–8 modules')
     if (peers.length) cyclic.set(url, peers)
   }
   let root, last
   const ring = new Set()
   if (cyclic.size) {
-    assert((cyclic.size === 2 || cyclic.size === 3) &&
+    assert((cyclic.size >= 2 && cyclic.size <= 8) &&
       [...cyclic.values()].every((peers) => peers.length === cyclic.size - 1),
       'Linked v1 requires acyclic requests or one closed SCC')
     root = [...lineage(envelope.entry)].find((url) => cyclic.has(url))
-    assert(root, 'Linked paired SCC must be reachable')
+    assert(root, cyclic.size === 2 ? 'Linked paired SCC must be reachable' : 'Linked SCC must be reachable')
     let member = root
     do {
       assert(cyclic.has(member) && !ring.has(member), 'Linked SCC must form one closed directed ring')
@@ -85,7 +87,7 @@ function admit(envelope) {
       const req = modules.get(member).m.requests
       assert(req.length === 1 && cyclic.has(req[0]), cyclic.size === 2 ?
         'Linked v1 requires acyclic requests or a closed two-module SCC' :
-        'Linked v1 requires acyclic requests or a closed three-module SCC')
+        'Linked v1 requires acyclic requests or a closed simple ring')
       member = req[0]
     } while (member !== root)
     assert(ring.size === cyclic.size, 'Incomplete linked SCC ring')
@@ -166,7 +168,7 @@ function admit(envelope) {
   }
   if (root) {
     assert(!imports && pauses === 1 && [...ring].some((url) => pausedModules.has(url)),
-      'Linked paired SCC requires one modeled await in the pair and no deferred imports')
+      'Linked SCC requires one modeled await in the ring and no deferred imports')
   }
   if (imports) {
     assert(pauses <= 1, 'Deferred bundle imports admit at most one modeled await')
@@ -183,6 +185,7 @@ function admit(envelope) {
 
 export function requiredLinkedEnvelopeCapability(envelope) {
   const { imports, pauses, sccSize } = admit(envelope)
+  if (sccSize >= 4) return linkedEnvelopeBoundedRingCapability
   if (sccSize === 3) return linkedEnvelopeRingCapability
   if (sccSize === 2) return linkedEnvelopePairedCapability
   if (imports) return pauses ? linkedEnvelopeDynamicAwaitCapability : linkedEnvelopeDynamicCapability

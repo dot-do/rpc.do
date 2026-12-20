@@ -398,7 +398,7 @@ function link(plan) {
     }
     check(init.size === m.bindings.length, 'Missing initialization')
   }
-  if (paired || ring) cycleDependencies(graph, plan.entry, pauses, ring ? 3 : 2)
+  if (paired || ring) cycleDependencies(graph, plan.entry, pauses, ring ? 3 : 2, ring ? 8 : 2)
   else if (asynchronous || dynamic) {
     if (dynamic) {
       for (const { m } of graph.values()) {
@@ -421,7 +421,7 @@ function link(plan) {
 
 // Not a general SCC evaluator: only one closed directed ring of selected
 // width. Cut the sole DFS back edge; outsiders wait for CycleRoot.
-function cycleDependencies(graph, entry, pauses, size) {
+function cycleDependencies(graph, entry, pauses, minSize, maxSize = minSize) {
   const reach = (start) => {
     const seen = new Set()
     const visit = (url) => {
@@ -438,10 +438,11 @@ function cycleDependencies(graph, entry, pauses, size) {
   for (const [url, seen] of reachability) {
     check(!dependencies(graph.get(url).m).includes(url), 'Self cycle unsupported')
     const reciprocal = [...seen].filter((dep) => dep !== url && reachability.get(dep).has(url))
-    check(reciprocal.length === 0 || reciprocal.length === size - 1, 'Unsupported SCC width')
+    check(reciprocal.length === 0 || (reciprocal.length >= minSize - 1 && reciprocal.length <= maxSize - 1), 'Unsupported SCC width')
     if (reciprocal.length) peers.set(url, reciprocal)
   }
-  check(peers.size === size && pauses === 1, 'Expected one closed SCC and one modeled await')
+  const size = peers.size
+  check(size >= minSize && size <= maxSize && [...peers.values()].every((p) => p.length === size - 1) && pauses === 1, 'Expected one closed SCC and one modeled await')
   const root = [...reached].find((url) => peers.has(url))
   check(root, 'Closed SCC must be reachable')
   const walk = new Set()
@@ -512,7 +513,7 @@ export function runAsyncGraph(plan) {
   check(plan?.format === asyncGraphFormat || plan?.format === queuedGraphFormat || plan?.format === asyncNamespaceGraphFormat || plan?.format === pairedCycleGraphFormat || plan?.format === ringCycleGraphFormat, 'Expected async artifact')
   const { graph } = link(plan)
   const deps = plan.format === pairedCycleGraphFormat ? cycleDependencies(graph, plan.entry, 1, 2) :
-    plan.format === ringCycleGraphFormat ? cycleDependencies(graph, plan.entry, 1, 3) : dependencies
+    plan.format === ringCycleGraphFormat ? cycleDependencies(graph, plan.entry, 1, 3, 8) : dependencies
   const modules = new Map(), jobs = [], trace = [], ready = new Set()
   let order = 0, inJob = false
   for (const url of graph.keys()) modules.set(url, { status: 'new', next: 0, parents: [] })

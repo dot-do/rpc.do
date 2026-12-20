@@ -177,3 +177,14 @@ have no external effects. This is verification by clean reconstruction
 using the same evaluator, not independent machine semantics, a signature,
 a durable-recovery claim, or authorization to install supplied state.
 Native controls still check the independent ECMAScript outcomes.
+
+Closed-ring admission now accepts one reachable SCC of 2–8 modules: every
+member has exactly one static request, to its successor in that SCC, the walk
+from the first DFS entrant visits every member once before returning, and the
+bundle has exactly one modeled await, inside the ring, with no dynamic imports.
+Self cycles, multiple SCCs, chords, outgoing ring edges, and larger rings reject
+during admission. The same scheduler cuts the single DFS back edge and gates
+outside requesters on CycleRoot, including requesters naming a nonroot member.
+Two- and three-member capabilities are unchanged; widths 4–8 require
+`portable-linked-module/1+bounded-ring-scc`. This is not general async SCC
+evaluation or a proof of ECMA-262 parity.

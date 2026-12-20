@@ -7,7 +7,7 @@ import { RpcTarget, newHttpBatchRpcResponse } from 'capnweb'
 import { RPC } from '../../src/index.ts'
 import { http } from '../../src/transports.ts'
 import { compileStaticGraph, runAsyncGraph } from './static-esm-graph.mjs'
-import { linkedEnvelopeFormat, linkedEnvelopeRingCapability, lowerLinkedModuleEnvelope,
+import { linkedEnvelopeFormat, linkedEnvelopeRingCapability, linkedEnvelopeBoundedRingCapability, lowerLinkedModuleEnvelope,
   requiredLinkedEnvelopeCapability, runLinkedModuleEnvelope } from './linked-module-envelope.mjs'
 
 test('three-module closed SCC cuts only its back edge and gates outside dependents', async () => {
@@ -71,14 +71,47 @@ test('three-module closed SCC cuts only its back edge and gates outside dependen
     assert.deepEqual(await rpc.capabilities(), [linkedEnvelopeFormat, linkedEnvelopeRingCapability])
     const chord = structuredClone(plans[0])
     chord.modules.find((m) => m.url === './core.js').requests.push('./leaf.js')
-    await assert.rejects(async () => rpc.run(chord, descriptor), /closed three-module SCC/)
+    await assert.rejects(async () => rpc.run(chord, descriptor), /closed simple ring/)
     const larger = structuredClone(plans[0])
     larger.modules.find((m) => m.url === './core.js').requests = ['./sibling.js']
-    larger.modules.find((m) => m.url === './sibling.js').requests = ['./middle.js']
-    await assert.rejects(async () => rpc.run(larger, descriptor), /two- or three-module SCC/)
+    larger.modules.find((m) => m.url === './sibling.js').requests = ['./middle.js', './leaf.js']
+    await assert.rejects(async () => rpc.run(larger, descriptor), /closed simple ring/)
     assert.deepEqual(observed, [])
     const before = requests
     assert.deepEqual(await Promise.all(plans.map((plan) => rpc.run(plan, descriptor))), withOutput)
     assert.equal(requests - before, 1)
   } finally { globalThis.fetch = saved }
+})
+
+test('bounded four/five-node rings preserve native ordering, gate outsiders, and reject before effects', () => {
+  const compile = (src) => lowerLinkedModuleEnvelope(compileStaticGraph(src, './c.js', {
+    asyncDag: 'ring-cycle', namespaces: true,
+  }))
+  for (const [dir, size, status, expected] of [
+    ['four', 4, 'ok', [3, 2, 1, 0, 9, 8, 2, 8]],
+    ['five', 5, 'FixtureRejection', [4, 3, 2, 1, 0, 9]],
+  ]) {
+    const source = Object.fromEntries(['c', 'watch', 'sibling', ...Array.from({ length: size }, (_, i) => 'm' + i)]
+      .map((m) => ['./' + m + '.js', readFileSync(new URL('./ring-esm-fixtures/' + dir + '/' + m + '.js', import.meta.url), 'utf8')]))
+    const plan = compile(source)
+    assert.equal(requiredLinkedEnvelopeCapability(plan), linkedEnvelopeBoundedRingCapability)
+    const result = runLinkedModuleEnvelope(plan)
+    assert.deepEqual({ status: result.status, observed: result.trace.map(([, v]) => v) }, { status, observed: expected })
+    const native = JSON.parse(execFileSync('node', ['--max-old-space-size=32',
+      fileURLToPath(new URL('./ring-esm-fixtures/native.mjs', import.meta.url)), dir],
+    { timeout: 2000, maxBuffer: 8192, env: { PATH: process.env.PATH } }))
+    assert.deepEqual(native, { status, observed: expected })
+    for (const bad of ['./m2.js', './sibling.js']) {
+      const input = structuredClone(plan)
+      input.modules.find((m) => m.url === './m0.js').requests.push(bad)
+      assert.throws(() => runLinkedModuleEnvelope(input), /closed simple ring/)
+    }
+    const ring = (width) => Object.fromEntries([
+      ['./c.js', "import { marker } from './m0.js';"],
+      ...Array.from({ length: width }, (_, i) => ['./m' + i + '.js',
+        "import { marker as unused } from './m" + ((i + 1) % width) + ".js'; export const marker = 1;" + (i ? '' : ' await pause(1);')]),
+    ])
+    assert.equal(requiredLinkedEnvelopeCapability(compile(ring(8))), linkedEnvelopeBoundedRingCapability)
+    assert.throws(() => compile(ring(9)), /Unsupported SCC width/)
+  }
 })
