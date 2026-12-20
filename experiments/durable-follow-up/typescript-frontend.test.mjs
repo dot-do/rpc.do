@@ -51,7 +51,8 @@ test('erasable types disappear; the checked JS lowers to the same reference and 
   }
 })
 
-test('type failures and runtime profile failures stay distinct', () => {
+test('syntax, type, and runtime profile failures stay distinct', () => {
+  rejects({ './entry.ts': fixture['./entry.ts'].replace('mutate(7)', 'mutate(') }, 'syntax')
   rejects({ './entry.ts': fixture['./entry.ts'].replace('mutate(7)', 'mutate("7")') }, 'typecheck', 2345)
   rejects({ './types.ts': 'export type Count = number; export enum Unsupported { One }' }, 'typecheck', 1294)
   rejects({ './state.ts': fixture['./state.ts'].replace('Count } from "./types.js"', 'Missing as Count } from "./types.js"') }, 'typecheck', 2305)

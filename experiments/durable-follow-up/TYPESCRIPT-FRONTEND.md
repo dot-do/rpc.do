@@ -23,6 +23,8 @@ INLINE_PROGRAM_FIXTURE_ROOT=/path/to/primitives/experiments/inline-program \
   bun test experiments/durable-follow-up/typescript-frontend.test.mjs
 ```
 
+Malformed source is rejected at the syntax stage before semantic type checking.
+
 Verified: explicit type-only imports/re-exports, type annotations and ambient
 declaration erasure, plus independent ordered reference and in-process Cap’n
 Web outcomes. Type mismatch, missing type exports and runtime-emitting enum

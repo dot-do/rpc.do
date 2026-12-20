@@ -87,6 +87,7 @@ export function checkAndEraseTypeScriptFixture(sources) {
     }
   }
   const program = ts.createProgram([...files.keys()], options, host)
+  diagnostics('syntax', program.getSyntacticDiagnostics())
   diagnostics('typecheck', ts.getPreEmitDiagnostics(program))
   const emitted = new Map()
   for (const [file, source] of files) {
