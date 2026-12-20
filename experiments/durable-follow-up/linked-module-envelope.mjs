@@ -374,3 +374,38 @@ export function runLinkedModuleEnvelope(envelope, options = undefined) {
   while (machine.step() !== null) { /* drain exactly the explicit jobs */ }
   return machine.result()
 }
+
+export const linkedReplayWitnessFormat = 'portable-linked-job-prefix/1'
+
+// Traverse the bounded, locally reconstructed expected shape, never use
+// supplied record values to initialize runtime state.
+function exactRecord(expected, proposed) {
+  if (Object.is(expected, proposed)) return true
+  if (!expected || !proposed || typeof expected !== 'object' || typeof proposed !== 'object') return false
+  if (Array.isArray(expected)) {
+    return Array.isArray(proposed) && proposed.length === expected.length &&
+      expected.every((value, index) => Object.hasOwn(proposed, index) && exactRecord(value, proposed[index]))
+  }
+  if (Array.isArray(proposed)) return false
+  const names = Object.keys(expected)
+  return Object.keys(proposed).length === names.length &&
+    names.every((name) => Object.hasOwn(proposed, name) && exactRecord(expected[name], proposed[name]))
+}
+
+export function replayLinkedModulePrefix(envelope, witness, options = undefined) {
+  const machine = createLinkedModuleStepper(envelope, options)
+  assert(shape(witness, 'envelope,format,prefix') && witness.format === linkedReplayWitnessFormat &&
+    bounded(witness.prefix, 17), 'Invalid linked replay witness')
+  assert(exactRecord(envelope, witness.envelope), 'Linked replay envelope mismatch')
+  const observations = []
+  for (let i = 0; i < witness.prefix.length; i++) {
+    const reconstructed = machine.step()
+    assert(reconstructed && exactRecord(reconstructed, witness.prefix[i]), 'Linked replay prefix mismatch at ' + i)
+    for (const signal of reconstructed.signals) if (signal.kind === 'observe') {
+      observations.push({ module: signal.module, value: signal.value })
+    }
+  }
+  const snapshot = machine.snapshot()
+  const next = machine.step()
+  return { snapshot, observations, next, result: next === null ? machine.result() : null }
+}

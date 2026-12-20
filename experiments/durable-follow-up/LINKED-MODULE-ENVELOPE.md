@@ -162,3 +162,18 @@ module job granularity is distinct from a language VM instruction step.
 Tests compare returned records and signal-derived traces over Cap'n Web
 with known DAG, paired/ring SCC and literal deferred fixtures, and compare
 final observation/status against the same hand-authored native controls.
+
+## Reconstructing a completed job prefix
+
+`replayLinkedModulePrefix(envelope, witness, options)` accepts a
+`portable-linked-job-prefix/1` witness carrying the exact admitted envelope
+and at most 17 completed job records. It starts a fresh bounded machine,
+compares every locally reconstructed job/signal/record against the prefix,
+and reports the recreated snapshot, typed observations, and the exact
+next job transition (or terminal result). It never initializes the machine
+from an incoming record, cell, or continuation; a witness against changed
+future code also fails the envelope comparison. The preview's transitions
+have no external effects. This is verification by clean reconstruction
+using the same evaluator, not independent machine semantics, a signature,
+a durable-recovery claim, or authorization to install supplied state.
+Native controls still check the independent ECMAScript outcomes.

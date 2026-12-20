@@ -7,7 +7,8 @@ import { RpcTarget, newHttpBatchRpcResponse } from 'capnweb'
 import { RPC } from '../../src/index.ts'
 import { http } from '../../src/transports.ts'
 import { compileStaticGraph, runAsyncGraph } from './static-esm-graph.mjs'
-import { createLinkedModuleStepper, linkedEvaluationRecordFormat, lowerLinkedModuleEnvelope,
+import { createLinkedModuleStepper, linkedEvaluationRecordFormat, linkedReplayWitnessFormat, lowerLinkedModuleEnvelope,
+  replayLinkedModulePrefix,
   runLinkedModuleEnvelope } from './linked-module-envelope.mjs'
 
 function fixture(folder, mode = 'resolve') {
@@ -109,4 +110,38 @@ test('deferred import continuation has explicit identity and immutable admitted 
   assert.deepEqual(native('deferred-await-fixtures', 'dependency'), {
     status: machine.result().status, observed: machine.result().trace.map(([, n]) => n),
   })
+})
+
+test('fresh replay verifies completed job prefixes and reconstructs the exact next job', () => {
+  for (const [directory, mode, asyncDag] of [
+    ['async-namespace-fixtures', 'resolve', 'queued'],
+    ['paired-esm-fixtures', 'resolve', 'paired-cycle'],
+    ['ring-esm-fixtures', 'reject', 'ring-cycle'],
+    ['ring-esm-fixtures', 'tdz', 'ring-cycle'],
+  ]) {
+    const envelope = lowerLinkedModuleEnvelope(compileStaticGraph(fixture(directory, mode),
+      './c.js', { asyncDag, namespaces: true }))
+    const machine = createLinkedModuleStepper(envelope)
+    const initial = machine.snapshot()
+    const steps = drain(machine)
+    const expected = machine.result()
+    for (let length = 0; length <= steps.length; length++) {
+      const witness = JSON.parse(JSON.stringify({ format: linkedReplayWitnessFormat, envelope, prefix: steps.slice(0, length) }))
+      const replayed = replayLinkedModulePrefix(envelope, witness)
+      assert.deepEqual(replayed.snapshot, length ? steps[length - 1].after : initial)
+      assert.deepEqual(replayed.next, steps[length] ?? null)
+      assert.deepEqual(replayed.result, length === steps.length ? expected : null)
+      assert.deepEqual(replayed.observations.map(({ module, value }) => [module, value.value]),
+        expected.trace.slice(0, replayed.snapshot.observationCount))
+    }
+    const corrupted = { format: linkedReplayWitnessFormat, envelope, prefix: structuredClone(steps) }
+    corrupted.prefix[0].after.modules[0].pc++
+    assert.throws(() => replayLinkedModulePrefix(envelope, corrupted), /prefix mismatch/)
+    const spliced = { format: linkedReplayWitnessFormat, envelope, prefix: [...steps, steps.at(-1)] }
+    assert.throws(() => replayLinkedModulePrefix(envelope, spliced), /prefix mismatch/)
+    const changed = structuredClone(envelope)
+    changed.modules.find((m) => m.url === './sibling.js').steps.at(-1)[1] = ['number', 7]
+    assert.throws(() => replayLinkedModulePrefix(changed, { ...spliced, prefix: [] }), /envelope mismatch/)
+    assert.deepEqual(native(directory, mode), { status: expected.status, observed: expected.trace.map(([, n]) => n) })
+  }
 })
