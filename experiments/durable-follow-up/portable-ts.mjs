@@ -128,6 +128,7 @@ export function checkAndEraseTypeScriptFixture(sources, { emitProfile, dynamicPr
     }),
   }
   const sourceEdges = []
+  const typeQueryEdges = []
   for (const [file, source] of files) {
     for (const edge of staticEdges(file, source, ts.ScriptKind.TS)) {
       const resolved = host.resolveModuleNames([edge.specifier], file)[0]?.resolvedFileName
@@ -137,6 +138,18 @@ export function checkAndEraseTypeScriptFixture(sources, { emitProfile, dynamicPr
         resolvedSource: resolved ? './' + resolved.slice(virtualRoot.length) : null,
       })
     }
+    const tree = ts.createSourceFile(file, source, ts.ScriptTarget.ESNext, true, ts.ScriptKind.TS)
+    const inspectTypeQueries = (node) => {
+      if (ts.isImportTypeNode(node) && ts.isLiteralTypeNode(node.argument) &&
+          ts.isStringLiteral(node.argument.literal)) {
+        const specifier = node.argument.literal.text
+        const resolved = host.resolveModuleNames([specifier], file)[0]?.resolvedFileName
+        typeQueryEdges.push({ from: './' + file.slice(virtualRoot.length), specifier,
+          resolvedSource: resolved ? './' + resolved.slice(virtualRoot.length) : null })
+      }
+      ts.forEachChild(node, inspectTypeQueries)
+    }
+    inspectTypeQueries(tree)
   }
   const program = ts.createProgram([...files.keys()], options, host)
   diagnostics('syntax', program.getSyntacticDiagnostics())
@@ -229,7 +242,7 @@ export function checkAndEraseTypeScriptFixture(sources, { emitProfile, dynamicPr
   }
   visit(entry)
   const javascript = Object.fromEntries([...emitted].filter(([name]) => reachable.has(name)))
-  return { entry, javascript, sourceMaps: Object.fromEntries(sourceMaps), sourceEdges, emittedEdges, dynamicEdges,
+  return { entry, javascript, sourceMaps: Object.fromEntries(sourceMaps), sourceEdges, typeQueryEdges, emittedEdges, dynamicEdges,
     semanticInputs: { virtualSources: [...files.keys()].map((file) => './' + file.slice(virtualRoot.length)).sort(),
       bundledDeclarations: [...bundledDeclarationReads].sort() },
     emitProfile: emitProfile ?? 'ts-5.9.3-erasable/1' }

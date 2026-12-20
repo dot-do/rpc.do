@@ -330,3 +330,44 @@ test('locally imported type re-exports disappear but a value re-export remains a
   ])
   assert.throws(() => compileTypeScriptFixture(value), (error) => error.phase === 'runtime-profile')
 })
+
+test('an import type query is checker-only, not an ECMAScript import expression', () => {
+  const sources = { ...fixture,
+    './state.ts': 'type Count = import("./types.js").Count; ' +
+      'export let count: Count = 1; export function set(n: Count): void { count = n; }',
+  }
+  const result = compileTypeScriptFixture(sources)
+  assert.deepEqual(result.typeQueryEdges, [
+    { from: './state.ts', specifier: './types.js', resolvedSource: './types.ts' },
+  ])
+  assert.deepEqual(result.dynamicEdges, [])
+  assert.deepEqual(result.emittedEdges, [
+    { from: './entry.js', specifier: './state.js', syntax: 'import', kind: 'value' },
+  ])
+  assert.doesNotMatch(result.javascript['./state.js'], /import/)
+  assert.deepEqual(result.plan, compileTypeScriptFixture(fixture).plan)
+  assert.throws(() => compileTypeScriptFixture({ ...sources,
+    './state.ts': sources['./state.ts'].replace('./types.js', './undeclared.js'),
+  }), (error) => error.phase === 'typecheck' && error.codes.includes(2307))
+  assert.throws(() => compileTypeScriptFixture({ ...sources,
+    './entry.ts': sources['./entry.ts'] + ' const deferred = await import("./types.js");',
+  }), (error) => error.phase === 'runtime-profile' && /explicit literal import profile/.test(error.message))
+})
+
+test('a conditional type erases, but its JavaScript counterpart is not a type operation', () => {
+  const conditional = 'type Select<T> = T extends 1 ? number : string; '
+  const fixtureFor = (argument, initializer = '1') => ({ ...fixture,
+    './state.ts': conditional + 'export let count: Select<' + argument + '> = ' + initializer +
+      '; export function set(n: number): void { count = n; }',
+  })
+  const selected = compileTypeScriptFixture(fixtureFor('1'))
+  assert.deepEqual(selected.plan, compileTypeScriptFixture(fixture).plan)
+  assert.doesNotMatch(selected.javascript['./state.js'], /Select|extends/)
+  const denied = fixtureFor('0')
+  assert.throws(() => compileTypeScriptFixture(denied),
+    (error) => error.phase === 'typecheck' && error.codes.includes(2322))
+  const emitted = fixtureFor('1', 'true ? 1 : 2')
+  assert.match(checkAndEraseTypeScriptFixture(emitted).javascript['./state.js'], /true \? 1 : 2/)
+  assert.throws(() => compileTypeScriptFixture(emitted),
+    (error) => error.phase === 'runtime-profile' && error.source?.token === 'true')
+})
