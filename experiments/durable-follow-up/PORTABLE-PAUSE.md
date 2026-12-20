@@ -335,3 +335,16 @@ protected target from the same lexical ancestry used for direct jumps,
 and stepped restore rejects any changed pending label or destination.
 Jumps from the cleanup block itself, nested cleanup, and loop-local
 catch remain outside this profile.
+
+The bounded Function helper can receive one or two positional scalar
+arguments (zero-argument plans keep their original instruction shape).
+The compiler lowers arguments left to right into the caller's operands;
+a pause during an argument does not enter the callee. The call removes
+exactly its argument operands and initializes a separate callee
+parameter array, leaving caller temporaries and the shared mutable
+capture intact. Admission checks uniform call-site arity and bounds
+parameter reads to the callee. Stepped snapshots replay the parameters
+rather than trusting supplied values. Authored native controls cover
+capture mutation, operand order, and pauses before and after frame entry.
+Parameter assignment, rest/default bindings, recursive calls, and dynamic
+targets remain unsupported.

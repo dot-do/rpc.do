@@ -639,3 +639,83 @@ test('labeled pending completion survives paused finally or is replaced by clean
       { functionPort: true }), /Outside/)
   }
 })
+
+test('helper parameters are evaluated left-to-right and preserved independently from a mutable capture', async () => {
+  const { startSteppedPauseFunction, resumeSteppedPauseFunction } = await import('./portable-step-state.mjs')
+  const source = "export async function run(cell){ const helper = async (a,b) => { observe(a); observe(b); cell = cell + a + await pause('helper'); return b + cell; }; try { return 10 + await helper(cell = cell + 1, cell = cell * 2); } finally { observe(cell); } }"
+  const observations = []
+  const labels = []
+  const observe = (value) => observations.push(value)
+  const pause = async (label) => { labels.push(label); return 3 }
+  const native = async (cell) => {
+    const helper = async (a, b) => {
+      observe(a)
+      observe(b)
+      cell = cell + a + await pause('helper')
+      return b + cell
+    }
+    try { return 10 + await helper(cell = cell + 1, cell = cell * 2) }
+    finally { observe(cell) }
+  }
+  const expected = { result: {kind: 'return', value: await native(2)}, observations }
+  const plan = clone(lowerPause(source, {functionPort: true}))
+  const a = startSteppedPauseFunction(plan, 2)
+  const b = startPauseFunction(plan, 2)
+  assert.deepEqual([a.label, a.step], [labels[0], b.step])
+  assert.deepEqual(a.checkpoint.frame.parameters, [3, 6])
+  assert.deepEqual(a.checkpoint.caller.operands, [10])
+  assert.deepEqual(a.checkpoint.cells, {entry: 6})
+  assert.deepEqual(a.checkpoint.tape, [3, 6])
+  const reply = {kind: 'resolve', value: 3, step: a.step}
+  const forged = clone(a.checkpoint)
+  forged.frame.parameters.reverse()
+  assert.throws(() => resumeSteppedPauseFunction(plan, forged, reply), /Outside/)
+  assert.deepEqual(resumeSteppedPauseFunction(plan, clone(a.checkpoint), reply), expected)
+  assert.deepEqual(resumePauseFunction(plan, clone(b.checkpoint), reply), expected)
+  assert.deepEqual(expected, {result: {kind: 'return', value: 28}, observations: [3,6,12]})
+
+  for (const bad of [
+    source.replace('(a,b)', '(cell,b)'), source.replace('(a,b)', '(a,a)'),
+    source.replace('(a,b)', '(a = 1,b)'), source.replace('(a,b)', '(a,...b)'),
+    source.replace('observe(a)', 'a = 7'), source.replace(', cell = cell * 2', ''),
+    source.replace('return b + cell', 'return await helper(a,b)'),
+  ]) assert.throws(() => lowerPause(bad, {functionPort: true}), /Outside/)
+
+  for (const mutate of [
+    (p) => { p.helper.find(([op]) => op === 'getHelperParam')[1] = 2 },
+    (p) => { p.instructions.find(([op]) => op === 'callHelper')[1] = 1 },
+    (p) => { p.instructions[0] = ['getHelperParam', 0] },
+  ]) {
+    const bad = clone(plan)
+    mutate(bad)
+    assert.throws(() => startSteppedPauseFunction(bad, 2), /Outside/)
+    assert.throws(() => startPauseFunction(bad, 2), /Outside/)
+  }
+})
+
+test('argument suspension retains caller state until the helper is entered', async () => {
+  const { startSteppedPauseFunction, resumeSteppedPauseFunction } = await import('./portable-step-state.mjs')
+  const plan = clone(lowerPause("export async function run(cell){ const helper = async (arg) => { return arg + await pause('body'); }; return await helper(cell + await pause('argument')); }",
+    {functionPort: true}))
+  const trace = []
+  const pause = async (label) => { trace.push(label); return label === 'argument' ? 3 : 4 }
+  const native = async (cell) => {
+    const helper = async (arg) => arg + await pause('body')
+    return await helper(cell + await pause('argument'))
+  }
+  const value = await native(2)
+  const before = startSteppedPauseFunction(plan, 2)
+  const oldBefore = startPauseFunction(plan, 2)
+  assert.deepEqual([before.label, before.step], [trace[0], oldBefore.step])
+  assert.equal(before.checkpoint.caller, null)
+  assert.deepEqual(before.checkpoint.frame.operands, [2])
+  const reply = {kind: 'resolve', value: 3, step: before.step}
+  const inside = resumeSteppedPauseFunction(plan, clone(before.checkpoint), reply)
+  const oldInside = resumePauseFunction(plan, clone(oldBefore.checkpoint), reply)
+  assert.deepEqual([inside.label, inside.step], [trace[1], oldInside.step])
+  assert.deepEqual(inside.checkpoint.frame.parameters, [5])
+  const finish = {kind: 'resolve', value: 4, step: inside.step}
+  const expected = {result: {kind: 'return', value}, observations: []}
+  assert.deepEqual(resumeSteppedPauseFunction(plan, clone(inside.checkpoint), finish), expected)
+  assert.deepEqual(resumePauseFunction(plan, clone(oldInside.checkpoint), finish), expected)
+})

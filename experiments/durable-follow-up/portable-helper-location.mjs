@@ -19,3 +19,16 @@ export function helperOffset(plan, phase, pc) {
   }
   throw new Error('Unrecognized helper call site')
 }
+
+
+// Zero-arity legacy rows omit the argument count. In the parameterized
+// Function profile the operand count must match at every static call site.
+export function helperArity(row, functionPort, need) {
+  if (row.length === 1) return 0
+  need(functionPort && row.length === 2 && (row[1] === 1 || row[1] === 2))
+  return row[1]
+}
+
+export function takeHelperParameters(stack, arity) {
+  return stack.splice(stack.length - arity, arity)
+}

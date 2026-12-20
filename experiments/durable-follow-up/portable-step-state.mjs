@@ -1,6 +1,6 @@
 import { isDeepStrictEqual } from 'node:util'
 import { admitLoops, executionStepLimit, makeLoopPending, pauseOccurrence } from './portable-loop-shape.mjs'
-import { helperOffset } from './portable-helper-location.mjs'
+import { helperArity, helperOffset, takeHelperParameters } from './portable-helper-location.mjs'
 import { afterCleanup, completion } from './portable-completion.mjs'
 import { observeScalar, finishFunction } from './portable-function-port.mjs'
 import { applyEagerOperator } from './portable-operators.mjs'
@@ -24,6 +24,7 @@ function admit(plan) {
     exact(plan, 'cleanup,format,handler,helper,initial,instructions')) &&
     plan.format === pauseFunctionFormat && plan.initial === null)
   let calls = 0
+  let parameterCount
   let loops = false
   function block(rows, cleanup, helper = false) {
     need(Array.isArray(rows) && rows.length > 0 && rows.length <= 42)
@@ -64,14 +65,23 @@ function admit(plan) {
         continue
       }
       if (op === 'loopProtect' || op === 'loopResume') { need(depth === 0); continue }
+      if (op === 'callHelper') {
+        const arity = helperArity(row, true, need)
+        need(!helper && plan.helper !== null && ++calls <= 2 && depth >= arity &&
+          (parameterCount === undefined || parameterCount === arity))
+        parameterCount = arity
+        depth += 1 - arity
+        continue
+      }
+      if (op === 'getHelperParam') {
+        need(helper && row.length === 2 && Number.isInteger(arg) && arg >= 0 && arg < parameterCount)
+        depth++
+        continue
+      }
       need(row.length === 1)
       if (binary.has(op)) { need(depth >= 2); depth-- }
       else if (op === 'getCell') depth++
       else if (op === 'setCell') need(depth >= 1)
-      else if (op === 'callHelper') {
-        need(!helper && plan.helper !== null && ++calls <= 2)
-        depth++
-      }
       else if (op === 'observe' || op === 'drop') { need(depth === 1); depth-- }
       else {
         need((op === 'return' || op === 'throw') && depth === 1 && index === rows.length - 1)
@@ -156,13 +166,16 @@ function advance(plan, state, reply) {
     need(reply === undefined)
     if (op === 'push') operands.push(arg)
     else if (op === 'getCell') operands.push(state.cells.entry)
+    else if (op === 'getHelperParam') operands.push(state.frame.parameters[arg])
     else if (op === 'setCell') state.cells.entry = operands.at(-1)
     else if (op === 'observe') observeScalar(state.tape, operands.pop(), need)
     else if (op === 'drop') operands.pop()
     else if (op === 'callHelper') {
       need(state.caller === null)
+      const parameters = takeHelperParameters(operands, arg ?? 0)
       state.caller = state.frame
       state.frame = frame('helper')
+      if (parameters.length) state.frame.parameters = parameters
       state.steps++
       return null
     } else if (op === 'loopProtect') state.loopPending = makeLoopPending(rows[pc])
