@@ -1,0 +1,24 @@
+# Static ESM linking wave
+
+This local experiment extends static graph coverage independently of the
+closed two-module function/setter fixture. It models in-memory, synchronous
+named-import graphs with explicitly initialized let/const cells, aliases,
+deterministic dependency order, cycles, and TDZ observations. Each module
+initializes once per invocation. Link-time admission validates every module
+and instruction before interpretation. Effects are only trace observations.
+
+Run from the RPC repository with its existing TypeScript and Cap'n Web
+dependencies: `bun test experiments/durable-follow-up/static-esm-graph.test.mjs`.
+The test compares two fixed expected traces against the exact hand-authored
+fixture files in an isolated native Node subprocess and the interpreted
+versioned artifact across an in-process Cap'n Web batch. No dynamic or remote
+source is run by the subprocess. Two-second timeout, bounded output and
+32 MiB old-space limit apply to each native comparison.
+
+Known boundaries: no default/star exports, forwarding, namespace imports,
+import attributes, general expressions or JS early errors, var/functions/
+classes, dynamic import, continuations, jobs, async loading or top-level
+await. Writes to imported names and const cells are outside this profile.
+The cyclic evaluator has fixture conformance only; it does not establish
+general ECMA-262 linkage and evaluation parity. Neither host behavior nor
+compiler preservation is formally proved.
