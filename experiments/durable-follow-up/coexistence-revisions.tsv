@@ -16,3 +16,9 @@ rpc	95ef320278d75d9aef9611f75c03d3f9e60a5ba8	experiments/durable-follow-up/porta
 rpc	95ef320278d75d9aef9611f75c03d3f9e60a5ba8	experiments/durable-follow-up/portable-function-port.mjs	queued-function/portable-function-port.mjs
 rpc	95ef320278d75d9aef9611f75c03d3f9e60a5ba8	experiments/durable-follow-up/portable-values.mjs	queued-function/portable-values.mjs
 rpc	95ef320278d75d9aef9611f75c03d3f9e60a5ba8	experiments/durable-follow-up/portable-completion.mjs	queued-function/portable-completion.mjs
+rpc	bd52a1248d9cac3ae57e3cd49365b8784aaa32e2	experiments/durable-follow-up/portable-step-state.mjs	stepped-function/portable-step-state.mjs
+rpc	bd52a1248d9cac3ae57e3cd49365b8784aaa32e2	experiments/durable-follow-up/portable-completion.mjs	stepped-function/portable-completion.mjs
+rpc	bd52a1248d9cac3ae57e3cd49365b8784aaa32e2	experiments/durable-follow-up/portable-function-port.mjs	stepped-function/portable-function-port.mjs
+rpc	bd52a1248d9cac3ae57e3cd49365b8784aaa32e2	experiments/durable-follow-up/portable-operators.mjs	stepped-function/portable-operators.mjs
+rpc	bd52a1248d9cac3ae57e3cd49365b8784aaa32e2	experiments/durable-follow-up/portable-pause.mjs	stepped-function/portable-pause.mjs
+rpc	bd52a1248d9cac3ae57e3cd49365b8784aaa32e2	experiments/durable-follow-up/portable-eager-lowering.mjs	stepped-function/portable-eager-lowering.mjs

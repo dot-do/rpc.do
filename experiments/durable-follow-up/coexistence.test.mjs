@@ -1318,3 +1318,85 @@ test('canonical paired SCC and shared completion algebra distinguish language fr
       [linkedEnvelopePairedCapability, natural.trace]])
   } finally { globalThis.fetch = saved }
 })
+
+test('negotiated Function instruction steps restore JSON state without accepting caller authority', async () => {
+  const { lowerPause, startPauseFunction, resumePauseFunction } = await load('queued-function/portable-pause.mjs')
+  const { startExplicitState, stepExplicitState } = await load('stepped-function/portable-step-state.mjs')
+  const cap = 'portable-function-step-test/1'
+  const source = "export async function run(cell) { try { observe(cell); cell = 2 + await pause('delta'); return cell; } finally { observe(cell); cell = await pause('clean'); observe(cell); } }"
+  const plan = lowerPause(source, { functionPort: true })
+  const predecessor = startPauseFunction(plan, 3)
+  const first = { kind: 'resolve', step: predecessor.step, value: 5 }
+  const pendingCleanup = resumePauseFunction(plan, copy(predecessor.checkpoint), first)
+  const second = { kind: 'resolve', step: pendingCleanup.step, value: 8 }
+  const expected = { result: { kind: 'return', value: 7 }, observations: [3, 7, 8] }
+  assert.deepEqual(resumePauseFunction(plan, copy(pendingCleanup.checkpoint), second), expected)
+  let owned, terminal = false, transitions = 0
+  const published = []
+  class Endpoint extends RpcTarget {
+    capabilities() { return [cap] }
+    start(version) {
+      assert.equal(version, cap)
+      assert(!owned, 'fixture already started')
+      owned = startExplicitState(plan, 3)
+      return copy(owned)
+    }
+    step(version, state, reply = null) {
+      assert.equal(version, cap, 'unexpected step version')
+      assert(owned && !terminal, 'not an open fixture invocation')
+      assert.deepEqual(state, owned, 'snapshot differs from owner')
+      const next = reply === null ? stepExplicitState(plan, state) : stepExplicitState(plan, state, reply)
+      transitions++
+      owned = next.state
+      if (owned.outcome) {
+        terminal = true
+        published.push(owned.outcome)
+      }
+      return next
+    }
+  }
+  const saved = globalThis.fetch, endpoint = new Endpoint()
+  globalThis.fetch = (url, init) => {
+    assert.equal(String(url), 'https://fixture.invalid/step-state')
+    return newHttpBatchRpcResponse(new Request(url, init), endpoint)
+  }
+  try {
+    const rpc = RPC(http('https://fixture.invalid/step-state'))
+    assert.deepEqual(await rpc.capabilities(), [cap])
+    const advance = async (state, reply = null) => {
+      let next
+      for (let i = 0; i < 40; i++) {
+        const reference = reply === null ? stepExplicitState(plan, copy(state)) : stepExplicitState(plan, copy(state), reply)
+        next = await rpc.step(cap, copy(state), reply)
+        assert.deepEqual(next, reference)
+        if (next.kind !== 'continue') return next
+        state = next.state
+        reply = null
+      }
+      assert.fail('step gate exhausted fixture budget')
+    }
+    const delta = await advance(await rpc.start(cap))
+    assert.equal(delta.label, 'delta')
+    assert.deepEqual(delta.state.frame.operands, [2])
+    assert.deepEqual(delta.state.tape, [3])
+    const cleanup = await advance(delta.state, first)
+    assert.equal(cleanup.label, 'clean')
+    assert.deepEqual(cleanup.state.pending, { kind: 'return', value: 7 })
+    assert.deepEqual(cleanup.state.cells, { entry: 7 })
+    assert.deepEqual(cleanup.state.tape, [3, 7])
+    const forged = copy(cleanup.state)
+    forged.pending.value = 99
+    const before = transitions
+    assert.throws(() => stepExplicitState(plan, forged, second), /Outside/)
+    await assert.rejects(async () => rpc.step(cap, forged, second), /snapshot differs from owner/)
+    await assert.rejects(async () => rpc.step('portable-function-step-test/2', cleanup.state, second), /unexpected step version/)
+    assert.equal(transitions, before)
+    assert.deepEqual(published, [])
+    const restored = Object.fromEntries(Object.entries(copy(cleanup.state)).reverse())
+    const done = await advance(restored, second)
+    assert.deepEqual(done.state.outcome, expected)
+    assert.deepEqual(published, [expected])
+    await assert.rejects(async () => rpc.step(cap, restored, second), /not an open/)
+    assert.deepEqual(published, [expected])
+  } finally { globalThis.fetch = saved }
+})

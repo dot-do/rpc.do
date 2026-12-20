@@ -235,3 +235,19 @@ The script extracts only predetermined files from those commits into a
 temporary directory adjacent to the test, then deletes that directory on
 exit. It invokes only fixed hand-authored programs and a fake in-process
 HTTP destination.
+
+## Function state-step gate
+
+This separate fixture capability transports one bounded instruction step
+at a time, comparing every JSON transition to the pinned independent
+Function step reference. It observes operands and frame position, the
+entry cell, buffered observations and the return pending during cleanup.
+Reordered object keys restore without semantic change. A forged pending
+value and unknown capability reject with zero transitions; a terminal
+snapshot cannot reopen the in-memory invocation. Final publication occurs
+once and matches the earlier pinned evaluator (return 7, tape 3/7/8).
+
+The endpoint owns one exact fixture state. It exposes diagnostic internals,
+not a public delegation token. There is no durable checkpoint authority,
+cross-process recovery, or Module step claim. The separately versioned gate
+leaves the forthcoming Module step pin and typed-source integration open.
