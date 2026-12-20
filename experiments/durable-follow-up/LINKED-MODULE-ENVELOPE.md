@@ -381,3 +381,16 @@ receiver recomputes it and rejects discrepancies before execution. The
 previous distinct-owner and same-owner formats remain readable with their
 original, disjoint admission rules. No graph, await-count, or host behavior
 bounds changed.
+
+An explicitly supplied local `{fixtureReplies: [{owner, fulfilled}, ...]}`
+option can deliver two already-started parallel fixture replies in either
+order for the unified structural two-await profile. Exactly the two actual
+parallel candidate owner IDs must be declared once each; execution further
+requires a real pending body reaction for that owner. The reply is not
+encoded in the program or capability descriptor. Internal settlement jobs
+quiesce before the next scripted delivery, and a rejected delivery cannot
+consume or redirect another owner's continuation. No option preserves
+the original FIFO fixture behavior. A native hand-controlled resolver
+confirms the later owner can resume and settle first without prematurely
+releasing the parent. This scheduler experiment has no real host effects,
+authority grants, durable attachments, or general Promise timing.

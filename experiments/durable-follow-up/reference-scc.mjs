@@ -11,7 +11,7 @@ export function runSccTransitions(entry, records, execute) {
   return machine.result()
 }
 
-export function createSccTransitionStepper(entry, records, execute, splitReactions = false) {
+export function createSccTransitionStepper(entry, records, execute, splitReactions = false, manualReplies = false) {
   if (!Array.isArray(records) || !records.length || records.length > 16) throw Error('Invalid reference records')
   const map = new Map()
   let awaits = 0
@@ -125,15 +125,29 @@ export function createSccTransitionStepper(entry, records, execute, splitReactio
     return { step: stepIndex, records: snapshotRecords(),
       queue: started ? jobs.map(describeJob) : [{ kind: 'start', url: entry }] }
   }
-  function step() {
+  function step(reply) {
     const before = transitions.length
     let job
+    if (reply !== undefined && (!manualReplies || !started || jobs.some(([, , kind]) => kind !== 'resume'))) {
+      throw Error('Fixture reply is not currently admissible')
+    }
     if (!started) {
       started = true
       job = { kind: 'start', url: entry }
       visit(map.get(entry))
     } else if (jobs.length) {
-      const queued = jobs.shift()
+      let index = 0
+      if (manualReplies) {
+        if (reply !== undefined) {
+          index = jobs.findIndex(([owner, , kind]) => owner.id === reply.owner && owner.phase === 'async' && kind === 'resume')
+          if (index < 0 || typeof reply.fulfilled !== 'boolean') throw Error('Fixture reply targets an inactive await owner')
+        } else {
+          index = jobs.findIndex(([, , kind]) => kind !== 'resume')
+          if (index < 0) return null
+        }
+      }
+      const [queued] = jobs.splice(index, 1)
+      if (reply !== undefined) queued[1] = reply.fulfilled
       job = describeJob(queued)
       const [m, ok] = queued
       if (job.kind === 'resume') {
@@ -141,7 +155,10 @@ export function createSccTransitionStepper(entry, records, execute, splitReactio
         else jobs.push([m, 'FixtureRejection', 'settle'])
       } else if (ok === true) fulfill(m)
       else reject(m, ok === false ? 'FixtureRejection' : ok)
-    } else return null
+    } else {
+      if (reply !== undefined) throw Error('Fixture reply targets an inactive await owner')
+      return null
+    }
     stepIndex++
     return { job, transitions: transitions.slice(before).map((row) => [...row]) }
   }

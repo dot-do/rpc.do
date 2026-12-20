@@ -533,11 +533,22 @@ export function replayLinkedModulePrefix(envelope, witness, options = undefined)
 }
 
 function createChordStepper(envelope, options) {
-  const { modules, cells, scope } = admit(envelope)
+  const { modules, cells, scope, awaitPlan } = admit(envelope)
   for (const record of modules.values()) record.m = structuredClone(record.m)
-  let descriptor
+  let descriptor, fixtureReplies
   if (options !== undefined) {
-    assert(shape(options, 'exportRead') && shape(options.exportRead, 'cell,export,module,type'), 'Invalid export read descriptor')
+    assert(shape(options, 'exportRead') || shape(options, 'fixtureReplies') ||
+      shape(options, 'exportRead,fixtureReplies'), 'Invalid linked reader options')
+    if (Object.hasOwn(options, 'fixtureReplies')) {
+      assert(awaitPlan?.initiallyReady.length === 2 && tuple(options.fixtureReplies, 2) &&
+        options.fixtureReplies.every((reply) => shape(reply, 'fulfilled,owner') &&
+          typeof reply.fulfilled === 'boolean' && awaitPlan.initiallyReady.includes(reply.owner)) &&
+        options.fixtureReplies[0].owner !== options.fixtureReplies[1].owner, 'Invalid fixture reply sequence')
+      fixtureReplies = options.fixtureReplies.map((reply) => ({ ...reply }))
+    }
+  }
+  if (options && Object.hasOwn(options, 'exportRead')) {
+    assert(shape(options.exportRead, 'cell,export,module,type'), 'Invalid export read descriptor')
     descriptor = { ...options.exportRead }
     assert(scope.has(descriptor.module) && ['number', 'boolean'].includes(descriptor.type) &&
       modules.get(descriptor.module).m.exports.some(([n, id]) => n === descriptor.export && id === descriptor.cell),
@@ -564,7 +575,8 @@ function createChordStepper(envelope, options) {
       target.value = value.value
       effects.push({ kind: tag, module: id, cell: dest, value: scalar(value.value) })
     }
-  }, chordModes[envelope.format].reactions === 'split')
+  }, chordModes[envelope.format].reactions === 'split', Boolean(fixtureReplies))
+  let replyIndex = 0
   function snapshot() {
     return { format: 'portable-linked-chord-evaluation-record/1', entry,
       ...scheduler.snapshot(), observationCount: trace.length,
@@ -574,7 +586,13 @@ function createChordStepper(envelope, options) {
   }
   function step() {
     effects.length = 0
-    const job = scheduler.step()
+    let job = scheduler.step()
+    if (!job && fixtureReplies && replyIndex < fixtureReplies.length) {
+      // Internal settlement jobs quiesce before the next scripted host reply.
+      // The scheduler consumes only a still-pending reaction for that owner.
+      job = scheduler.step(fixtureReplies[replyIndex])
+      replyIndex++
+    }
     if (!job) return null
     return { ...job, signals: structuredClone(effects), after: snapshot() }
   }

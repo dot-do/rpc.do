@@ -555,3 +555,48 @@ test('same-body sequential awaits retain one module settlement and real program 
     assert.deepEqual({ status: result.status, observed: result.trace.map(([, value]) => value) }, native)
   }
 })
+
+test('bounded fixture replies resolve the later active owner first, without forging settlement', () => {
+  const sources = Object.fromEntries(['c', 'watch', 'sibling', 'm0', 'm1', 'm2', 'm3'].map((m) => [
+    './' + m + '.js', readFileSync(new URL('./ring-esm-fixtures/rosette-two-parallel/' + m + '.js', import.meta.url), 'utf8'),
+  ]))
+  const compile = (input) => lowerLinkedModuleEnvelope(compileStaticGraph(input, './c.js', { asyncDag: 'closed-scc', namespaces: true }))
+  const plan = compile(sources)
+  const reply = (owner, fulfilled = true) => ({ owner: './' + owner + '.js', fulfilled })
+  for (const fulfilled of [true, false]) {
+    const options = { fixtureReplies: [reply('m2'), reply('m1', fulfilled)] }
+    const machine = createLinkedModuleStepper(plan, options)
+    const prefix = []
+    for (const [kind, owner] of [['start', 'c'], ['resume', 'm2'], ['settle', 'm2'], ['resume', 'm1'], ['settle', 'm1']]) {
+      const step = machine.step()
+      assert.deepEqual([step.job.kind, step.job.url], [kind, './' + owner + '.js'])
+      assert.deepEqual(replayLinkedModulePrefix(plan, {
+        format: linkedReplayWitnessFormat, envelope: plan, prefix,
+      }, options).next, step)
+      prefix.push(step)
+    }
+    assert.equal(machine.step(), null)
+    const result = machine.result()
+    assert.equal(prefix[0].after.records.find(({ id }) => id === './m0.js').pending, 2)
+    assert.equal(prefix[2].after.records.find(({ id }) => id === './m0.js').pending, 1)
+    assert.equal(prefix[2].after.records.find(({ id }) => id === './watch.js').phase, 'async')
+    assert.deepEqual(result, runLinkedModuleEnvelope(plan, options))
+    const native = JSON.parse(execFileSync('node', ['--max-old-space-size=32',
+      fileURLToPath(new URL('./ring-esm-fixtures/manual-replies.mjs', import.meta.url)),
+      fulfilled ? 'reverse' : 'reverse-reject'],
+    { timeout: 2000, maxBuffer: 8192, env: { PATH: process.env.PATH } }))
+    assert.deepEqual({ status: result.status, observed: result.trace.map(([, n]) => n) }, native)
+  }
+  assert.deepEqual(runLinkedModuleEnvelope(plan).trace.map(([, n]) => n), [3, 1, 2, 9, 8, 7, 8, 7, 3, 7, 0])
+  assert.throws(() => createLinkedModuleStepper(plan, { fixtureReplies: [reply('m2'), reply('m2')] }), /Invalid fixture reply sequence/)
+  assert.throws(() => createLinkedModuleStepper(plan, { fixtureReplies: [reply('watch'), reply('m1')] }), /Invalid fixture reply sequence/)
+  // This owner appears ready structurally but its TLA body encounters TDZ
+  // before awaiting. Its actual job cannot be redirected by the script.
+  const inactive = compile({ ...sources, './m2.js': sources['./m2.js'].replace('await pause(1);', 'observe(hub); await pause(1);') })
+  const machine = createLinkedModuleStepper(inactive, { fixtureReplies: [reply('m2'), reply('m1')] })
+  assert.equal(machine.step().job.kind, 'start')
+  assert.equal(machine.step().job.kind, 'settle') // actual TDZ, no fixture consumed
+  const before = machine.snapshot()
+  assert.throws(() => machine.step(), /Fixture reply targets an inactive await owner/)
+  assert.deepEqual(machine.snapshot(), before)
+})
