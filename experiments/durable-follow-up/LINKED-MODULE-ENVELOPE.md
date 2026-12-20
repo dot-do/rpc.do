@@ -357,3 +357,15 @@ rejects owners rather than selecting branches from a descriptor. Held-out
 three-lobe controls compare native parallel fulfillment/rejection and a
 cross-branch dependency's serial fulfillment, plus every replay prefix.
 No dynamic imports, host microtask timing, or arbitrary promises are admitted.
+
+`portable-linked-module-closed-scc-sequential-await/1` covers exactly two
+modeled awaits in one SCC module, within the same bounds as the other
+structural profiles. The existing two-module-await profile intentionally
+continues to reject it. A resume reaching the second await queues a
+`resuspend` transition at the actual body program counter and leaves the
+original module evaluation unresolved. The same owner receives both body
+reactions and settles once, releasing actual async parents only on final
+success. Native success and second-await rejection confirm the sibling's
+earlier work, the absence of replayed initialization, and gated live output.
+The job prefix is reproducible from the admitted envelope, not resumable
+from an untrusted snapshot.

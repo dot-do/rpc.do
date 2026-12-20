@@ -1,4 +1,6 @@
 const fixtures = {
+  'rosette-sequential': () => import('./rosette-sequential/c.js'),
+  'rosette-sequential-reject': () => import('./rosette-sequential-reject/c.js'),
   'rosette-two-parallel': () => import('./rosette-two-parallel/c.js'),
   'rosette-two-reject': () => import('./rosette-two-reject/c.js'),
   'rosette-two-serial': () => import('./rosette-two-serial/c.js'),

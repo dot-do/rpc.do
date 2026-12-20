@@ -7,7 +7,7 @@ import { RpcTarget, newHttpBatchRpcResponse } from 'capnweb'
 import { RPC } from '../../src/index.ts'
 import { http } from '../../src/transports.ts'
 import { compileStaticGraph, runAsyncGraph } from './static-esm-graph.mjs'
-import { linkedEnvelopeFormat, linkedEnvelopeRingCapability, linkedEnvelopeBoundedRingCapability, linkedChordFormat, linkedChordTwoAwaitFormat, linkedChordParallelFormat, linkedTwoChordFormat, linkedFigureEightFormat, linkedStructuralSccFormat, linkedStructuralTwoAwaitFormat, describeLinkedModuleCapability, lowerLinkedModuleEnvelope,
+import { linkedEnvelopeFormat, linkedEnvelopeRingCapability, linkedEnvelopeBoundedRingCapability, linkedChordFormat, linkedChordTwoAwaitFormat, linkedChordParallelFormat, linkedTwoChordFormat, linkedFigureEightFormat, linkedStructuralSccFormat, linkedStructuralTwoAwaitFormat, linkedStructuralSequentialAwaitFormat, describeLinkedModuleCapability, lowerLinkedModuleEnvelope,
   requiredLinkedEnvelopeCapability, runLinkedModuleEnvelope, createLinkedModuleStepper,
   replayLinkedModulePrefix, linkedReplayWitnessFormat } from './linked-module-envelope.mjs'
 
@@ -489,5 +489,48 @@ test('two-await structural SCC derives parallel or cross-branch serial ownership
       sameBody.modules.find(({ url }) => url === './m2.js').steps.filter(([tag]) => tag !== 'pause')
     sameBody.modules.find(({ url }) => url === './m1.js').steps.push(['pause', 1])
     assert.throws(() => createLinkedModuleStepper(sameBody), /await profile mismatch/)
+  }
+})
+
+test('same-body sequential awaits retain one module settlement and real program counter', () => {
+  for (const [fixture, success] of [['rosette-sequential', true], ['rosette-sequential-reject', false]]) {
+    const src = Object.fromEntries(['c', 'watch', 'sibling', 'm0', 'm1', 'm2', 'm3'].map((m) => [
+      './' + m + '.js', readFileSync(new URL('./ring-esm-fixtures/' + fixture + '/' + m + '.js', import.meta.url), 'utf8'),
+    ]))
+    const plan = lowerLinkedModuleEnvelope(compileStaticGraph(src, './c.js', { asyncDag: 'closed-scc', namespaces: true }))
+    assert.equal(describeLinkedModuleCapability(plan).capability, linkedStructuralSequentialAwaitFormat)
+    assert.throws(() => requiredLinkedEnvelopeCapability({ ...plan, format: linkedStructuralTwoAwaitFormat }), /await profile mismatch/)
+    const port = { module: './c.js', export: 'latest', cell: './m1.js:val', type: 'number' }
+    const options = { exportRead: port }
+    const machine = createLinkedModuleStepper(plan, options)
+    const prefix = []
+    for (const kind of ['start', 'resume', 'resume', 'settle']) {
+      const step = machine.step()
+      assert.equal(step.job.kind, kind)
+      assert.equal(step.job.url, kind === 'start' ? './c.js' : './m1.js')
+      assert.deepEqual(replayLinkedModulePrefix(plan, {
+        format: linkedReplayWitnessFormat, envelope: plan, prefix,
+      }, options).next, step)
+      prefix.push(step)
+    }
+    const [start, first, second, settle] = prefix
+    const body = (step) => step.after.records.find(({ id }) => id === './m1.js')
+    const hub = (step) => step.after.records.find(({ id }) => id === './m0.js')
+    assert.deepEqual(prefix.map((step) => body(step).pc), [3, 6, success ? 8 : 6, success ? 8 : 6])
+    assert.deepEqual(first.transitions, [['resuspend', './m1.js', 6]])
+    assert.equal(first.after.queue[0].kind, 'resume')
+    assert.equal(second.after.queue[0].kind, 'settle')
+    for (const step of [start, first, second]) assert.equal(hub(step).pending, 1)
+    assert.equal(prefix.flatMap(({ signals }) => signals)
+      .filter(({ kind, cell }) => kind === 'init' && cell === './m1.js:val').length, 1)
+    assert.equal(settle.transitions.filter(([tag, id]) => tag === 'release' && id === './m0.js').length, success ? 1 : 0)
+    assert.equal(machine.step(), null)
+    const result = machine.result()
+    assert.deepEqual(runLinkedModuleEnvelope(plan, options), result)
+    assert.deepEqual(result.output, success ? { ...port, value: 10 } : undefined)
+    const native = JSON.parse(execFileSync('node', ['--max-old-space-size=32',
+      fileURLToPath(new URL('./ring-esm-fixtures/native.mjs', import.meta.url)), fixture],
+    { timeout: 2000, maxBuffer: 8192, env: { PATH: process.env.PATH } }))
+    assert.deepEqual({ status: result.status, observed: result.trace.map(([, value]) => value) }, native)
   }
 })

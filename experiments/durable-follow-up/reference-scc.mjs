@@ -35,7 +35,13 @@ export function createSccTransitionStepper(entry, records, execute, splitReactio
     while (m.pc < m.body.length) {
       const [op, value] = m.body[m.pc++]
       if (op === 'observe') trace.push([m.id, value])
-      else if (op === 'await') { jobs.push([m, value, splitReactions ? 'resume' : 'settle']); return }
+      else if (op === 'await') {
+        // A resumed TLA body can suspend again. Its only promise is still
+        // unresolved; queue another body reaction, never a parent settlement.
+        if (resumed && splitReactions) transitions.push(['resuspend', m.id, m.pc])
+        jobs.push([m, value, splitReactions ? 'resume' : 'settle'])
+        return
+      }
       else if (execute(m.id, value) === 'ReferenceError') {
         if (splitReactions && resumed) jobs.push([m, 'ReferenceError', 'settle'])
         else if (m.hasTla && !resumed) jobs.push([m, 'ReferenceError'])
