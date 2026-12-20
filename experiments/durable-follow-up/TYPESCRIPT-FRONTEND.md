@@ -165,3 +165,21 @@ import of its type companion and a value re-export. Both local runner and
 one Cap’n Web batch reproduce the expected ordered trace. The older pinned
 linker's rejection remains a regression checkpoint; nothing rewrites URLs or
 elides runtime requests for compatibility.
+
+### Typed top-level await handoff
+
+The pinned `a9bc6dd` sibling async namespace profile also accepts the
+unchanged emitted JavaScript of a two-module typed fixture. It preserves
+`await pause(1)` or `await pause(0)`; the ambient declarations of
+`pause(flag: 0 | 1): Promise<void>` and `observe` inform the TypeScript
+checker only, and are erased. They do not grant runtime permission or inject
+helpers: the pinned fixture runner already models those literal host
+operations. The selected profile determines their bounded authority.
+
+On success, the state module observes its mutable cell before and after the
+await (1, then 8); the dependent entry observes the default snapshot (1)
+and live namespace export (8), in that order. On rejection, only the
+pre-await state observation runs. Both artifacts match the pinned local
+runner and a shared in-process Cap’n Web batch. A mistyped pause flag fails
+type checking; a synchronous linker rejects the actual emitted await.
+No emitted source is executed by a native JavaScript engine.

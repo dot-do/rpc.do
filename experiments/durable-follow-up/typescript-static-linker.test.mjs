@@ -117,3 +117,63 @@ test('new pinned linker accepts typed .mjs with retained requests and a value re
     rmSync(scratch, { recursive: true, force: true })
   }
 })
+
+test('typed top-level await reaches the pinned async linker without a runtime helper rewrite', async () => {
+  const revision = 'a9bc6ddce0f4fa600d8b5b80b1bf54ce2b721669'
+  const pinned = execFileSync('git', ['--no-replace-objects', 'show', revision + ':' + linkerPath],
+    { cwd: repository, timeout: 2000, maxBuffer: 65536 })
+  const scratch = mkdtempSync(join(repository, '.static-linker-'))
+  const saved = globalThis.fetch
+  try {
+    globalThis.fetch = () => { throw Error('Unexpected transport before runtime') }
+    const file = join(scratch, 'linker.mjs')
+    writeFileSync(file, pinned, { flag: 'wx' })
+    const { compileStaticGraph, runAsyncGraph, asyncNamespaceGraphFormat } = await import(pathToFileURL(file))
+    const typed = (flag) => ({
+      './types.ts': 'export type Count = number; export type PauseFlag = 0 | 1;',
+      './state.ts': 'import type { Count, PauseFlag } from "./types.js";\n' +
+        'declare function pause(flag: PauseFlag): Promise<void>;\n' +
+        'declare function observe(value: Count): void;\n' +
+        'export let count: Count = 1; export default count; observe(count);\n' +
+        'await pause(' + flag + '); count = 8; observe(count);',
+      './entry.ts': 'import snapshot, * as ns from "./state.js";\n' +
+        'declare function observe(value: number): void; observe(snapshot); observe(ns.count);',
+    })
+    const checked = ['1', '0'].map((flag) => checkAndEraseTypeScriptFixture(typed(flag)))
+    for (const [i, artifact] of checked.entries()) {
+      assert.match(artifact.javascript['./state.js'], new RegExp('await pause\\(' + (1 - i) + '\\);'))
+      assert.doesNotMatch(artifact.javascript['./state.js'], /(?:declare|types\.js)/)
+      assert.deepEqual(Object.keys(artifact.javascript).sort(), ['./entry.js', './state.js'])
+    }
+    assert.throws(() => checkAndEraseTypeScriptFixture(typed('2')),
+      (error) => error.phase === 'typecheck' && error.codes.includes(2345))
+    assert.throws(() => compileStaticGraph(checked[0].javascript, checked[0].entry, { namespaces: true }))
+    const payloads = checked.map(({ javascript, entry }) =>
+      JSON.stringify(compileStaticGraph(javascript, entry, { asyncDag: 'queued', namespaces: true })))
+    const expected = [
+      { status: 'ok', trace: [['./state.js', 1], ['./state.js', 8], ['./entry.js', 1], ['./entry.js', 8]] },
+      { status: 'FixtureRejection', trace: [['./state.js', 1]] },
+    ]
+    assert.deepEqual(payloads.map((bytes) => runAsyncGraph(JSON.parse(bytes))), expected)
+    class Endpoint extends RpcTarget {
+      run(bytes) {
+        const artifact = JSON.parse(bytes)
+        assert.equal(artifact.format, asyncNamespaceGraphFormat)
+        return runAsyncGraph(artifact)
+      }
+    }
+    const endpoint = new Endpoint()
+    let batches = 0
+    globalThis.fetch = (url, init) => {
+      assert.equal(String(url), 'https://fixture.invalid/typed-await')
+      batches++
+      return newHttpBatchRpcResponse(new Request(url, init), endpoint)
+    }
+    const rpc = RPC(http('https://fixture.invalid/typed-await'))
+    assert.deepEqual(await Promise.all(payloads.map((bytes) => rpc.run(bytes))), expected)
+    assert.equal(batches, 1)
+  } finally {
+    globalThis.fetch = saved
+    rmSync(scratch, { recursive: true, force: true })
+  }
+})
