@@ -294,3 +294,8 @@ publication. The negotiated linked-chord cohort uses the canonical envelope
 and runner, not the standalone scheduler. Success exposes live value 8;
 legal rejection and TDZ carry their expected traces without exposed output.
 This chord cohort does not assert checkpoint or step support.
+
+The newer chord pin adds reconstructive step inspection, not resumed authority.
+The wire replay reports the exact settlement job and live-cell update; it can
+reconstruct a complete result without recording any owner publication. A
+modified witness rejects and a reconstructed snapshot is refused by full run.

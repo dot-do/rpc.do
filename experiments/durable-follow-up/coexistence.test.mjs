@@ -1608,7 +1608,7 @@ test('bounded ring capability transports four/five nodes with independent siblin
 test('canonical chord negotiation exposes a live cell only on successful evaluation', async () => {
   const { compileStaticGraph: compile } = await load('chord-linked/static-esm-graph.mjs')
   const { linkedChordFormat: capability, requiredLinkedEnvelopeCapability, lowerLinkedModuleEnvelope: lower,
-    runLinkedModuleEnvelope: run } = await load('chord-linked/linked-module-envelope.mjs')
+    runLinkedModuleEnvelope: run, createLinkedModuleStepper: stepper, replayLinkedModulePrefix: replay, linkedReplayWitnessFormat } = await load('chord-linked/linked-module-envelope.mjs')
   const exportRead = { module: './c.js', export: 'latest', cell: './m3.js:val', type: 'number' }
   const profiles = [
     ['ok', 'ok', [3, 9, 8, 2, 1, 0, 2, 0]],
@@ -1624,7 +1624,12 @@ test('canonical chord negotiation exposes a live cell only on successful evaluat
   let accepted = 0, requests = 0
   class Endpoint extends RpcTarget {
     capabilities() { return [capability] }
-    run(version, plan) {
+    verify(version, plan, witness) {
+      assert.equal(requiredLinkedEnvelopeCapability(plan), version)
+      return replay(plan, witness, { exportRead })
+    }
+    run(version, plan, ...extra) {
+      assert.equal(extra.length, 0, 'full run does not accept replay state')
       assert.equal(requiredLinkedEnvelopeCapability(plan), version)
       assert.equal(version, capability)
       const result = run(plan, { exportRead })
@@ -1642,6 +1647,25 @@ test('canonical chord negotiation exposes a live cell only on successful evaluat
     assert.deepEqual(await rpc.capabilities(), [capability])
     await assert.rejects(async () => rpc.run('unsupported', plans[0]))
     await assert.rejects(async () => rpc.run(capability, { ...plans[0], format: 'unsupported' }))
+    assert.equal(accepted, 0)
+    const machine = stepper(plans[0], { exportRead })
+    const first = machine.step()
+    const second = machine.step()
+    assert.equal(first.job.kind, 'start')
+    assert.equal(second.job.kind, 'settle')
+    const beforeCell = machine.snapshot().cells.find(({ id }) => id === exportRead.cell)
+    assert.deepEqual(beforeCell.contents, { kind: 'number', value: 8 })
+    assert.notDeepEqual(first.after.cells.find(({ id }) => id === exportRead.cell), beforeCell)
+    const witness = { format: linkedReplayWitnessFormat, envelope: plans[0], prefix: [first] }
+    const invalid = copy(witness)
+    invalid.prefix[0].after.cells[0].contents = { kind: 'number', value: 999 }
+    await assert.rejects(async () => rpc.verify(capability, plans[0], invalid), /prefix mismatch/)
+    const inspected = await rpc.verify(capability, plans[0], copy(witness))
+    assert.deepEqual(inspected.next, second)
+    assert.equal(inspected.result, null)
+    const complete = await rpc.verify(capability, plans[0], { ...witness, prefix: [first, second] })
+    assert.deepEqual(complete.result, machine.result())
+    await assert.rejects(async () => rpc.run(capability, plans[0], complete.snapshot), /does not accept replay state/)
     assert.equal(accepted, 0)
     const before = requests
     const actual = await Promise.all(plans.map((p) => rpc.run(capability, p)))
