@@ -945,18 +945,24 @@ test('queued module output resumes a paused Function without re-publishing invoc
       assert(typeof checkpoint === 'string' && checkpoint === state.checkpoint, 'checkpoint not current')
       assert.equal(reply.step, state.step, 'wrong pause step')
       const result = resumePauseFunction(fn, JSON.parse(checkpoint), reply)
-      assert.equal(result.result.kind, 'return')
+      assert(['return', 'throw'].includes(result.result.kind), 'unexpected Function completion')
       state.completed = true
       published.push(['function', result.observations])
       return result
     }
   }
   const endpoint = new Endpoint(), saved = globalThis.fetch
-  let batches = 0
-  globalThis.fetch = (url, init) => {
+  let batches = 0, dropNextReply = false
+  globalThis.fetch = async (url, init) => {
     assert.equal(String(url), 'https://fixture.invalid/queued-composition')
     batches++
-    return newHttpBatchRpcResponse(new Request(url, init), endpoint)
+    const response = await newHttpBatchRpcResponse(new Request(url, init), endpoint)
+    if (dropNextReply) {
+      dropNextReply = false
+      assert(state?.completed, 'simulated reply loss must occur after terminal completion')
+      throw Error('fixture reply lost after completion')
+    }
+    return response
   }
   try {
     const rpc = RPC(http('https://fixture.invalid/queued-composition'))
@@ -974,5 +980,47 @@ test('queued module output resumes a paused Function without re-publishing invoc
     // prevents publication a second time. No external effect was dispatched.
     assert.deepEqual(resumePauseFunction(fn, JSON.parse(remoteStart.checkpoint), answer), direct)
     assert.deepEqual(published, [['module', nativeModules], ['function', nativeTape]])
+
+    // New fixture invocation. A malformed or context-swapped checkpoint must
+    // not consume its pending step. No prior invocation state carries forward.
+    state = undefined
+    const mark = published.length
+    const throwStart = await rpc.start(cap, copy(envelope))
+    const correct = JSON.parse(throwStart.checkpoint)
+    const wrongInput = { ...correct, input: correct.input + 1 }
+    const throwAnswer = { kind: 'reject', step: throwStart.step, value: 'fixture rejection' }
+    const nativeThrowTape = []
+    const nativeThrown = await (async (cell) => {
+      try { nativeThrowTape.push(cell); cell += await Promise.reject('fixture rejection'); return cell }
+      finally { nativeThrowTape.push(cell) }
+    })(a).then((value) => ({ kind: 'return', value }), (value) => ({ kind: 'throw', value }))
+    const expectedThrow = { result: nativeThrown, observations: nativeThrowTape }
+    assert.deepEqual(expectedThrow, { result: { kind: 'throw', value: 'fixture rejection' }, observations: [6, 6] })
+    // Pure replay has no authenticated invocation, so a structurally valid
+    // edited input models a DIFFERENT execution, not an authoritative reply.
+    assert.deepEqual(resumePauseFunction(fn, correct, throwAnswer), expectedThrow)
+    assert.deepEqual(resumePauseFunction(fn, wrongInput, throwAnswer), {
+      result: nativeThrown, observations: [7, 7],
+    })
+    const corrupt = [throwStart.checkpoint.slice(0, -2), JSON.stringify(wrongInput)]
+    await Promise.all(corrupt.map((bytes) => assert.rejects(async () =>
+      rpc.resume(cap, bytes, throwAnswer), /checkpoint not current/)))
+    await assert.rejects(async () => rpc.resume(cap, throwStart.checkpoint,
+      { ...throwAnswer, step: throwAnswer.step + 1 }), /wrong pause step/)
+    assert.deepEqual(published.slice(mark), [['module', nativeModules]])
+    assert.equal(state.completed, false)
+
+    // Transport uncertainty: result is lost after the owner has completed.
+    // No receipt query/recovery exists in this fixture. Retrying must not
+    // republish the Function or module observation tape.
+    dropNextReply = true
+    await assert.rejects(async () => rpc.resume(cap, throwStart.checkpoint, throwAnswer),
+      /fixture reply lost after completion/)
+    assert.equal(state.completed, true)
+    assert.deepEqual(published.slice(mark), [['module', nativeModules], ['function', nativeThrowTape]])
+    await assert.rejects(async () => rpc.resume(cap, throwStart.checkpoint, throwAnswer), /terminal invocation/)
+    for (let i = 0; i < 2; i++) assert.deepEqual(resumePauseFunction(fn, JSON.parse(throwStart.checkpoint), throwAnswer), expectedThrow)
+    assert.deepEqual(published.slice(mark), [['module', nativeModules], ['function', nativeThrowTape]])
+
   } finally { globalThis.fetch = saved }
 })

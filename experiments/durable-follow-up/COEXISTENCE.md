@@ -165,6 +165,22 @@ an effect; it does not publish anything. One output tape per admitted
 invocation does not establish crash consistency, durable ownership,
 authenticated resumption, or exactly-once external execution.
 
+### Uncertain resume response
+
+The same cohort checks a modeled rejection that executes finally,
+producing a throw completion and ordered observations [6, 6]. A truncated
+checkpoint, a wrong step, and a well-formed checkpoint containing changed
+input are denied by the in-memory owner before publishing or consuming
+the step. The stateless interpreter can replay that changed input as a
+different modeled context and produces [7, 7]; it does not authorize it.
+
+The fake transport drops a reply after owner completion. The caller sees
+a transport error, the fixture owner has already published its one tape,
+and trying the same resume again returns a terminal error. Pure replay of
+the original checkpoint still reproduces the legal throw and trace,
+privately. This verifies the distinction, not response recovery,
+authenticated authority, or persistence across crashes.
+
 ## Offline reproduction
 
 Use a local RPC checkout with Bun 1.3+, its installed TypeScript 5.9.3 and
