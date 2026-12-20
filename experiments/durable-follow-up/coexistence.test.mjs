@@ -30,6 +30,7 @@ const modules = 'portable-esm-static-graph/1'
 const asyncModules = 'portable-esm-one-await-dag/1'
 const queuedModules = 'portable-esm-queued-await-dag/1'
 const asyncNamespaces = 'portable-esm-queued-namespace-dag/1'
+const sourceRequests = 'portable-esm-static-source-requests/1'
 const pairedScc = 'portable-esm-one-await-paired-scc/1'
 const typescript = 'portable-esm-live-binding/1'
 const observation = (scope, value) => ['observe', scope, ['number', String(value)]]
@@ -178,7 +179,7 @@ test('one negotiated Cap’n Web batch transports pinned values, sync/async ESM 
     for (const [profile, plan, expected] of positive) assert.deepEqual(mux.run(protocol, profile, copy(plan)), expected)
 
     const rpc = RPC(http('https://fixture.invalid/coexistence'))
-    assert.deepEqual(await rpc.capabilities(), { protocol, profiles: [valuesV1, values, latestValues, modules, reexports, namespaces, asyncModules, queuedModules, asyncNamespaces, pairedScc, typescript] })
+    assert.deepEqual(await rpc.capabilities(), { protocol, profiles: [valuesV1, values, latestValues, modules, sourceRequests, reexports, namespaces, asyncModules, queuedModules, asyncNamespaces, pairedScc, typescript] })
     const staticPlan = positive.find(([profile]) => profile === modules)[1]
     const v2Plan = positive.find(([profile]) => profile === values)[1]
     const beforeDenied = admissions.length
@@ -531,5 +532,99 @@ test('same plan has independent invocation continuations beside restricted async
     // accepts the same snapshot. The owner fixture is what rejects a repeat.
     assert.deepEqual(resumeCell(plan, JSON.parse(cleanA.checkpoint), answer(cleanA, 0)), expected[0].completion)
     assert.deepEqual(results, expected)
+  } finally { globalThis.fetch = saved }
+})
+
+test('hermetic .mts emission and literal .mjs/.js effects coexist without duplicate initialization', async () => {
+  const dispatch = createDispatch({ runValuesV1, runValuesV2, runValuesV5, runStaticGraph, runAsyncGraph, admitEsm, runLinkedFixture })
+  const published = []
+  let requests = 0, completed = 0
+  class Endpoint extends RpcTarget {
+    capabilities() { return dispatch.capabilities() }
+    run(version, profile, plan) {
+      const result = dispatch.run(version, profile, plan)
+      completed++
+      published.push(result)
+      return result
+    }
+  }
+  const endpoint = new Endpoint()
+  const saved = globalThis.fetch
+  globalThis.fetch = (url, init) => {
+    assert.equal(String(url), 'https://fixture.invalid/source-requests')
+    requests++
+    return newHttpBatchRpcResponse(new Request(url, init), endpoint)
+  }
+  try {
+    const source = (importType) => ({
+      './types.mts': 'export type Count = number;',
+      './state.mts': 'import ' + importType + ' from "./types.mjs"; declare function observe(n: number): void; export let count: Count = 1; observe(count); count = 7;',
+      './entry.mts': 'import "./state.mjs"; import { count } from "./state.mjs"; declare function observe(n: number): void; observe(count);',
+    })
+    const explicit = checkAndEraseTypeScriptFixture(source('type { Count }'))
+    const retained = checkAndEraseTypeScriptFixture(source('{ type Count }'))
+    assert.equal(retained.entry, './entry.mjs')
+    assert.deepEqual(Object.keys(retained.javascript).sort(), ['./entry.mjs', './state.mjs', './types.mjs'])
+    assert.doesNotMatch(retained.javascript['./entry.mjs'], /require\(|module\.exports/)
+    assert.deepEqual(retained.emittedEdges.map(({ from, specifier, kind }) => [from, specifier, kind]), [
+      ['./entry.mjs', './state.mjs', 'effect-only'], ['./state.mjs', './types.mjs', 'effect-only'],
+      ['./entry.mjs', './state.mjs', 'value'],
+    ])
+    for (const specifier of ['node:fs', 'https://fixture.invalid/state.js', './state.js', '../state.mjs']) {
+      const invalid = source('type { Count }')
+      invalid['./entry.mts'] = invalid['./entry.mts'].replaceAll('./state.mjs', specifier)
+      assert.throws(() => checkAndEraseTypeScriptFixture(invalid),
+        (e) => e.phase === 'typecheck' && e.codes.includes(2307))
+    }
+    const directive = source('type { Count }')
+    directive['./entry.mts'] = '/// <reference lib="dom" />\n' + directive['./entry.mts']
+    assert.throws(() => checkAndEraseTypeScriptFixture(directive), (e) => e.phase === 'compiler-input')
+
+    const lower = (sources, entry = './entry.mjs') => compileStaticGraph(sources, entry, { sourceRequests: true })
+    // Pass TypeScript's emitted modules unchanged; do not evaluate, rename or
+    // remove the verbatim empty import to make the linker accept it.
+    const first = lower(explicit.javascript, explicit.entry)
+    const second = lower(retained.javascript, retained.entry)
+    const literal = {
+      './entry.mjs': 'import "./setup.mjs"; import "./setup.js"; import "./setup.mjs"; import { value } from "./data.js"; observe(value);',
+      './setup.mjs': 'observe(11);',
+      './setup.js': 'observe(12);',
+      './data.js': 'import "./setup.mjs"; export const value = 13; observe(value);',
+    }
+    const third = lower(literal)
+    assert.deepEqual(first.modules.find((m) => m.url === './state.mjs').requests, [])
+    assert.deepEqual(second.modules.find((m) => m.url === './state.mjs').requests, ['./types.mjs'])
+    assert.deepEqual(third.modules.find((m) => m.url === './entry.mjs').requests, ['./setup.mjs', './setup.js', './data.js'])
+    assert.throws(() => lower({ ...literal, './setup.mjs': 'import "./missing.mjs";' }), /Missing effect module/)
+    assert.throws(() => lower({ ...literal, './setup.mjs': 'import "bare-package";' }))
+    assert.equal(requests, 0)
+    assert.deepEqual(published, [])
+
+    const traces = [
+      [observation('./state.mjs', 1), observation('./entry.mjs', 7)],
+      [observation('./state.mjs', 1), observation('./entry.mjs', 7)],
+      [observation('./setup.mjs', 11), observation('./setup.js', 12), observation('./data.js', 13), observation('./entry.mjs', 13)],
+    ]
+    const expected = traces.map((trace) => ({ completion: ['ok', ['undefined']], trace }))
+    assert.deepEqual([first, second, third].map((p) => dispatch.run(protocol, sourceRequests, copy(p))), expected)
+    const rpc = RPC(http('https://fixture.invalid/source-requests'))
+    assert((await rpc.capabilities()).profiles.includes(sourceRequests))
+    const forged = copy(third)
+    forged.modules.find((m) => m.url === './entry.mjs').requests.splice(1, 1)
+    const before = requests
+    const results = await Promise.allSettled([
+      rpc.run(protocol, sourceRequests, first),
+      rpc.run(protocol, modules, second),
+      rpc.run(protocol, sourceRequests, second),
+      rpc.run(protocol, sourceRequests, forged),
+      rpc.run(protocol, sourceRequests, third),
+    ])
+    assert.equal(requests - before, 1)
+    assert.equal(completed, 3)
+    assert.match(String(results[1].reason), /profile mismatch/)
+    assert.match(String(results[3].reason), /Invalid request list/)
+    assert.deepEqual(results.map((r) => r.status), ['fulfilled', 'rejected', 'fulfilled', 'rejected', 'fulfilled'])
+    assert.deepEqual(results.filter((r) => r.status === 'fulfilled').map(({ value }) => value), expected)
+    assert.deepEqual(published, expected)
   } finally { globalThis.fetch = saved }
 })

@@ -1,9 +1,10 @@
 # Portable-program coexistence checkpoint
 
 One Cap’n Web HTTP batch carries twenty-three independently dispatched calls through
-`portable-program-dispatch/1`: nineteen modeled outcomes and four admission or resource failures. The eleven pinned
+`portable-program-dispatch/1`: nineteen modeled outcomes and four admission or resource failures. The twelve pinned
 profiles remain distinct: `portable-values/1`, `portable-values/2`, `portable-values/5`,
-`portable-esm-static-graph/1`, `portable-esm-static-reexports/1`,
+`portable-esm-static-graph/1`, `portable-esm-static-source-requests/1`,
+`portable-esm-static-reexports/1`,
 `portable-esm-static-namespace/1`,
 `portable-esm-one-await-dag/1`,
 `portable-esm-queued-await-dag/1`, `portable-esm-queued-namespace-dag/1`,
@@ -75,6 +76,23 @@ test input, not an authenticated principal. No persistence, cryptographic
 binding, cross-process recovery or authenticated durable checkpoint is
 implemented or established. The older namespace DAG profile still rejects
 cycles; the separate SCC profile permits only the explicitly bounded case.
+
+## Literal source request cohort
+
+Pinned .mts fixtures emit .mjs without a rename or an execution step.
+An explicit type-only declaration erases its dependency; a verbatim empty
+import retains it. Two references to the same state module initialize it
+once per graph instance, and the entry observes the live value. Separate
+literal setup.mjs and setup.js requests preserve source order while a
+repeated/diamond request for setup.mjs yields only one observation.
+Wrong profile and forged request-list artifacts are isolated in the same
+batch. Missing, ambient, out-of-root and non-allowlisted dependencies
+reject before submitting a plan.
+
+A future durable owner would have to persist the exact admitted program
+and module-instance identity and distinguish resuming that instance from
+starting a new one. The deduplication here is only within one evaluation;
+it does not cover host effects, crash recovery or an external receipt.
 
 ## Offline reproduction
 
