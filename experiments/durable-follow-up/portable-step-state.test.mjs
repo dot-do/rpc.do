@@ -948,3 +948,71 @@ test('default expressions share eager semantics and only read the selected condi
     assert.throws(() => startPauseFunction(invalid, 1), /Outside/)
   }
 })
+
+test('read-only rest arrays are fresh at sequential helper activations across pauses', async () => {
+  const { startSteppedPauseFunction, resumeSteppedPauseFunction } = await import('./portable-step-state.mjs')
+  const source = "export async function run(cell){const helper = async (a = 9, ...r) => {observe(a); observe(r[0]); observe(r.length); return r[1] + await pause('rest');}; try {return await helper(undefined, cell = cell + 1, cell = cell * 2) + await helper(null, cell = cell + 1, cell = cell * 2);} finally {observe(cell);} }"
+  const plan = clone(lowerPause(source, {functionPort: true}))
+  const tape = []
+  const labels = []
+  const observe = (value) => tape.push(value)
+  const pause = async (label) => { labels.push(label); return 5 }
+  const native = async (cell) => {
+    const helper = async (a = 9, ...r) => {
+      observe(a); observe(r[0]); observe(r.length); return r[1] + await pause('rest')
+    }
+    try {
+      return await helper(undefined, cell = cell + 1, cell = cell * 2) +
+        await helper(null, cell = cell + 1, cell = cell * 2)
+    } finally { observe(cell) }
+  }
+  const expected = {result: {kind: 'return', value: await native(2)}, observations: tape}
+  let a = startSteppedPauseFunction(plan, 2)
+  let b = startPauseFunction(plan, 2)
+  let carried
+  const ids = new Set()
+  for (const [i, rest] of [[3, 6], [7, 14]].entries()) {
+    assert.deepEqual([a.label, a.step, a.checkpoint.frame.rest], [labels[i], b.step, rest])
+    assert.notEqual(a.checkpoint.frame.rest, carried)
+    carried = a.checkpoint.frame.rest
+    ids.add(a.step)
+    const reply = {kind: 'resolve', value: 5, step: a.step}
+    for (const mutate of [(r) => r.reverse(), (r) => r.push(null), (r) => r.pop()]) {
+      const forged = clone(a.checkpoint)
+      mutate(forged.frame.rest)
+      assert.throws(() => resumeSteppedPauseFunction(plan, forged, reply), /Outside/)
+    }
+    a = resumeSteppedPauseFunction(plan, clone(a.checkpoint), reply)
+    b = resumePauseFunction(plan, clone(b.checkpoint), reply)
+  }
+  assert.equal(ids.size, 2)
+  assert.deepEqual(a, expected)
+  assert.deepEqual(b, expected)
+  assert.deepEqual(expected, {result: {kind: 'return', value: 30}, observations: [9,3,2,null,7,2,14]})
+  for (const count of [-1, 1, 4, 2.5]) {
+    const invalid = clone(plan)
+    invalid.instructions.find(([op]) => op === 'callHelper')[3] = count
+    assert.throws(() => startSteppedPauseFunction(invalid, 2), /Outside/)
+    assert.throws(() => startPauseFunction(invalid, 2), /Outside/)
+  }
+  for (const expression of ['r', 'r === r', 'r[0] = 5', 'r[3]', 'r[cell]', 'r.push(9)']) {
+    assert.throws(() => lowerPause(source.replace('observe(r[0])', 'observe(' + expression + ')'), {functionPort: true}), /Outside/)
+  }
+  assert.throws(() => lowerPause(source.replace('...r)', '...r,)'), {functionPort: true}), /Outside/)
+  assert.throws(() => lowerPause(source.replace('cell = cell + 1, cell = cell * 2)', 'undefined, null)'), {functionPort: true}), /Outside/)
+})
+
+test('empty rest and null entries are distinguishable without general undefined values', async () => {
+  const { startSteppedPauseFunction } = await import('./portable-step-state.mjs')
+  for (const actual of ['', 'null']) {
+    const source = "export async function run(cell){const helper = async (...r) => {observe(r.length); return r[0] === undefined;}; return await helper(" + actual + ");}"
+    const tape = []
+    const native = async (...r) => { tape.push(r.length); return r[0] === undefined }
+    const result = actual ? await native(null) : await native()
+    const expected = {result: {kind: 'return', value: result}, observations: tape}
+    const plan = clone(lowerPause(source, {functionPort: true}))
+    assert.deepEqual(startSteppedPauseFunction(plan, 0), expected)
+    assert.deepEqual(startPauseFunction(plan, 0), expected)
+    if (!actual) assert.throws(() => lowerPause(source.replace('r[0] === undefined', 'r[0]'), {functionPort: true}), /Outside/)
+  }
+})

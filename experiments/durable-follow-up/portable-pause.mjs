@@ -1,6 +1,6 @@
 import ts from 'typescript'
 import { admitLoops, executionStepLimit, loopNestingLimit, makeLoopPending, pauseOccurrence, validLoopLabel } from './portable-loop-shape.mjs'
-import { bindHelperParameters, helperCallShape, helperDefaultPrefix, helperOffset, isHelperDefaultOperator } from './portable-helper-location.mjs'
+import { admitRestRead, bindHelperParameters, helperCallShape, helperDefaultPrefix, helperOffset, helperRestLimit, isHelperDefaultOperator, readRest } from './portable-helper-location.mjs'
 import { lowerEagerTerm } from './portable-eager-lowering.mjs'
 import { isEagerOperator, applyEagerOperator } from './portable-operators.mjs'
 import { completion, handlerAccepts, afterCleanup } from './portable-completion.mjs'
@@ -50,6 +50,7 @@ export function lowerPause(source, { functionPort = false, sync = false } = {}) 
   let helperBody
   const helperParameters = []
   const helperDefaults = []
+  let helperRestName
   const defaultLiteral = (node) => node.kind === ts.SyntaxKind.NullKeyword ? null :
     node.kind === ts.SyntaxKind.TrueKeyword ? true :
     node.kind === ts.SyntaxKind.FalseKeyword ? false :
@@ -83,16 +84,21 @@ export function lowerPause(source, { functionPort = false, sync = false } = {}) 
     const arrow = binding.initializer
     need(ts.isIdentifier(binding.name) && binding.name.text === 'helper' && !binding.type &&
       !binding.exclamationToken && arrow && ts.isArrowFunction(arrow) && !arrow.type &&
-      !arrow.typeParameters && arrow.parameters.length <= (functionPort ? 2 : 0) && arrow.modifiers?.length === 1 &&
+      !arrow.typeParameters && arrow.parameters.length <= (functionPort ? 3 : 0) && arrow.modifiers?.length === 1 &&
       arrow.modifiers[0].kind === ts.SyntaxKind.AsyncKeyword && ts.isBlock(arrow.body))
     // All parameter names shadow the capture during initialization, even
     // when their respective slots have not yet been initialized.
-    for (const param of arrow.parameters) {
+    for (const [index, param] of arrow.parameters.entries()) {
       need(ts.isIdentifier(param.name) && (param.name.text === cellName || /^(?:[a-z]|arg[0-9]?)$/.test(param.name.text)) &&
-        !param.type && !param.dotDotDotToken && !param.questionToken && !param.modifiers?.length &&
-        !helperParameters.includes(param.name.text))
-      helperParameters.push(param.name.text)
+        !param.type && !param.questionToken && !param.modifiers?.length && !helperParameters.includes(param.name.text))
+      if (param.dotDotDotToken) {
+        need(functionPort && index === arrow.parameters.length - 1 && !arrow.parameters.hasTrailingComma &&
+          !param.initializer && param.name.text !== cellName)
+        helperRestName = param.name.text
+      } else helperParameters.push(param.name.text)
     }
+    need(helperParameters.length <= 2)
+    if (helperRestName) helperDefaults.push(['helperRest', helperParameters.length])
     for (const [index, param] of arrow.parameters.entries()) {
       if (param.initializer) {
         const init = param.initializer
@@ -131,6 +137,14 @@ export function lowerPause(source, { functionPort = false, sync = false } = {}) 
     }
     need(instructions.length < 42)
   }
+  const isRestName = (node) => loweringHelper && helperRestName && ts.isIdentifier(node) && node.text === helperRestName
+  function restIndex(node) {
+    if (!ts.isElementAccessExpression(node) || !isRestName(node.expression)) return undefined
+    need(!node.questionDotToken && ts.isNumericLiteral(node.argumentExpression) &&
+      /^[0-9]$/.test(node.argumentExpression.getText()) && Number(node.argumentExpression.text) < helperRestLimit)
+    return Number(node.argumentExpression.text)
+  }
+
   function emit(instructions, n, depth) {
     need(n && depth <= 16 && instructions.length < 40)
     if (ts.isParenthesizedExpression(n)) return emit(instructions, n.expression, depth + 1)
@@ -139,6 +153,11 @@ export function lowerPause(source, { functionPort = false, sync = false } = {}) 
       instructions.push(['push', Number(n.text)])
     } else if (n.kind === ts.SyntaxKind.TrueKeyword || n.kind === ts.SyntaxKind.FalseKeyword) {
       instructions.push(['push', n.kind === ts.SyntaxKind.TrueKeyword])
+    } else if (ts.isPropertyAccessExpression(n) && isRestName(n.expression)) {
+      need(!n.questionDotToken && n.name.text === 'length')
+      instructions.push(['getRestLength'])
+    } else if (ts.isElementAccessExpression(n) && isRestName(n.expression)) {
+      instructions.push(['getRestIndex', restIndex(n)])
     } else if (functionPort && n.kind === ts.SyntaxKind.NullKeyword) instructions.push(['pushNull'])
     else if (ts.isIdentifier(n)) {
       const index = loweringHelper ? helperParameters.indexOf(n.text) : -1
@@ -159,6 +178,12 @@ export function lowerPause(source, { functionPort = false, sync = false } = {}) 
       join[1] = instructions.length
     } else if (ts.isBinaryExpression(n)) {
       const op = n.operatorToken.getText()
+      if (op === '===' && loweringHelper && helperRestName) {
+        const undefinedIdentifier = (x) => ts.isIdentifier(x) && x.text === 'undefined'
+        const index = undefinedIdentifier(n.right) ? restIndex(n.left) :
+          undefinedIdentifier(n.left) ? restIndex(n.right) : undefined
+        if (index !== undefined) { instructions.push(['checkRestMissing', index]); return }
+      }
       if (op === '=') {
         need(cellName && ts.isIdentifier(n.left) && n.left.text === cellName &&
           (!loweringHelper || !helperParameters.includes(cellName)))
@@ -189,7 +214,7 @@ export function lowerPause(source, { functionPort = false, sync = false } = {}) 
       if (helperBody && ts.isCallExpression(call) && !call.questionDotToken && !call.typeArguments &&
           ts.isIdentifier(call.expression) && call.expression.text === 'helper') {
         const arity = helperParameters.length
-        need(!loweringHelper && call.arguments.length <= arity)
+        need(!loweringHelper && call.arguments.length <= arity + (helperRestName ? helperRestLimit : 0))
         let supplied = 0
         for (let i = 0; i < arity; i++) {
           const argument = call.arguments[i]
@@ -201,7 +226,11 @@ export function lowerPause(source, { functionPort = false, sync = false } = {}) 
           }
         }
         const full = (1 << arity) - 1
-        instructions.push(arity === 0 ? ['callHelper'] :
+        if (helperRestName) {
+          const rest = call.arguments.slice(arity)
+          for (const argument of rest) emit(instructions, argument, depth + 1)
+          instructions.push(['callHelper', arity, supplied, rest.length])
+        } else instructions.push(arity === 0 ? ['callHelper'] :
           supplied === full ? ['callHelper', arity] : ['callHelper', arity, supplied])
         return
       }
@@ -364,7 +393,7 @@ function validatePlan(plan, functionPort = false) {
     }
     for (const [i, row] of rows.entries()) {
       if (i < prefix) continue
-      need(depths.has(i) && Array.isArray(row) && (row.length === 1 || row.length === 2 || row.length === 3 && ['loopFalse', 'loopBreak', 'loopContinue', 'callHelper'].includes(row[0]) || row[0] === 'loopProtect' && (row.length === 4 || row.length === 5)))
+      need(depths.has(i) && Array.isArray(row) && (row.length === 1 || row.length === 2 || row.length === 3 && ['loopFalse', 'loopBreak', 'loopContinue', 'callHelper'].includes(row[0]) || row[0] === 'loopProtect' && (row.length === 4 || row.length === 5) || row[0] === 'callHelper' && row.length === 4))
       const depth = depths.get(i)
       const [op, arg] = row
       const next = (d) => edge(i + 1, d)
@@ -425,6 +454,10 @@ function validatePlan(plan, functionPort = false) {
           (parameterCount === undefined || parameterCount === arity))
         parameterCount = arity
         next(depth + 1 - count)
+      } else if (['getRestLength', 'getRestIndex', 'checkRestMissing'].includes(op)) {
+        need(functionPort)
+        admitRestRead(row, isHelper, rows, need)
+        next(depth + 1)
       } else if (op === 'getHelperParam') {
         need(functionPort && isHelper && row.length === 2 && Number.isInteger(arg) && arg >= 0 && arg < parameterCount)
         next(depth + 1)
@@ -460,7 +493,7 @@ function drive(plan, replies, input, tape) {
   let used = 0
   let fuel = executionStepLimit
   let cell = plan.format === pauseFunctionFormat ? input : plan.initial
-  function runBlock(rows, offset, phase, parameters = [], enterAt = 0) {
+  function runBlock(rows, offset, phase, parameters = [], enterAt = 0, rest = null) {
     const stack = []
     let loopPending = null
     for (let pc = enterAt; pc < rows.length; pc++) {
@@ -479,11 +512,12 @@ function drive(plan, replies, input, tape) {
         // frame steps. Pure replay reconstructs both from the reply journal.
         const entry = bindHelperParameters(stack, rows[pc], plan.helper, cell, need)
         if (entry.error) return entry.error
-        const resolved = runBlock(plan.helper, helperOffset(plan, phase, pc), 'helper', entry.parameters, entry.pc)
+        const resolved = runBlock(plan.helper, helperOffset(plan, phase, pc), 'helper', entry.parameters, entry.pc, entry.rest)
         if (resolved.kind !== 'return') return resolved
         stack.push(resolved.value)
       } else if (op === 'pushNull') stack.push(null)
       else if (op === 'getHelperParam') stack.push(parameters[arg])
+      else if (['getRestLength', 'getRestIndex', 'checkRestMissing'].includes(op)) stack.push(readRest(rows[pc], rest))
       else if (op === 'loopProtect') {
         loopPending = makeLoopPending(rows[pc])
       } else if (op === 'loopResume') {

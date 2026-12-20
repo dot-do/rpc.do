@@ -346,7 +346,7 @@ capture intact. Admission checks uniform call-site arity and bounds
 parameter reads to the callee. Stepped snapshots replay the parameters
 rather than trusting supplied values. Authored native controls cover
 capture mutation, operand order, and pauses before and after frame entry.
-Parameter assignment, rest bindings, recursive calls, and dynamic
+Parameter assignment, recursive calls, and dynamic
 targets remain unsupported.
 
 Bounded default parameters support literal integer, boolean, and null
@@ -379,3 +379,14 @@ Admission validates both arms even when one cannot run. Default TDZ
 reads still become language throws. Out-of-profile numeric values are
 host boundary failures, not catchable exceptions. Calls, assignment,
 await, and other effects are not admitted inside these trees.
+
+A final helper formal may collect up to three extra evaluated scalar
+arguments in a fresh, dense, read-only frame array. This is a bounded
+rest binding, not an exposed general array value. The helper can read
+`r.length`, a literal index guaranteed present at every static call
+site, or compare such an index to `undefined` to test absence without
+encoding it as null. Actual null entries stay present. Admission checks
+arity, masks, counts, frame scope, and definite index presence before
+running; replay reconstructs the array and rejects modified contents.
+Raw undefined rest operands, direct out-of-range reads, array identity,
+mutation, dynamic indexing, and spread are outside the profile.

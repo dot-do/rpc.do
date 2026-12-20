@@ -30,17 +30,39 @@ const countBits = (mask) => (mask & 1) + ((mask >> 1) & 1)
 const scalar = (x) => x === null || typeof x === 'boolean' ||
   Number.isSafeInteger(x) && x >= 0 && x <= 999999 && !Object.is(x, -0)
 
+export const helperRestLimit = 3
+
 export function helperCallShape(row, functionPort, body, need) {
   need(Array.isArray(body))
-  if (row.length === 1) return { arity: 0, mask: 0, count: 0 }
-  const [, arity, supplied] = row
-  need(functionPort && (arity === 1 || arity === 2))
+  const rest = body[0]?.[0] === 'helperRest'
+  if (row.length === 1) {
+    need(!rest)
+    return { arity: 0, mask: 0, count: 0, restCount: null }
+  }
+  const [, arity, supplied, restCount] = row
+  need(functionPort && Number.isInteger(arity) && arity <= 2 && arity >= (rest ? 0 : 1))
   const full = (1 << arity) - 1
-  need(row.length === 2 || row.length === 3 && Number.isInteger(supplied) && supplied >= 0 && supplied < full)
+  if (rest) need(row.length === 4 && Number.isInteger(restCount) && restCount >= 0 && restCount <= helperRestLimit)
+  else need(row.length === 2 || row.length === 3 && supplied < full)
   const mask = row.length === 2 ? full : supplied
-  const { defaults } = helperDefaultPrefix(body, arity, need)
+  need(Number.isInteger(mask) && mask >= 0 && mask <= full)
+  const { pc, defaults } = helperDefaultPrefix(body, arity, need)
   need((mask | defaults) === full)
-  return { arity, mask, count: countBits(mask) }
+  if (rest) for (const entry of body.slice(pc)) {
+    if (entry?.[0] === 'getRestIndex') need(Number.isInteger(entry[1]) && entry[1] >= 0 && entry[1] < restCount)
+  }
+  return { arity, mask, count: countBits(mask) + (rest ? restCount : 0), restCount: rest ? restCount : null }
+}
+
+export function admitRestRead(row, helper, body, need) {
+  need(helper && body[0]?.[0] === 'helperRest')
+  if (row[0] === 'getRestLength') need(row.length === 1)
+  else need(row.length === 2 && Number.isInteger(row[1]) && row[1] >= 0 && row[1] < helperRestLimit)
+}
+
+export function readRest([op, index], rest) {
+  if (op === 'getRestLength') return rest.length
+  return op === 'checkRestMissing' ? index >= rest.length : rest[index]
 }
 
 const defaultOperators = new Set(['+', '-', '*', '%', '<', '==='])
@@ -92,6 +114,10 @@ function evaluateDefaultExpression([op, arg, left, right], parameters, capture, 
 
 export function helperDefaultPrefix(body, arity, need) {
   let pc = 0
+  if (body[0]?.[0] === 'helperRest') {
+    need(body[0].length === 2 && body[0][1] === arity)
+    pc++
+  }
   let defaults = 0
   let last = -1
   while (body[pc]?.[0] === 'defaultHelperParam') {
@@ -108,11 +134,11 @@ export function helperDefaultPrefix(body, arity, need) {
 }
 
 export function bindHelperParameters(stack, row, body, capture, need) {
-  const { arity, mask, count } = helperCallShape(row, true, body, need)
+  const { arity, mask, count, restCount } = helperCallShape(row, true, body, need)
   const { pc } = helperDefaultPrefix(body, arity, need)
   const supplied = stack.splice(stack.length - count, count)
   const parameters = []
-  let nextDefault = 0
+  let nextDefault = restCount === null ? 0 : 1
   let nextSupplied = 0
   for (let i = 0; i < arity; i++) {
     const fallback = nextDefault < pc && body[nextDefault][1] === i ? body[nextDefault++] : null
@@ -125,5 +151,5 @@ export function bindHelperParameters(stack, row, body, capture, need) {
     if (result.error) return result
     parameters.push(result.value)
   }
-  return { parameters, pc }
+  return { parameters, pc, rest: restCount === null ? null : supplied.slice(nextSupplied) }
 }
