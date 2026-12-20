@@ -109,3 +109,37 @@ test('body rejection enters finally but an out-of-language abort does not', () =
   malformed.cleanup.unshift(['bad'])
   assert.throws(() => startPause(malformed), /Outside/)
 })
+
+test('one active entry invocation retains its mutable lexical cell across both pauses', async () => {
+  const source = "export async function run(){ let cell = 2; try { cell = cell + await pause('body'); return cell; } finally { await pause('cleanup'); ifunavailable; } }"
+  // Unresolved variables must not become implicit host reads.
+  assert.throws(() => lowerPause(source), /Outside/)
+  const plan = lowerPause(source.replace('ifunavailable;', 'return cell = cell + 3;'))
+  const body = startPause(plan)
+  const clean = resumePause(plan, roundTrip(body.checkpoint), { kind: 'resolve', step: body.step, value: 7 })
+  const result = resumePause(plan, roundTrip(clean.checkpoint), { kind: 'resolve', step: clean.step, value: 0 })
+  const trace = []
+  const pause = async (label) => { trace.push(label); return label === 'body' ? 7 : 0 }
+  async function native() {
+    let cell = 2
+    try { cell = cell + await pause('body'); return cell }
+    finally { await pause('cleanup'); return cell = cell + 3 }
+  }
+  assert.deepEqual(result, { kind: 'return', value: await native() })
+  assert.deepEqual(trace, [body.label, clean.label])
+  assert.deepEqual(result, { kind: 'return', value: 12 })
+  assert.throws(() => resumePause({ ...plan, initial: 4 }, roundTrip(clean.checkpoint),
+    { kind: 'resolve', step: clean.step, value: 0 }), /Outside/)
+  const other = resumePause(plan, roundTrip(startPause(plan).checkpoint), { kind: 'resolve', step: body.step, value: 4 })
+  assert.deepEqual(resumePause(plan, roundTrip(other.checkpoint), { kind: 'resolve', step: clean.step, value: 0 }),
+    { kind: 'return', value: 9 })
+})
+
+test('pending primitive return is captured before cleanup changes the cell', () => {
+  const plan = lowerPause("export async function run(){ let cell = 2; try { return cell; } finally { cell = await pause('new-value'); } }")
+  const pending = startPause(plan)
+  assert.deepEqual(resumePause(plan, roundTrip(pending.checkpoint), { kind: 'resolve', step: pending.step, value: 9 }),
+    { kind: 'return', value: 2 })
+  const invalid = { ...plan, initial: null }
+  assert.throws(() => startPause(invalid), /Outside/)
+})

@@ -52,5 +52,44 @@ further cleanup. Checkpoints include both plan segments in the exact pin;
 missing or shifted prior replies cannot advance to a cleanup step.
 
 Native authored traces cover normal cleanup after return or throw, overriding
-return and rejection, and cleanup ordering. The fixture has no general
+return and rejection, and cleanup ordering. The version 2 fixture had no general
 try stack, catch, loops, local environments, or async scheduling semantics.
+
+## Lexical cell and semantic unification
+
+Version 3 allows one optional function-local `let cell` initialized to a
+bounded integer literal before the protected expression. Loads and stores
+are explicit stack operations and rejected if the plan declares no cell.
+Assignment evaluates its RHS before writing and yields the assigned value.
+The active entry invocation carries this cell through the protected and
+cleanup blocks. Two independent resumptions do not share it. In this pure
+fixture the immutable plan and settled reply history reconstruct it; nothing
+serializes a native closure, stack, or process-local object. The plan pin
+includes the initializer. This demonstrates neither nested call-frame persistence
+nor captured alias identity.
+
+Unification plan:
+1. Give both frontends one IR contract for primitive values, Completion
+   records (normal, return, throw, break, continue; pause is a VM outcome),
+   and instruction terms. Keep the Values interpreter as a synchronous
+   reference oracle while moving only agreed operations into the VM.
+2. Replace recursive evaluator continuations incrementally with explicit
+   frame variants: statement PC, expression operand stack, call frame and
+   return destination, loop targets, protected and cleanup frames with
+   pending completion. Use one dispatch for sync and bounded paused runs.
+3. Store environment frames as maps from names or resolved slots to stable
+   cell IDs, and heap values/closures as references, not copied objects.
+   Checkpoint by serializing frames, cells, heap, next allocation IDs, pending
+   completions, and reply history; define alias-preserving restore and compare
+   against the existing native-authored Values cases. Keep numeric special
+   values and opaque language faults explicit in the serialized model.
+4. Introduce an external typed step protocol with an authenticated session,
+   exact plan pin, unique occurrence and committed-once result; do not reuse
+   the fixture's replay as external-effect deduplication. Only after
+   pause/resume equivalence of shared instructions should async job queues
+   and broader host effects receive separate semantics.
+
+Parity targets: same completion and heap relation for synchronous executions
+and finite granted replies after every paused boundary, consuming each
+reply exactly once in the logical trace. The fixture tests one mutable slot
+and its pending return value, not that broader claim.
