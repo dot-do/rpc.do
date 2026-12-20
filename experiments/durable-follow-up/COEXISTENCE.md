@@ -355,3 +355,10 @@ under the single-await structural SCC capability, with native success and
 rejection traces. A legacy and a structural ring return the same outcome.
 Over-budget edges, a second await, and a mismatched legacy descriptor fail
 before publication; valid results are recorded per artifact.
+
+The structural cohort also negotiates its distinct two-await capability.
+Held-out parallel and cross-branch serial cases agree with pinned native
+traces; parallel rejection preserves already-started work, and false
+one-await or same-body requests publish nothing. In the same batch, a
+separate Function uses its post-argument capture and earlier initialized
+parameter to bind [7, 7] and matches native return and observations.
