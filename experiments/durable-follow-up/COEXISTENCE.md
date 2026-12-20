@@ -327,3 +327,11 @@ dispatch. A descriptor claiming combined reactions for the split-reaction
 plan is rejected without entering the publication tape. The labeled-cleanup
 cohort confirms two pending outer continues survive suspension, an altered
 inner label is refused, and the terminal tape matches authored native logic.
+
+The same common resolver admits deferred bundle and chord requests in one
+batch, rejects cross-family descriptors before publication, and agrees with
+each direct evaluator. In a separate owner-driven composition, Module value
+6 suspends while evaluating the first helper argument; the caller has not
+entered the helper. Left-to-right evaluation binds [9, 18], then the helper
+suspends; reversing parameters in the supplied checkpoint is refused. The
+terminal numerical result 31 and observations agree with native logic.

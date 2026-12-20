@@ -1402,8 +1402,8 @@ test('negotiated Function instruction steps restore JSON state without accepting
   } finally { globalThis.fetch = saved }
 })
 
-for (const mode of ['helpers', 'loop', 'jump', 'return', 'throw', 'nested', 'labeled-cleanup']) test(`owner-stepped Module output feeds Function: ${mode}`, async () => {
-  const labeled = mode === 'labeled-cleanup'
+for (const mode of ['helpers', 'loop', 'jump', 'return', 'throw', 'nested', 'labeled-cleanup', 'arguments']) test(`owner-stepped Module output feeds Function: ${mode}`, async () => {
+  const labeled = mode === 'labeled-cleanup', args = mode === 'arguments'
   const nested = mode === 'nested', loop = mode === 'loop', jump = mode === 'jump', override = ['return', 'throw'].includes(mode)
   const { compileStaticGraph: compile } = await load('step-linked/static-esm-graph.mjs')
   const { lowerLinkedModuleEnvelope, createLinkedModuleStepper, runLinkedModuleEnvelope,
@@ -1417,8 +1417,10 @@ for (const mode of ['helpers', 'loop', 'jump', 'return', 'throw', 'nested', 'lab
     './b.js': 'observe(3); await pause(1); export const b = 4; observe(b);',
     './c.js': "import { a } from './a.js'; import { b } from './b.js'; observe(a); observe(b);",
   }, './c.js', { asyncDag: 'queued' }))
-  const repliesFor = labeled ? [7, 8] : nested ? [0, 0, 0] : loop ? [1, 1, 2] : jump ? [7, 8] : override ? [9] : [4, 6]
-  const plan = lowerPause(labeled
+  const repliesFor = args ? [3, 4] : labeled ? [7, 8] : nested ? [0, 0, 0] : loop ? [1, 1, 2] : jump ? [7, 8] : override ? [9] : [4, 6]
+  const plan = lowerPause(args
+    ? "export async function run(cell){ const helper = async (a,b) => { observe(a); observe(b); return a + b + await pause('body'); }; return await helper(cell = cell + await pause('argument'), cell = cell * 2); }"
+    : labeled
     ? "export async function run(cell){try{outer:while(cell < 8){inner:while(true){cell = cell + 1; try{continue outer;}finally{observe(await pause('cleanup'));} } observe(40); } return cell;}finally{observe(cell + 10);}}"
     : nested
     ? "export async function run(cell){ try { while(cell < 11){ while(cell < 10){ while(cell){ cell = cell + 1; await pause('deep'); if(cell < 9){continue;} break; } cell = cell + 2; break; } observe(cell); } return cell; } finally { observe(cell); } }"
@@ -1558,6 +1560,17 @@ for (const mode of ['helpers', 'loop', 'jump', 'return', 'throw', 'nested', 'lab
       }
       steps.push(stepped.step)
       const reply = { kind: 'resolve', step: stepped.step, value: repliesFor[steps.length - 1] }
+      if (args && chronology.length === 1) {
+        assert.equal(stepped.checkpoint.caller, null)
+        assert.deepEqual(stepped.checkpoint.frame.operands, [6])
+      }
+      if (args && chronology.length === 2) {
+        assert.deepEqual(stepped.checkpoint.frame.parameters, [9, 18])
+        const forged = copy(stepped.checkpoint)
+        forged.frame.parameters.reverse()
+        await assert.rejects(async () => rpc.resumeFunction(functionCap, forged, reply), /wrong function checkpoint/)
+        assert.deepEqual(published, [['module', full.trace]])
+      }
       if (labeled) {
         assert.equal(stepped.checkpoint.loopPending.label, 'outer')
         assert.equal(stepped.checkpoint.loopPending.record.kind, 'continue')
@@ -1576,8 +1589,17 @@ for (const mode of ['helpers', 'loop', 'jump', 'return', 'throw', 'nested', 'lab
       old = resumePauseFunction(plan, old.checkpoint, reply)
       stepped = await rpc.resumeFunction(functionCap, copy(stepped.checkpoint), reply)
     }
-    assert.deepEqual(chronology, labeled ? ['cleanup','cleanup'] : jump ? ['continue', 'break'] : override ? ['override'] : nested ? ['deep', 'deep', 'deep'] : repliesFor.map(() => 'delta'))
+    assert.deepEqual(chronology, args ? ['argument','body'] : labeled ? ['cleanup','cleanup'] : jump ? ['continue', 'break'] : override ? ['override'] : nested ? ['deep', 'deep', 'deep'] : repliesFor.map(() => 'delta'))
     assert.deepEqual(stepped, old)
+    if (args) {
+      let value = full.output.value
+      const observations = []
+      const helper = async (a,b) => { observations.push(a,b); return a + b + await Promise.resolve(4) }
+      const expected = await helper(value = value + await Promise.resolve(3), value = value * 2)
+      assert.deepEqual(stepped, { result: { kind: 'return', value: expected }, observations })
+      assert.deepEqual(published, [['module', full.trace], ['function', [9,18]]])
+      return
+    }
     if (labeled) {
       let value = full.output.value
       const observations = [], replies = [...repliesFor]
@@ -1762,7 +1784,8 @@ test('two serial chord settlements coexist with independently scoped labeled Fun
   const { linkedChordParallelFormat: parallel, requiredLinkedEnvelopeCapability: checkParallel,
     lowerLinkedModuleEnvelope: lowerParallel, createLinkedModuleStepper: parallelStepper,
     replayLinkedModulePrefix: replayParallel, linkedReplayWitnessFormat, describeLinkedChordCapability: describe,
-    runLinkedChordDispatch: dispatch } = await load('parallel-linked/linked-module-envelope.mjs')
+    runLinkedChordDispatch: dispatch, describeLinkedModuleCapability: describeCommon,
+    runLinkedModuleDispatch: dispatchCommon, runLinkedModuleEnvelope: runCommon } = await load('parallel-linked/linked-module-envelope.mjs')
   const { compileStaticGraph: compileParallel } = await load('parallel-linked/static-esm-graph.mjs')
   const parallelPlans = ['parallel-ok', 'parallel-reject', 'parallel-right-reject'].map((dir) => {
     const src = Object.fromEntries(['c', 'watch', 'sibling', 'm0', 'm1', 'm2', 'm3'].map((m) =>
@@ -1788,6 +1811,11 @@ test('two serial chord settlements coexist with independently scoped labeled Fun
     verifyParallel(plan, witness) {
       assert.equal(checkParallel(plan), parallel)
       return replayParallel(plan, witness)
+    }
+    common(request) {
+      const result = dispatchCommon(request)
+      tape.push(['common', result.trace])
+      return result
     }
     matrix(request) {
       const result = dispatch(request)
@@ -1855,6 +1883,12 @@ test('two serial chord settlements coexist with independently scoped labeled Fun
     owner.pending = 1
     await assert.rejects(async () => rpc.verifyParallel(parallelPlans[0],
       { format: linkedReplayWitnessFormat, envelope: parallelPlans[0], prefix: [badOwnership] }), /prefix mismatch/)
+    const bundleSource = Object.fromEntries(['entry.mjs','target.mjs','slow.mjs','side.js','unused.mjs'].map((name) =>
+      ['./' + name, readFileSync(resolve(root, 'parallel-linked/deferred-await-fixtures/own', name), 'utf8')]))
+    const bundle = lowerParallel(compileParallel(bundleSource, './entry.mjs', { dynamic:'queued' }))
+    const common = [bundle, parallelPlans[0]].map((envelope) => ({ envelope, descriptor: describeCommon(envelope) }))
+    assert.deepEqual(common.map(({descriptor}) => descriptor.family), ['bundle-import','chord-scc'])
+    await assert.rejects(async () => rpc.common({ ...common[0], descriptor: common[1].descriptor }), /descriptor mismatch/)
     const request = { envelope: parallelPlans[0], descriptor: describe(parallelPlans[0]) }
     assert.deepEqual([request.descriptor.width, request.descriptor.awaits, request.descriptor.topology, request.descriptor.reactions],
       [4, 2, 'parallel-dfs-branches', 'split'])
@@ -1862,9 +1896,9 @@ test('two serial chord settlements coexist with independently scoped labeled Fun
       /descriptor mismatch/)
     assert.deepEqual(tape, [])
     const before = requests
-    const [success, labels, early, late, sibling, matrixResult, ...parallelRuns] = await Promise.all([
+    const [success, labels, early, late, sibling, matrixResult, bundleResult, commonChordResult, ...parallelRuns] = await Promise.all([
       rpc.run(two, plans[0]), rpc.runLabels(fn), rpc.run(two, plans[1]), rpc.run(two, plans[2]), rpc.sibling(),
-      rpc.matrix(request), ...parallelPlans.map((p) => rpc.runParallel(parallel, p)),
+      rpc.matrix(request), ...common.map((r) => rpc.common(r)), ...parallelPlans.map((p) => rpc.runParallel(parallel, p)),
     ])
     assert.equal(requests - before, 1)
     assert.equal(sibling, 17)
@@ -1886,7 +1920,10 @@ test('two serial chord settlements coexist with independently scoped labeled Fun
       ['start','./c.js'], ['resume','./m2.js'], ['resume','./m3.js'], ['settle','./m2.js'], ['settle','./m3.js'],
     ])
     assert.deepEqual(matrixResult, parallelRuns[0].result)
+    assert.deepEqual(commonChordResult, matrixResult)
+    assert.deepEqual(bundleResult, runCommon(bundle))
+    assert.equal(bundleResult.status, 'ok')
     assert.deepEqual(tape, [['module', success.result.trace], ['function', [2, 13]],
-      ['module', early.result.trace], ['module', late.result.trace], ['matrix', matrixResult.trace], ...parallelRuns.map(({ result }) => ['parallel', result.trace])])
+      ['module', early.result.trace], ['module', late.result.trace], ['matrix', matrixResult.trace], ['common', bundleResult.trace], ['common', commonChordResult.trace], ...parallelRuns.map(({ result }) => ['parallel', result.trace])])
   } finally { globalThis.fetch = saved }
 })
