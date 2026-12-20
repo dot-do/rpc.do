@@ -168,3 +168,20 @@ Two native controls in `dynamic-graph.test.mjs` compare observable order,
 namespace reuse, an unrequested module, and runtime missing failure. Node
 runs only the two hand-authored fixture directories. A forged non-bundle
 specifier is rejected before effects. Prior profiles remain distinct.
+
+## Exported namespaces
+
+`portable-esm-namespace-export/1` adds `export * as ns`, its default-name
+form, and forwarding through named/local export lists. A module namespace
+has canonical identity per defining module per run. Namespace forwarding
+preserves that identity and still resolves nested member reads to live
+cells, not copied values. The profile admits only bounded static member
+paths and namespace identity comparisons. It cannot reflect on, serialize,
+or mutate a namespace as a regular object. The native control verifies
+same identity through a direct namespace, a re-export, and a forwarded
+default, alongside a live value and captured default snapshot.
+
+The existing dynamic profile still caches successful imports inside one
+entry run. It cannot catch and repeat a rejected import in that run: the
+fixture completion ends at first rejection. Repeated calls to the runner
+are separate evaluations and are not evidence of failure-cache semantics.
