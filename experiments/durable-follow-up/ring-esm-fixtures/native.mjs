@@ -1,4 +1,7 @@
 const fixtures = {
+  'two-both': () => import('./two-both/c.js'),
+  'two-late': () => import('./two-late/c.js'),
+  'two-early': () => import('./two-early/c.js'),
   'chord-tdz': () => import('./chord-tdz/c.js'),
   'chord-ok': () => import('./chord-ok/c.js'),
   'chord-reject': () => import('./chord-reject/c.js'),

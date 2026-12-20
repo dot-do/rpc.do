@@ -1,6 +1,7 @@
 import { createSccTransitionStepper } from './reference-scc.mjs'
 import { chordGraphFormat, describeLinkedModuleOverlap } from './static-esm-graph.mjs'
 
+export const linkedChordTwoAwaitFormat = 'portable-linked-module-chord-two-await/1'
 export const linkedChordFormat = 'portable-linked-module-chord/1'
 export const linkedEnvelopeFormat = 'portable-linked-module/1'
 export const linkedEnvelopeRingCapability = linkedEnvelopeFormat + '+ring-scc'
@@ -21,13 +22,18 @@ const assert = (ok, why) => { if (!ok) throw Error(why) }
 const ordered = (list, key) => list.every((item, i) => i === 0 || key(list[i - 1]) < key(item))
 
 export function lowerLinkedModuleEnvelope(plan) {
-  const envelope = { format: plan.format === chordGraphFormat ? linkedChordFormat : linkedEnvelopeFormat, entry: plan.entry, modules: describeLinkedModuleOverlap(plan) }
+  const modules = describeLinkedModuleOverlap(plan)
+  const format = plan.format !== chordGraphFormat ? linkedEnvelopeFormat :
+    modules.reduce((n, m) => n + m.steps.filter(([tag]) => tag === 'pause').length, 0) === 2
+      ? linkedChordTwoAwaitFormat : linkedChordFormat
+  const envelope = { format, entry: plan.entry, modules }
   admit(envelope)
   return envelope
 }
 
 function admit(envelope) {
-  const chord = envelope?.format === linkedChordFormat
+  const two = envelope?.format === linkedChordTwoAwaitFormat
+  const chord = two || envelope?.format === linkedChordFormat
   assert(shape(envelope, 'entry,format,modules') && (envelope.format === linkedEnvelopeFormat || chord) &&
     moduleId(envelope.entry) && bounded(envelope.modules, 16) && envelope.modules.length, 'Invalid linked envelope')
   const modules = new Map(), cells = new Map()
@@ -183,8 +189,26 @@ function admit(envelope) {
   }
   if (chord) assert(root && [...modules.values()].every(({ m }) => m.steps.length <= 16), 'Expected reachable bounded chord SCC')
   if (root) {
-    assert(!imports && pauses === 1 && [...ring].some((url) => pausedModules.has(url)),
-      'Linked SCC requires one modeled await in the ring and no deferred imports')
+    const required = two ? 2 : 1
+    assert(!imports && pauses === required && pausedModules.size === required &&
+      [...pausedModules].every((url) => ring.has(url)), 'Linked SCC await profile mismatch')
+    if (two) {
+      // Only admit TLA modules on one source-order DFS ancestry chain. The
+      // descendant job must settle before the ancestor's TLA body starts.
+      const visited = new Set(), active = new Set()
+      let nested = false
+      function walk(url) {
+        if (visited.has(url)) return
+        visited.add(url)
+        const waits = pausedModules.has(url)
+        if (waits && active.size) nested = true
+        if (waits) active.add(url)
+        for (const dep of modules.get(url).m.requests) walk(dep)
+        if (waits) active.delete(url)
+      }
+      walk(envelope.entry)
+      assert(nested, 'Two chord awaits require one DFS ancestry chain')
+    }
   }
   if (imports) {
     assert(pauses <= 1, 'Deferred bundle imports admit at most one modeled await')
@@ -201,7 +225,7 @@ function admit(envelope) {
 
 export function requiredLinkedEnvelopeCapability(envelope) {
   const { imports, pauses, sccSize } = admit(envelope)
-  if (envelope.format === linkedChordFormat) return linkedChordFormat
+  if (envelope.format === linkedChordFormat || envelope.format === linkedChordTwoAwaitFormat) return envelope.format
   if (sccSize >= 4) return linkedEnvelopeBoundedRingCapability
   if (sccSize === 3) return linkedEnvelopeRingCapability
   if (sccSize === 2) return linkedEnvelopePairedCapability
@@ -210,7 +234,7 @@ export function requiredLinkedEnvelopeCapability(envelope) {
 }
 
 export function createLinkedModuleStepper(envelope, options = undefined) {
-  if (envelope?.format === linkedChordFormat) return createChordStepper(envelope, options)
+  if (envelope?.format === linkedChordFormat || envelope?.format === linkedChordTwoAwaitFormat) return createChordStepper(envelope, options)
   const { modules, cells, scope, scheduled, cycleRoot } = admit(envelope)
   const entry = envelope.entry
   // Do not retain arrays owned by the caller across step boundaries. Only

@@ -250,3 +250,12 @@ source-order DFS start job; settle advances exactly one modeled promise
 reaction (including dependent-body release or rejection within that job).
 A snapshot is not resume state or authority: replay starts from the admitted
 envelope, reproduces each job using actual cells, then compares the witness.
+
+The separate opt-in `portable-linked-module-chord-two-await/1` capability
+admits the same chord SCC only when two distinct modules each have one
+modeled await and lie on a single source-order DFS ancestry chain. This
+limits the milestone to serial dependent reactions, not parallel promise
+jobs or general microtask timing. Native controls cover both fulfillment,
+first-await rejection (ancestor never starts), and second-await rejection
+(ancestor starts but watcher and entry never run). Direct, job stepping
+and checked-prefix replay run the same transition machine.

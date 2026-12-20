@@ -26,7 +26,7 @@ export function createSccTransitionStepper(entry, records, execute) {
     map.set(id, { id, requests: [...requests], body: body.map((op) => [...op]), hasTla: body.some(([op]) => op === 'await'),
       phase: 'new', index: null, low: null, root: null, pending: 0, parents: [], order: null, pc: 0 })
   }
-  if (awaits > 1 || !map.has(entry) || [...map.values()].some((m) => m.requests.some((id) => !map.has(id)))) {
+  if (awaits > 2 || !map.has(entry) || [...map.values()].some((m) => m.requests.some((id) => !map.has(id)))) {
     throw Error('Invalid reference graph')
   }
   let index = 0, order = 0
