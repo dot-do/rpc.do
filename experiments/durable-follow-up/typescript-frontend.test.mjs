@@ -1,0 +1,63 @@
+import assert from 'node:assert/strict'
+import { resolve } from 'node:path'
+import { pathToFileURL } from 'node:url'
+import { test } from 'node:test'
+import { RpcTarget, newHttpBatchRpcResponse } from 'capnweb'
+import { RPC } from '../../src/index.ts'
+import { http } from '../../src/transports.ts'
+import { compileTypeScriptFixture } from './portable-ts.mjs'
+import { runLinkedFixture } from './portable-esm.mjs'
+
+const { admitEsm, esmReference } = await import(pathToFileURL(resolve(
+  process.env.INLINE_PROGRAM_FIXTURE_ROOT ?? '', 'esm-profile.mjs'
+)))
+const fixture = {
+  './types.ts': 'export type Count = number; export interface Unused { locale?: string }',
+  './state.ts': 'import type { Count } from "./types.js"; export type { Count } from "./types.js"; export let count: Count = 1; export function set(n: Count): void { count = n; }',
+  './entry.ts': 'import { count as value, set as mutate } from "./state.js"; declare function observe(n: number): void; export function run(): void { observe(value); mutate(7); observe(value); mutate(0); observe(value); }',
+}
+const rejects = (changes, phase, code) => assert.throws(
+  () => compileTypeScriptFixture({ ...fixture, ...changes }),
+  (error) => error.phase === phase && (code === undefined || error.codes.includes(code))
+)
+
+test('erasable types disappear; the checked JS lowers to the same reference and RPC result', async () => {
+  const { javascript, plan } = compileTypeScriptFixture(fixture)
+  assert.deepEqual(Object.keys(javascript).sort(), ['./entry.js', './state.js'])
+  assert.doesNotMatch(javascript['./state.js'], /types\.js|Count/)
+  const expected = [['read', 1], ['read', 7], ['read', 0]]
+  assert.deepEqual(esmReference(plan), expected)
+
+  class Endpoint extends RpcTarget {
+    run(artifact) {
+      const trace = []
+      runLinkedFixture(admitEsm(artifact), (value) => trace.push(['read', value]))
+      return trace
+    }
+  }
+  const saved = globalThis.fetch
+  const endpoint = new Endpoint()
+  let batches = 0
+  globalThis.fetch = (url, init) => {
+    assert.equal(String(url), 'https://fixture.invalid/esm')
+    batches++
+    return newHttpBatchRpcResponse(new Request(url, init), endpoint)
+  }
+  try {
+    assert.deepEqual(await RPC(http('https://fixture.invalid/esm')).run(plan), expected)
+    assert.equal(batches, 1)
+  } finally {
+    globalThis.fetch = saved
+  }
+})
+
+test('type failures and runtime profile failures stay distinct', () => {
+  rejects({ './entry.ts': fixture['./entry.ts'].replace('mutate(7)', 'mutate("7")') }, 'typecheck', 2345)
+  rejects({ './types.ts': 'export type Count = number; export enum Unsupported { One }' }, 'typecheck', 1294)
+  rejects({ './state.ts': fixture['./state.ts'].replace('Count } from "./types.js"', 'Missing as Count } from "./types.js"') }, 'typecheck', 2305)
+  rejects({ './entry.ts': fixture['./entry.ts'].replace('mutate(7)', 'mutate(3 + 4)') }, 'runtime-profile')
+  rejects({ './entry.ts': '// @ts-nocheck\n' + fixture['./entry.ts'] }, 'compiler-input')
+  rejects({ './state.ts': fixture['./state.ts'].replace('import type { Count }', 'import { type Count }') }, 'runtime-profile')
+  rejects({ './entry.ts': 'import "./types.js"; ' + fixture['./entry.ts'] }, 'runtime-profile')
+  rejects({ './types.ts': 'export type Count = number; export const unintended = 1;' }, 'runtime-profile')
+})
