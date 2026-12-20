@@ -156,3 +156,14 @@ authentication claim that incoming bytes came from a trusted compiler.
 The tests distinguish the selected pause from an unselected pause, reject
 unsupported instructions even in an unselected arm before observation,
 and preserve the pending return while cleanup observes the chosen mutation.
+
+Function plans now admit one optional binding-free catch block and, in
+the asynchronous profile, one statically declared helper. A selected
+suspended helper may throw across its frame into that handler. The
+handler's completion then flows through cleanup using the same precedence
+rule as the protected block. A rejected pause is a language throw; a
+bad reply or arithmetic/resource limit is not and cannot enter catch or
+cleanup. The handler's instructions have disjoint offsets and are included
+in plan validation and pinning even on a nonthrowing run. No catch
+binding, dynamic helper, multiple helper calls, or Promise scheduler
+is implemented by this profile.

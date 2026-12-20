@@ -25,7 +25,7 @@ export function lowerPause(source, { functionPort = false, sync = false } = {}) 
   let initial = null
   if (functionPort) {
     const [param] = fn.parameters
-    need(all.length === 1 && ts.isIdentifier(param.name) && /^cell[0-9]?$/.test(param.name.text) &&
+    need(all.length <= (sync ? 1 : 2) && ts.isIdentifier(param.name) && /^cell[0-9]?$/.test(param.name.text) &&
       !param.type && !param.initializer && !param.dotDotDotToken && !param.questionToken && !param.modifiers?.length)
     cellName = param.name.text
   }
@@ -43,8 +43,8 @@ export function lowerPause(source, { functionPort = false, sync = false } = {}) 
     need(numeric(initial))
   }
   let helperBody
-  if (all.length === 3) {
-    const decl = all[1]
+  if (all.length === (functionPort ? 2 : 3)) {
+    const decl = all[functionPort ? 0 : 1]
     need(ts.isVariableStatement(decl) && !decl.modifiers?.length &&
       (decl.declarationList.flags & ts.NodeFlags.BlockScoped) === ts.NodeFlags.Const &&
       decl.declarationList.declarations.length === 1)
@@ -134,11 +134,15 @@ export function lowerPause(source, { functionPort = false, sync = false } = {}) 
   }
   const last = all.at(-1)
   const protectedBlock = ts.isTryStatement(last)
-  if (protectedBlock) need(!last.catchClause && last.finallyBlock)
+  if (protectedBlock) need(last.catchClause
+    ? functionPort && !last.catchClause.variableDeclaration
+    : last.finallyBlock)
   const instructions = statements(protectedBlock ? last.tryBlock.statements : [last], false)
-  const cleanup = protectedBlock ? statements(last.finallyBlock.statements, true) : null
+  const cleanup = protectedBlock && last.finallyBlock ? statements(last.finallyBlock.statements, true) : null
   const helper = helperBody ? statements(helperBody, false) : null
-  const plan = { format: functionPort ? pauseFunctionFormat : pauseFormat, initial, instructions, cleanup, helper }
+  const handler = protectedBlock && last.catchClause ? statements(last.catchClause.block.statements, false) : null
+  const plan = { format: functionPort ? pauseFunctionFormat : pauseFormat, initial, instructions, cleanup, helper,
+    ...(handler === null ? {} : { handler }) }
   validatePlan(plan, functionPort)
   return plan
 }
@@ -146,9 +150,10 @@ export function lowerPause(source, { functionPort = false, sync = false } = {}) 
 const exact = (obj, keys) => obj && typeof obj === 'object' && Object.keys(obj).sort().join() === keys
 
 function validatePlan(plan, functionPort = false) {
-  need(exact(plan, 'cleanup,format,helper,initial,instructions') &&
+  need((exact(plan, 'cleanup,format,helper,initial,instructions') ||
+    functionPort && exact(plan, 'cleanup,format,handler,helper,initial,instructions')) &&
     plan.format === (functionPort ? pauseFunctionFormat : pauseFormat) &&
-    (functionPort ? plan.initial === null && plan.helper === null : plan.initial === null || numeric(plan.initial)))
+    (functionPort ? plan.initial === null : plan.initial === null || numeric(plan.initial)))
   let calls = 0
   function block(rows, isCleanup, isHelper = false) {
     need(Array.isArray(rows) && rows.length >= 2 && rows.length <= 42)
@@ -216,8 +221,9 @@ function validatePlan(plan, functionPort = false) {
   }
   block(plan.instructions, false)
   if (plan.cleanup !== null) block(plan.cleanup, true)
+  if (Object.hasOwn(plan, 'handler')) block(plan.handler, false)
   if (plan.helper !== null) {
-    need(plan.initial !== null && calls === 1)
+    need((functionPort || plan.initial !== null) && calls === 1)
     block(plan.helper, false, true)
   }
 }
@@ -276,6 +282,10 @@ function drive(plan, replies, input, tape) {
   const pending = runBlock(plan.instructions, 0)
   if (pending.kind === 'pause') return pending
   let result = pending
+  if (result.kind === 'throw' && Object.hasOwn(plan, 'handler')) {
+    result = runBlock(plan.handler, plan.instructions.length + (plan.cleanup?.length ?? 0) + (plan.helper?.length ?? 0))
+    if (result.kind === 'pause') return result
+  }
   if (plan.cleanup !== null) {
     const cleanup = runBlock(plan.cleanup, plan.instructions.length)
     if (cleanup.kind === 'pause') return cleanup
@@ -285,7 +295,8 @@ function drive(plan, replies, input, tape) {
   return result
 }
 
-const pin = (plan) => JSON.stringify([plan.format, plan.initial, plan.instructions, plan.cleanup, plan.helper])
+const pin = (plan) => JSON.stringify([plan.format, plan.initial, plan.instructions, plan.cleanup, plan.helper,
+  ...(Object.hasOwn(plan, 'handler') ? [plan.handler] : [])])
 function checkpointed(result, plan, replies) {
   if (result.kind !== 'pause') return result
   return { ...result, checkpoint: { format: pauseFormat, plan: pin(plan), replies } }
@@ -297,7 +308,7 @@ export function startPause(plan) {
 export function resumePause(plan, checkpoint, answer) {
   validatePlan(plan)
   need(exact(checkpoint, 'format,plan,replies') && checkpoint.format === pauseFormat &&
-    checkpoint.plan === pin(plan) && Array.isArray(checkpoint.replies) && checkpoint.replies.length <= 126)
+    checkpoint.plan === pin(plan) && Array.isArray(checkpoint.replies) && checkpoint.replies.length <= 168)
   const previous = drive(plan, checkpoint.replies)
   need(previous.kind === 'pause')
   validateAnswer(answer, previous.step)
@@ -324,7 +335,7 @@ export function resumePauseFunction(plan, checkpoint, answer) {
   validatePlan(plan, true)
   need(exact(checkpoint, 'format,input,plan,replies') && checkpoint.format === pauseFunctionFormat &&
     checkpoint.plan === pin(plan) && numeric(checkpoint.input) &&
-    Array.isArray(checkpoint.replies) && checkpoint.replies.length <= 126)
+    Array.isArray(checkpoint.replies) && checkpoint.replies.length <= 168)
   const previous = drive(plan, checkpoint.replies, checkpoint.input, [])
   need(previous.kind === 'pause')
   validateAnswer(answer, previous.step)
@@ -336,7 +347,7 @@ export function resumePauseFunction(plan, checkpoint, answer) {
 // suspension-capable instruction even if unreachable. No source is evaluated.
 export function runStackFunction(plan, input) {
   validatePlan(plan, true)
-  need(plan.helper === null && [plan.instructions, plan.cleanup].every((segment) =>
+  need(plan.helper === null && [plan.instructions, plan.cleanup, plan.handler ?? null].every((segment) =>
     segment === null || segment.every(([op]) => op !== 'await' && op !== 'callHelper')))
   const result = startPauseFunction(plan, input)
   need(result.kind !== 'pause')

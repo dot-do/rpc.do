@@ -292,3 +292,45 @@ test('conditional requests only its chosen await and admits both arms before act
   badPair.instructions.find(([op]) => op === 'ifFalse')[1]++
   assert.throws(() => startPauseFunction(badPair, 1), /Outside/)
 })
+
+test('a selected suspended helper throws into catch before cleanup, matching a native trace', async () => {
+  const source = "export async function run(cell) { const helper = async () => { observe(cell); throw await pause('inside'); }; try { return cell ? await helper() : 3; } catch { observe(cell + 10); return cell + 20; } finally { observe(cell + 30); } }"
+  const plan = roundTrip(lowerPause(source, { functionPort: true }))
+  for (const input of [0, 1]) {
+    const trace = []
+    const observations = []
+    const observe = (value) => observations.push(value)
+    const pause = async (label) => { trace.push(label); return 11 }
+    const native = async (cell) => {
+      const helper = async () => { observe(cell); throw await pause('inside') }
+      try { return cell ? await helper() : 3 }
+      catch { observe(cell + 10); return cell + 20 }
+      finally { observe(cell + 30) }
+    }
+    const expected = { result: { kind: 'return', value: await native(input) }, observations }
+    const start = startPauseFunction(plan, input)
+    const actual = start.kind === 'pause'
+      ? resumePauseFunction(plan, roundTrip(start.checkpoint), { kind: 'resolve', step: start.step, value: 11 })
+      : start
+    assert.deepEqual(actual, expected)
+    assert.deepEqual(start.kind === 'pause' ? [start.label] : [], trace)
+  }
+  assert.deepEqual(startPauseFunction(plan, 0), { result: { kind: 'return', value: 3 }, observations: [30] })
+  const site = startPauseFunction(plan, 1)
+  assert.deepEqual(resumePauseFunction(plan, roundTrip(site.checkpoint), { kind: 'reject', step: site.step, value: 'rejected' }),
+    { result: { kind: 'return', value: 21 }, observations: [1, 11, 31] })
+  assert.throws(() => resumePauseFunction(plan, roundTrip(site.checkpoint), { kind: 'resolve', step: site.step, value: Infinity }), /Outside/)
+  const bad = roundTrip(plan)
+  bad.handler.unshift(['unsupported'])
+  assert.throws(() => startPauseFunction(bad, 0), /Outside/)
+  const changed = roundTrip(plan)
+  changed.handler.find(([op, value]) => op === 'push' && value === 20)[1] = 25
+  assert.throws(() => resumePauseFunction(changed, roundTrip(site.checkpoint), { kind: 'resolve', step: site.step, value: 11 }), /Outside/)
+})
+
+test('runtime arithmetic limit is outside catch and cleanup completion', () => {
+  const plan = lowerPause("export async function run(cell){ try { throw 999999 + await pause('delta'); } catch { return 7; } finally { return 8; } }", { functionPort: true })
+  const pending = startPauseFunction(plan, 0)
+  assert.throws(() => resumePauseFunction(plan, roundTrip(pending.checkpoint),
+    { kind: 'resolve', step: pending.step, value: 10 }), /Outside/)
+})
