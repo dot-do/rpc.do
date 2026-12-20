@@ -1795,6 +1795,39 @@ test('two serial chord settlements coexist with independently scoped labeled Fun
   const { lowerPause } = await load('stepped-function/portable-pause.mjs')
   const { startSteppedPauseFunction: start, resumeSteppedPauseFunction: resume } =
     await load('stepped-function/portable-step-state.mjs')
+  const { emitTypeScriptModuleArtifact } = await load('typed-helper/portable-ts.mjs')
+  const typedFixture = {
+  './state.ts': 'export {};',
+  './types.ts': 'export type Scalar = number; export type Label = "argument" | "helper";',
+  './entry.ts': `
+    import type { Scalar, Label } from "./types.js";
+    declare function pause(label: Label): Promise<Scalar>;
+    declare function observe(value: Scalar): void;
+    export async function run(cell: Scalar): Promise<Scalar> {
+      const helper = async (a: Scalar, b: Scalar): Promise<Scalar> => {
+        observe(a);
+        observe(b);
+        cell = cell + a + await pause("helper");
+        return b + cell;
+      };
+      try {
+        return 20 + await helper(cell = cell + await pause("argument"), cell = cell * 2);
+      } finally {
+        observe(cell);
+      }
+    }`,
+}
+  const emitted = copy(emitTypeScriptModuleArtifact(typedFixture).moduleArtifact)
+  const typed = lowerPause(emitted.javascript[emitted.entry], { functionPort: true })
+  const { compileStaticGraph: compileTwoChord } = await load('two-chord/static-esm-graph.mjs')
+  const { linkedTwoChordFormat, lowerLinkedModuleEnvelope: lowerTwoChord,
+    requiredLinkedEnvelopeCapability: checkTwoChord, createLinkedModuleStepper: stepTwoChord } =
+    await load('two-chord/linked-module-envelope.mjs')
+  const twoChordPlans = ['twochord-ok', 'twochord-reject'].map((dir) => {
+    const src = Object.fromEntries(['c', 'watch', 'sibling', 'm0', 'm1', 'm2', 'm3'].map((m) =>
+      ['./' + m + '.js', readFileSync(resolve(root, 'two-chord/ring-esm-fixtures', dir, m + '.js'), 'utf8')]))
+    return lowerTwoChord(compileTwoChord(src, './c.js', { asyncDag: 'two-chord-cycle', namespaces: true }))
+  })
   const source = "export async function run(cell){try{outer:while(cell < 5){ inner:while(true){ cell = cell + 1; await pause('nested'); if(cell < 2){continue outer;} if(cell < 3){break;} break outer; } observe(cell); } return cell;}finally{observe(cell + 10);}}"
   const fn = lowerPause(source, { functionPort: true })
   const wrong = copy(fn)
@@ -1807,7 +1840,27 @@ test('two serial chord settlements coexist with independently scoped labeled Fun
   const tape = []
   let requests = 0
   class Endpoint extends RpcTarget {
-    capabilities() { return [linkedChordFormat, two, parallel] }
+    capabilities() { return [linkedChordFormat, two, parallel, linkedTwoChordFormat] }
+    runTwoChord(version, plan) {
+      assert.equal(version, linkedTwoChordFormat)
+      assert.equal(checkTwoChord(plan), version)
+      const machine = stepTwoChord(plan)
+      const initial = machine.step()
+      const settled = machine.step()
+      assert.equal(machine.step(), null)
+      const result = machine.result()
+      tape.push(['two-chord', result.trace])
+      return { initial, settled, result }
+    }
+    runTyped(plan, rejectArgument) {
+      const caller = start(plan, 2)
+      const next = resume(plan, copy(caller.checkpoint),
+        { kind: rejectArgument ? 'reject' : 'resolve', step: caller.step, value: rejectArgument ? 'halt' : 3 })
+      const result = rejectArgument ? next : resume(plan, copy(next.checkpoint),
+        { kind: 'resolve', step: next.step, value: 4 })
+      tape.push(['typed', result.observations])
+      return { caller: caller.label, callee: next.label ?? null, parameters: next.checkpoint?.frame.parameters ?? null, result }
+    }
     verifyParallel(plan, witness) {
       assert.equal(checkParallel(plan), parallel)
       return replayParallel(plan, witness)
@@ -1861,7 +1914,7 @@ test('two serial chord settlements coexist with independently scoped labeled Fun
   }
   try {
     const rpc = RPC(http('https://fixture.invalid/serial-chord-and-labels'))
-    assert.deepEqual(await rpc.capabilities(), [linkedChordFormat, two, parallel])
+    assert.deepEqual(await rpc.capabilities(), [linkedChordFormat, two, parallel, linkedTwoChordFormat])
     await assert.rejects(async () => rpc.run(linkedChordFormat, plans[0]))
     const dir = 'chord-ok'
     const olderSource = Object.fromEntries(['c', 'watch', 'sibling', 'm0', 'm1', 'm2', 'm3'].map((m) =>
@@ -1896,9 +1949,11 @@ test('two serial chord settlements coexist with independently scoped labeled Fun
       /descriptor mismatch/)
     assert.deepEqual(tape, [])
     const before = requests
-    const [success, labels, early, late, sibling, matrixResult, bundleResult, commonChordResult, ...parallelRuns] = await Promise.all([
+    const [success, labels, early, late, sibling, matrixResult, bundleResult, commonChordResult, twoOk, twoReject, typedOk, typedReject, ...parallelRuns] = await Promise.all([
       rpc.run(two, plans[0]), rpc.runLabels(fn), rpc.run(two, plans[1]), rpc.run(two, plans[2]), rpc.sibling(),
-      rpc.matrix(request), ...common.map((r) => rpc.common(r)), ...parallelPlans.map((p) => rpc.runParallel(parallel, p)),
+      rpc.matrix(request), ...common.map((r) => rpc.common(r)),
+      ...twoChordPlans.map((p) => rpc.runTwoChord(linkedTwoChordFormat, p)), rpc.runTyped(typed, false), rpc.runTyped(typed, true),
+      ...parallelPlans.map((p) => rpc.runParallel(parallel, p)),
     ])
     assert.equal(requests - before, 1)
     assert.equal(sibling, 17)
@@ -1919,11 +1974,26 @@ test('two serial chord settlements coexist with independently scoped labeled Fun
     for (const {jobs} of parallelRuns) assert.deepEqual(jobs.map(({ job }) => [job.kind, job.url]), [
       ['start','./c.js'], ['resume','./m2.js'], ['resume','./m3.js'], ['settle','./m2.js'], ['settle','./m3.js'],
     ])
+    assert.deepEqual([twoOk, twoReject].map(({ result }) => [result.status, result.trace.map(([,n]) => n)]),
+      [['ok', [3,9,8,2,8,1,0,2,0]], ['FixtureRejection', [3,9]]])
+    for (const {initial} of [twoOk, twoReject]) {
+      assert.equal(initial.after.records.find(({ id }) => id === './m1.js').pending, 2)
+      for (const dependency of ['./m3.js','./m2.js'])
+        assert(initial.transitions.some(([tag, child, parent]) => tag === 'parent' && child === dependency && parent === './m1.js'))
+    }
+    assert.deepEqual(twoOk.settled.transitions.filter(([tag]) => tag === 'release').map(([,id]) => id),
+      ['./m2.js','./m1.js','./m0.js','./watch.js','./c.js'])
+    assert.deepEqual(twoReject.settled.transitions.filter(([tag]) => tag === 'release'), [])
+    assert.deepEqual(typedOk, { caller:'argument', callee:'helper', parameters:[5,10],
+      result:{result:{kind:'return',value:49},observations:[5,10,19]} })
+    assert.deepEqual(typedReject, { caller:'argument', callee:null, parameters:null,
+      result:{result:{kind:'throw',value:'halt'},observations:[2]} })
     assert.deepEqual(matrixResult, parallelRuns[0].result)
     assert.deepEqual(commonChordResult, matrixResult)
     assert.deepEqual(bundleResult, runCommon(bundle))
     assert.equal(bundleResult.status, 'ok')
     assert.deepEqual(tape, [['module', success.result.trace], ['function', [2, 13]],
-      ['module', early.result.trace], ['module', late.result.trace], ['matrix', matrixResult.trace], ['common', bundleResult.trace], ['common', commonChordResult.trace], ...parallelRuns.map(({ result }) => ['parallel', result.trace])])
+      ['module', early.result.trace], ['module', late.result.trace], ['matrix', matrixResult.trace], ['common', bundleResult.trace], ['common', commonChordResult.trace], ['two-chord', twoOk.result.trace], ['two-chord', twoReject.result.trace],
+      ['typed', [5,10,19]], ['typed', [2]], ...parallelRuns.map(({ result }) => ['parallel', result.trace])])
   } finally { globalThis.fetch = saved }
 })

@@ -335,3 +335,10 @@ each direct evaluator. In a separate owner-driven composition, Module value
 entered the helper. Left-to-right evaluation binds [9, 18], then the helper
 suspends; reversing parameters in the supplied checkpoint is refused. The
 terminal numerical result 31 and observations agree with native logic.
+
+The mixed cohort now includes the separate bounded two-chord capability.
+Direct and indirect paths are both recorded for one waiting parent, which
+releases once on success and not on rejection. An unchanged, locally emitted
+TypeScript fixture is lowered to the portable Function plan without running
+the emitted JavaScript. The caller argument rejection never enters the
+helper; the successful body resumes to 49 with observations [5, 10, 19].
