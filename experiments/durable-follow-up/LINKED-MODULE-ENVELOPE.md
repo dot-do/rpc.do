@@ -344,3 +344,16 @@ modeled await there is no competition between independent promise reaction
 queues. This is a scheduler invariant and bounded differential evidence,
 not a full conformance or formal proof. Native ring/chord/figure-eight
 controls and a held-out three-lobe SCC compare results and checked replay.
+
+`portable-linked-module-closed-scc-two-await/1` keeps the same structural
+width, edge and closure bounds and admits exactly two modeled awaits, one per
+distinct SCC module. Its versioned descriptor derives serial versus parallel
+from a source-order DFS start over the validated dependency graph with
+inert await markers, not from topology names or caller declarations.
+This distinguishes two visually separate DFS branches where the later
+actually waits on the first branch. Both use split body and settlement jobs;
+the settlement job decrements each actual dependency edge, and releases or
+rejects owners rather than selecting branches from a descriptor. Held-out
+three-lobe controls compare native parallel fulfillment/rejection and a
+cross-branch dependency's serial fulfillment, plus every replay prefix.
+No dynamic imports, host microtask timing, or arbitrary promises are admitted.

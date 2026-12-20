@@ -7,7 +7,7 @@ import { RpcTarget, newHttpBatchRpcResponse } from 'capnweb'
 import { RPC } from '../../src/index.ts'
 import { http } from '../../src/transports.ts'
 import { compileStaticGraph, runAsyncGraph } from './static-esm-graph.mjs'
-import { linkedEnvelopeFormat, linkedEnvelopeRingCapability, linkedEnvelopeBoundedRingCapability, linkedChordFormat, linkedChordTwoAwaitFormat, linkedChordParallelFormat, linkedTwoChordFormat, linkedFigureEightFormat, linkedStructuralSccFormat, describeLinkedModuleCapability, lowerLinkedModuleEnvelope,
+import { linkedEnvelopeFormat, linkedEnvelopeRingCapability, linkedEnvelopeBoundedRingCapability, linkedChordFormat, linkedChordTwoAwaitFormat, linkedChordParallelFormat, linkedTwoChordFormat, linkedFigureEightFormat, linkedStructuralSccFormat, linkedStructuralTwoAwaitFormat, describeLinkedModuleCapability, lowerLinkedModuleEnvelope,
   requiredLinkedEnvelopeCapability, runLinkedModuleEnvelope, createLinkedModuleStepper,
   replayLinkedModulePrefix, linkedReplayWitnessFormat } from './linked-module-envelope.mjs'
 
@@ -444,6 +444,50 @@ test('one structural SCC capability admits legacy controls and held-out three-lo
     './c.js': "import { x as a } from './a.js'; export const x = 0; await pause(1);",
     './a.js': "import { x as a } from './c.js'; export const x = 1; await pause(1);",
   }
-  assert.throws(() => lowerLinkedModuleEnvelope(compileStaticGraph(sources, './c.js',
-    { asyncDag: 'closed-scc', namespaces: true })), /await profile mismatch/)
+  const two = lowerLinkedModuleEnvelope(compileStaticGraph(sources, './c.js', { asyncDag: 'closed-scc', namespaces: true }))
+  assert.throws(() => requiredLinkedEnvelopeCapability({ ...two, format: linkedStructuralSccFormat }), /await profile mismatch/)
+})
+
+test('two-await structural SCC derives parallel or cross-branch serial ownership from DFS', () => {
+  for (const [fixture, topology, expectedJobs] of [
+    ['rosette-two-parallel', 'parallel', ['start:c', 'resume:m1', 'resume:m2', 'settle:m1', 'settle:m2']],
+    ['rosette-two-reject', 'parallel', ['start:c', 'resume:m1', 'resume:m2', 'settle:m1', 'settle:m2']],
+    ['rosette-two-serial', 'serial', ['start:c', 'resume:m1', 'settle:m1', 'resume:m2', 'settle:m2']],
+  ]) {
+    const src = Object.fromEntries(['c', 'watch', 'sibling', 'm0', 'm1', 'm2', 'm3'].map((m) => [
+      './' + m + '.js', readFileSync(new URL('./ring-esm-fixtures/' + fixture + '/' + m + '.js', import.meta.url), 'utf8'),
+    ]))
+    const plan = lowerLinkedModuleEnvelope(compileStaticGraph(src, './c.js', { asyncDag: 'closed-scc', namespaces: true }))
+    const advertised = describeLinkedModuleCapability(plan)
+    assert.equal(advertised.capability, linkedStructuralTwoAwaitFormat)
+    assert.equal(advertised.topology, 'bounded-closed-scc-' + topology)
+    assert.equal(advertised.reactions, 'split')
+    const machine = createLinkedModuleStepper(plan)
+    const prefix = []
+    for (const label of expectedJobs) {
+      const job = machine.step()
+      assert.equal(job.job.kind + ':' + job.job.url.slice(2, -3), label)
+      assert.deepEqual(replayLinkedModulePrefix(plan, {
+        format: linkedReplayWitnessFormat, envelope: plan, prefix,
+      }).next, job)
+      prefix.push(job)
+    }
+    assert.equal(machine.step(), null)
+    const result = machine.result()
+    assert.deepEqual(result, runLinkedModuleEnvelope(plan))
+    const native = JSON.parse(execFileSync('node', ['--max-old-space-size=32',
+      fileURLToPath(new URL('./ring-esm-fixtures/native.mjs', import.meta.url)), fixture],
+    { timeout: 2000, maxBuffer: 8192, env: { PATH: process.env.PATH } }))
+    assert.deepEqual({ status: result.status, observed: result.trace.map(([, n]) => n) }, native)
+    assert.equal(prefix[0].after.queue.length, topology === 'parallel' ? 2 : 1)
+    if (topology === 'serial') {
+      assert.ok(prefix[0].transitions.some(([tag, dep, parent]) => tag === 'parent' && dep === './m1.js' && parent === './m2.js'))
+      assert.ok(prefix[2].transitions.some(([tag, parent]) => tag === 'release' && parent === './m2.js'))
+    }
+    const sameBody = structuredClone(plan)
+    sameBody.modules.find(({ url }) => url === './m2.js').steps =
+      sameBody.modules.find(({ url }) => url === './m2.js').steps.filter(([tag]) => tag !== 'pause')
+    sameBody.modules.find(({ url }) => url === './m1.js').steps.push(['pause', 1])
+    assert.throws(() => createLinkedModuleStepper(sameBody), /await profile mismatch/)
+  }
 })
