@@ -2303,29 +2303,30 @@ test('structural closed SCC dispatcher admits held-out rosettes and retains lega
 test('owned intrinsic Promise reactions share a batch but cannot be settled by host replies', async () => {
   const { execFileSync } = await import('node:child_process')
   const { compileStaticGraph: compile } = await load('two-chord/static-esm-graph.mjs')
-  const { describeLinkedModuleCapability: describe, linkedIntrinsicPromiseFormat: moduleCap,
+  const { describeLinkedModuleCapability: describe, linkedIntrinsicPromiseFormat: moduleCap, linkedIntrinsicThenFormat: thenCap,
     createLinkedModuleStepper: moduleStepper, lowerLinkedModuleEnvelope: lowerModule } =
     await load('two-chord/linked-module-envelope.mjs')
   const { lowerPause } = await load('stepped-function/portable-pause.mjs')
   const { startExplicitState: start, stepExplicitState: step } = await load('stepped-function/portable-step-state.mjs')
   const functionCap = 'fixture-function-settled-await/1'
   const port = {module:'./c.js',export:'latest',cell:'./m1.js:val',type:'number'}
-  const modules = ['promise-ok','promise-reject'].map((dir)=>lowerModule(compile(Object.fromEntries(
+  const modules = ['promise-ok','promise-reject','then-ok','then-reject'].map((dir)=>lowerModule(compile(Object.fromEntries(
     ['c','watch','sibling','m0','m1','m2','m3'].map((m)=>['./'+m+'.js',
       readFileSync(resolve(root,'two-chord/ring-esm-fixtures',dir,m+'.js'),'utf8')])),
-    './c.js',{asyncDag:'intrinsic-promise-scc',namespaces:true})))
+    './c.js',{asyncDag:dir.startsWith('then')?'intrinsic-then-scc':'intrinsic-promise-scc',namespaces:true})))
   const opts = {functionPort:true,settledAwait:true}
   const fn = lowerPause("export async function run(cell){try{observe(cell); false && await Promise.reject(99); cell = cell + await Promise.resolve(2); observe(cell); return await Promise.reject(8);}catch{observe(cell + 10); return cell;}finally{observe(await pause('cleanup')); observe(cell + await Promise.resolve(1));}}", opts)
+  const thenFn=lowerPause("export async function run(cell){try{ cell = await Promise.resolve(cell + await pause('input')).then(x => x + 2); observe(cell); return await Promise.reject(8).then(x => x + 4); } catch { observe(cell + 10); return cell; } finally { observe(await Promise.resolve(1).then(x => x + 5)); }}",opts)
   const replace = lowerPause("export async function run(cell){try{return await Promise.resolve(null);}finally{return await Promise.reject(false);}}",opts)
   assert.throws(()=>lowerPause('export async function run(cell){return await Promise.resolve({ then(){} });}',opts),/Outside/)
   const bad = copy(fn)
   bad.instructions.find(([op])=>op==='awaitSettled')[1]='host'
   const published=[]
   class Endpoint extends RpcTarget {
-    capabilities(){return [moduleCap,functionCap]}
+    capabilities(){return [moduleCap,thenCap,functionCap]}
     module(version, plan, ...replies) {
-      assert.equal(version,moduleCap)
-      assert.equal(describe(plan).capability,moduleCap)
+      assert([moduleCap,thenCap].includes(version))
+      assert.equal(describe(plan).capability,version)
       assert.equal(replies.length,0,'intrinsic reaction cannot accept host reply')
       const m=moduleStepper(plan,{exportRead:port}), jobs=[]
       for(let job=m.step();job;job=m.step()) jobs.push(job.job)
@@ -2335,21 +2336,24 @@ test('owned intrinsic Promise reactions share a batch but cannot be settled by h
     }
     function(version,plan,override) {
       assert.equal(version,functionCap)
-      let state=start(plan,3), hostReply, reactions=[], labels=[]
+      let state=start(plan,3), hostReply, reactions=[], labels=[], reactionKinds=[]
       for(let n=0;n<100;n++) {
         const current=step(plan,state,state.frame?.reaction && override ? override : hostReply)
         hostReply=undefined
         if(current.kind==='pause') {
           labels.push(current.label)
-          hostReply={kind:'resolve',step:current.step,value:7}
+          hostReply={kind:'resolve',step:current.step,value:current.label==='input'?5:7}
           state=current.state
         } else if(current.kind==='complete') {
           const {result,observations}=current.state.outcome
           published.push(['function',result,observations])
-          return {result,observations,reactions,labels}
+          return {result,observations,reactions,labels,reactionKinds}
         } else {
           state=current.state
-          if(state.frame?.reaction) reactions.push(state.frame.reaction.settled)
+          if(state.frame?.reaction) {
+            reactions.push(state.frame.reaction.settled)
+            reactionKinds.push(state.frame.reaction.kind)
+          }
         }
       }
       assert.fail('fixture step budget')
@@ -2359,22 +2363,26 @@ test('owned intrinsic Promise reactions share a batch but cannot be settled by h
   globalThis.fetch=(url,init)=>newHttpBatchRpcResponse(new Request(url,init),endpoint)
   try {
     const rpc=RPC(http('https://fixture.invalid/owned-intrinsic'))
-    assert.deepEqual(await rpc.capabilities(),[moduleCap,functionCap])
+    assert.deepEqual(await rpc.capabilities(),[moduleCap,thenCap,functionCap])
     await assert.rejects(async()=>rpc.module(moduleCap,modules[0],{fulfilled:true}),/cannot accept host reply/)
     await assert.rejects(async()=>rpc.function(functionCap,fn,{kind:'resolve',step:0,value:7}),/Outside/)
     await assert.rejects(async()=>rpc.function(functionCap,bad),/Outside/)
+    await assert.rejects(async()=>rpc.module(thenCap,modules[2],{fulfilled:true}),/cannot accept host reply/)
+    await assert.rejects(async()=>rpc.function(functionCap,thenFn,{kind:'resolve',step:0,value:7}),/Outside/)
     assert.deepEqual(published,[])
-    const [ok,reject,normal,abrupt]=await Promise.all([
-      ...modules.map((m)=>rpc.module(moduleCap,m)),rpc.function(functionCap,fn),rpc.function(functionCap,replace)])
-    for(const [i,{jobs,result}] of [ok,reject].entries()) {
-      assert.deepEqual(jobs.map(({kind})=>kind),['start','resume','settle'])
+    const [ok,reject,thenOk,thenReject,normal,abrupt,thenOutcome]=await Promise.all([
+      ...modules.map((m,i)=>rpc.module(i<2?moduleCap:thenCap,m)),rpc.function(functionCap,fn),rpc.function(functionCap,replace),rpc.function(functionCap,thenFn)])
+    for(const [i,{jobs,result}] of [ok,reject,thenOk,thenReject].entries()) {
+      assert.deepEqual(jobs.map(({kind})=>kind),i<2?['start','resume','settle']:['start','then','resume','settle'])
       assert.equal(jobs[1].scalar,42)
       const native=JSON.parse(execFileSync('node',['--max-old-space-size=32',
-        resolve(root,'two-chord/ring-esm-fixtures/native-intrinsic-promise.mjs'),i===0?'promise-ok':'promise-reject'],
+        resolve(root,'two-chord/ring-esm-fixtures/native-intrinsic-promise.mjs'),['promise-ok','promise-reject','then-ok','then-reject'][i]],
       {timeout:2000,maxBuffer:8192,env:{PATH:process.env.PATH}}))
       const {trace,output,...completion}=result
-      assert.deepEqual({...completion,observed:trace.map(([,n])=>n)},native)
-      assert.deepEqual(output,i===0?{...port,value:8}:undefined)
+      const {reactionScalar,...nativeResult}=native
+      assert.deepEqual({...completion,observed:trace.map(([,n])=>n)},nativeResult)
+      if(i>=2) assert.equal(jobs[2].scalar,reactionScalar??nativeResult.rejection)
+      assert.deepEqual(output,i%2===0?{...port,value:8}:undefined)
     }
     const observations=[]
     const nativeFunction=async(cell)=>{
@@ -2383,9 +2391,20 @@ test('owned intrinsic Promise reactions share a batch but cannot be settled by h
       finally { observations.push(await Promise.resolve(7),cell+await Promise.resolve(1)) }
     }
     assert.deepEqual(normal,{result:{kind:'return',value:await nativeFunction(3)},observations,
-      reactions:[{kind:'resolve',value:2},{kind:'reject',value:8},{kind:'resolve',value:1}],labels:['cleanup']})
+      reactions:[{kind:'resolve',value:2},{kind:'reject',value:8},{kind:'resolve',value:1}],labels:['cleanup'],reactionKinds:Array(3).fill('resume-await')})
     assert.deepEqual(abrupt,{result:{kind:'throw',value:false},observations:[],
-      reactions:[{kind:'resolve',value:null},{kind:'reject',value:false}],labels:[]})
-    assert.equal(published.length,4)
+      reactions:[{kind:'resolve',value:null},{kind:'reject',value:false}],labels:[],reactionKinds:Array(2).fill('resume-await')})
+    const nativeThenTape=[]
+    const nativeThen=async(cell)=>{
+      try {cell=await Promise.resolve(cell+await Promise.resolve(5)).then(x=>x+2);nativeThenTape.push(cell)
+        return await Promise.reject(8).then(x=>x+4)
+      } catch {nativeThenTape.push(cell+10);return cell}
+      finally {nativeThenTape.push(await Promise.resolve(1).then(x=>x+5))}
+    }
+    assert.deepEqual(thenOutcome,{result:{kind:'return',value:await nativeThen(3)},observations:nativeThenTape,
+      reactions:[{kind:'resolve',value:8},{kind:'resolve',value:10},{kind:'reject',value:8},
+        {kind:'reject',value:8},{kind:'resolve',value:1},{kind:'resolve',value:6}],
+      labels:['input'],reactionKinds:['then','resume-await','then','resume-await','then','resume-await']})
+    assert.equal(published.length,7)
   } finally {globalThis.fetch=saved}
 })

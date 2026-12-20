@@ -394,3 +394,9 @@ Only the distinct Function cleanup pause consumes a fixture reply.
 Supplying a host reply for either internal path, malformed await plans,
 and thenable source are rejected. Module rejection and Function cleanup
 traces are checked without evaluating submitted source.
+
+The bounded intrinsic then profile makes callback reaction, await resume,
+and module settlement distinct jobs. The fulfill callback transforms the
+scalar; rejection preserves it without calling the fulfillment callback.
+A separately scoped input pause still consumes exactly the fixture reply,
+and external replies cannot advance either internal reaction.
