@@ -19,23 +19,31 @@ export function createSccTransitionStepper(entry, records, execute, splitReactio
     if (typeof id !== 'string' || map.has(id) || !Array.isArray(requests) || requests.length > 16 ||
         new Set(requests).size !== requests.length || !Array.isArray(body) || body.length > 16) throw Error('Invalid reference module')
     for (const op of body) {
+      if (Array.isArray(op) && op[0] === 'promise-await' && op.length === 3 &&
+        splitReactions && !manualReplies && typeof op[1] === 'boolean' && Number.isSafeInteger(op[2])) {
+        awaits++
+        continue
+      }
       if (!Array.isArray(op) || op.length !== 2) throw Error('Invalid reference operation')
       if (op[0] === 'await' && typeof op[1] === 'boolean') awaits++
       else if (!(execute && op[0] === 'step' && Number.isSafeInteger(op[1])) && !(op[0] === 'observe' && Number.isSafeInteger(op[1]))) throw Error('Invalid reference operation')
     }
-    map.set(id, { id, requests: [...requests], body: body.map((op) => [...op]), hasTla: body.some(([op]) => op === 'await'),
+    map.set(id, { id, requests: [...requests], body: body.map((op) => [...op]), hasTla: body.some(([op]) => op === 'await' || op === 'promise-await'),
       phase: 'new', occurrences: 0, index: null, low: null, root: null, pending: 0, parents: [], order: null, pc: 0 })
   }
   if (awaits > 2 || !map.has(entry) || [...map.values()].some((m) => m.requests.some((id) => !map.has(id)))) {
     throw Error('Invalid reference graph')
   }
-  let index = 0, order = 0
+  let index = 0, order = 0, rejection
   const stack = [], jobs = [], trace = [], transitions = []
   function body(m, resumed = false) {
     while (m.pc < m.body.length) {
-      const [op, value] = m.body[m.pc++]
+      const [op, value, scalar] = m.body[m.pc++]
       if (op === 'observe') trace.push([m.id, value])
-      else if (op === 'await') {
+      else if (op === 'promise-await') {
+        jobs.push([m, value, 'resume', ++m.occurrences, scalar])
+        return
+      } else if (op === 'await') {
         // A resumed TLA body can suspend again. Its only promise is still
         // unresolved; queue another body reaction, never a parent settlement.
         if (resumed && splitReactions) transitions.push(['resuspend', m.id, m.pc])
@@ -100,7 +108,7 @@ export function createSccTransitionStepper(entry, records, execute, splitReactio
     const ready = new Set()
     function gather(dep) {
       for (const parent of dep.parents) {
-        if (ready.has(parent) || ['FixtureRejection', 'ReferenceError'].includes(parent.root.phase)) continue
+        if (ready.has(parent) || ['FixtureRejection', 'ReferenceError', 'PromiseRejection'].includes(parent.root.phase)) continue
         if (--parent.pending === 0) {
           ready.add(parent)
           if (!parent.hasTla) gather(parent)
@@ -120,8 +128,9 @@ export function createSccTransitionStepper(entry, records, execute, splitReactio
     pc: m.pc, order: m.order, pending: m.pending, parents: m.parents.map(({ id }) => id),
   }))
   let started = false, stepIndex = 0
-  const describeJob = ([m, outcome, kind = 'settle', occurrence]) => ({
+  const describeJob = ([m, outcome, kind = 'settle', occurrence, scalar]) => ({
     kind, url: m.id, outcome, ...(manualReplies && kind === 'resume' ? { occurrence } : {}),
+    ...(scalar !== undefined ? { scalar } : {}),
   })
   function snapshot() {
     return { step: stepIndex, records: snapshotRecords(),
@@ -153,12 +162,15 @@ export function createSccTransitionStepper(entry, records, execute, splitReactio
       const [queued] = jobs.splice(index, 1)
       if (reply !== undefined) queued[1] = reply.fulfilled
       job = describeJob(queued)
-      const [m, ok] = queued
+      const [m, ok, , , scalar] = queued
       if (job.kind === 'resume') {
         if (ok === true) body(m, true)
-        else jobs.push([m, 'FixtureRejection', 'settle'])
+        else jobs.push([m, scalar === undefined ? 'FixtureRejection' : 'PromiseRejection', 'settle', undefined, scalar])
       } else if (ok === true) fulfill(m)
-      else reject(m, ok === false ? 'FixtureRejection' : ok)
+      else {
+        if (ok === 'PromiseRejection') rejection = scalar
+        reject(m, ok === false ? 'FixtureRejection' : ok)
+      }
     } else {
       if (reply !== undefined) throw Error('Fixture reply targets an inactive await owner')
       return null
@@ -169,8 +181,8 @@ export function createSccTransitionStepper(entry, records, execute, splitReactio
   function result() {
     if (!started || jobs.length) throw Error('Reference scheduler still has queued jobs')
     const status = map.get(entry).phase
-    if (status !== 'ok' && status !== 'FixtureRejection' && status !== 'ReferenceError') throw Error('Stalled reference scheduler')
-    return { status, trace: trace.map((row) => [...row]),
+    if (status !== 'ok' && status !== 'FixtureRejection' && status !== 'ReferenceError' && status !== 'PromiseRejection') throw Error('Stalled reference scheduler')
+    return { status, ...(status === 'PromiseRejection' ? { rejection } : {}), trace: trace.map((row) => [...row]),
       transitions: transitions.map((row) => [...row]), records: snapshotRecords() }
   }
   return { step, snapshot, result }

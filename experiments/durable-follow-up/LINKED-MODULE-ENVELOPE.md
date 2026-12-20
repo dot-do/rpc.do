@@ -405,3 +405,17 @@ still accepts its previous abbreviated form (occurrence 1 per owner).
 Cross-owner serial scripting is deliberately outside this fixture scope.
 Native deferred controls compare observations before both deliveries and
 the final success/rejection, rather than just the terminal value.
+
+`portable-linked-module-intrinsic-promise-scc/1` models one source-level
+`await Promise.resolve(n)` or `await Promise.reject(n)` expression statement
+where n is an integer literal 0–9999 and the pristine standard intrinsic
+is assumed. It uses the same bounded structural closed SCC contract, with
+a separate modeled resume job and owned module settlement. The value is
+discarded by the admitted expression statement; reject carries the actual
+scalar reason to the outward rejected result, never to the export read
+port. No host Promise is constructed or awaited by the executable artifact,
+and fixture replies cannot override this internal operation. Arbitrary
+thenables, computed/optional access, dynamic values, redefinitions,
+assigned await results and generic Promise timing are not admitted.
+Native controls distinguish body reaction and parent gating via observable
+sibling order and both fulfilled and rejected traces.
