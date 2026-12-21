@@ -8782,3 +8782,125 @@ test('registered SameValue transition preserves signed zero and NaN without usin
     assert.deepEqual(observed,cases.map(({owner})=>owner))
   }finally{globalThis.fetch=saved}
 })
+
+test('ordered three-stage closure requires successful second stage for fresh third permit',async()=>{
+  const {execFileSync}=await import('node:child_process')
+  const {compileNamespaceSourceMapping:compile}=await load('three-closure-wire/linked-source-manifest.mjs')
+  const {createLinkedModuleStepper:stepper,requiredLinkedEnvelopeCapability:required}=await load('three-closure-wire/linked-module-envelope.mjs')
+  const oldCompiler=await load('staged-closure-wire/linked-source-manifest.mjs')
+  const oldReader=await load('staged-closure-wire/linked-module-envelope.mjs')
+  const dir='three-closure-wire/lexical-callable-fixtures/three'
+  const entry='./entry.mjs',producer='./producer.mjs'
+  const sources=(path,names)=>Object.fromEntries(names.map(name=>[name,readFileSync(resolve(root,path,name),'utf8')]))
+  const source=sources(dir,[entry,producer,'./barrel.mjs','./side.mjs'])
+  const {envelope:plan,manifest}=compile(source,entry),profile=required(plan)
+  assert.match(profile,/\+sequential-closure\+three-stages$/)
+  const site=manifest.sites.find(site=>site.kind==='factory-create')
+  assert.deepEqual(site.captureWrite.intermediate.map(([name])=>name),['first','second'])
+  assert.equal(site.captureWrite.occurrences,3)
+  const old=oldCompiler.compileNamespaceSourceMapping(sources('staged-closure-wire/lexical-callable-fixtures/staged',[entry,producer,'./barrel.mjs','./side.mjs']),entry).envelope
+  const legacy=oldReader.requiredLinkedEnvelopeCapability(old)
+  const exportRead={module:entry,export:'latest',type:'number',cell:entry+':latest'}
+  const first={owner:producer,occurrence:1,fulfilled:true,value:4},second={owner:producer,occurrence:2,fulfilled:true,value:2}
+  const third={owner:producer,occurrence:3,fulfilled:true,value:5}
+  const options=n=>({exportRead,fixtureReplies:n===2?[first,{owner:producer,occurrence:2,fulfilled:false}]:[first,second,third]})
+  assert.throws(()=>stepper(plan,{exportRead,fixtureReplies:[first,first]}),/fixture replies/)
+  const modes=new Map([['good',0],['reject-second',2]])
+  assert.throws(()=>stepper(plan,{exportRead,fixtureReplies:[first,third,second]}),/fixture replies/)
+  assert.equal(profile,legacy+'+three-stages')
+  let requests=0
+  const live=new Map(),pub=[]
+  class Endpoint extends RpcTarget{
+    open(owner,reader,artifact,...extra){
+      assert.equal(extra.length,0,'no caller occurrence schedule')
+      assert(modes.has(owner)&&reader===profile&&!live.has(owner),'wrong staged closure owner or reader')
+      assert.deepEqual(artifact,plan,'wrong staged closure artifact')
+      const receipt={owner,cursor:0,occurrence:0}
+      live.set(owner,{machine:stepper(plan,options(modes.get(owner))),receipt})
+      return receipt
+    }
+    advance(owner,receipt,...extra){
+      assert.equal(extra.length,0,'no caller frame or settlement authority')
+      const state=live.get(owner)
+      assert(state?.receipt,'no active staged closure')
+      assert.deepEqual(receipt,state.receipt,'foreign or stale staged closure permit')
+      const record=state.machine.step()
+      if(!record){state.receipt=null;return {done:true}}
+      const frames=record.after.asyncClosureFrames.map(({occurrence,local})=>[occurrence,local.value])
+      state.receipt={owner,cursor:receipt.cursor+1,occurrence:frames[0]?.[0]??0}
+      return {receipt:state.receipt,job:record.job.kind,frames,capture:record.after.capturedParameters[0]?.value,
+        visible:record.signals.filter(({kind})=>kind==='observe').map(({value})=>value.value)}
+    }
+    result(owner){
+      const out=live.get(owner).machine.result()
+      if(out.output)pub.push(owner)
+      return out
+    }
+    prior(reader,artifact){
+      assert.equal(reader,legacy)
+      assert.deepEqual(artifact,old)
+      return oldReader.runLinkedModuleEnvelope(old,{exportRead,fixtureReplies:[first,second]})
+    }
+  }
+  const saved=globalThis.fetch,endpoint=new Endpoint()
+  globalThis.fetch=(url,init)=>{requests++;return newHttpBatchRpcResponse(new Request(url,init),endpoint)}
+  try{
+    const rpc=RPC(http('https://fixture.invalid/three-stage-owned-closure'))
+    await assert.rejects(async()=>rpc.open('good',legacy,plan),/wrong staged closure owner or reader/)
+    await assert.rejects(async()=>rpc.open('good',profile,old),/wrong staged closure artifact/)
+    await assert.rejects(async()=>rpc.open('good',profile,plan,options(0)),/no caller occurrence schedule/)
+    const before=requests
+    const receipts=await Promise.all([...modes.keys()].map(owner=>rpc.open(owner,profile,plan)).concat(rpc.prior(legacy,old)))
+    assert.equal(requests-before,1);assert.equal(receipts.pop().output.value,16)
+    const begin=await Promise.all(receipts.map(receipt=>rpc.advance(receipt.owner,receipt)))
+    const histories=begin.map(edge=>[edge])
+    for(const edge of begin){assert.deepEqual(edge.frames,[[1,3]]);assert.equal(edge.capture,7)}
+    let edges=begin
+    for(let i=0;i<2;i++){
+      edges=await Promise.all(edges.map(({receipt})=>rpc.advance(receipt.owner,receipt)))
+      edges.forEach((edge,n)=>histories[n].push(edge))
+    }
+    assert.deepEqual(edges.map(edge=>edge.frames),[[[2,7]],[[2,7]]])
+    assert.deepEqual(edges.map(edge=>edge.capture),[7,7])
+    const validFirst=begin[0].receipt
+    await assert.rejects(async()=>rpc.advance('good',validFirst),/foreign or stale staged closure permit/)
+    const legitimateSecond=edges[0].receipt
+    await assert.rejects(async()=>rpc.advance('good',{...legitimateSecond,occurrence:3}),/foreign or stale staged closure permit/)
+    for(let i=0;i<2;i++){
+      edges=await Promise.all(edges.map(({receipt})=>rpc.advance(receipt.owner,receipt)))
+      edges.forEach((edge,n)=>histories[n].push(edge))
+    }
+    assert.deepEqual(edges.map(edge=>edge.frames),[[[3,10]],[[2,7]]])
+    assert.deepEqual(edges.map(edge=>edge.capture),[7,7])
+    await assert.rejects(async()=>rpc.advance('good',legitimateSecond),/foreign or stale staged closure permit/)
+    await assert.rejects(async()=>rpc.advance('reject-second',edges[0].receipt),/foreign or stale staged closure permit/)
+    await assert.rejects(async()=>rpc.advance('good',edges[0].receipt,{occurrence:3,value:100}),/no caller frame or settlement authority/)
+    await assert.rejects(async()=>rpc.result('good'),/queued jobs/)
+    assert.deepEqual(pub,[])
+    for(const [i,edge] of edges.entries()){
+      let next=edge
+      for(let count=0;count<8;count++){
+        next=await rpc.advance(next.receipt.owner,next.receipt)
+        if(next.done)break
+        histories[i].push(next)
+      }
+      assert.equal(next.done,true)
+    }
+    const terminal=await Promise.all([...modes.keys()].map(owner=>rpc.result(owner)))
+    assert.deepEqual(pub,['good'])
+    for(const [i,result] of terminal.entries()){
+      const sequence=histories[i],trace=[],checkpoints=[]
+      for(const edge of sequence){
+        if(edge.job==='deliver-namespace-fixture')checkpoints.push([...trace])
+        trace.push(...edge.visible)
+      }
+      assert.equal(checkpoints.length,i?2:3)
+      assert.equal(sequence.at(-1).capture,i?7:22)
+      assert.equal(sequence.filter(edge=>edge.job==='resume-async-closure-caller').length,1)
+      if(i){assert.equal(result.status,'FixtureRejection');assert(!Object.hasOwn(result,'output'))}
+      const native=JSON.parse(execFileSync('node',['--max-old-space-size=32',resolve(root,dir,'native.mjs'),String(i?2:0)],
+        {timeout:2000,maxBuffer:8192,env:{PATH:process.env.PATH}}))
+      assert.deepEqual({trace,checkpoints,...(i?{reason:'fixture'}:{latest:result.output.value})},native)
+    }
+  }finally{globalThis.fetch=saved}
+})

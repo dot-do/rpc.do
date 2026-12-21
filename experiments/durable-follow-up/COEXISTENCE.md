@@ -1199,3 +1199,15 @@ TypeError, and Reflect.defineProperty reports true for locking and
 false for reopening without throwing. These language outcomes
 are distinct from rejected artifact/profile boundaries. The earlier
 descriptor and own-key readers share the batch unmodified.
+
+### Ordered third closure occurrence
+
+Exact `6248ede7` negotiates a separate three-stage capability beside
+the two-stage reader. The first body continuation updates the local
+3→7; only the second successful continuation changes it to 10 and
+makes occurrence 3 eligible. The outer capture remains 7 until the
+third fulfillment completes it to 22. Second-stage rejection never
+admits occurrence 3 and has no publication. Receiver checks reject an
+early fabricated third occurrence, a genuine stale second permit,
+another owner's real third permit, and explicitly supplied reply data.
+Native fixture traces and pre-delivery checkpoints match.
