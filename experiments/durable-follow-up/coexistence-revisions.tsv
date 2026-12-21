@@ -2533,3 +2533,8 @@ rpc	ec2cc45d543c41be72828eb4d7437105f667e3c0	experiments/durable-follow-up/lexic
 rpc	ec2cc45d543c41be72828eb4d7437105f667e3c0	experiments/durable-follow-up/lexical-callable-fixtures/iteration-var-await/native.mjs	iteration-var-wire/lexical-callable-fixtures/iteration-var-await/native.mjs
 rpc	ec2cc45d543c41be72828eb4d7437105f667e3c0	experiments/durable-follow-up/bounded-recursion.mjs	iteration-var-wire/bounded-recursion.mjs
 rpc	ec2cc45d543c41be72828eb4d7437105f667e3c0	experiments/durable-follow-up/language-completion.mjs	iteration-var-wire/language-completion.mjs
+rpc	ce79d9ea04ca7328f5cc6959e5b76adb3388583c	experiments/durable-follow-up/portable-accessor.mjs	from-entries-wire/portable-accessor.mjs
+rpc	ce79d9ea04ca7328f5cc6959e5b76adb3388583c	experiments/durable-follow-up/portable-scalar-identity.mjs	from-entries-wire/portable-scalar-identity.mjs
+rpc	ce79d9ea04ca7328f5cc6959e5b76adb3388583c	experiments/durable-follow-up/portable-array-cursor.mjs	from-entries-wire/portable-array-cursor.mjs
+rpc	362ee97da386b7f211506362497e9bc73d155979	experiments/durable-follow-up/portable-ts.mjs	from-entries-wire/portable-ts.mjs
+rpc	362ee97da386b7f211506362497e9bc73d155979	experiments/durable-follow-up/portable-esm.mjs	from-entries-wire/portable-esm.mjs

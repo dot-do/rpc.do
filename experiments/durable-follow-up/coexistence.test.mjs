@@ -19383,3 +19383,97 @@ test('retained var callbacks share one cell unlike let callbacks at the same loc
     assert.deepEqual([...published].sort(),['let-success','var-success'])
   }finally{globalThis.fetch=saved}
 })
+
+test('bounded Object.fromEntries preserves own data ordering over local wire',async()=>{
+  const current=await load('from-entries-wire/portable-accessor.mjs')
+  const {emitTypeScriptModuleArtifact:emit}=await load('from-entries-wire/portable-ts.mjs')
+  const descriptor=await load('descriptor-wire/portable-accessor.mjs')
+  const spread=await load('object-spread-wire/portable-accessor.mjs')
+  const typed=last=>`import type { Pair, Data } from "./types.js";
+    export function run(): unknown[] {
+      const local: symbol = Symbol("key");
+      const pairs: Pair[] = [["z", 1], [local, 2], ["a", 3], [2, 4], ["safe", 5], [${last}, 6]];
+      const o = Object.fromEntries(pairs) as Data;
+      const d = Object.getOwnPropertyDescriptor(o, local)!;
+      return [Object.keys(o), Reflect.ownKeys(o).map(k => k === local ? "local" : k), o.z, o[local],
+        Object.hasOwn(o, "__proto__"), o["__proto__"], d.writable, d.enumerable, d.configurable,
+        Object.getPrototypeOf(o) === Object.prototype];
+    }`
+  const js=source=>{
+    const {entry,javascript}=emit({'./state.ts':'export {};',
+      './types.ts':'export type Pair=[PropertyKey, number]; export type Data=Record<PropertyKey, number>;',
+      './entry.ts':source}).moduleArtifact
+    assert.deepEqual(Object.keys(javascript),['./entry.js'])
+    return javascript[entry]
+  }
+  const stringPlan=current.lowerFromEntries(js(typed('"z"'))),symbolPlan=current.lowerFromEntries(js(typed('local')))
+  assert.notDeepEqual(stringPlan,symbolPlan)
+  assert.throws(()=>js(typed('{}')),error=>error.phase==='typecheck'&&error.codes.includes(2322))
+  const descriptorJs=`export function run(){
+    const o = { get q() { observe('called'); return 0; } };
+    Object.defineProperty(o,'p',{value:4,writable:true,configurable:false,enumerable:true});
+    let write=false,drop=false;
+    try{o.p = 9;}catch(error){write=error instanceof TypeError;}
+    const d=Object.getOwnPropertyDescriptor(o,'p'),q=Object.getOwnPropertyDescriptor(o,'q');
+    const count=Object.keys(o).length;
+    try{delete o.p;}catch(error){drop=error instanceof TypeError;}
+    return [write,drop,count,d.value,d.writable,d.configurable,d.enumerable,typeof q.get,Object.hasOwn(o,'p')];
+  }`
+  const spreadJs=`export function run() {
+    const source = { z: 3, "10": 4, get x() { observe("get"); return 7; }, "2": 5 };
+    Object.defineProperty(source, "hidden", { value: 9 });
+    const target = { set x(n) { observe("set"); }, first: 1, ...source, z: 8 };
+    const d = Object.getOwnPropertyDescriptor(target, "x");
+    return [Object.keys(target), target.z, d.value, d.writable, d.enumerable, d.configurable, Object.hasOwn(target, "hidden")];
+  }`
+  const oldDescriptor=descriptor.lowerDescriptor(descriptorJs),oldSpread=spread.lowerObjectSpread(spreadJs)
+  assert.equal(JSON.stringify(current.lowerDescriptor(descriptorJs)),JSON.stringify(oldDescriptor))
+  assert.equal(JSON.stringify(current.lowerObjectSpread(spreadJs)),JSON.stringify(oldSpread))
+  const falsified=copy(stringPlan)
+  falsified.entries[0][2]=1000
+  assert.throws(()=>current.runFromEntries(falsified),/Outside/)
+  const planEntries=[['string',stringPlan],['symbol',symbolPlan],['descriptor',oldDescriptor],['spread',oldSpread]]
+  const results=[]
+  const registry=createRegisteredArtifacts(planEntries.map(([owner,artifact])=>({owner,artifact,profile:artifact.format,run(input){
+    const out=owner==='descriptor'?current.runDescriptor(input):owner==='spread'?current.runObjectSpread(input):current.runFromEntries(input)
+    results.push(owner)
+    return out
+  }})))
+  class Endpoint extends RpcTarget{
+    run(owner,format,plan,...extra){
+      assert.equal(extra.length,0,'no caller iterable, keys or local symbols')
+      return registry.run(owner,format,plan)
+    }
+  }
+  const native=lastSymbol=>{
+    const symbol=Symbol('key')
+    const object=Object.fromEntries([['z',1],[symbol,2],['a',3],[2,4],['safe',5],[lastSymbol?symbol:'z',6]])
+    const own=Object.getOwnPropertyDescriptor(object,symbol)
+    // The controlled list contains no such own key. Stable ground tag represents absence.
+    const legacyKey='__proto__',has=Object.hasOwn(object,legacyKey)
+    const ownLegacy=Object.getOwnPropertyDescriptor(object,legacyKey)
+    const projection=ownLegacy?.value??{kind:'undefined'}
+    return [Object.keys(object),Reflect.ownKeys(object).map(key=>key===symbol?'local':key),
+      object.z,object[symbol],has,projection,own.writable,own.enumerable,own.configurable,Object.getPrototypeOf(object)===Object.prototype]
+  }
+  const {execFileSync}=await import('node:child_process')
+  const expected=JSON.parse(execFileSync('node',['--max-old-space-size=32','--input-type=module','-e',
+    'const run='+native.toString()+'; console.log(JSON.stringify([run(false),run(true)]));'],
+    {timeout:2000,maxBuffer:8192,env:{PATH:process.env.PATH}}))
+  const saved=globalThis.fetch,endpoint=new Endpoint();let requests=0
+  globalThis.fetch=(url,init)=>{requests++;return newHttpBatchRpcResponse(new Request(url,init),endpoint)}
+  try{
+    const rpc=RPC(http('https://fixture.invalid/bounded-own-entries'))
+    const jobs=planEntries.map(([name,plan])=>rpc.run(name,plan.format,plan))
+    const rejected=[
+      assert.rejects(async()=>rpc.run('string',stringPlan.format,symbolPlan),/artifact differs from receiver registration/),
+      assert.rejects(async()=>rpc.run('spread',stringPlan.format,stringPlan),/reader|profile/i),
+      assert.rejects(async()=>rpc.run('string',stringPlan.format,stringPlan,{}),/no caller iterable/)]
+    const [out]=await Promise.all([Promise.all(jobs),Promise.all(rejected)])
+    assert.equal(requests,1)
+    assert.deepEqual(copy(out.slice(0,2)),expected)
+    assert.deepEqual(copy(out[2]),descriptor.runDescriptor(oldDescriptor))
+    assert.deepEqual(copy(out[3]),spread.runObjectSpread(oldSpread))
+    assert.deepEqual(results,planEntries.map(([name])=>name))
+  }finally{globalThis.fetch=saved}
+})

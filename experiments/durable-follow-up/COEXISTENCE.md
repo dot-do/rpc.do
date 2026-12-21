@@ -2274,3 +2274,7 @@ The exact `61efcc626b459b29ac81514b29af5d753eae9ec8` runner admits the old two-c
 ### Function-scoped and per-iteration capture at one gate
 
 The exact `ec2cc45d543c41be72828eb4d7437105f667e3c0` reader preserves the semantic difference between a function-scoped `var` counter and `let` per-iteration counters. Both expose two retained callbacks as a count only at the gate; successful native/wire calls observe 2 then 2 for `var`, 0 then 1 for `let`. Rejection discards both without calling or publishing. Genuine cross-owner permits, forged capture replay, mismatched registered artifacts and wrong fixture occurrence are refused. The older `let` plan and manifest remain exact.
+
+### Bounded own entries from checked source
+
+The exact `ce79d9ea04ca7328f5cc6959e5b76adb3388583c` reader consumes unchanged TypeScript output from `362ee97da386b7f211506362497e9bc73d155979`. Ordinary keys, the numeric index, and a private symbol establish own-key ordering and duplicate string versus symbol overwrite behavior on fresh objects. Native expectations cover own properties and descriptor flags; absence is projected from an own descriptor, not a general inherited property read. The wire outputs only ground observations; no iterable, symbol, prototype or receiver crosses the boundary. Prior descriptor and spread artifacts remain byte-identical and run in the same batch. Wrong profile, alternate registered artifact and malformed input are refused.
