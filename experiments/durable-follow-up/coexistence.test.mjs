@@ -13381,3 +13381,66 @@ test('paired operand calls retain native ordering even when swapped operands giv
     assert.deepEqual(published,['original','swapped','call-dag','effect-call'])
   }finally{globalThis.fetch=save}
 })
+
+test('conditional calls execute only the selected branch on the pinned wire',async()=>{
+  const {execFileSync}=await import('node:child_process')
+  const {compileNamespaceSourceMapping:compile}=await load('conditional-call-wire/linked-source-manifest.mjs')
+  const reader=await load('conditional-call-wire/linked-module-envelope.mjs')
+  const entry='./entry.mjs',exportRead={module:entry,export:'latest',cell:entry+':latest',type:'number'}
+  const read=(prefix,fixture)=>Object.fromEntries(['entry','side'].map(name=>['./'+name+'.mjs',
+    readFileSync(resolve(root,prefix,'lexical-callable-fixtures',fixture,name+'.mjs'),'utf8')]))
+  const original=read('conditional-call-wire','conditional-call')
+  const modified={...original,[entry]:original[entry].replace('both(n + 1)','both(n + 2)')}
+  const lanes=new Map([['original',compile(original,entry).envelope],['modified',compile(modified,entry).envelope]])
+  assert.notDeepEqual(lanes.get('original'),lanes.get('modified'))
+  const capability=reader.requiredLinkedEnvelopeCapability(lanes.get('original'))
+  assert.match(capability,/\+bounded-call-choice\+bounded-paired-calls\+/)
+  assert.equal(reader.requiredLinkedEnvelopeCapability(lanes.get('modified')),capability)
+  const legacy=new Map()
+  for(const [prefix,fixture] of [['paired-call-wire','paired-calls'],['ordinary-call-wire','ordinary']]){
+    const old=await load(prefix+'/linked-module-envelope.mjs')
+    const {compileNamespaceSourceMapping:oldCompile}=await load(prefix+'/linked-source-manifest.mjs')
+    const source=read(prefix,fixture),compiled=oldCompile(source,entry)
+    assert.equal(JSON.stringify(compile(source,entry)),JSON.stringify(compiled))
+    legacy.set(fixture,{artifact:compiled.envelope,capability:old.requiredLinkedEnvelopeCapability(compiled.envelope),
+      expected:old.runLinkedModuleEnvelope(compiled.envelope,{exportRead})})
+  }
+  const published=[]
+  class Endpoint extends RpcTarget{
+    run(owner,requested,artifact,...extra){
+      assert.equal(extra.length,0,'no caller callable or mode')
+      const lane=legacy.get(owner)??{artifact:lanes.get(owner),capability}
+      assert(lane.artifact&&requested===lane.capability,'wrong conditional-call reader or owner')
+      assert.deepEqual(artifact,lane.artifact,'wrong registered conditional-call artifact')
+      const output=reader.runLinkedModuleEnvelope(lane.artifact,{exportRead})
+      published.push(owner)
+      return {trace:output.trace.map(([,value])=>value),latest:output.output.value}
+    }
+  }
+  const opts={timeout:2000,maxBuffer:8192,env:{PATH:process.env.PATH}},endpoint=new Endpoint()
+  const native=JSON.parse(execFileSync('node',['--max-old-space-size=32',
+    resolve(root,'conditional-call-wire/lexical-callable-fixtures/conditional-call/native.mjs')],opts))
+  const alternate=JSON.parse(execFileSync('node',['--max-old-space-size=32','-e',
+    'const trace=[9],observe=x=>trace.push(x),g=n=>{observe(n);return n+5},h=n=>{observe(n);return n+9},both=n=>g(n+5)+h(n+7),f=n=>n<2?g(n+3):both(n+2);observe(f(1));observe(f(2));console.log(JSON.stringify({trace,latest:f(0)}))'],opts))
+  assert.equal(native.latest,alternate.latest)
+  assert.notDeepEqual(native.trace,alternate.trace)
+  const save=globalThis.fetch;let requests=0
+  globalThis.fetch=(url,init)=>{requests++;return newHttpBatchRpcResponse(new Request(url,init),endpoint)}
+  try{
+    const rpc=RPC(http('https://fixture.invalid/conditional-call-order'))
+    await assert.rejects(async()=>rpc.run('original',capability,lanes.get('modified')),/wrong registered conditional-call artifact/)
+    await assert.rejects(async()=>rpc.run('original',legacy.get('paired-calls').capability,lanes.get('original')),/wrong conditional-call reader/)
+    await assert.rejects(async()=>rpc.run('original',capability,lanes.get('original'),{order:'reverse'}),/no caller callable or mode/)
+    assert.deepEqual(published,[])
+    const before=requests
+    const received=copy(await Promise.all([...lanes].map(([name,plan])=>rpc.run(name,capability,plan))
+      .concat([...legacy].map(([name,lane])=>rpc.run(name,lane.capability,lane.artifact)))))
+    assert.equal(requests-before,1)
+    assert.deepEqual(received,[native,alternate,...[...legacy.values()].map(({expected})=>({
+      trace:expected.trace.map(([,value])=>value),latest:expected.output.value,
+    }))])
+    assert.deepEqual(received[0].trace,[9,4,9,8,10,32,3])
+    assert.deepEqual(received[1].trace,[9,4,9,9,11,34,3])
+    assert.deepEqual(published,['original','modified','paired-calls','ordinary'])
+  }finally{globalThis.fetch=save}
+})

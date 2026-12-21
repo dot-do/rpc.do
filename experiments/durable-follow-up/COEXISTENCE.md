@@ -1707,3 +1707,12 @@ retains the byte-identical prior DAG and observable-call compiler outputs
 and their exact projected outcomes. Wrong reader selection, a caller-supplied
 mode, and cross-registration of the valid alternate artifact are refused.
 Only scalar trace/output projections cross the wire, not callable identities.
+
+### Conditional ordinary call selection
+
+Pin `2685a34b761e394ad90883b10e53d82e0756f9d0`. Native controls exercise
+both arms and a separately registered alteration to the false operand.
+The false-arm edit changes only the false-case trace; true cases and the
+exported scalar stay the same, but a valid changed artifact cannot run
+under the original registration. Prior paired and ordinary call profiles
+coexist in the same local batch. Only scalar observations leave the runner.
