@@ -444,3 +444,8 @@ The same batch separates fixed Promise.race from Promise.all. A first
 fulfillment wins race despite a queued later rejection, while all rejects.
 The loser cannot change the queued resume, and the parent remains gated
 until settlement. Wrong capability and forged loser snapshots are refused.
+
+The fixed allSettled profile waits for both reactions and fulfills with
+ordered tagged outcomes even after two rejections. Values can project a
+present scalar field, including a null reason. Rewritten outcome records,
+wrong modes and external advancement are refused before publication.
