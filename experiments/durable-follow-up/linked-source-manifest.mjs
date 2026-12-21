@@ -28,6 +28,13 @@ export function compileNamespaceSourceMapping(sources, entry) {
       check(op?.[0] === 'async-closure-write', 'Source site lost linked async closure call')
       return { ...site, cell: op[1], closure: op[2], ...(op.length === 4 ? { argument: op[3] } : {}) }
     }
+    if (kind === 'factory-create' && op?.[2]?.[2]?.[0] === 'return-cleanup-program') {
+      const [, argument, body, local, [initializer, pending], , cleanup] = op[2][2]
+      return { ...site, cell: op[1], parameter: op[2][1], completion: {
+        argument, local, initializer: structuredClone(initializer), pending: structuredClone(pending),
+        cleanup: structuredClone(cleanup), sites: [[1, body], [2, cleanup[1]]],
+      } }
+    }
     if (kind === 'factory-create' || kind === 'factory-call') {
       check(op?.[0] === 'eval-default-callable' && op[2]?.[0] === kind, 'Source site lost linked factory operation')
       return { ...site, cell: op[1], ...(kind === 'factory-create' ? { parameter: op[2][1], ...(op[2].length >= 3 ? { captureWrite: { operation: 'add', ...(Array.isArray(op[2][2]) ? { fromArgument: op[2][2][1], ...(op[2][2].length >= 3 ? { fromAwaitBinding: op[2][2][2], ...(op[2][2][0] === 'numeric-expression' ? { expression: structuredClone(op[2][2][3]) } : ['local-program', 'suspended-local-program', 'staged-local-program', 'branch-local-program', 'join-branch-local-program', 'loop-local-program', 'cleanup-local-program'].includes(op[2][2][0]) ? { ...(op[2][2][0] !== 'local-program' ? { initialized: 'before-await' } : {}), local: op[2][2][3], statements: structuredClone(op[2][2][4]), expression: structuredClone(op[2][2][5]), ...(['branch-local-program', 'join-branch-local-program'].includes(op[2][2][0]) ?

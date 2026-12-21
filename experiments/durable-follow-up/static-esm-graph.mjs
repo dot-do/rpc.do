@@ -256,6 +256,25 @@ function closureCleanupParts(stmt) {
   const cleanup = boundIntermediateAwait(stmt.finallyBlock.statements[0])
   return body && cleanup ? { reply: body, cleanup, main: stmt.tryBlock.statements[1], update: stmt.finallyBlock.statements[1] } : null
 }
+function closureCleanupReturn(statements, argument, capture) {
+  const [initial, scope] = statements
+  const parts = closureCleanupParts(scope)
+  const list = ts.isVariableStatement(initial) && !initial.modifiers?.length && initial.declarationList
+  const binding = list && (list.flags & ts.NodeFlags.Let) && list.declarations.length === 1 && list.declarations[0]
+  const local = binding && ts.isIdentifier(binding.name) && !binding.type && !binding.exclamationToken && binding.name.text
+  if (!parts || !closureArgumentName(local) || [argument, capture, parts.reply, parts.cleanup].includes(local) ||
+      [argument, capture].some((name) => name === parts.reply || name === parts.cleanup) || !ts.isReturnStatement(parts.main)) return null
+  const cleanupReturn = ts.isReturnStatement(parts.update)
+  const assignment = ts.isExpressionStatement(parts.update) && parts.update.expression
+  const cleanupExpression = cleanupReturn ? parts.update.expression :
+    assignment && ts.isBinaryExpression(assignment) && assignment.operatorToken.kind === ts.SyntaxKind.EqualsToken &&
+    ts.isIdentifier(assignment.left) && assignment.left.text === local && assignment.right
+  return ['return-cleanup-program', argument, parts.reply, local,
+    [['let', closureNumericTree(binding.initializer, argument, parts.reply, local)],
+      ['return', closureNumericTree(parts.main.expression, argument, parts.reply, local)]],
+    ['read', 'local'], [cleanupReturn ? 'finally-return' : 'finally', parts.cleanup,
+      closureNumericTree(cleanupExpression, argument, parts.cleanup, local)]]
+}
 function closureLocalProgram(statements, argument, reply, capture, result, preAwait, staged) {
   const declaration = statements[preAwait ? 0 : 1], control = statements[staged.length ? statements.length - 2 : 2]
   const list = ts.isVariableStatement(declaration) && !declaration.modifiers?.length && declaration.declarationList
@@ -639,6 +658,7 @@ export function compileStaticGraph(sources, entry, { asyncDag = false, reexports
               const statements = asyncBody ? inner.body.statements : []
               const stagedBody = statements.length >= 6
               const loop = statements.length === 3 && (closureLoopParts(statements[1]) ?? closureCleanupParts(statements[1]))
+              const explicitReturn = statements.length === 2 && ts.isTryStatement(statements[1])
               const localBody = stagedBody || [3, 4, 5].includes(statements.length)
               const preAwait = localBody && ts.isVariableStatement(statements[0]) &&
                 Boolean(statements[0].declarationList.flags & ts.NodeFlags.Let)
@@ -661,7 +681,19 @@ export function compileStaticGraph(sources, entry, { asyncDag = false, reexports
               const formal = ts.isArrowFunction(inner) && inner.parameters[0]
               const hasFormal = asyncBody && formal && ts.isIdentifier(formal.name) && closureArgumentName(formal.name.text) &&
                 !formal.dotDotDotToken && !formal.type && !formal.questionToken && !formal.initializer && !formal.modifiers?.length &&
-                formal.name.text !== parameter?.name.text && result && ts.isBinaryExpression(result)
+                formal.name.text !== parameter?.name.text && (explicitReturn || result && ts.isBinaryExpression(result))
+              if (explicitReturn) {
+                const candidate = hasFormal && closureCleanupReturn(statements, formal.name.text, parameter?.name.text)
+                check(candidate && isClosureDelta(candidate) && !initializer.modifiers?.length && !initializer.type &&
+                  !initializer.typeParameters && !modifiers.length && initializer.parameters.length === 1 &&
+                  ts.isIdentifier(parameter.name) && !parameter.dotDotDotToken && !parameter.type && !parameter.questionToken &&
+                  !parameter.initializer && !parameter.modifiers?.length && !['pause', 'eval', 'arguments'].includes(parameter.name.text) &&
+                  inner.parameters.length === 1 && !inner.type && !inner.typeParameters, 'Expected bounded returning cleanup')
+                factories.add(n)
+                bindings.push([n, false, false])
+                emit(['eval-default-callable', ['factory-create', id(parameter.name), candidate, 1], n])
+                continue
+              }
               const legacyDelta = hasFormal && !localBody &&
                 (!replyName ? ts.isIdentifier(result.right) && result.right.text === formal.name.text :
                   replyName !== formal.name.text && replyName !== parameter.name.text && ts.isBinaryExpression(result.right) &&
@@ -922,12 +954,12 @@ function link(plan) {
       const capture = namespaceGraph && step[0] === 'eval-default-callable' && tuple(step[1], 2) && step[1][0] === 'capture' && name(step[1][1])
       const factory = namespaceGraph && step[0] === 'eval-default-callable' && tuple(step, 3) && name(target) &&
         ((tuple(step[1], 2) || (tuple(step[1], 3) && number(step[1][2]) || tuple(step[1], 4) && !['pause', 'eval', 'arguments'].includes(step[1][1]) &&
-          [0, 1].includes(step[1][3]) && isClosureDelta(step[1][2]) && step[1][2]?.[1] !== step[1][1] && step[1][2]?.[2] !== step[1][1] && (!['local-program', 'suspended-local-program', 'staged-local-program', 'branch-local-program', 'join-branch-local-program', 'loop-local-program', 'cleanup-local-program'].includes(step[1][2]?.[0]) || step[1][2][3] !== step[1][1]) && (step[1][2]?.[0] !== 'staged-local-program' ||
+          [0, 1].includes(step[1][3]) && isClosureDelta(step[1][2]) && step[1][2]?.[1] !== step[1][1] && step[1][2]?.[2] !== step[1][1] && (!['local-program', 'suspended-local-program', 'staged-local-program', 'branch-local-program', 'join-branch-local-program', 'loop-local-program', 'cleanup-local-program', 'return-cleanup-program'].includes(step[1][2]?.[0]) || step[1][2][3] !== step[1][1]) && (step[1][2]?.[0] !== 'staged-local-program' ||
           step[1][3] === 1 && closureStageBindings(step[1][2]).every(([binding]) => binding !== step[1][1])) &&
           (!['branch-local-program', 'join-branch-local-program'].includes(step[1][2]?.[0]) || step[1][3] === 1 &&
           step[1][2][6][2] !== step[1][1] && step[1][2]?.[7] !== step[1][1]) &&
           (step[1][2]?.[0] !== 'loop-local-program' || step[1][3] === 1 && step[1][2][6][2] !== step[1][1]) &&
-          (step[1][2]?.[0] !== 'cleanup-local-program' || step[1][3] === 1 && step[1][2][6][1] !== step[1][1]))) && step[1][0] === 'factory-create' && name(step[1][1]) ||
+          (!['cleanup-local-program', 'return-cleanup-program'].includes(step[1][2]?.[0]) || step[1][3] === 1 && step[1][2][6][1] !== step[1][1]))) && step[1][0] === 'factory-create' && name(step[1][1]) ||
          tuple(step[1], 3) && step[1][0] === 'factory-call' && name(step[1][1]) && number(step[1][2]))
       check((factory || (named || tuple(step, 2)) && (number(step[1]) || capture)) && def && !def.callable &&
         (factory ? !def.mutable && (step[1][0] !== 'factory-create' || !def.exported) : named ? !def.exported && bounded(m.exports) && m.exports.some((item) =>

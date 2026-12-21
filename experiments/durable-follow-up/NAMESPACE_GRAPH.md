@@ -251,3 +251,13 @@ runs the following capture return and caller write. Transport/admission
 errors never turn into language rejection. Scope is fixture completion,
 not arbitrary throws, finally returns, host cancellation, or resource
 cleanup guarantees.
+
+A numeric source return can now be the protected body's pending
+completion. It is retained with its value across the mandatory cleanup
+await. A normally completing cleanup can change a local without
+changing that already-computed value; an explicit numeric
+`return` in cleanup replaces either a pending return or fixture
+rejection. Rejected cleanup still replaces either outcome with its
+own rejection. The common pure completion transition covers both forms.
+No general thrown values, stack unwinding through nested scopes, or
+ambient host exceptions are admitted.
