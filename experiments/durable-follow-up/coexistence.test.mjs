@@ -28779,3 +28779,90 @@ test('catch derives reachable domains across pair and triple controls in one Cap
     assert.equal(status,latest.result.status);assert.deepEqual(ran,[...lanes.keys()])
   }finally{globalThis.fetch=saved}
 })
+
+test('inductive pure certificate is checked before wire without granting execution',async()=>{
+  const pin='inductive-pure75-wire',prior='ordinary-witness-wire'
+  const {compileNamespaceSourceMapping:compile}=await load(pin+'/linked-source-manifest.mjs')
+  const reader=await load(pin+'/linked-module-envelope.mjs')
+  const {createOrdinaryPureCertificate:derive,verifyOrdinaryPureCertificate:verify,ordinaryPureCertificateFormat}=
+    await load(pin+'/ordinary-translation-certificate.mjs')
+  const {runBoundedOrdinaryCall}=await load(pin+'/bounded-recursion.mjs')
+  const {createOrdinaryTranslationWitness:oldDerive,verifyOrdinaryTranslationWitness:oldVerify}=
+    await load(prior+'/ordinary-translation-witness.mjs')
+  const entry='./entry.mjs',selector={module:entry,binding:'f'}
+  const dir=pin+'/lexical-callable-fixtures/ordinary-witness'
+  const sources=Object.fromEntries([entry,'./side.mjs'].map(name=>[name,readFileSync(resolve(root,dir,name),'utf8')]))
+  const source=sources[entry],paired=compile(sources,entry),wire=paired.envelope,profile=paired.manifest.capability
+  const previous=await load(prior+'/linked-source-manifest.mjs')
+  const original=previous.compileNamespaceSourceMapping(sources,entry)
+  assert.equal(JSON.stringify(wire),JSON.stringify(original.envelope))
+  const historical=copy(oldDerive(source,original.envelope,selector))
+  assert.deepEqual(oldVerify(source,original.envelope,selector,historical),historical)
+  const certificate=copy(derive(source,wire,selector))
+  const expected={format:ordinaryPureCertificateFormat,claim:'one-argument-f64-small-integer/1',checked:14}
+  const selected={exportRead:{module:entry,export:'latest',cell:entry+':latest',type:'number'}}
+  const otherSource=source.replace('n < 3','n < 2')
+  assert.notEqual(source,otherSource)
+  const other=compile({...sources,[entry]:otherSource},entry)
+  assert.equal(other.manifest.capability,profile)
+  const otherTerm=copy(derive(otherSource,other.envelope,selector))
+  assert.deepEqual(verify(otherSource,other.envelope,selector,otherTerm),expected)
+  assert.notDeepEqual(wire,other.envelope)
+  const project=artifact=>{
+    const result=reader.runLinkedModuleEnvelope(artifact,selected)
+    return {trace:result.trace.map(([,value])=>value),latest:result.output.value}
+  }
+  assert.deepEqual(project(wire),project(other.envelope))
+  const callable=(artifact,term)=>artifact.modules.find(module=>module.url===entry).steps[term.instruction][2]
+  const compare=(val,artifact=wire,term=certificate)=>{
+    const r=runBoundedOrdinaryCall(entry+':f',callable(artifact,term),()=>assert.fail('Unexpected external call'),val,1)
+    return [r.result,r.events.find(([kind])=>kind==='branch')[2]]
+  }
+  const {execFileSync}=await import('node:child_process')
+  const native=(file,extra=[])=>JSON.parse(execFileSync('node',['--max-old-space-size=32',resolve(root,dir,file),...extra],
+    {timeout:2000,maxBuffer:8192,env:{PATH:process.env.PATH}}))
+  assert.deepEqual([-0,0,1,2,3].map(val=>compare(val)),native('native-pure.mjs'))
+  assert.deepEqual(compare(2),[9,true])
+  assert.deepEqual(compare(2,other.envelope,otherTerm),[11,false])
+  const events=[]
+  const registry=createRegisteredArtifacts([{owner:'ordinary',artifact:wire,profile:wire.format,run(artifact){
+    events.push('run');return project(artifact)
+  }}])
+  class Endpoint extends RpcTarget{
+    run(owner,claim,artifact,...extra){
+      assert.equal(extra.length,0,'certificate is not wire authority')
+      assert.equal(claim,profile,'wrong declaration capability')
+      return registry.run(owner,artifact.format,artifact)
+    }
+  }
+  const saved=globalThis.fetch,endpoint=new Endpoint();let requests=0
+  globalThis.fetch=(url,init)=>{requests++;events.push('wire');return newHttpBatchRpcResponse(new Request(url,init),endpoint)}
+  try{
+    const rpc=RPC(http('https://fixture.invalid/ordinary-inductive-certificate'))
+    const submitChecked=(owner,body,artifact,reported)=>{
+      assert.deepEqual(verify(body,artifact,selector,reported),expected)
+      events.push('checked')
+      return rpc.run(owner,profile,artifact)
+    }
+    const bad=copy(certificate)
+    bad.proof.premises[0].premises.reverse()
+    const commuted=copy(wire),init=callable(commuted,certificate)[1][2]
+    ;[init[1],init[2]]=[init[2],init[1]]
+    assert.throws(()=>submitChecked('ordinary',source,wire,bad),/certificate/i)
+    assert.throws(()=>submitChecked('ordinary',source,commuted,certificate),/certificate|target relation/)
+    assert.throws(()=>submitChecked('ordinary',otherSource,other.envelope,certificate),/certificate/i)
+    assert.equal(requests,0)
+    assert.deepEqual(events,[])
+    const [checked,unchecked]=await Promise.all([
+      submitChecked('ordinary',source,wire,certificate),
+      rpc.run('ordinary',profile,wire),
+      assert.rejects(async()=>submitChecked('ordinary',otherSource,other.envelope,otherTerm),/artifact differs from receiver registration/),
+      assert.rejects(async()=>rpc.run('ordinary',profile,wire,certificate),/not wire authority/),
+    ])
+    assert.equal(requests,1)
+    assert.deepEqual(events,['checked','checked','wire','run','run'])
+    const nativeEntry=native('native.mjs',['entry'])
+    assert.deepEqual(copy(checked),nativeEntry)
+    assert.deepEqual(copy(unchecked),nativeEntry)
+  }finally{globalThis.fetch=saved}
+})
