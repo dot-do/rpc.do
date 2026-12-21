@@ -1,3 +1,4 @@
+import { lowerOwnedGenerator } from './owned-generator-lowering.mjs'
 import { lowerOwnedIterator } from './owned-iterator-lowering.mjs'
 import { advanceArrayCursor, drainArrayCursor } from './portable-array-cursor.mjs'
 import { reduceOwnedArrayLength } from './owned-array-length.mjs'
@@ -8,6 +9,7 @@ import { ownedExpressionValue, reduceOwnedMemberCall } from './owned-member-call
 import { addOrdinaryNumbers, isBoundedExpressionBody, runBoundedOrdinaryCall } from './bounded-recursion.mjs'
 
 export const ownedRecordGraphFormat = 'portable-esm-owned-record/1'
+export const ownedGeneratorIteratorGraphFormat = 'portable-esm-owned-record/27'
 export const ownedIteratorGraphFormat = 'portable-esm-owned-record/26'
 export const ownedArrayForOfGraphFormat = 'portable-esm-owned-record/25'
 export const ownedRecordArrayBindingGraphFormat = 'portable-esm-owned-record/24'
@@ -278,15 +280,19 @@ export function validOwnedForOfBody(body, array, custom = false) {
   return block(body, 0)
 }
 
-function lowerOwnedForOf(stmt, custom) {
+function lowerOwnedForOf(stmt, custom, generator) {
   const decl = stmt.initializer
   check(!stmt.awaitModifier && ts.isVariableDeclarationList(decl) &&
     (decl.flags & ts.NodeFlags.BlockScoped) === ts.NodeFlags.Const && decl.declarations.length === 1,
     'Expected one const binding in owned for-of')
   const binding = decl.declarations[0]
   check(!binding.initializer && !binding.type && !binding.exclamationToken, 'Invalid owned for-of binding')
-  const name = identifier(binding.name), from = identifier(stmt.expression)
-  check(name !== from, 'Owned for-of head does not admit lexical TDZ shadowing')
+  const name = identifier(binding.name), expression = stmt.expression
+  let from = plainCall(expression) && generator ? ['generator-call', identifier(expression.expression),
+    expression.arguments.length === 1 && numeric(expression.arguments[0]) ? Number(expression.arguments[0].text) : null] :
+    identifier(expression)
+  check(!Array.isArray(from) || from[2] !== null, 'Expected one bounded owned generator input')
+  check(name !== (Array.isArray(from) ? from[1] : from), 'Owned for-of head does not admit lexical TDZ shadowing')
   const term = node => {
     const n = unwrap(node), primitive = literal(n)
     if (named(n, name)) return ['iteration-value']
@@ -718,7 +724,7 @@ function lowerOwnedClass(node, name, lowerOrdinary, derived = false, superTarget
 }
 
 export function compileOwnedRecordGraph(sources, entry, mode = false, lowerOrdinary = null) {
-  const custom = mode === 'owned-iterator', iteration = custom || mode === 'array-for-of', patternMode = iteration || mode === 'array-binding', defaults = patternMode || mode === 'array-spread-defaults', spread = defaults || mode === 'array-spread', arrays = spread ? 'spread' : mode === 'array-exotic', integrity = mode === 'integrity', descriptors = arrays || integrity || mode === 'descriptor', ownKeys = descriptors || mode === 'own-keys', keyed = ownKeys || mode === 'property-key', derivedPrivate = mode === 'derived-private', privateClasses = derivedPrivate || mode === 'private-class', superMethods = derivedPrivate || mode === 'super-method', derivedClasses = superMethods || mode === 'derived-class', classes = privateClasses || derivedClasses || mode === 'class', updates = mode === 'compound', setters = keyed || classes || updates || mode === 'setter', accessors = setters || mode === 'accessor', prototypes = accessors || mode === 'prototype', argumentTree = prototypes || mode === 'reference-arguments', method = argumentTree || mode === 'method', ordinary = method || mode === 'ordinary', callable = ordinary || mode === 'callable', nested = callable || mode === 'nested', aliases = nested || mode === 'aliases'
+  const generator = mode === 'owned-generator-iterator', custom = generator || mode === 'owned-iterator', iteration = custom || mode === 'array-for-of', patternMode = iteration || mode === 'array-binding', defaults = patternMode || mode === 'array-spread-defaults', spread = defaults || mode === 'array-spread', arrays = spread ? 'spread' : mode === 'array-exotic', integrity = mode === 'integrity', descriptors = arrays || integrity || mode === 'descriptor', ownKeys = descriptors || mode === 'own-keys', keyed = ownKeys || mode === 'property-key', derivedPrivate = mode === 'derived-private', privateClasses = derivedPrivate || mode === 'private-class', superMethods = derivedPrivate || mode === 'super-method', derivedClasses = superMethods || mode === 'derived-class', classes = privateClasses || derivedClasses || mode === 'class', updates = mode === 'compound', setters = keyed || classes || updates || mode === 'setter', accessors = setters || mode === 'accessor', prototypes = accessors || mode === 'prototype', argumentTree = prototypes || mode === 'reference-arguments', method = argumentTree || mode === 'method', ordinary = method || mode === 'ordinary', callable = ordinary || mode === 'callable', nested = callable || mode === 'nested', aliases = nested || mode === 'aliases'
   const entries = Object.entries(sources)
   check(path(entry) && entries.length > 0 && entries.length <= 8, 'Invalid owned record modules')
   const modules = entries.map(([url, source]) => {
@@ -766,6 +772,10 @@ export function compileOwnedRecordGraph(sources, entry, mode = false, lowerOrdin
           ['owned-derived-private-class-def', name, parent, constructor, entries, privateName] :
           ['owned-derived-class-def', name, parent, constructor, entries]) : privateName ? ['owned-private-class-def', name, constructor, entries, privateName] :
             ['owned-class-def', name, constructor, entries])
+      } else if (generator && ts.isFunctionDeclaration(stmt) && stmt.asteriskToken) {
+        const name = identifier(stmt.name), plan = lowerOwnedGenerator(stmt, ownedRecordName)
+        bindings.push([name, true, false])
+        steps.push(['owned-generator-def',name,plan])
       } else if (callable && ts.isFunctionDeclaration(stmt)) {
         const fn = identifier(stmt.name), mods = stmt.modifiers ?? [], params = stmt.parameters
         const pair = defaults && params.length === 2 && params.every(p => p.initializer)
@@ -936,7 +946,7 @@ export function compileOwnedRecordGraph(sources, entry, mode = false, lowerOrdin
           }
         }
       } else if (iteration && ts.isForOfStatement(stmt)) {
-        steps.push(lowerOwnedForOf(stmt, custom))
+        steps.push(lowerOwnedForOf(stmt, custom, generator))
       } else {
         check(ts.isExpressionStatement(stmt), 'Unsupported owned record module statement')
         const expr = stmt.expression
@@ -977,7 +987,7 @@ export function compileOwnedRecordGraph(sources, entry, mode = false, lowerOrdin
     }
     return { url, imports, bindings, steps, exports, requests, namespaceImports, effectImports }
   })
-  return { format: custom ? ownedIteratorGraphFormat : iteration ? ownedArrayForOfGraphFormat : patternMode ? ownedRecordArrayBindingGraphFormat : defaults ? ownedRecordArrayDefaultsGraphFormat : spread ? ownedRecordArraySpreadGraphFormat : arrays ? ownedRecordArrayGraphFormat : integrity ? ownedRecordIntegrityGraphFormat : descriptors ? ownedRecordDescriptorGraphFormat : ownKeys ? ownedRecordOwnKeysGraphFormat : keyed ? ownedRecordKeyGraphFormat : derivedPrivate ? ownedRecordDerivedPrivateGraphFormat : privateClasses ? ownedRecordPrivateGraphFormat : superMethods ? ownedRecordSuperGraphFormat : derivedClasses ? ownedRecordDerivedGraphFormat : classes ? ownedRecordClassGraphFormat : updates ? ownedRecordUpdateGraphFormat : setters ? ownedRecordSetterGraphFormat : accessors ? ownedRecordAccessorGraphFormat : prototypes ? ownedRecordPrototypeGraphFormat : argumentTree ? ownedRecordArgumentGraphFormat : method ? ownedRecordMethodGraphFormat : ordinary ? ownedRecordOrdinaryGraphFormat : callable ? ownedRecordCallableGraphFormat : nested ? ownedRecordNestedGraphFormat : aliases ? ownedRecordAliasGraphFormat : ownedRecordGraphFormat, entry, modules }
+  return { format: generator ? ownedGeneratorIteratorGraphFormat : custom ? ownedIteratorGraphFormat : iteration ? ownedArrayForOfGraphFormat : patternMode ? ownedRecordArrayBindingGraphFormat : defaults ? ownedRecordArrayDefaultsGraphFormat : spread ? ownedRecordArraySpreadGraphFormat : arrays ? ownedRecordArrayGraphFormat : integrity ? ownedRecordIntegrityGraphFormat : descriptors ? ownedRecordDescriptorGraphFormat : ownKeys ? ownedRecordOwnKeysGraphFormat : keyed ? ownedRecordKeyGraphFormat : derivedPrivate ? ownedRecordDerivedPrivateGraphFormat : privateClasses ? ownedRecordPrivateGraphFormat : superMethods ? ownedRecordSuperGraphFormat : derivedClasses ? ownedRecordDerivedGraphFormat : classes ? ownedRecordClassGraphFormat : updates ? ownedRecordUpdateGraphFormat : setters ? ownedRecordSetterGraphFormat : accessors ? ownedRecordAccessorGraphFormat : prototypes ? ownedRecordPrototypeGraphFormat : argumentTree ? ownedRecordArgumentGraphFormat : method ? ownedRecordMethodGraphFormat : ordinary ? ownedRecordOrdinaryGraphFormat : callable ? ownedRecordCallableGraphFormat : nested ? ownedRecordNestedGraphFormat : aliases ? ownedRecordAliasGraphFormat : ownedRecordGraphFormat, entry, modules }
 }
 
 export function createOwnedRecordHeap(invokeGetter = null, invokeSetter = null, journalPrivate = null, propertyKeys = createOwnedPropertyKeys()) {

@@ -1,3 +1,4 @@
+import { lowerGenerator } from './portable-generator.mjs'
 import { strict as assert } from 'node:assert'
 import { test } from 'node:test'
 import { readFileSync } from 'node:fs'
@@ -1530,6 +1531,60 @@ test('bounded owned IteratorRecord shares for-of and preserves IteratorClose com
         const wrong=structuredClone(envelope)
         wrong.format='portable-linked-module-owned-record/25'
         assert.throws(()=>createLinkedModuleStepper(wrong,port), /Invalid linked owned IteratorRecord declaration/)
+      }
+    }
+  } finally { globalThis.fetch = saved }
+})
+
+test('for-of reuses the pinned Values generator frame for break, exhaustion and pending body throw', async () => {
+  const base = new URL('./lexical-callable-fixtures/owned-record/', import.meta.url), entry = './entry.mjs'
+  const port = { exportRead: { module: entry, export: 'latest', type: 'number', cell: entry + ':latest' } }
+  const compile = source => lowerLinkedModuleEnvelope(compileStaticGraph({ [entry]: source }, entry, { ownedRecords: 'owned-generator-iterator' }))
+  class Endpoint extends RpcTarget { run(request, options) { return runLinkedModuleDispatch(request, options) } }
+  const saved = globalThis.fetch
+  globalThis.fetch = (url, init) => {
+    assert.equal(String(url), 'https://fixture.invalid/owned-record')
+    return newHttpBatchRpcResponse(new Request(url, init), new Endpoint())
+  }
+  try {
+    for (const [fixture, expected, events] of [
+      ['normal',{trace:[11,10,21,22,20],latest:7},[
+        ['open','start',0],['next','yield',0],['return','done',0],
+        ['open','start',0],['next','yield',0],['next','yield',1],['next','done',2],
+      ]],
+      ['throw',{trace:[31,32,30],reason:42},[
+        ['open','start',0],['next','yield',0],['next','yield',1],['return','done',1],
+      ]],
+    ]) {
+      const source = readFileSync(new URL('generator-iterator/'+fixture+'.mjs', base), 'utf8')
+      const envelope = compile(source), descriptor = describeLinkedModuleCapability(envelope)
+      assert.equal(descriptor.capability, 'portable-linked-module-owned-record/27')
+      const valuesPlan = lowerGenerator('export function* run(cell){try{yield cell+1;yield cell+2;return cell+99;}finally{observe(cell);}}')
+      assert.deepEqual(envelope.modules[0].steps.find(s=>s[0]==='owned-generator-def')[2], valuesPlan)
+
+      const work = createLinkedModuleStepper(envelope, port), records = []
+      for (let step; (step = work.step());) records.push(step)
+      const actual = work.result(), signals = records.flatMap(r=>r.signals)
+      const native = JSON.parse(execFileSync('node', ['--max-old-space-size=32',
+        fileURLToPath(new URL('native/generator-iterator.mjs', base)), fixture],
+        { timeout: 2000, maxBuffer: 8192, env: { PATH: process.env.PATH } }))
+      assert.deepEqual(native, expected)
+      const completion = signals.find(s=>s.kind==='uncaught-synchronous-throw')?.completion
+      assert.deepEqual({trace:actual.trace.map(([,v])=>v),...(completion?{reason:completion.value}:{latest:actual.output.value})}, native)
+      assert.deepEqual(signals.filter(s=>s.kind==='owned-generator-control').map(s=>[s.method,s.status,s.pc]),events)
+      if (completion) assert.equal(completion.origin.kind,'owned-for-of')
+      assert.deepEqual(replayLinkedModulePrefix(envelope, { format: linkedReplayWitnessFormat, envelope,
+        prefix: JSON.parse(JSON.stringify(records)) }, port).result, actual)
+      assert.deepEqual(await RPC(http('https://fixture.invalid/owned-record')).run({ descriptor, envelope }, port), actual)
+      const forged = structuredClone(envelope)
+      forged.modules[0].steps.find(s=>s[0]==='owned-generator-def')[2].code[0][2] = true
+      assert.throws(() => createLinkedModuleStepper(forged, port), /Invalid linked owned generator declaration/)
+      if (fixture==='normal') {
+        assert.throws(()=>compile(source.replace('yield cell + 1;','cell = yield cell + 1;')), /Unsupported owned generator source/)
+        assert.throws(()=>compile(source.replace('observe(cell);','yield cell; observe(cell);')), /Unsupported owned generator source/)
+        const wrong=structuredClone(envelope)
+        wrong.format='portable-linked-module-owned-record/26'
+        assert.throws(()=>createLinkedModuleStepper(wrong,port), /Invalid linked owned generator declaration/)
       }
     }
   } finally { globalThis.fetch = saved }

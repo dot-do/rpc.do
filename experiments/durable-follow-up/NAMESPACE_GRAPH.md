@@ -1221,3 +1221,29 @@ portable replay and in-process Cap’n Web. No custom mutation of method
 properties, user getters/proxies, arbitrary IteratorResult objects or
 coercions, general factory functions, iterator suspension, or policy
 abort-to-language-error conversion is admitted.
+
+The opt-in `ownedRecords:'owned-generator-iterator'` profile (`/27`)
+also admits a private authored `function*` with one numeric parameter
+and two yields, a bounded scalar return and non-yielding
+`finally { observe(parameter) }`. Its declaration is hoisted; each
+`for (const value of declaredGenerator(number))` gets a fresh owned
+frame. The ESM compiler emits the same `portable-generator/1` plan as
+the Values lowerer for the admitted common fragment. Execution uses the
+unmodified local Values generator kernel, operators, and regression
+tests from `9e8b4b1ce81140789143d294da41082cfe0e67a7`, not a new host
+generator or deterministic trace replay substitute. The adapter sends
+normal next controls, and submits exactly one return, not throw, on close.
+Natural exhaustion runs cleanup once through normal transition; break
+runs it once through return; a pending body throw survives cleanup.
+Control journal and internal frame remain private. The kernel verifies
+its own input snapshot mechanically, while the linked replay accepts only
+checks against its own regenerated trace, not caller authority.
+
+Scope is deliberately narrower than the upstream local generator reader:
+no assignment of the result of yield, no yielding/throwing cleanup, no
+catch, delegation, arbitrary generator/iterator handles, ambient I/O or
+async generator. Because neither argument to .next/.return is observable
+under this grammar, the legacy nullable control payload encodes absence
+internally. That placeholder may not be reused to admit observable
+resumption values without a distinct undefined carrier. No new wire
+commands or general ECMAScript claim.
