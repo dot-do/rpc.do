@@ -2498,3 +2498,42 @@ test('effectful switch tests stop at match while middle default and fall-through
   assert.throws(() => createLinkedModuleStepper(forged), /linked defining callable declaration/)
   assert.throws(() => compileNamespaceSourceMapping({ ...sources, [entry]: sources[entry].replace('case h(5)', 'case 14') }, entry), /known case test/)
 })
+
+test('one switch CaseBlock cell is initialized by fall-through but remains in TDZ on direct later entry', () => {
+  const files = new URL('./lexical-callable-fixtures/switch-scope/', import.meta.url)
+  for (const mode of ['entry', 'direct']) {
+    const entry = './' + mode + '.mjs'
+    const sources = Object.fromEntries([mode, 'side'].map(name => ['./' + name + '.mjs',
+      readFileSync(new URL(name + '.mjs', files), 'utf8')]))
+    const paired = compileNamespaceSourceMapping(sources, entry), { envelope } = paired
+    assert.match(verifyNamespaceSourceMapping(sources, entry, paired).capability, /\+bounded-switch-case-scope\+bounded-ordinary-switch\+/)
+    const options = { exportRead: { module: entry, export: 'latest', type: 'number', cell: entry + ':latest' } }
+    const machine = createLinkedModuleStepper(envelope, options), records = []
+    for (let r; (r = machine.step());) records.push(r)
+    const result = machine.result(), trace = result.trace.map(([, v]) => v)
+    const native = JSON.parse(execFileSync('node', ['--max-old-space-size=32', fileURLToPath(new URL('native.mjs', files)), mode],
+      { timeout: 2000, maxBuffer: 8192, env: { PATH: process.env.PATH } }))
+    const signals = records.flatMap(r => r.signals)
+    const call = signals.find(s => s.kind === 'bounded-ordinary-call')
+    if (mode === 'direct') {
+      assert.deepEqual({ trace, error: result.status }, native)
+      assert.deepEqual(native, { trace: [9, 2], error: 'ReferenceError' })
+      assert.equal(result.output, undefined)
+      assert.deepEqual(signals.find(s => s.kind === 'uncaught-synchronous-throw').completion,
+        { kind: 'throw', reason: 'reference', origin: { kind: 'switch-case', binding: 'inner' } })
+      assert.deepEqual(call.events.filter(([op]) => op.startsWith('initialize-case-') || op === 'throw-case-reference-error'),
+        [['throw-case-reference-error', entry + ':f', 'inner']])
+    } else {
+      assert.deepEqual({ trace, latest: result.output.value }, native)
+      assert.deepEqual(native, { trace: [9, 1, 1, 10, 12, 21, 26, 0, 3, 8], latest: 13 })
+      assert.deepEqual(call.events.filter(([op]) => op === 'initialize-case-local'),
+        [['initialize-case-local', entry + ':f', 'inner', 10]])
+    }
+    assert.deepEqual(replayLinkedModulePrefix(envelope, { format: linkedReplayWitnessFormat, envelope,
+      prefix: JSON.parse(JSON.stringify(records)) }, options).result, result)
+    const forged = structuredClone(envelope)
+    const tree = forged.modules.find(({ url }) => url === entry).steps.find(op => op[1] === entry + ':f')[2][1]
+    tree[3][1][3][1][1][2][1][1] = 'missing'
+    assert.throws(() => createLinkedModuleStepper(forged), /linked defining callable declaration/)
+  }
+})

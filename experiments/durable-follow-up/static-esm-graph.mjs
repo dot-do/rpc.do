@@ -485,6 +485,9 @@ function boundedCallTree(node, parameter, enclosing, depth = 0, localNames = new
 }
 function lowerOrdinaryTree([op, a, b, c, d], map) {
   if (op === 'while-count' || op === 'do-while-count') return [op, a, b, lowerOrdinaryTree(c, map)]
+  if (op === 'switch-case-scope') return [op, a, lowerOrdinaryTree(b, map),
+    c.map(([label, rhs, breaks, initializer]) => [label, lowerOrdinaryTree(rhs, map), breaks,
+      ...(initializer ? [lowerOrdinaryTree(initializer, map)] : [])]), d]
   if (op === 'switch-number' || op === 'switch-number-tests') return [op, a, lowerOrdinaryTree(b, map),
     c.map(([label, rhs, breaks]) => [op === 'switch-number-tests' && label !== null ? lowerOrdinaryTree(label, map) : label,
       lowerOrdinaryTree(rhs, map), breaks])]
@@ -1005,24 +1008,37 @@ export function compileStaticGraph(sources, entry, { asyncDag = false, reexports
                     check(clauses.length === 3 && ts.isCaseClause(clauses[0]) && (tested ?
                       ts.isCaseClause(clauses[2]) : ts.isCaseClause(clauses[1]) && ts.isDefaultClause(clauses[2])),
                     'Expected two bounded numeric cases and a supported default')
-                    let target
+                    let target, caseLocal
                     const arms = clauses.map((clause, index) => {
-                      const [head, tail] = clause.statements
+                      let body = [...clause.statements]
+                      let initializer
+                      if (!tested && index === 0 && body.length === 2 && ts.isVariableStatement(body[0])) {
+                        const [declaration] = body
+                        const decl = !declaration.modifiers?.length && declaration.declarationList.flags & ts.NodeFlags.Const &&
+                          declaration.declarationList.declarations.length === 1 && declaration.declarationList.declarations[0]
+                        check(decl?.initializer && !decl.type && !decl.exclamationToken && ts.isIdentifier(decl.name) &&
+                          closureArgumentName(decl.name.text) && ![n, parameter.name.text].includes(decl.name.text),
+                        'Expected one bounded CaseBlock const')
+                        caseLocal = decl.name.text
+                        initializer = decl.initializer
+                        body = body.slice(1)
+                      }
+                      const [head, tail] = body
                       const assignment = localAssignment(head)
                       check(assignment && (target === undefined || target === assignment.left.text),
                         'Expected one shared switch local')
                       target = assignment.left.text
                       const breaks = tail && ts.isBreakStatement(tail) && !tail.label
-                      check((clause.statements.length === 1 || clause.statements.length === 2 && breaks) &&
+                      check((body.length === 1 || body.length === 2 && breaks) &&
                         (index === (tested ? 2 : 1) ? breaks : !breaks),
                       'Expected bounded fall-through and one default-isolating break')
                       const fallback = index === (tested ? 1 : 2)
                       if (!fallback) check(tested ? ts.isCallExpression(clause.expression) : ts.isNumericLiteral(clause.expression),
                         'Expected bounded numeric literal or known case test')
                       return [fallback ? null : tested ? clause.expression : value(clause.expression)[1],
-                        assignment.right, Boolean(breaks)]
+                        assignment.right, Boolean(breaks), initializer]
                     })
-                    steps.push(['switch-set', target, stmt.expression, { tested, arms }])
+                    steps.push(['switch-set', target, stmt.expression, { tested, arms, caseLocal }])
                     continue
                   }
                   if (ts.isWhileStatement(stmt) || ts.isDoStatement(stmt)) {
@@ -1127,6 +1143,7 @@ export function compileStaticGraph(sources, entry, { asyncDag = false, reexports
                   const tree = boundedCallTree(expr, parameter.name.text, n, 0, scoped ? new Set([...names.keys(), scoped]) : names, defaultTuples, typedResults)
                   function validate([op, a, b, c]) {
                     if (op === 'local') {
+                      if (a === scoped && effect === 'case-scope') return ['case-local', a]
                       check(live.has(a) || a === scoped, 'Local used before initialization')
                       if (a === forbidden && effect === 'tdz') return ['tdz-local', a]
                       check(a !== forbidden, effect === 'shadow' ? 'Shadowed local used before initialization' : 'Self-read outside the bounded assignment subset')
@@ -1143,9 +1160,14 @@ export function compileStaticGraph(sources, entry, { asyncDag = false, reexports
                 for (const [op, name, expr, condition] of steps) {
                   if (op === 'switch-set') {
                     check(live.has(name), 'Expected initialized switch accumulator')
-                    const { tested, arms } = condition
-                    lowered.push(['block', null, [tested ? 'switch-number-tests' : 'switch-number', name, lower(expr),
-                      arms.map(([label, rhs, breaks]) => [tested && label !== null ? lower(label) : label, lower(rhs), breaks])]])
+                    const { tested, arms, caseLocal } = condition
+                    check(!caseLocal || !names.has(caseLocal), 'Expected fresh CaseBlock-only binding')
+                    const phase = caseLocal ? 'switch-case-scope' : tested ? 'switch-number-tests' : 'switch-number'
+                    const lowerBody = node => lower(node, null, 'case-scope', caseLocal)
+                    lowered.push(['block', null, [phase, name, lower(expr),
+                      arms.map(([label, rhs, breaks, initializer]) => [tested && label !== null ? lower(label) : label,
+                        lowerBody(rhs), breaks, ...(initializer ? [lowerBody(initializer)] : [])]),
+                      ...(caseLocal ? [caseLocal] : [])]])
                     continue
                   }
                   if (op === 'while-set') {
