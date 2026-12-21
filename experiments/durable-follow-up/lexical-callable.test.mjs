@@ -176,6 +176,11 @@ test('bounded async closure resumes its own body before its module caller can pu
   }
   assert.throws(() => compileNamespaceSourceMapping({ ...base, [owner]: base[owner].replace('await work()', 'work()') }, entry), /local declaration/)
   assert.throws(() => compileNamespaceSourceMapping({ ...base, [owner]: base[owner].replace('pause(1)', 'outside(1)') }, entry), /bounded lexical factory/)
+  assert.throws(() => compileNamespaceSourceMapping({ ...base, [owner]:
+    base[owner].replace('(x)', '(pause)').replace('x += 3', 'pause += 3') }, entry), /bounded lexical factory/)
+  const forged = structuredClone(cases[0].envelope)
+  forged.modules.find(({ url }) => url === owner).steps.find(([, , spec]) => spec?.[0] === 'factory-create')[2][1] = 'pause'
+  assert.throws(() => runLinkedModuleEnvelope(forged, options), /defining callable/)
   class Endpoint extends RpcTarget { run(plan, opts) { return runLinkedModuleEnvelope(plan, opts) } }
   const saved = globalThis.fetch, endpoint = new Endpoint()
   globalThis.fetch = (url, init) => {

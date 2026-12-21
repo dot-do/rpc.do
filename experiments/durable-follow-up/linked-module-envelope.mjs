@@ -202,7 +202,7 @@ function admit(envelope) {
       if (op?.[0] !== 'hoist-default-callable' && op?.[0] !== 'eval-default-callable') continue
       const cell = cells.get(op[1])
       const factory = namespaceGraph && op[0] === 'eval-default-callable' &&
-        ((tuple(op[2], 2) || (tuple(op[2], 3) || tuple(op[2], 4) && [0, 1].includes(op[2][3])) && Number.isInteger(op[2][2]) && op[2][2] >= 0 && op[2][2] <= 9999) &&
+        ((tuple(op[2], 2) || (tuple(op[2], 3) || tuple(op[2], 4) && !['pause', 'eval', 'arguments'].includes(op[2][1]) && [0, 1].includes(op[2][3])) && Number.isInteger(op[2][2]) && op[2][2] >= 0 && op[2][2] <= 9999) &&
           op[2][0] === 'factory-create' && name(op[2][1]) ||
          tuple(op[2], 3) && op[2][0] === 'factory-call' && own.has(op[2][1]) &&
          Number.isInteger(op[2][2]) && op[2][2] >= 0 && op[2][2] <= 9999)
