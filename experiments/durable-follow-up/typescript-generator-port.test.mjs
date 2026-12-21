@@ -2329,3 +2329,44 @@ test('bundled resizable ArrayBuffer declarations enable unchanged ES2022 output 
     assert.throws(() => lowerResizableView(emit(typed.replace('resize(2)', 'transfer(2)'))), /Outside/)
   }, 'portable-byte-view.mjs')
 })
+
+test('typed object spread creates own data without running the overwritten setter', async () => {
+  await withGenerator('e960daa423b439eb1991af47fc85366badf6dce4', ({ lowerObjectSpread, runObjectSpread }) => {
+    const typed = `
+      import type { Reading } from "./types.js";
+      declare function observe(label: "get" | "set"): void;
+      export function run(): Reading[] {
+        const source = { z: 3, "10": 4, get x(): number { observe("get"); return 7; }, "2": 5 };
+        Object.defineProperty(source, "hidden", { value: 9 });
+        const target = { set x(n: number) { observe("set"); }, first: 1, ...source, z: 8 };
+        const d = Object.getOwnPropertyDescriptor(target, "x")!;
+        return [Object.keys(target), target.z, d.value, d.writable, d.enumerable, d.configurable, Object.hasOwn(target, "hidden")];
+      }`
+    const emit = source => {
+      const { entry, javascript } = clone(emitTypeScriptModuleArtifact({
+        './state.ts': 'export {};', './types.ts': 'export type Reading = string[] | number | boolean | undefined;',
+        './entry.ts': source,
+      }).moduleArtifact)
+      assert.deepEqual(Object.keys(javascript), ['./entry.js'])
+      assert.match(javascript[entry], /set x\(n\) \{ observe\("set"\); \}/)
+      assert.doesNotMatch(javascript[entry], /import|declare|Reading|: number|!/)
+      return javascript[entry]
+    }
+    const trace = []
+    const source = { z: 3, '10': 4, get x() { trace.push('get'); return 7 }, '2': 5 }
+    Object.defineProperty(source, 'hidden', { value: 9 })
+    const target = { set x(n) { trace.push('set') }, first: 1, ...source, z: 8 }
+    const d = Object.getOwnPropertyDescriptor(target, 'x')
+    const js = emit(typed)
+    assert.match(js, /\.\.\.source, z: 8/)
+    const plan = clone(lowerObjectSpread(js))
+    const actual = runObjectSpread(plan)
+    assert.deepEqual(actual, { trace, result: [Object.keys(target), target.z, d.value, d.writable,
+      d.enumerable, d.configurable, Object.hasOwn(target, 'hidden')] })
+    assert.deepEqual(actual, { trace: ['get'], result: [['2', '10', 'x', 'first', 'z'], 8, 7, true, true, true, false] })
+    assert.throws(() => emit(typed.replace('"x")!', '"x")')),
+      error => error.phase === 'typecheck' && error.codes.includes(18048))
+    const outside = emit(typed.replace('...source, z: 8', '...source, extra: 10, z: 8'))
+    assert.throws(() => lowerObjectSpread(outside), /Outside/)
+  }, 'portable-accessor.mjs')
+})
