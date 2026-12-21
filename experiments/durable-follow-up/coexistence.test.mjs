@@ -28866,3 +28866,109 @@ test('inductive pure certificate is checked before wire without granting executi
     assert.deepEqual(copy(unchecked),nativeEntry)
   }finally{globalThis.fetch=saved}
 })
+
+test('inductive abrupt certificate checks masked throw independently of wire authority',async()=>{
+  const pin='inductive-abrupt76-wire',prior='inductive-pure75-wire'
+  const {compileNamespaceSourceMapping:compile}=await load(pin+'/linked-source-manifest.mjs')
+  const reader=await load(pin+'/linked-module-envelope.mjs')
+  const current=await load(pin+'/ordinary-translation-certificate.mjs'),old=await load(prior+'/ordinary-translation-certificate.mjs')
+  const {createOrdinaryAbruptCertificate:derive,verifyOrdinaryAbruptCertificate:verify,ordinaryAbruptCertificateFormat}=current
+  const historical=await load(pin+'/ordinary-translation-witness.mjs'),oldHistorical=await load(prior+'/ordinary-translation-witness.mjs')
+  const entry='./entry.mjs',selector={module:entry,binding:'f'}
+  const dir=pin+'/lexical-callable-fixtures/ordinary-abrupt-certificate'
+  const read=path=>Object.fromEntries([entry,'./side.mjs'].map(name=>[name,readFileSync(resolve(root,path,name),'utf8')]))
+  const lanes=new Map()
+  for(const [name,path] of [['a',dir+'/a'],['b',dir+'/b'],['pure',prior+'/lexical-callable-fixtures/ordinary-witness']]){
+    const source=read(path),compiled=compile(source,entry)
+    lanes.set(name,{source:source[entry],compiled,plan:compiled.envelope})
+  }
+  const a=lanes.get('a'),b=lanes.get('b'),pure=lanes.get('pure')
+  const pureTerm=old.createOrdinaryPureCertificate(pure.source,pure.plan,selector)
+  assert.equal(JSON.stringify(current.createOrdinaryPureCertificate(pure.source,pure.plan,selector)),JSON.stringify(pureTerm))
+  assert.deepEqual(current.verifyOrdinaryPureCertificate(pure.source,pure.plan,selector,pureTerm),
+    old.verifyOrdinaryPureCertificate(pure.source,pure.plan,selector,pureTerm))
+  assert.notDeepEqual(a.plan,b.plan)
+  for(const lane of [pure,a]){
+    const witness=oldHistorical.createOrdinaryTranslationWitness(lane.source,lane.plan,selector)
+    assert.equal(JSON.stringify(historical.createOrdinaryTranslationWitness(lane.source,lane.plan,selector)),JSON.stringify(witness))
+    assert.deepEqual(historical.verifyOrdinaryTranslationWitness(lane.source,lane.plan,selector,copy(witness)),witness)
+  }
+  for(const lane of [a,b])lane.term=copy(derive(lane.source,lane.plan,selector))
+  const relation=verify(a.source,a.plan,selector,a.term)
+  assert.equal(relation.format,ordinaryAbruptCertificateFormat)
+  assert.deepEqual(relation.flow,['initialize-const','protected-throw<number>','enter-finally-with-throw<number>',
+    'cleanup-return<number>','public-return<number>'])
+  assert.deepEqual(relation.completions,{pending:{kind:'throw',type:'number',valueOperand:[1,3,1,1]},
+    cleanup:{kind:'return',type:'number',valueOperand:[1,3,2]},public:{kind:'return',selected:'cleanup'}})
+  assert.deepEqual(verify(b.source,b.plan,selector,b.term),relation)
+  const cleanup=a.term.proof.premises[1].premises[1]
+  assert.equal(a.source.slice(...cleanup.span),'return n < 3 ? prior + 5 : prior + 7')
+  const selected={exportRead:{module:entry,export:'latest',cell:entry+':latest',type:'number'}}
+  const project=result=>({trace:result.trace.map(([,value])=>value),latest:result.output.value})
+  assert.deepEqual(project(reader.runLinkedModuleEnvelope(a.plan,selected)),project(reader.runLinkedModuleEnvelope(b.plan,selected)))
+  const events=[],privatePending=[]
+  const registry=createRegisteredArtifacts([['a',a],['pure',pure]].map(([owner,lane])=>({
+    owner,artifact:lane.plan,profile:lane.plan.format,run(artifact){
+      events.push('run:'+owner)
+      const stepper=reader.createLinkedModuleStepper(artifact,selected),prefix=[]
+      for(let step;(step=stepper.step());)prefix.push(step)
+      const result=stepper.result()
+      if(owner==='a'){
+        const record={format:reader.linkedReplayWitnessFormat,envelope:artifact,prefix:copy(prefix)}
+        assert.deepEqual(reader.replayLinkedModulePrefix(artifact,record,selected).result,result)
+        const calls=prefix.flatMap(step=>step.signals).filter(signal=>signal.kind==='bounded-ordinary-call')
+        const completionOps=['initialize-local','throw-number','enter-finally','branch','return-finally']
+        privatePending.push(calls.map(call=>call.events.filter(([op])=>completionOps.includes(op))))
+      }
+      return project(result)
+    },
+  })))
+  class Endpoint extends RpcTarget{
+    run(owner,claim,artifact,...extra){
+      assert.equal(extra.length,0,'certificate is not wire authority')
+      assert.equal(claim,lanes.get(owner)?.compiled.manifest.capability,'wrong capability')
+      return registry.run(owner,artifact.format,artifact)
+    }
+  }
+  const saved=globalThis.fetch,endpoint=new Endpoint();let requests=0
+  globalThis.fetch=(url,init)=>{requests++;events.push('wire');return newHttpBatchRpcResponse(new Request(url,init),endpoint)}
+  try{
+    const rpc=RPC(http('https://fixture.invalid/ordinary-abrupt-inductive-certificate'))
+    const submitChecked=(owner,lane,term=lane.term)=>{
+      assert.deepEqual(verify(lane.source,lane.plan,selector,term),relation)
+      events.push('checked')
+      return rpc.run(owner,lane.compiled.manifest.capability,lane.plan)
+    }
+    const wrongOrder=copy(a.term),wrongLexical=copy(a.term),wrongField=copy(a.term)
+    wrongOrder.proof.premises[1].premises.reverse()
+    wrongLexical.proof.datum='n'
+    wrongField.proof.premises[1].premises[1].operand=[1,3,1]
+    for(const term of [wrongOrder,wrongLexical,wrongField])assert.throws(()=>submitChecked('a',a,term),/certificate/i)
+    assert.throws(()=>submitChecked('a',b,a.term),/certificate/i)
+    assert.throws(()=>submitChecked('a',{...a,plan:b.plan}),/certificate|target relation/i)
+    assert.equal(requests,0);assert.deepEqual(events,[])
+    const [checked,unchecked,priorResult]=await Promise.all([
+      submitChecked('a',a),
+      rpc.run('a',a.compiled.manifest.capability,a.plan),
+      rpc.run('pure',pure.compiled.manifest.capability,pure.plan),
+      assert.rejects(async()=>submitChecked('a',b),/artifact differs from receiver registration/),
+      assert.rejects(async()=>rpc.run('a',a.compiled.manifest.capability,a.plan,a.term),/not wire authority/),
+    ])
+    assert.equal(requests,1)
+    assert.deepEqual(events,['checked','checked','wire','run:a','run:a','run:pure'])
+    const expected=[0,3].map(n=>[['initialize-local',entry+':f','prior',n+2],['throw-number',entry+':f',n+12],
+      ['enter-finally',entry+':f',{kind:'throw',reason:'number',value:n+12}],['branch',entry+':f',n<3],
+      ['return-finally',entry+':f',n<3?7:12]])
+    assert.deepEqual(privatePending,[expected,expected])
+    const alternateStep=reader.createLinkedModuleStepper(b.plan,selected),alternatePending=[]
+    for(let step;(step=alternateStep.step());)for(const signal of step.signals.filter(signal=>signal.kind==='bounded-ordinary-call')){
+      alternatePending.push(signal.events.find(([op])=>op==='enter-finally')[2].value)
+    }
+    assert.deepEqual(alternatePending,[22,25])
+    assert.deepEqual(project(alternateStep.result()),copy(checked))
+    const {execFileSync}=await import('node:child_process')
+    const native=mode=>JSON.parse(execFileSync('node',['--max-old-space-size=32',resolve(root,dir,'native.mjs'),mode],
+      {timeout:2000,maxBuffer:8192,env:{PATH:process.env.PATH}}))
+    assert.deepEqual(copy([checked,unchecked,priorResult]),[native('a'),native('b'),{trace:[9,7],latest:12}])
+  }finally{globalThis.fetch=saved}
+})
