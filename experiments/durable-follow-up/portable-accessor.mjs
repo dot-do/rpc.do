@@ -281,7 +281,8 @@ function knownDescriptor(start,key){
 
 // Internal reducer consumes data operands already admitted by the source
 // profile. No JS builtin or caller-provided property behavior is invoked.
-function ownTransition(object,[op,key,value]){
+function ownTransition(object,operands){
+  const [op,key,value]=operands
   const {own}=object
   if(op==='define'){
     need(!own.has(key)&&object.extensible)
@@ -297,14 +298,14 @@ function ownTransition(object,[op,key,value]){
     return true
   }
   if(op==='write')return writeOwn(object,key,value)
-  if(op==='inherited-set'){
-    if(own.has(key))return writeOwn(object,key,value)
-    const inherited=knownDescriptor(object.parent,key)
-    if(!inherited)return writeOwn(object,key,value)
-    if(inherited.kind==='accessor')return inherited.setter?
-      {kind:'invoke',recipe:inherited.setter,receiver:object.id,arg:value}:strictTypeError
-    need(inherited.kind==='data')
-    return inherited.writable?writeOwn(object,key,value):strictTypeError
+  if(op==='inherited-set'||op==='reflect-set'){
+    const receiver=op==='reflect-set'?operands[3]:object
+    const inherited=knownDescriptor(object,key)
+    if(inherited?.kind==='accessor')return inherited.setter?
+      {kind:'invoke',recipe:inherited.setter,receiver:receiver.id,arg:value}:strictTypeError
+    if(inherited&&!inherited.writable)return strictTypeError
+    if(receiver.own.get(key)?.kind==='accessor')return strictTypeError
+    return writeOwn(receiver,key,value)
   }
   if(op==='inherited-data'||op==='inherited-get'){
     const found=knownDescriptor(object,key)
@@ -784,4 +785,71 @@ export function runReflectGet(artifact){
   const before=[read(leafStep,'view'),read(leafStep,'view',other.id),read(leafStep,'data',other.id)]
   need(leafStep('inherited-set','data',p.leaf).kind==='normal')
   return [before,read(leafStep,'view'),read(midStep,'view'),read(baseStep,'view'),leafStep('keys'),midStep('keys')]
+}
+
+const reflectSetFormat='portable-reflect-set/1'
+const reflectSetGrammar=parse(`export function run(){
+  const base={data:0,set via(n){this.own=n+this.data;}};
+  const leaf=Object.create(base),other={data:0};
+  const setter=Reflect.set(leaf,'via',0,other);
+  const shadow=Reflect.set(leaf,'data',0,other);
+  const fixed=Object.create(base);
+  Object.preventExtensions(fixed);
+  const noAdd=Reflect.set(leaf,'data',0,fixed);
+  let threw=false;
+  try{fixed.data=0;}catch(error){threw=error instanceof TypeError;}
+  const locked={};
+  Object.defineProperty(locked,'data',{value:0,writable:false});
+  const noWrite=Reflect.set(leaf,'data',0,locked);
+  return [setter,shadow,noAdd,threw,noWrite,other.own,other.data,base.data,
+    Object.hasOwn(leaf,'own'),Object.hasOwn(fixed,'data'),locked.data];
+}`)
+const reflectSetParams=['base','other','arg','update','add','strict','locked','refused']
+
+export function lowerReflectSet(source){
+  need(typeof source==='string'&&source.length<=1000)
+  const file=parse(source),values=[]
+  function compare(want,got){
+    need(want.kind===got.kind)
+    if(ts.isNumericLiteral(want)){
+      need(/^(0|[1-9][0-9]{0,2})$/.test(got.getText()))
+      values.push(Number(got.text))
+      return
+    }
+    if(ts.isIdentifier(want)||ts.isStringLiteral(want))need(want.text===got.text)
+    const a=want.getChildren(reflectSetGrammar),b=got.getChildren(file)
+    need(a.length===b.length)
+    for(let i=0;i<a.length;i++)compare(a[i],b[i])
+  }
+  compare(reflectSetGrammar,file)
+  return Object.freeze({format:reflectSetFormat,...Object.fromEntries(reflectSetParams.map((k,i)=>[k,values[i]]))})
+}
+
+export function runReflectSet(artifact){
+  const p=copy(artifact)
+  need(exact(p,[...reflectSetParams,'format'].sort().join(','))&&p.format===reflectSetFormat&&
+    reflectSetParams.every(k=>integer(p[k])&&p[k]>=0&&p[k]<=999))
+  const base=ownState(0),leaf=ownState(1,base),other=ownState(2),fixed=ownState(3,base),locked=ownState(4)
+  const machines=[base,leaf,other,fixed,locked].map(ownMachine)
+  const [parent,start,alternate,sealed,lockedStep]=machines
+  const data=(value,writable=true)=>({kind:'data',value,writable,configurable:writable,enumerable:writable})
+  parent('define','data',data(p.base))
+  alternate('define','data',data(p.other))
+  const recipe={kind:'function',op:'set-own-from-receiver-data'}
+  parent('define','via',{kind:'accessor',setter:recipe,configurable:true,enumerable:true})
+  function finish(completion){
+    if(completion.kind!=='invoke')return completion
+    need(completion.recipe===recipe&&machines[completion.receiver])
+    const receiver=machines[completion.receiver]
+    return receiver('inherited-set','own',completion.arg+receiver('inherited-data','data'))
+  }
+  const reflect=(key,value,receiver)=>finish(start('reflect-set',key,value,receiver)).kind==='normal'
+  const setter=reflect('via',p.arg,other),shadow=reflect('data',p.update,other)
+  sealed('integrity','preventExtensions')
+  const noAdd=reflect('data',p.add,fixed)
+  const threw=caughtTypeError(sealed('inherited-set','data',p.strict))
+  lockedStep('define','data',data(p.locked,false))
+  const noWrite=reflect('data',p.refused,locked)
+  return [setter,shadow,noAdd,threw,noWrite,alternate('inherited-data','own'),alternate('inherited-data','data'),
+    parent('inherited-data','data'),start('has','own'),sealed('has','data'),lockedStep('inherited-data','data')]
 }

@@ -401,3 +401,40 @@ test('two-hop lookup separates a getter receiver from its starting object',async
  assert.throws(()=>lowerReflectGet(source.replace("Reflect.get(leaf,'view',other)","Reflect.get(leaf,'view',base)")),/Outside/)
  assert.throws(()=>runReflectGet({...artifact,receiver:'host'}),/Outside/)
 })
+
+test('Reflect.set keeps lookup and receiver separate and reports refusal without strict throw',async()=>{
+ const {lowerReflectSet,runReflectSet}=await import('./portable-accessor.mjs')
+ const source=`export function run(){
+   const base={data:2,set via(n){this.own=n+this.data;}};
+   const leaf=Object.create(base),other={data:9};
+   const setter=Reflect.set(leaf,'via',4,other);
+   const shadow=Reflect.set(leaf,'data',6,other);
+   const fixed=Object.create(base);
+   Object.preventExtensions(fixed);
+   const noAdd=Reflect.set(leaf,'data',7,fixed);
+   let threw=false;
+   try{fixed.data=7;}catch(error){threw=error instanceof TypeError;}
+   const locked={};
+   Object.defineProperty(locked,'data',{value:11,writable:false});
+   const noWrite=Reflect.set(leaf,'data',8,locked);
+   return [setter,shadow,noAdd,threw,noWrite,other.own,other.data,base.data,
+     Object.hasOwn(leaf,'own'),Object.hasOwn(fixed,'data'),locked.data];
+ }`
+ const base={data:2,set via(n){this.own=n+this.data}}
+ const leaf=Object.create(base),other={data:9}
+ const setter=Reflect.set(leaf,'via',4,other)
+ const shadow=Reflect.set(leaf,'data',6,other)
+ const fixed=Object.create(base)
+ Object.preventExtensions(fixed)
+ const noAdd=Reflect.set(leaf,'data',7,fixed)
+ let threw=false
+ try{fixed.data=7}catch(error){threw=error instanceof TypeError}
+ const locked={}
+ Object.defineProperty(locked,'data',{value:11,writable:false})
+ const noWrite=Reflect.set(leaf,'data',8,locked)
+ const artifact=JSON.parse(JSON.stringify(lowerReflectSet(source)))
+ assert.deepEqual(runReflectSet(artifact),[setter,shadow,noAdd,threw,noWrite,other.own,other.data,base.data,
+   Object.hasOwn(leaf,'own'),Object.hasOwn(fixed,'data'),locked.data])
+ assert.throws(()=>lowerReflectSet(source.replace("'via',4,other","'via',4,leaf")),/Outside/)
+ assert.throws(()=>runReflectSet({...artifact,receiver:null}),/Outside/)
+})
