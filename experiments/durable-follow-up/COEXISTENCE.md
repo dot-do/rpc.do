@@ -2566,3 +2566,7 @@ Pin `f9ff7c5a75c2d129dbeb4a410b2b9c09ad52db6d`. Eight strict TS 5.9.3 byte-ident
 ### Exact signed-zero and private Error catch /11
 
 Pin `c89cefc42f5225d138229e1a37f500bc57100e09`. Three strict TS 5.9.3 byte-exact sources match independently authored Node pulses and results. A single socketless Cap’n Web batch preserves both signs through awaited catch, JSON transport and shared special-number reprojection: strict equality agrees while SameValue distinguishes. A genuine alternate with the same later Error but a different intermediate observation cannot replay against the original. Replacing the owned negative-zero binding with positive zero, malformed typed tags, private ports and wrong readers fail their respective gates; earlier /10 artifact, output and replay bytes remain exact.
+
+### Exact nonfinite Number catch /12
+
+Pin `0b4f0871f7e664de6309b1be8ff7c81a8e6773c5`. Four strict TS 5.9.3 byte-exact sources match independently authored Node pulses and outcomes in one socketless Cap’n Web batch. NaN is not strictly equal to itself but is SameValue; both infinity signs remain distinct after actual transport and shared codec reprojection. Catch/rethrow and subsequent private Error preserve exact occurrence and tape. A genuine alternate with the same projected Error but different intermediate observation is not reusable as evidence. Raw nonfinite scalars, wrong tag/reader and private output port are refused; previous /11 signed-zero bytes and history remain exact.

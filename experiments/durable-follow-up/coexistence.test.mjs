@@ -28199,3 +28199,131 @@ test('signed zero keeps strict and SameValue catch results distinct in one Capâ€
     assert.equal(status,latest.result.status);assert.deepEqual(ran,[...lanes.keys()])
   }finally{globalThis.fetch=saved}
 })
+
+test('nonfinite Number catches preserve NaN and both infinity signs in one Capâ€™n Web batch',async()=>{
+  const reader=await load('owned-special70-wire/linked-module-envelope.mjs')
+  const {compileStaticGraph:compile}=await load('owned-special70-wire/static-esm-graph.mjs')
+  const {default:ts}=await import('typescript')
+  const oldReader=await load('owned-exact69-wire/linked-module-envelope.mjs')
+  const {compileStaticGraph:compileOld}=await load('owned-exact69-wire/static-esm-graph.mjs')
+  const entry='./entry.mjs',dir='owned-special70-wire/lexical-callable-fixtures/owned-record/array-loop-special-completion'
+  const read=(path,names)=>Object.fromEntries(names.map(name=>[name,readFileSync(resolve(root,path,name),'utf8')]))
+  const port=name=>({exportRead:{module:entry,export:name,cell:entry+':'+name,type:'number'}})
+  const options={ownedRecords:'owned-special-catch'}
+  const capture=(runtime,compiler,source,options,selected)=>{
+    const envelope=runtime.lowerLinkedModuleEnvelope(compiler(source,entry,options))
+    const machine=runtime.createLinkedModuleStepper(envelope,selected),prefix=[]
+    for(let step;(step=machine.step());)prefix.push(step)
+    return {plan:{descriptor:runtime.describeLinkedModuleCapability(envelope),envelope},result:machine.result(),selected,
+      witness:{format:runtime.linkedReplayWitnessFormat,envelope,prefix:copy(prefix)}}
+  }
+  const priorSource=read('owned-exact69-wire/lexical-callable-fixtures/owned-record/array-loop-exact-completion/negative/emitted',[entry])
+  const previous={ownedRecords:'owned-exact-catch'}
+  const prior=capture(reader,compile,priorSource,previous,port('latest'))
+  assert.equal(JSON.stringify(prior),JSON.stringify(capture(oldReader,compileOld,priorSource,previous,port('latest'))))
+  assert.equal(ts.version,'5.9.3')
+  const tsOptions={strict:true,types:[],lib:['lib.es2022.d.ts'],libReplacement:false,target:ts.ScriptTarget.ES2022,
+    module:ts.ModuleKind.ESNext,moduleResolution:ts.ModuleResolutionKind.Bundler,verbatimModuleSyntax:true,erasableSyntaxOnly:true,
+    isolatedModules:true,sourceMap:true,inlineSources:true,noEmitOnError:true}
+  const {execFileSync}=await import('node:child_process')
+  const lanes=new Map()
+  const numberTag=value=>({kind:'number-special',value}),tag=numberTag('nan'),descriptor={kind:'owned-error',name:'TypeError',cause:7}
+  const {admitSpecialNumber,decodeSpecialNumber}=await load('owned-special70-wire/portable-special-number.mjs')
+  const need=condition=>assert(condition,'unadmitted ground tag')
+  let twin
+  for(const [mode,expected] of [['nan',tag],['positive-infinity',numberTag('positive-infinity')],['negative-infinity',numberTag('negative-infinity')],['mixed',descriptor]]){
+    const mixed=mode==='mixed'
+    const program=ts.createProgram([resolve(root,dir,mode,'typed/entry.mts')],tsOptions)
+    assert.deepEqual(ts.getPreEmitDiagnostics(program),[])
+    const source={}
+    assert.equal(program.emit(undefined,(file,data)=>{if(file.endsWith('.mjs'))source[entry]=data}).emitSkipped,false)
+    assert.deepEqual(source,read(dir+'/'+mode+'/emitted',[entry]))
+    const native=JSON.parse(execFileSync('node',['--max-old-space-size=32',resolve(root,dir,'native.mjs'),mode],
+      {timeout:2000,maxBuffer:8192,env:{PATH:process.env.PATH}}))
+    const common=[5,'pulse-1','pulse-2',...(mode.includes('infinity')?[61]:[]),62,70,'pulse-3',71]
+    assert.deepEqual(native.trace,mixed?[...common,8,'pulse-4','pulse-5',61,70,'pulse-6',71]:common)
+    assert.deepEqual(native.rejection,expected)
+    const lane=capture(reader,compile,source,options,port('latest')),prefix=lane.witness.prefix
+    assert.equal(lane.plan.descriptor.capability,'portable-linked-module-owned-array-continuation/12')
+    const shape=lane.plan.descriptor.ownedComposition,signals=prefix.flatMap(step=>step.signals)
+    assert.equal(shape.exactCompletion,'special')
+    const error={...descriptor,identity:entry+':first'}
+    const bound=mixed?[tag,error]:native.caught
+    assert.deepEqual(prefix.filter(step=>step.after.ownedLoop?.catcher).map(step=>step.after.ownedLoop.catcher.bound),bound)
+    const catches=signals.filter(signal=>signal.kind==='owned-loop-catch')
+    assert.deepEqual(catches.map(signal=>signal.value),bound)
+    assert.deepEqual(catches.map(signal=>[signal.origin.region,signal.origin.occurrence]),mixed?[['body',1],['body',4]]:[['body',1]])
+    assert.deepEqual(lane.result.trace.map(([,v])=>v),native.trace.filter(v=>typeof v==='number'))
+    assert.equal(lane.result.output,undefined)
+    assert.deepEqual(lane.result.rejection,expected)
+    const gate=reader.createLinkedModuleStepper(lane.plan.envelope,lane.selected)
+    for(let step;(step=gate.step());){
+      if(step.after.intrinsicDependency.queue.length)assert.throws(()=>gate.result(),/still has queued/)
+    }
+    {
+      const forged=structuredClone(lane.plan.envelope)
+      const [,,body]=forged.modules[0].steps[shape.loopIndex]
+      body[shape.bodySite][1][2][1]=['completion-primitive','number',Infinity]
+      assert.throws(()=>reader.createLinkedModuleStepper(forged),/Invalid linked bounded owned async/)
+    }
+    const downgraded=copy(lane.plan.envelope)
+    downgraded.format='portable-linked-module-owned-array-continuation/11'
+    downgraded.modules[0].steps[shape.loopIndex][8]='exact-completion'
+    assert.throws(()=>reader.createLinkedModuleStepper(downgraded),/Invalid linked bounded owned async/)
+    if(mixed){
+      const alternate=source[entry].replace('observe(62);','observe(64);')
+      assert.notEqual(alternate,source[entry])
+      twin=capture(reader,compile,{[entry]:alternate},options,port('latest'))
+      assert.deepEqual(twin.result.rejection,lane.result.rejection)
+      assert.notDeepEqual(twin.witness.prefix,lane.witness.prefix)
+    }
+    for(const shadow of ['NaN','Infinity']){
+      assert.throws(()=>compile({[entry]:source[entry].replace('const rows =','const '+shadow+' = 0; const rows =')},entry,options),/Invalid bounded owned async/)
+    }
+    lanes.set(mode,lane)
+  }
+  lanes.set('prior',prior);lanes.set('mixed-alternate',twin)
+  const latest=lanes.get('mixed'),other=twin
+  const forged=copy(latest.plan);forged.descriptor.capability=prior.plan.descriptor.capability
+  const host=port('first')
+  const changed=copy(latest.witness)
+  changed.prefix.find(step=>step.after.ownedLoop?.catcher).after.ownedLoop.catcher.bound=0
+  const retargeted=copy(latest.witness);retargeted.prefix=copy(other.witness.prefix)
+  const ran=[]
+  function bind(name,plan){
+    const lane=lanes.get(name);assert(lane)
+    assert.deepEqual(plan,lane.plan,'wrong registered composed artifact');return lane
+  }
+  class Endpoint extends RpcTarget{
+    run(name,plan,selected){
+      const lane=bind(name,plan);assert.deepEqual(selected,lane.selected,'wrong scalar composition port')
+      const value=reader.runLinkedModuleDispatch(plan,selected);ran.push(name);return value
+    }
+    inspect(name,plan,witness){
+      const lane=bind(name,plan),accepted=reader.replayLinkedModulePrefix(plan.envelope,witness,lane.selected)
+      assert.deepEqual(accepted.result,lane.result);return accepted.result.status
+    }
+  }
+  const saved=globalThis.fetch,endpoint=new Endpoint();let requests=0
+  globalThis.fetch=(url,init)=>{requests++;return newHttpBatchRpcResponse(new Request(url,init),endpoint)}
+  try{
+    const rpc=RPC(http('https://fixture.invalid/owned-special-catch-mixed'))
+    const [results,status]=await Promise.all([
+      Promise.all([...lanes].map(([name,lane])=>rpc.run(name,lane.plan,lane.selected))),
+      rpc.inspect('mixed',latest.plan,latest.witness),
+      assert.rejects(async()=>rpc.inspect('mixed',latest.plan,other.witness),/envelope mismatch/),
+      assert.rejects(async()=>rpc.inspect('mixed',latest.plan,changed),/mismatch/i),
+      assert.rejects(async()=>rpc.inspect('mixed',latest.plan,retargeted),/mismatch/i),
+      assert.rejects(async()=>rpc.run('mixed',forged,latest.selected),/wrong registered composed artifact/),
+      assert.rejects(async()=>rpc.run('mixed',latest.plan,host),/wrong scalar composition port/),
+    ])
+    assert.equal(requests,1);assert.deepEqual(copy(results),[...lanes.values()].map(lane=>lane.result))
+    const [nan,positive,negative]=results.slice(0,3).map(result=>decodeSpecialNumber(admitSpecialNumber(result.rejection,need)))
+    const otherNan=decodeSpecialNumber(admitSpecialNumber(tag,need))
+    assert.equal(nan===otherNan,false);assert(Object.is(nan,otherNan))
+    assert.equal(positive,Infinity);assert.equal(negative,-Infinity);assert(!Object.is(positive,negative))
+    assert.deepEqual([positive===Infinity,negative===-Infinity],[true,true])
+    assert.throws(()=>admitSpecialNumber(numberTag('Infinity'),need),/unadmitted ground tag/)
+    assert.equal(status,latest.result.status);assert.deepEqual(ran,[...lanes.keys()])
+  }finally{globalThis.fetch=saved}
+})
