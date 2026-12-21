@@ -2144,3 +2144,31 @@ test('bounded BigInt returns exact decimal data and strict comparisons survive r
   assert.throws(() => compileNamespaceSourceMapping({ ...sources,
     [entry]: sources[entry].replace('9007199254740992n :', '9007199254740992n + 1n :') }, entry), /typed observable/)
 })
+
+test('a lexical rest count distinguishes missing actuals and explicit undefined while retaining ordered effects', () => {
+  const files = new URL('./lexical-callable-fixtures/rest-count/', import.meta.url), entry = './entry.mjs'
+  const sources = Object.fromEntries(['entry', 'side'].map(name => ['./' + name + '.mjs',
+    readFileSync(new URL(name + '.mjs', files), 'utf8')]))
+  const paired = compileNamespaceSourceMapping(sources, entry), { envelope } = paired
+  assert.match(verifyNamespaceSourceMapping(sources, entry, paired).capability, /\+bounded-rest-count\+/)
+  const options = { exportRead: { module: entry, export: 'latest', type: 'number', cell: entry + ':latest' } }
+  const machine = createLinkedModuleStepper(envelope, options), records = []
+  for (let r; (r = machine.step());) records.push(r)
+  const result = machine.result()
+  const native = JSON.parse(execFileSync('node', ['--max-old-space-size=32', fileURLToPath(new URL('native.mjs', files))],
+    { timeout: 2000, maxBuffer: 8192, env: { PATH: process.env.PATH } }))
+  assert.deepEqual({ trace: result.trace.map(([, v]) => v), latest: result.output.value }, native)
+  assert.deepEqual(native.trace, [9, 2, 0, 7, 2, 1, 8, 2, 3, 2, 9, 1, 2, 2])
+  const tag = { kind: 'undefined' }
+  const calls = records.flatMap(r => r.signals.filter(s => s.kind === 'bounded-ordinary-call'))
+  assert.deepEqual(calls.map(c => c.events.find(([op]) => op === 'argument-rest')[2]),
+    [[7], [7, tag], [7, tag, 8], [6, tag, 7]])
+  const prefix = JSON.parse(JSON.stringify(records))
+  assert.deepEqual(replayLinkedModulePrefix(envelope, { format: linkedReplayWitnessFormat, envelope, prefix }, options).result, result)
+  const forged = structuredClone(envelope)
+  const tree = forged.modules.find(({ url }) => url === entry).steps.find(op => op[1] === entry + ':both')[2][1]
+  tree[3][1] = entry + ':g'
+  assert.throws(() => createLinkedModuleStepper(forged), /linked ordinary callee within depth 4/)
+  assert.throws(() => compileNamespaceSourceMapping({ ...sources,
+    [entry]: sources[entry].replace('void 0, g(x + 1)', 'void 0, g(x + 1), 0') }, entry), /one to three bounded rest actuals/)
+})
