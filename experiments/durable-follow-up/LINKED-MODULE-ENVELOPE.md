@@ -453,3 +453,11 @@ then queues the owned await resume and module settlement. Native controls
 show a selected throw of 7 recovered to 12 by the second stage, and rejection
 42 passed through both stages. Unselected recipes are validated but never
 run. No host replies, adoption, thenables or arbitrary callbacks are admitted.
+
+The successor `portable-linked-module-intrinsic-bounded-chain-scc/1`
+uses the same stage-owned queue for one through four scalar recipe pairs;
+the previous two-stage reader still requires exactly two. All recipes
+validate even when dormant. A held-out native three-stage chain throws,
+passes the original rejection to the next reaction, then recovers, without
+releasing the module parent before settlement. No promise adoption,
+host evaluation or external replies are added.

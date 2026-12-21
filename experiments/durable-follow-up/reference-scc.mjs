@@ -1,4 +1,4 @@
-import { boundedPromiseInteger, isScalarReaction, isTwoStageScalarChain, runScalarReaction } from './promise-reaction.mjs'
+import { boundedPromiseInteger, isScalarReaction, isBoundedScalarChain, runScalarReaction } from './promise-reaction.mjs'
 
 // Experimental scheduler oracle, not a wire admission/execution path.
 // Closed inert operations only: observe scalar, and at most one modeled await.
@@ -40,7 +40,7 @@ export function createSccTransitionStepper(entry, records, execute, splitReactio
       }
       if (Array.isArray(op) && op[0] === 'promise-chain-await' && op.length === 4 &&
         splitReactions && !manualReplies && typeof op[1] === 'boolean' && boundedPromiseInteger(op[2]) &&
-        isTwoStageScalarChain(op[3])) {
+        isBoundedScalarChain(op[3])) {
         awaits++
         continue
       }

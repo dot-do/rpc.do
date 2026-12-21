@@ -15,5 +15,8 @@ export function runScalarReaction(fulfilled, scalar, onFulfilled, onRejected) {
   return [false, op === 'throw-input' ? scalar : n, op]
 }
 
-export const isTwoStageScalarChain = (stages) => Array.isArray(stages) && stages.length === 2 &&
-  stages.every((pair) => Array.isArray(pair) && pair.length === 2 && pair.every(isScalarReaction))
+export const maxIntrinsicReactionStages = 4
+export const isBoundedScalarChain = (stages) => Array.isArray(stages) && stages.length >= 1 &&
+  stages.length <= maxIntrinsicReactionStages && Array.from(stages).every((pair) =>
+    Array.isArray(pair) && pair.length === 2 && Array.from(pair).every(isScalarReaction))
+export const isTwoStageScalarChain = (stages) => isBoundedScalarChain(stages) && stages.length === 2

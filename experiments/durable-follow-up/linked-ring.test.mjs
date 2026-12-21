@@ -7,7 +7,7 @@ import { RpcTarget, newHttpBatchRpcResponse } from 'capnweb'
 import { RPC } from '../../src/index.ts'
 import { http } from '../../src/transports.ts'
 import { compileStaticGraph, runAsyncGraph } from './static-esm-graph.mjs'
-import { linkedEnvelopeFormat, linkedEnvelopeRingCapability, linkedEnvelopeBoundedRingCapability, linkedChordFormat, linkedChordTwoAwaitFormat, linkedChordParallelFormat, linkedTwoChordFormat, linkedFigureEightFormat, linkedStructuralSccFormat, linkedStructuralTwoAwaitFormat, linkedStructuralSequentialAwaitFormat, linkedStructuralTwoAwaitUnifiedFormat, linkedIntrinsicPromiseFormat, linkedIntrinsicThenFormat, linkedIntrinsicBranchFormat, linkedIntrinsicChainFormat, describeLinkedModuleCapability, runLinkedModuleDispatch, lowerLinkedModuleEnvelope,
+import { linkedEnvelopeFormat, linkedEnvelopeRingCapability, linkedEnvelopeBoundedRingCapability, linkedChordFormat, linkedChordTwoAwaitFormat, linkedChordParallelFormat, linkedTwoChordFormat, linkedFigureEightFormat, linkedStructuralSccFormat, linkedStructuralTwoAwaitFormat, linkedStructuralSequentialAwaitFormat, linkedStructuralTwoAwaitUnifiedFormat, linkedIntrinsicPromiseFormat, linkedIntrinsicThenFormat, linkedIntrinsicBranchFormat, linkedIntrinsicChainFormat, linkedBoundedChainFormat, describeLinkedModuleCapability, runLinkedModuleDispatch, lowerLinkedModuleEnvelope,
   requiredLinkedEnvelopeCapability, runLinkedModuleEnvelope, createLinkedModuleStepper,
   replayLinkedModulePrefix, linkedReplayWitnessFormat } from './linked-module-envelope.mjs'
 
@@ -812,4 +812,39 @@ test('two bounded intrinsic reaction stages preserve intermediate rejection and 
       /Expected bounded scalar throw/)
     assert.throws(() => createLinkedModuleStepper(plan, { fixtureReplies: [] }), /Invalid fixture reply sequence/)
   }
+})
+
+test('bounded chain replays three native stages and independently admits one through four', () => {
+  const base = Object.fromEntries(['c', 'watch', 'sibling', 'm0', 'm1', 'm2', 'm3'].map((m) => [
+    './' + m + '.js', readFileSync(new URL('./ring-esm-fixtures/chain-three/' + m + '.js', import.meta.url), 'utf8'),
+  ]))
+  const compile = (src) => lowerLinkedModuleEnvelope(compileStaticGraph(src, './c.js',
+    { asyncDag: 'intrinsic-bounded-chain-scc', namespaces: true }))
+  const plan = compile(base)
+  assert.equal(requiredLinkedEnvelopeCapability(plan), linkedBoundedChainFormat)
+  const machine = createLinkedModuleStepper(plan), prefix = []
+  for (const kind of ['start', 'then', 'then', 'then', 'resume', 'settle']) {
+    const step = machine.step()
+    assert.equal(step.job.kind, kind)
+    assert.deepEqual(replayLinkedModulePrefix(plan, { format: linkedReplayWitnessFormat, envelope: plan, prefix }).next, step)
+    prefix.push(step)
+  }
+  assert.deepEqual(prefix.slice(1,4).map(({ job, transitions }) =>
+    [job.stage, job.outcome, job.scalar, transitions[0][3]]),
+  [[1, true, 42, 'throw'], [2, false, 7, 'pass'], [3, false, 7, 'add']])
+  for (const step of prefix.slice(0,5)) assert.equal(step.after.records.find(({ id }) => id === './m0.js').pending, 1)
+  const native = JSON.parse(execFileSync('node', ['--max-old-space-size=32',
+    fileURLToPath(new URL('./ring-esm-fixtures/native-intrinsic-promise.mjs', import.meta.url)), 'chain-three'],
+  { timeout: 2000, maxBuffer: 8192, env: { PATH: process.env.PATH } }))
+  assert.deepEqual({ status: machine.result().status, observed: machine.result().trace.map(([, n]) => n),
+    reactionScalar: prefix[4].job.scalar }, native)
+  const bounded = (n) => ({ ...base, './m1.js': base['./m1.js'].replace(/await Promise[^;]*[\s\S]*?\); val/,
+    'await Promise.resolve(42)' + '.then(x => x + 1)'.repeat(n) + '; val') })
+  for (const n of [1, 4]) assert.equal(runLinkedModuleEnvelope(compile(bounded(n))).status, 'ok')
+  assert.throws(() => compile(bounded(5)), /Exceeded intrinsic chain stage bound/)
+  assert.throws(() => createLinkedModuleStepper({ ...plan, format: linkedIntrinsicChainFormat }), /Invalid linked intrinsic chain await/)
+  const malformed = structuredClone(plan)
+  const op = malformed.modules.find(({ url }) => url === './m1.js').steps.find(([tag]) => tag === 'promise-chain-await')
+  op[3][2][0] = ['call', 1] // dormant even though this recipe would not be selected
+  assert.throws(() => createLinkedModuleStepper(malformed), /Invalid linked intrinsic chain await/)
 })
