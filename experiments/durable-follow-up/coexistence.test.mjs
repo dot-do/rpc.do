@@ -33131,3 +33131,100 @@ test('optional exact counted while check distinguishes source cap and interrupte
     assert(results.every(outcome=>Object.keys(outcome).sort().join(',')==='latest,trace'))
   }finally{globalThis.fetch=saved}
 })
+
+test('optional counted control and labeled switch evidence checks existing registered Linked bytes',async()=>{
+  const entry='./entry.mjs',entries=[entry,'./side.mjs']
+  const read=(lane,folder)=>Object.fromEntries(entries.map(name=>[name,readFileSync(resolve(root,lane,'lexical-callable-fixtures',folder,name),'utf8')]))
+  const encode=artifact=>new TextEncoder().encode(JSON.stringify(artifact))
+  const decode=bytes=>JSON.parse(new TextDecoder('utf-8',{fatal:true}).decode(bytes))
+  const exportRead={module:entry,export:'latest',type:'number',cell:entry+':latest'}
+  const {execFileSync}=await import('node:child_process')
+  const records=[]
+  for(const [owner,folder,prior,suffix] of [
+    ['controlled-for','controlled-for','controlled-for-wire','ControlledFor'],
+    ['labeled-switch','for-label-targets','for-targets-wire','LabeledSwitch'],
+  ]){
+    const lane=owner+'-diagnostic',source=read(lane,folder)
+    const [{compileNamespaceSourceMapping:compile},{compileNamespaceSourceMapping:oldCompile},reader,oldReader,reference]=
+      await Promise.all([lane+'/linked-source-manifest.mjs',prior+'/linked-source-manifest.mjs',lane+'/linked-module-envelope.mjs',
+        prior+'/linked-module-envelope.mjs',lane+'/counted-while-cut.mjs'].map(load))
+    const original=oldCompile(read(prior,folder),entry),artifact=compile(source,entry)
+    assert.deepEqual(source,read(prior,folder))
+    const bytes=encode(artifact.envelope),format=artifact.manifest.capability
+    assert.deepEqual(bytes,encode(original.envelope))
+    assert.deepEqual(artifact.manifest,original.manifest)
+    const project=(engine,program)=>{
+      const stepper=engine.createLinkedModuleStepper(program,{exportRead}),calls=[]
+      for(let step;(step=stepper.step());)for(const observation of step.signals)
+        if(observation.kind==='bounded-ordinary-call')calls.push({callee:observation.closure,events:observation.events})
+      const result=stepper.result()
+      return {outcome:{trace:result.trace.map(([,value])=>value),latest:result.output.value},calls}
+    }
+    const check=payload=>{
+      const {value}=reference['read'+suffix+'Cut'](payload),model=reference['run'+suffix+'Reference'](payload)
+      const actual=project(reader,value)
+      assert.deepEqual(actual,project(oldReader,value))
+      assert.deepEqual(actual.outcome,{trace:model.outcome.effects.map(([,value])=>value),latest:model.outcome.result[1]})
+      assert.deepEqual(actual.calls,model.calls.map(({callee,events})=>({callee,events})))
+      return {actual,controls:model.calls.map(row=>row.iterations.map(i=>[i.case??null,i.control,i.origin?.target??null]))}
+    }
+    const claim=check(bytes)
+    const native=JSON.parse(execFileSync('node',['--max-old-space-size=32',resolve(root,lane,'lexical-callable-fixtures',folder,'native.mjs'),
+      ...(suffix==='LabeledSwitch'?['entry']:[])],{timeout:2000,maxBuffer:8192,env:{PATH:process.env.PATH}}))
+    assert.deepEqual(claim.actual.outcome,native)
+    const bad=decode(bytes),alternate=encode(Object.fromEntries(Object.entries(decode(bytes)).reverse()))
+    assert.notDeepEqual(alternate,bytes)
+    assert.deepEqual(check(alternate),claim)
+    if(suffix==='LabeledSwitch'){
+      assert.deepEqual(claim.controls,[[[2,'break','outer']],[[null,'normal',null]],
+        [[3,'continue','outer'],[null,'normal',null],[null,'normal',null]]])
+      bad.modules[0].steps[1][2][1][3][1][4][3][1][2][1]='inner'
+    }else{
+      assert.deepEqual(claim.controls.map(rows=>rows.map(([,c])=>c)),[[],['continue','break'],
+        ['continue','normal','normal'],['continue','normal','normal']])
+      bad.modules[0].steps[1][2][1][3][1][4][2][1]='break'
+    }
+    records.push({owner,bytes,format,claim,check,bad:encode(bad),alternate,project,value:native,oldReader})
+  }
+  const ran=[],seen=[]
+  const registry=createRegisteredArtifacts(records.map(record=>({
+    owner:record.owner,profile:record.format,artifact:{format:record.format,bytes:record.bytes},run(payload){
+      assert.deepEqual(payload.bytes,record.bytes);ran.push(record.owner)
+      return record.project(record.oldReader,decode(payload.bytes)).outcome
+    },
+  })))
+  class Endpoint extends RpcTarget {
+    run(owner,format,bytes,...extra){
+      assert.equal(extra.length,0,'no caller evidence or control targets')
+      assert(bytes instanceof Uint8Array);seen.push([owner,bytes])
+      return registry.run(owner,format,{format,bytes})
+    }
+  }
+  const saved=globalThis.fetch,endpoint=new Endpoint();let requests=0,submissions=0
+  globalThis.fetch=(url,init)=>{requests++;return newHttpBatchRpcResponse(new Request(url,init),endpoint)}
+  try{
+    const rpc=RPC(http('https://fixture.invalid/optional-counted-controls'))
+    const submit=(record,diagnostic=undefined)=>{
+      const bytes=diagnostic?.bytes??record.bytes
+      if(diagnostic)assert.deepEqual(record.check(bytes),diagnostic.claim,'control evidence differs')
+      submissions++;return rpc.run(record.owner,record.format,bytes)
+    }
+    for(const record of records){
+      assert.throws(()=>submit(record,{bytes:record.bad,claim:record.claim}),/outside exact validated Linked/)
+      const wrong=structuredClone(record.claim);wrong.controls[0].push([2,'break','inner'])
+      assert.throws(()=>submit(record,{claim:wrong}),/control evidence differs/)
+    }
+    assert.equal(requests,0);assert.equal(submissions,0)
+    const [replies]=await Promise.all([
+      Promise.all(records.flatMap(record=>[submit(record,{claim:record.claim}),submit(record)])),
+      ...records.map(record=>assert.rejects(async()=>submit(record,{bytes:record.alternate,claim:record.claim}),
+        /artifact differs from receiver registration/)),
+    ])
+    assert.equal(requests,1);assert.equal(submissions,6)
+    assert.deepEqual(copy(replies),records.flatMap(record=>[record.value,record.value]))
+    assert.deepEqual(ran,records.flatMap(({owner})=>[owner,owner]))
+    assert.deepEqual(seen,records.flatMap(({owner,bytes})=>[[owner,bytes],[owner,bytes]])
+      .concat(records.map(({owner,alternate})=>[owner,alternate])))
+    assert(replies.every(result=>Object.keys(result).sort().join(',')==='latest,trace'))
+  }finally{globalThis.fetch=saved}
+})
