@@ -838,3 +838,12 @@ super-argument offset changes the same destination fields from [9,21] to
 [11,23], with unchanged ordering. Cross-owner receipts and a shape-valid
 artifact for the other registration are refused. Rejected delivery exits
 before allocation, and only scalar results and event labels are returned.
+
+Exact `d33c1ab6` admits two independently owned awaits in the same shared
+namespace graph. Both settlement orders succeed and preserve the native
+checkpoints. If the first producer rejects, the independent producer still
+updates its consumer cell to 6, but the entry stays rejected and no export
+is published. The earlier one-await and zero-await descriptors remain
+identical, and the prior reader runs in the same batch. Fixture occurrence,
+descriptor, owner and step are scoped; no caller-supplied delivery order or
+general async topology is implied.

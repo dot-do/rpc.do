@@ -5838,3 +5838,110 @@ test('owned class argument must settle before allocation and only scalar receive
     await assert.rejects(async()=>rpc.deliver('different',a.receipt),/no owned constructor argument/)
   }finally{globalThis.fetch=saved}
 })
+
+test('parallel namespace owners settle in either order and preserve a sibling write after entry rejection',async()=>{
+  const {execFileSync}=await import('node:child_process')
+  const {compileStaticGraph:compile}=await load('parallel-ns/static-esm-graph.mjs')
+  const {lowerLinkedModuleEnvelope:lower,linkedNamespaceGraphFormat:profile,
+    describeLinkedModuleCapability:describe,createLinkedModuleStepper:stepper}=await load('parallel-ns/linked-module-envelope.mjs')
+  const priorCompiler=await load('shared-ns/static-esm-graph.mjs'),priorReader=await load('shared-ns/linked-module-envelope.mjs')
+  const fixture=(dir,files)=>Object.fromEntries(files.map((n)=>['./'+n+'.mjs',readFileSync(resolve(root,dir,n+'.mjs'),'utf8')]))
+  const build=(compiler,lowerer,src)=>lowerer(compiler(src,'./entry.mjs',{namespaceGraph:true}))
+  const plan=build(compile,lower,fixture('parallel-ns/namespace-async-fixtures/parallel',['entry','priced','rated','left','right','side']))
+  const descriptor=describe(plan)
+  const legacySrc=fixture('shared-ns/namespace-async-fixtures/typed',['entry','barrel','priced','rated','side'])
+  for(const src of [legacySrc,{...legacySrc,'./priced.mjs':legacySrc['./priced.mjs'].replace('await pause(1);','')}])
+    assert.deepEqual(describe(build(compile,lower,src)),priorReader.describeLinkedModuleCapability(
+      build(priorCompiler.compileStaticGraph,priorReader.lowerLinkedModuleEnvelope,src)))
+  const legacy=build(priorCompiler.compileStaticGraph,priorReader.lowerLinkedModuleEnvelope,legacySrc)
+  const oldPort={module:'./entry.mjs',export:'latest-price',cell:'./priced.mjs:price',type:'number'}
+  const port={module:'./entry.mjs',export:'latest-price',cell:'./left.mjs:price',type:'number'}
+  const owners=['./priced.mjs','./rated.mjs'],scenarios=['forward','reverse','reject']
+  assert.deepEqual(descriptor.namespaceFeatures,{names:'utf16-well-formed',ownKeys:false,suspension:'owned-parallel-awaits',owners})
+  const options=(name)=>({exportRead:port,fixtureReplies:(name==='reverse'?[1,0]:[0,1]).map((i)=>({
+    owner:owners[i],occurrence:1,fulfilled:name!=='reject'||i!==0,
+  }))})
+  const stale=options('forward');stale.fixtureReplies[0].occurrence=2
+  assert.throws(()=>stepper(plan,stale),/Invalid owned namespace fixture replies/)
+  const live=new Map(),published=[]
+  let requests=0
+  class Endpoint extends RpcTarget{
+    open(name,reader,program,info,...extras){
+      assert.equal(extras.length,0,'caller cannot select deliveries')
+      assert(reader===profile&&scenarios.includes(name)&&!live.has(name),'wrong parallel owner or profile')
+      assert.deepEqual(info,descriptor,'wrong parallel descriptor')
+      assert.deepEqual(program,plan,'wrong registered parallel graph')
+      live.set(name,{machine:stepper(plan,options(name)),cursor:0})
+      return {name,cursor:0}
+    }
+    advance(name,ticket){
+      const state=live.get(name)
+      assert(state,'wrong parallel owner')
+      assert.deepEqual(ticket,{name,cursor:state.cursor},'wrong parallel cursor')
+      const step=state.machine.step()
+      assert(step,'no admitted parallel job')
+      return {ticket:{name,cursor:++state.cursor},job:step.job,
+        suspended:step.after.suspendedAwaits,entry:step.after.modules.find(({url})=>url==='./entry.mjs').status,
+        pending:step.after.queue.length,cells:step.after.cells.filter(({id})=>id===port.cell||id==='./right.mjs:rating'),
+        observed:step.signals.filter(({kind})=>kind==='observe').map(({value})=>value.value)}
+    }
+    result(name){
+      const result=live.get(name).machine.result()
+      if(result.output)published.push(name)
+      return result
+    }
+    previous(){return priorReader.runLinkedModuleEnvelope(legacy,{exportRead:oldPort})}
+  }
+  const saved=globalThis.fetch,endpoint=new Endpoint()
+  globalThis.fetch=(url,init)=>{requests++;return newHttpBatchRpcResponse(new Request(url,init),endpoint)}
+  try{
+    const rpc=RPC(http('https://fixture.invalid/parallel-namespace'))
+    await assert.rejects(async()=>rpc.open('forward',profile,plan,descriptor,stale),/cannot select deliveries/)
+    await assert.rejects(async()=>rpc.open('forward',profile,plan,priorReader.describeLinkedModuleCapability(legacy)),/wrong parallel descriptor/)
+    const before=requests
+    const all=await Promise.all([...scenarios.map((n)=>rpc.open(n,profile,plan,descriptor)),rpc.previous()])
+    assert.equal(requests-before,1)
+    assert.deepEqual(all.pop().output,{...oldPort,value:8})
+    let edges=await Promise.all(all.map((t)=>rpc.advance(t.name,t)))
+    for(const e of edges){
+      assert.deepEqual(e.suspended,owners.map((owner)=>({owner,occurrence:1})))
+      assert.equal(e.pending,0)
+      await assert.rejects(async()=>rpc.result(e.ticket.name),/suspended owners/)
+    }
+    await assert.rejects(async()=>rpc.advance('forward',edges[1].ticket),/wrong parallel cursor/)
+    const history=edges.map((e)=>[e])
+    for(let i=0;i<4;i++){
+      edges=await Promise.all(edges.map(({ticket})=>rpc.advance(ticket.name,ticket)))
+      for(const [j,e] of edges.entries())history[j].push(e)
+      if(i===1){
+        assert.equal(edges[2].entry,'FixtureRejection')
+        assert.deepEqual(edges[2].suspended,[{owner:owners[1],occurrence:1}])
+        await assert.rejects(async()=>rpc.result('reject'),/suspended owners/)
+        assert.deepEqual(published,[])
+      }
+    }
+    const results=await Promise.all(scenarios.map((n)=>rpc.result(n)))
+    const native=(name)=>JSON.parse(execFileSync('node',['--max-old-space-size=32',
+      resolve(root,'parallel-ns/namespace-async-fixtures/native-parallel.mjs'),name],
+      {timeout:2000,maxBuffer:8192,env:{PATH:process.env.PATH}}))
+    for(const [i,steps] of history.entries()){
+      const trace=[],checkpoints=[]
+      for(const {job,observed} of steps){
+        if(job.kind==='deliver-namespace-fixture'){checkpoints.push([...trace]);assert.deepEqual(observed,[])}
+        trace.push(...observed)
+      }
+      assert.deepEqual(steps.filter(({job})=>job.kind==='pause').map(({job})=>job.url),
+        i===1?[...owners].reverse():owners)
+      const {output}=results[i]
+      assert.deepEqual({checkpoints,trace,...(output?{latest:output.value}:{reason:'fixture'})},native(scenarios[i]))
+      assert.deepEqual(results[i].trace.map(([,v])=>v),trace)
+    }
+    assert.equal(results[2].status,'FixtureRejection')
+    assert(!Object.hasOwn(results[2],'output'))
+    const rejected=edges[2]
+    assert.equal(rejected.entry,'FixtureRejection')
+    assert.deepEqual(rejected.cells.find(({id})=>id==='./right.mjs:rating').contents,{kind:'number',value:6})
+    assert.deepEqual(rejected.cells.find(({id})=>id===port.cell).contents,{kind:'uninitialized'})
+    assert.deepEqual(published.sort(),['forward','reverse'])
+  }finally{globalThis.fetch=saved}
+})
