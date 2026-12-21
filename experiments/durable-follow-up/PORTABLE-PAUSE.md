@@ -468,3 +468,12 @@ three turns to the next handler for normal cleanup versus one for a
 direct cleanup throw. Language try/finally verifies the same completion
 rule without adding Promise chain reactions. Promise-valued callbacks,
 custom methods, and general callback bodies remain unsupported.
+
+The fixed aggregate profile lowers
+`(await Promise.all([Promise.resolve(a), Promise.reject(b)]))[i]`
+for literal index 0 or 1 and either settled intrinsic at either input.
+Operands evaluate left to right without suspension. Two owned input
+reactions retain input order; the first queued rejection wins. On
+fulfillment, the literal projection exposes only the indexed scalar,
+not the internal aggregate array. No live promises, generic iterables,
+pending inputs, array identity, or escaped array are modeled.

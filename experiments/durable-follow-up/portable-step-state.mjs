@@ -5,7 +5,7 @@ import { afterCleanup, completion } from './portable-completion.mjs'
 import { observeScalar, finishFunction } from './portable-function-port.mjs'
 import { applyEagerOperator } from './portable-operators.mjs'
 import { pauseFunctionFormat } from './portable-pause.mjs'
-import { admitSettledAwait, isSettledAwait, makeAwaitReaction, runThenReaction } from './portable-promise-reaction.mjs'
+import { admitAllIndex, admitSettledAwait, isSettledAwait, makeAllReaction, makeAwaitReaction, runAllReaction, runThenReaction } from './portable-promise-reaction.mjs'
 
 const tag = 'explicit-stack-state/4'
 const need = (ok) => { if (!ok) throw Error('Outside the explicit stack-state profile') }
@@ -42,6 +42,12 @@ function admit(plan) {
       if (op === 'push' || op === 'await') {
         need(row.length === 2 && (op === 'push' ? integer(arg) || typeof arg === 'boolean' : validLabel(arg)))
         depth++
+        continue
+      }
+      if (op === 'awaitAllIndex') {
+        need(depth >= 2)
+        admitAllIndex(row, need)
+        depth--
         continue
       }
       if (isSettledAwait(op)) {
@@ -162,7 +168,8 @@ function advance(plan, state, reply) {
     // An internal reaction is a separate deterministic step. A caller
     // cannot see it as a host pause or supply its result.
     need(reply === undefined && reaction.pc === pc)
-    if (['then', 'finally-frontier', 'adopt-promise', 'forward-adoption'].includes(reaction.kind)) state.frame.reaction = runThenReaction(reaction, need)
+    if (reaction.kind === 'all-input') state.frame.reaction = runAllReaction(reaction)
+    else if (['then', 'finally-frontier', 'adopt-promise', 'forward-adoption'].includes(reaction.kind)) state.frame.reaction = runThenReaction(reaction, need)
     else {
       need(reaction.kind === 'resume-await')
       delete state.frame.reaction
@@ -191,6 +198,11 @@ function advance(plan, state, reply) {
     else { operands.push(reply.value); state.frame.pc++ }
   } else {
     need(reply === undefined)
+    if (op === 'awaitAllIndex') {
+      state.frame.reaction = makeAllReaction(rows[pc], pc, operands.splice(-2), offset + pc, state.steps, need)
+      state.steps++
+      return null
+    }
     if (isSettledAwait(op)) {
       const value = operands.pop()
       state.frame.reaction = makeAwaitReaction(rows[pc], pc, value, need, offset + pc, state.steps)

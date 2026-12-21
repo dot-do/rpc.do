@@ -5,7 +5,7 @@ import { lowerEagerTerm } from './portable-eager-lowering.mjs'
 import { isEagerOperator, applyEagerOperator } from './portable-operators.mjs'
 import { completion, handlerAccepts, afterCleanup } from './portable-completion.mjs'
 import { observeScalar, finishFunction } from './portable-function-port.mjs'
-import { admitSettledAwait, isSettledAwait, settledChainLimit } from './portable-promise-reaction.mjs'
+import { admitAllIndex, admitSettledAwait, isSettledAwait, settledChainLimit } from './portable-promise-reaction.mjs'
 
 export const pauseFormat = 'portable-await-fixture/4'
 export const pauseFunctionFormat = 'portable-await-function/1'
@@ -181,6 +181,27 @@ export function lowerPause(source, { functionPort = false, sync = false, settled
       instructions.push(['push', Number(n.text)])
     } else if (n.kind === ts.SyntaxKind.TrueKeyword || n.kind === ts.SyntaxKind.FalseKeyword) {
       instructions.push(['push', n.kind === ts.SyntaxKind.TrueKeyword])
+    } else if (settledAwait && ts.isElementAccessExpression(n) &&
+        ts.isParenthesizedExpression(n.expression) && ts.isAwaitExpression(n.expression.expression)) {
+      const call = n.expression.expression.expression
+      const intrinsic = (node, names) => ts.isCallExpression(node) && !node.questionDotToken && !node.typeArguments &&
+        ts.isPropertyAccessExpression(node.expression) && !node.expression.questionDotToken &&
+        ts.isIdentifier(node.expression.expression) && node.expression.expression.text === 'Promise' &&
+        names.includes(node.expression.name.text) && node.arguments.length === 1
+      need(!n.questionDotToken && ts.isNumericLiteral(n.argumentExpression) && /^[01]$/.test(n.argumentExpression.getText()) &&
+        intrinsic(call, ['all']))
+      const [array] = call.arguments
+      need(ts.isArrayLiteralExpression(array) && array.elements.length === 2)
+      const kinds = []
+      for (const input of array.elements) {
+        need(intrinsic(input, ['resolve','reject']))
+        const start = instructions.length
+        emit(instructions, input.arguments[0], depth + 1)
+        need(!instructions.slice(start).some(([op]) => op === 'await' || op === 'callHelper' ||
+          op === 'awaitAllIndex' || isSettledAwait(op)))
+        kinds.push(input.expression.name.text)
+      }
+      instructions.push(['awaitAllIndex', kinds, Number(n.argumentExpression.text)])
     } else if (ts.isPropertyAccessExpression(n) && isRestName(n.expression)) {
       need(!n.questionDotToken && n.name.text === 'length')
       instructions.push(['getRestLength'])
@@ -509,7 +530,7 @@ function validatePlan(plan, functionPort = false, settledAwait = false) {
     }
     for (const [i, row] of rows.entries()) {
       if (i < prefix) continue
-      need(depths.has(i) && Array.isArray(row) && (row.length === 1 || row.length === 2 || row.length === 3 && ['loopFalse', 'loopBreak', 'loopContinue', 'callHelper', 'awaitThenSettled', 'awaitSettledChain'].includes(row[0]) || row[0] === 'loopProtect' && (row.length === 4 || row.length === 5) || row[0] === 'callHelper' && (row.length === 4 || row.length === 5) || row[0] === 'awaitThenSettled' && row.length === 4))
+      need(depths.has(i) && Array.isArray(row) && (row.length === 1 || row.length === 2 || row.length === 3 && ['loopFalse', 'loopBreak', 'loopContinue', 'callHelper', 'awaitThenSettled', 'awaitSettledChain', 'awaitAllIndex'].includes(row[0]) || row[0] === 'loopProtect' && (row.length === 4 || row.length === 5) || row[0] === 'callHelper' && (row.length === 4 || row.length === 5) || row[0] === 'awaitThenSettled' && row.length === 4))
       const depth = depths.get(i)
       const [op, arg] = row
       const next = (d) => edge(i + 1, d)
@@ -561,6 +582,10 @@ function validatePlan(plan, functionPort = false, settledAwait = false) {
       } else if (op === 'setCell') {
         need(row.length === 1 && (functionPort || plan.initial !== null) && depth >= 1)
         next(depth)
+      } else if (op === 'awaitAllIndex') {
+        need(functionPort && settledAwait && depth >= 2)
+        admitAllIndex(row, need)
+        next(depth - 1)
       } else if (isSettledAwait(op)) {
         need(functionPort && settledAwait && depth >= 1)
         admitSettledAwait(row, need)

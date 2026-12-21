@@ -97,3 +97,25 @@ function runRecipe({ pc, settled, callback, onRejected }, need) {
   need(integer(value))
   return { kind: 'resume-await', pc, settled: { kind: selected.op === 'adopt-reject-add' ? 'reject' : 'resolve', value } }
 }
+
+
+export function admitAllIndex(row, need) {
+  const [, kinds, index] = row
+  need(row.length === 3 && Array.isArray(kinds) && kinds.length === 2 &&
+    ['resolve','reject'].includes(kinds[0]) && ['resolve','reject'].includes(kinds[1]) && (index === 0 || index === 1))
+}
+
+export function makeAllReaction([, kinds, index], pc, values, site, sequence, need) {
+  need(values.every((v) => v === null || typeof v === 'boolean' || integer(v)))
+  return {kind:'all-input', pc, site, sequence, phase:0, id:`${site}:${sequence}:0`, index,
+    inputs:values.map((value,i) => ({kind:kinds[i],value})), rejected:null}
+}
+
+export function runAllReaction(job) {
+  const {pc, phase, site, sequence, index, inputs} = job
+  const current = inputs[phase]
+  const rejected = job.rejected ?? (current.kind === 'reject' ? current : null)
+  const id = `${site}:${sequence}:${phase+1}`
+  if (phase === 0) return {...job, phase:1,id,rejected}
+  return {kind:'resume-await',pc,site,sequence,phase:2,id,settled:rejected ?? inputs[index]}
+}

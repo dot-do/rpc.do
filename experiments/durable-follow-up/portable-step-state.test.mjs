@@ -1499,3 +1499,38 @@ test('intrinsic finally preserves or replaces settlement with native reaction ti
       assert.throws(()=>lowerPause(source.replace(callback,bad),options),/Outside/)
   }
 })
+
+test('fixed Promise.all input jobs retain position and first queued rejection', async () => {
+  const {resumeSteppedPauseFunction} = await import('./portable-step-state.mjs')
+  const options = {functionPort:true, settledAwait:true}
+  for (const methods of [['resolve','resolve'],['reject','reject'],['resolve','reject']]) {
+    for (const index of [0,1]) {
+      const [left,right] = methods
+      const expr = 'Promise.all([Promise.'+left+'(cell = cell + 1), Promise.'+right+'(cell = cell * 2)])'
+      const source = "export async function run(cell){try{return (await "+expr+")["+index+"]; } finally {observe(cell); observe(await pause('cleanup'));}}"
+      const plan = clone(lowerPause(source,options))
+      let cell=2
+      const expected=await Promise.all([Promise[left](cell=cell+1),Promise[right](cell=cell*2)])
+        .then(a=>({kind:'return',value:a[index]}),value=>({kind:'throw',value}))
+      let state=startExplicitState(plan,2)
+      const jobs=[]
+      let edge
+      for(let i=0;i<60;i++){
+        if(state.frame.reaction) {
+          jobs.push(state.frame.reaction)
+          assert.throws(()=>stepExplicitState(plan,clone(state),{kind:'resolve',value:0,step:0}),/Outside/)
+        }
+        const next=stepExplicitState(plan,clone(state))
+        if(next.kind==='pause'){edge=next; break}
+        state=next.state
+      }
+      assert.deepEqual(jobs.map(({kind,phase})=>[kind,phase]),[['all-input',0],['all-input',1],['resume-await',2]])
+      assert.equal(new Set(jobs.map(({id})=>id)).size,3)
+      assert.equal(edge?.label,'cleanup')
+      assert.deepEqual(resumeSteppedPauseFunction(plan,clone(edge.state),{kind:'resolve',value:8,step:edge.step}),
+        {result:expected, observations:[cell,8]})
+      for (const bad of [source.replace(expr,'Promise.all(cell)'), source.replace(expr,'Promise.all([Promise.resolve(await pause("argument")), Promise.resolve(1)])'),source.replace(')['+index+']',')')])
+        assert.throws(()=>lowerPause(bad,options),/Outside/)
+    }
+  }
+})
