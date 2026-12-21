@@ -96,3 +96,41 @@ test('private field same spelling on different classes has separate brand',async
   assert.throws(()=>lowerPrivateClass(source.replace('A.read(b);','A.read(a);')),/Outside/)
   assert.throws(()=>runPrivateClass({...artifact,brands:[0,0]}),/Outside/)
 })
+
+test('overridden method uses base super lookup but keeps the derived receiver',async()=>{
+  const {lowerDerivedClass,beginDerivedClass,finishDerivedClass}=await import('./portable-class.mjs')
+  const source=`export async function run(){
+    class Base {
+      base=3;
+      constructor(delta){this.base=this.base+delta;}
+      read(){return this.base;}
+    }
+    class Derived extends Base {
+      derived=this.base+7;
+      constructor(delta){super(delta+2);this.derived=this.derived+5;}
+      read(){return super.read()+this.derived;}
+    }
+    const obj=new Derived(await pause('delta'));
+    return [obj.base,obj.read()];
+  }`
+  const trace=[]
+  class Base { base=3; constructor(delta){this.base=this.base+delta} read(){trace.push('base-method');return this.base} }
+  class Derived extends Base {
+    derived=this.base+7
+    constructor(delta){super(delta+2);this.derived=this.derived+5}
+    read(){trace.push('derived-method');return super.read()+this.derived}
+  }
+  const plan=JSON.parse(JSON.stringify(lowerDerivedClass(source)))
+  assert.deepEqual(beginDerivedClass(plan).heap,[])
+  for(const value of [0,6]){
+    trace.length=0
+    const obj=new Derived(await Promise.resolve(value))
+    const actual=finishDerivedClass(plan,{id:0,value})
+    assert.deepEqual(actual.result,[obj.base,obj.read()])
+    assert.deepEqual(actual.trace.slice(-2),trace)
+    assert.deepEqual(actual.heap,[{id:0,fields:{base:obj.base,derived:obj.derived}}])
+  }
+  for(const bad of [source.replace('super.read()','this.read()'),source.replace('super.read()','super.other()'),
+    source.replace('obj.read()','(0,obj.read)()')])assert.throws(()=>lowerDerivedClass(bad),/Outside/)
+  assert.throws(()=>finishDerivedClass(plan,{id:0,value:'6'}),/Outside/)
+})

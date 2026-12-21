@@ -63,10 +63,11 @@ export function lowerClass(source){
   return Object.freeze(admit({format,field:k,initial:Number(field.initializer.text),second:Number(constant.text),label:awaited.expression.arguments[0].text}))
 }
 
-function record(value,keys){
+function record(value,keys,alternate){
   need(value&&typeof value==='object'&&!types.isProxy(value)&&
     [Object.prototype,null].includes(Object.getPrototypeOf(value)))
   const d=Object.getOwnPropertyDescriptors(value)
+  if(alternate&&Object.hasOwn(d,alternate[0]))keys=alternate
   need(Reflect.ownKeys(d).length===keys.length&&keys.every(k=>d[k]?.enumerable&&Object.hasOwn(d[k],'value')))
   return Object.fromEntries(keys.map(k=>[k,d[k].value]))
 }
@@ -98,6 +99,7 @@ export function finishClass(artifact,delivery){
 }
 
 const derivedFormat='portable-derived-class/1'
+const superMethodFormat='portable-derived-class/2'
 
 export function lowerDerivedClass(source){
   need(typeof source==='string'&&source.length<=700)
@@ -108,7 +110,9 @@ export function lowerDerivedClass(source){
     fn.modifiers?.map(m=>m.kind).join()===[ts.SyntaxKind.ExportKeyword,ts.SyntaxKind.AsyncKeyword].join())
   const [base,derived,instance,ret]=fn.body.statements
   for(const cls of [base,derived])
-    need(ts.isClassDeclaration(cls)&&name(cls.name)&&!cls.modifiers&&!cls.typeParameters&&cls.members.length===2)
+    need(ts.isClassDeclaration(cls)&&name(cls.name)&&!cls.modifiers&&!cls.typeParameters&&[2,3].includes(cls.members.length))
+  need(base.members.length===derived.members.length)
+  const withMethod=base.members.length===3
   const extendsClauses=derived.heritageClauses
   const parent=extendsClauses?.[0]?.types[0]
   need(!base.heritageClauses&&extendsClauses?.length===1&&extendsClauses[0].token===ts.SyntaxKind.ExtendsKeyword&&
@@ -142,16 +146,39 @@ export function lowerDerivedClass(source){
   const [awaited]=create.arguments
   need(kind(awaited,'AwaitExpression')&&invoked(awaited.expression)&&name(awaited.expression.expression)==='pause'&&
     awaited.expression.arguments.length===1&&ts.isStringLiteral(awaited.expression.arguments[0])&&
-    ts.isReturnStatement(ret)&&kind(ret.expression,'ArrayLiteralExpression')&&ret.expression.elements.length===2&&
-    ret.expression.elements.every((e,i)=>property(e,n=>name(n)===name(obj.name),[a.field,b.field][i])))
-  return Object.freeze(admitDerived({format:derivedFormat,base:a.field,derived:b.field,initial:Number(a.init.text),
+    ts.isReturnStatement(ret)&&kind(ret.expression,'ArrayLiteralExpression')&&ret.expression.elements.length===2)
+  const [first,second]=ret.expression.elements
+  const onObject=n=>name(n)===name(obj.name)
+  need(property(first,onObject,a.field))
+  let method
+  if(withMethod){
+    function methodReturn(cls){
+      const m=cls.members[2]
+      need(ts.isMethodDeclaration(m)&&fieldName(name(m.name))&&!m.modifiers&&!m.asteriskToken&&!m.typeParameters&&
+        !m.type&&!m.questionToken&&!m.parameters.length&&m.body?.statements.length===1&&ts.isReturnStatement(m.body.statements[0]))
+      return m.body.statements[0].expression
+    }
+    const baseRead=methodReturn(base),derivedRead=methodReturn(derived)
+    method=name(base.members[2].name)
+    need(method===name(derived.members[2].name)&&method!==a.field&&method!==b.field&&
+      thisField(baseRead,a.field)&&bin(derivedRead,'PlusToken')&&thisField(derivedRead.right,b.field)&&
+      invoked(derivedRead.left)&&!derivedRead.left.arguments.length&&
+      property(derivedRead.left.expression,n=>kind(n,'SuperKeyword'),method)&&
+      invoked(second)&&!second.arguments.length&&property(second.expression,onObject,method))
+  }else need(property(second,onObject,b.field))
+  return Object.freeze(admitDerived({format:withMethod?superMethodFormat:derivedFormat,
+    ...(withMethod?{method}:{}),base:a.field,derived:b.field,initial:Number(a.init.text),
     superOffset:Number(superArg.right.text),derivedOffset:Number(b.init.right.text),bodyOffset:Number(change.text),
     label:awaited.expression.arguments[0].text}))
 }
 
 function admitDerived(artifact){
-  const p=record(artifact,['format','base','derived','initial','superOffset','derivedOffset','bodyOffset','label'])
-  need(p.format===derivedFormat&&fieldName(p.base)&&fieldName(p.derived)&&p.base!==p.derived&&
+  const keys=['format','base','derived','initial','superOffset','derivedOffset','bodyOffset','label']
+  const p=record(artifact,keys,['method',...keys])
+  const withMethod=Object.hasOwn(p,'method')
+  need(p.format===(withMethod?superMethodFormat:derivedFormat)&&
+    (!withMethod||fieldName(p.method)&&p.method!==p.base&&p.method!==p.derived)&&
+    fieldName(p.base)&&fieldName(p.derived)&&p.base!==p.derived&&
     [p.initial,p.superOffset,p.derivedOffset,p.bodyOffset].every(v=>integer(v)&&v>=0&&v<=999)&&
     typeof p.label==='string'&&/^[a-z][a-z0-9-]{0,15}$/.test(p.label))
   return p
@@ -172,7 +199,23 @@ export function finishDerivedClass(artifact,delivery){
   f[p.base]+=delta
   f[p.derived]=f[p.base]+p.derivedOffset
   f[p.derived]+=p.bodyOffset
-  return {heap:[instance],result:[f[p.base],f[p.derived]],trace:['base-field','base-body','derived-field','derived-body']}
+  const trace=['base-field','base-body','derived-field','derived-body']
+  let projection=f[p.derived]
+  if(p.format===superMethodFormat){
+    const proto=[
+      {method:p.method,body:'base-method',parent:null},
+      {method:p.method,body:'derived-method',parent:0},
+    ]
+    const call=(start,key,receiver)=>{
+      const home=proto[start]
+      need(home.method===key)
+      trace.push(home.body)
+      return home.parent===null?receiver.fields[p.base]:
+        call(home.parent,key,receiver)+receiver.fields[p.derived]
+    }
+    projection=call(1,p.method,instance)
+  }
+  return {heap:[instance],result:[f[p.base],projection],trace}
 }
 
 const privateFormat='portable-private-brand/1'
