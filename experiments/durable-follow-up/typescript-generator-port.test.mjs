@@ -999,3 +999,40 @@ test('typed static class initialization precedes instantiation and stops publica
     assert.throws(() => lowerStaticClass(outside), /Outside/)
   }, 'portable-class.mjs')
 })
+
+test('normal typed BigInt emit preserves exact bigint and tagged Number values', async () => {
+  await withGenerator('a6c4f486e3066d647632ed8b8c1a998b3281aa74', ({
+    lowerNumeric, runNumeric,
+  }) => {
+    const emit = expression => {
+      const { entry, javascript } = clone(emitTypeScriptModuleArtifact({
+        './state.ts': 'export {};', './types.ts': 'export type Numeric = bigint | number;',
+        './entry.ts': `import type { Numeric } from "./types.js";
+          export function run(): Numeric { return ${expression}; }`,
+      }).moduleArtifact)
+      assert.deepEqual(Object.keys(javascript), ['./entry.js'])
+      assert.doesNotMatch(javascript[entry], /import|Numeric|unknown| as /)
+      return javascript[entry]
+    }
+    for (const [source, native, type] of [
+      ['9007199254740993n + 4n', () => 9007199254740993n + 4n, 'bigint'],
+      ['-7n / 2n', () => -7n / 2n, 'bigint'],
+      ['-0', () => -0, 'number'],
+      ['0 / 0', () => 0 / 0, 'number'],
+    ]) {
+      const result = runNumeric(clone(lowerNumeric(emit(source))))
+      const value = native()
+      assert.deepEqual(result, {
+        kind: 'normal', value: { type, value: Object.is(value, -0) ? '-0' : String(value) },
+      })
+    }
+    assert.throws(() => emit('1n + 2'), error => error.phase === 'typecheck' && error.codes.includes(2365))
+    const mixed = emit('1n + (2 as unknown as bigint)')
+    assert.match(mixed, /return 1n \+ \(?2\)?;/)
+    let thrown
+    try { void (1n + 2) } catch (error) { thrown = { kind: 'throw', name: error.name } }
+    assert.deepEqual(thrown, { kind: 'throw', name: 'TypeError' })
+    assert.deepEqual(runNumeric(clone(lowerNumeric(mixed))), thrown)
+    assert.throws(() => lowerNumeric(emit('1n ** 200n')), /Outside/)
+  }, 'portable-numeric.mjs')
+})
