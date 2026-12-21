@@ -4759,3 +4759,97 @@ test('default declarations, default expressions, and link refusal stay distinct 
     }
   }finally{globalThis.fetch=saved}
 })
+
+test('owned wire generator runs typed yield, caught throw and active return without accepting replay state',async()=>{
+  const {controlFormat,lowerGenerator,startGenerator,stepGenerator}=await load('generator-wire/portable-generator.mjs')
+  const {emitTypeScriptModuleArtifact}=await load('generator-wire/portable-ts.mjs')
+  const typed=`
+    import type {Count} from './types.js';
+    declare function observe(value: Count): void;
+    export function* run(cell: Count): Generator<Count, Count, Count> {
+      try { cell = yield cell; return cell; }
+      catch (error: unknown) { cell = yield (error as Count); return cell; }
+      finally { observe(cell); }
+    }`
+  const {entry,javascript}=emitTypeScriptModuleArtifact({'./state.ts':'export {};',
+    './types.ts':'export type Count = number;','./entry.ts':typed}).moduleArtifact
+  assert.deepEqual(Object.keys(javascript),[entry])
+  const compiled=lowerGenerator(javascript[entry])
+  const profile='portable-generator-owned-fixture/1'
+  const runs=new Map(),observed=[]
+  let requests=0
+  class Endpoint extends RpcTarget{
+    start(reader,owner,plan,input,...extras){
+      assert.equal(extras.length,0,'no caller checkpoint')
+      assert.equal(reader,profile,'wrong generator reader')
+      assert(['a','b','c'].includes(owner)&&!runs.has(owner),'wrong generator owner')
+      assert.deepEqual(plan,compiled,'wrong generator plan')
+      runs.set(owner,{state:startGenerator(compiled,input),cursor:0})
+      return {owner,cursor:0}
+    }
+    step(owner,ticket,kind,value,...extras){
+      assert.equal(extras.length,0,'no caller checkpoint')
+      const active=runs.get(owner)
+      assert(active,'wrong generator owner')
+      assert.deepEqual(ticket,{owner,cursor:active.cursor},'wrong generator ticket')
+      const next=stepGenerator(compiled,active.state,{format:controlFormat,kind,value,step:active.state.journal.length})
+      const delta=next.state.observations.slice(active.state.observations.length)
+      active.state=next.state
+      active.cursor++
+      observed.push(...delta.map((v)=>[owner,v]))
+      return {result:next.result,delta,ticket:{owner,cursor:active.cursor}}
+    }
+    sibling(){return 17}
+  }
+  function native(input,tape){
+    function* model(cell){
+      try{cell=yield cell;return cell}
+      catch(error){cell=yield error;return cell}
+      finally{tape.push(cell)}
+    }
+    return model(input)
+  }
+  const saved=globalThis.fetch,endpoint=new Endpoint()
+  globalThis.fetch=(url,init)=>{requests++;return newHttpBatchRpcResponse(new Request(url,init),endpoint)}
+  try{
+    const rpc=RPC(http('https://fixture.invalid/owned-generator'))
+    await assert.rejects(async()=>rpc.start('unrecognized','a',compiled,4),/wrong generator reader/)
+    const before=requests
+    const [a,b,c,p]=await Promise.all([rpc.start(profile,'a',compiled,4),rpc.start(profile,'b',compiled,10),
+      rpc.start(profile,'c',compiled,40),rpc.sibling()])
+    assert.equal(requests-before,1)
+    assert.equal(p,17)
+    const witnesses=[4,10,40].map((input)=>{const tape=[];return {machine:native(input,tape),tape,tapeIndex:0}})
+    function expected(index,kind,value){
+      const w=witnesses[index]
+      let result
+      try{
+        result=w.machine[kind](value)
+        if(result.value===undefined)result.value={kind:'undefined'}
+      }catch(error){result={done:true,throw:error}}
+      const delta=w.tape.slice(w.tapeIndex)
+      w.tapeIndex=w.tape.length
+      return {result,delta}
+    }
+    function check(reply,index,kind,value){
+      const {ticket,...projection}=reply
+      assert.deepEqual(projection,expected(index,kind,value))
+      return ticket
+    }
+    const [a1,b1,c1]=await Promise.all([rpc.step('a',a,'next',99),rpc.step('b',b,'next',81),rpc.step('c',c,'throw',40)])
+    const at=check(a1,0,'next',99),bt=check(b1,1,'next',81)
+    check(c1,2,'throw',40)
+    assert.deepEqual(observed,[])
+    await assert.rejects(async()=>rpc.step('a',bt,'throw',6),/wrong generator ticket/)
+    await assert.rejects(async()=>rpc.step('a',a,'throw',6),/wrong generator ticket/)
+    await assert.rejects(async()=>rpc.step('a',at,'throw',6,runs.get('a').state),/no caller checkpoint/)
+    const [a2,b2]=await Promise.all([rpc.step('a',at,'throw',6),rpc.step('b',bt,'return',7)])
+    const afterCatch=check(a2,0,'throw',6),afterReturn=check(b2,1,'return',7)
+    assert.deepEqual(a2.result,{done:false,value:6})
+    assert.deepEqual(observed,[['b',10]])
+    const [a3,b3]=await Promise.all([rpc.step('a',afterCatch,'next',9),rpc.step('b',afterReturn,'next',8)])
+    check(a3,0,'next',9)
+    check(b3,1,'next',8)
+    assert.deepEqual(observed,[['b',10],['a',9]])
+  }finally{globalThis.fetch=saved}
+})

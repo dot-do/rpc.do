@@ -725,3 +725,12 @@ readers. Its pre-start snapshot shows a ready default declaration on an
 unstarted exporter, versus uninitialized cells for default expressions.
 A call retargeted to the wrong importer-owned cell fails admission without
 publishing; the wire exposes only cell kinds, not callable objects.
+
+The owned generator fixture pins `a737f92` and feeds unchanged TypeScript
+emission from `37d145f`. Three independent invocation states share the
+Cap’n Web batch with an unrelated operation. Native controls distinguish
+throw-before-entry, catch-and-yield, active return, and post-completion
+next; cleanup deltas remain invocation scoped. Only scalar results and
+receiver-owned operation cursors cross the wire. A stale cursor, another
+invocation's cursor, and even an authentic replay state are not execution
+authority. This does not claim durable state or production authentication.

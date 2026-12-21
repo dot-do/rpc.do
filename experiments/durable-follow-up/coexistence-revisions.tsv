@@ -816,3 +816,7 @@ rpc	43b7d6600f20540cef134a725ba9fe908efa12e3	experiments/durable-follow-up/modul
 rpc	43b7d6600f20540cef134a725ba9fe908efa12e3	experiments/durable-follow-up/promise-reaction.mjs	linked-callable/promise-reaction.mjs
 rpc	43b7d6600f20540cef134a725ba9fe908efa12e3	experiments/durable-follow-up/settled-aggregate.mjs	linked-callable/settled-aggregate.mjs
 rpc	43b7d6600f20540cef134a725ba9fe908efa12e3	experiments/durable-follow-up/reference-scc.mjs	linked-callable/reference-scc.mjs
+rpc	a737f92d29c361c71b29c8096d80dcbea974e4f1	experiments/durable-follow-up/portable-generator.mjs	generator-wire/portable-generator.mjs
+rpc	a737f92d29c361c71b29c8096d80dcbea974e4f1	experiments/durable-follow-up/portable-operators.mjs	generator-wire/portable-operators.mjs
+rpc	37d145f7cc1950d5463ee5b17189fd8eccf70480	experiments/durable-follow-up/portable-ts.mjs	generator-wire/portable-ts.mjs
+rpc	37d145f7cc1950d5463ee5b17189fd8eccf70480	experiments/durable-follow-up/portable-esm.mjs	generator-wire/portable-esm.mjs
