@@ -40,3 +40,35 @@ test('paused argument precedes own initialization, constructor and receiver-boun
     assert.throws(()=>lowerClass(invalid),/Outside/)
   }
 })
+
+test('super initializes base fields and runs base constructor before derived fields',async()=>{
+  const {lowerDerivedClass,beginDerivedClass,finishDerivedClass}=await import('./portable-class.mjs')
+  const input=`export async function run(){
+    class Base { base=3; constructor(delta){this.base=this.base+delta;} }
+    class Derived extends Base {
+      derived=this.base+7;
+      constructor(delta){super(delta+2);this.derived=this.derived+5;}
+    }
+    const obj=new Derived(await pause('delta'));
+    return [obj.base,obj.derived];
+  }`
+  const artifact=JSON.parse(JSON.stringify(lowerDerivedClass(input)))
+  const trace=[]
+  class Base { base=(trace.push('base-field'),3); constructor(delta){trace.push('base-body');this.base=this.base+delta} }
+  class Derived extends Base {
+    derived=(trace.push('derived-field'),this.base+7)
+    constructor(delta){super(delta+2);trace.push('derived-body');this.derived=this.derived+5}
+  }
+  assert.deepEqual(beginDerivedClass(artifact).heap,[])
+  for(const value of [-3,0,4,1000]){
+    trace.length=0
+    const obj=new Derived(await Promise.resolve(value))
+    const actual=finishDerivedClass(artifact,{id:0,value})
+    assert.deepEqual(actual.result,[obj.base,obj.derived])
+    assert.deepEqual(actual.trace,trace)
+  }
+  assert.throws(()=>lowerDerivedClass(input.replace('super(delta+2);this.derived=this.derived+5;',
+    'this.derived=this.derived+5;super(delta+2);')),/Outside/)
+  assert.throws(()=>lowerDerivedClass(input.replace('derived=this.base+7','base=this.base+7')),/Outside/)
+  assert.throws(()=>finishDerivedClass(artifact,{id:1,value:0}),/Outside/)
+})

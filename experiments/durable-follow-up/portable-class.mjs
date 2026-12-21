@@ -96,3 +96,81 @@ export function finishClass(artifact,delivery){
   const read=(id)=>heap[id].fields[p.field]
   return {result:[read(a),read(b),a===b],heap}
 }
+
+const derivedFormat='portable-derived-class/1'
+
+export function lowerDerivedClass(source){
+  need(typeof source==='string'&&source.length<=700)
+  const file=ts.createSourceFile('portable-derived-class.mjs',source,ts.ScriptTarget.ESNext,true,ts.ScriptKind.JS)
+  const [fn]=file.statements
+  need(!file.parseDiagnostics.length&&file.statements.length===1&&ts.isFunctionDeclaration(fn)&&name(fn.name)==='run'&&
+    !fn.asteriskToken&&!fn.type&&!fn.typeParameters&&!fn.parameters.length&&fn.body?.statements.length===4&&
+    fn.modifiers?.map(m=>m.kind).join()===[ts.SyntaxKind.ExportKeyword,ts.SyntaxKind.AsyncKeyword].join())
+  const [base,derived,instance,ret]=fn.body.statements
+  for(const cls of [base,derived])
+    need(ts.isClassDeclaration(cls)&&name(cls.name)&&!cls.modifiers&&!cls.typeParameters&&cls.members.length===2)
+  const extendsClauses=derived.heritageClauses
+  const parent=extendsClauses?.[0]?.types[0]
+  need(!base.heritageClauses&&extendsClauses?.length===1&&extendsClauses[0].token===ts.SyntaxKind.ExtendsKeyword&&
+    extendsClauses[0].types.length===1&&name(parent?.expression)===name(base.name)&&!parent.typeArguments)
+  function members(cls,count){
+    const [field,ctor]=cls.members
+    need(ts.isPropertyDeclaration(field)&&fieldName(name(field.name))&&!field.modifiers&&!field.type&&
+      !field.questionToken&&!field.exclamationToken&&ts.isConstructorDeclaration(ctor)&&!ctor.modifiers&&
+      ctor.parameters.length===1&&ctor.body?.statements.length===count)
+    const [arg]=ctor.parameters
+    need(name(arg.name)&&!arg.modifiers&&!arg.initializer&&!arg.type&&!arg.questionToken&&!arg.dotDotDotToken)
+    return {field:name(field.name),init:field.initializer,arg:name(arg.name),body:ctor.body.statements}
+  }
+  const a=members(base,1),b=members(derived,2)
+  const [superStmt,after]=b.body
+  function adjustment(stmt,key){
+    need(ts.isExpressionStatement(stmt)&&bin(stmt.expression,'EqualsToken')&&thisField(stmt.expression.left,key)&&
+      bin(stmt.expression.right,'PlusToken')&&thisField(stmt.expression.right.left,key))
+    return stmt.expression.right.right
+  }
+  const change=adjustment(after,b.field)
+  need(a.field!==b.field&&textNumber(a.init)&&name(adjustment(a.body[0],a.field))===a.arg&&
+    bin(b.init,'PlusToken')&&thisField(b.init.left,a.field)&&textNumber(b.init.right)&&textNumber(change)&&
+    ts.isExpressionStatement(superStmt)&&invoked(superStmt.expression)&&kind(superStmt.expression.expression,'SuperKeyword')&&
+    superStmt.expression.arguments.length===1)
+  const [superArg]=superStmt.expression.arguments
+  need(bin(superArg,'PlusToken')&&name(superArg.left)===b.arg&&textNumber(superArg.right))
+  const obj=constDecl(instance),create=obj.initializer
+  need(new Set([name(base.name),name(derived.name),name(obj.name),'pause']).size===4&&create&&ts.isNewExpression(create)&&
+    name(create.expression)===name(derived.name)&&!create.typeArguments&&create.arguments?.length===1)
+  const [awaited]=create.arguments
+  need(kind(awaited,'AwaitExpression')&&invoked(awaited.expression)&&name(awaited.expression.expression)==='pause'&&
+    awaited.expression.arguments.length===1&&ts.isStringLiteral(awaited.expression.arguments[0])&&
+    ts.isReturnStatement(ret)&&kind(ret.expression,'ArrayLiteralExpression')&&ret.expression.elements.length===2&&
+    ret.expression.elements.every((e,i)=>property(e,n=>name(n)===name(obj.name),[a.field,b.field][i])))
+  return Object.freeze(admitDerived({format:derivedFormat,base:a.field,derived:b.field,initial:Number(a.init.text),
+    superOffset:Number(superArg.right.text),derivedOffset:Number(b.init.right.text),bodyOffset:Number(change.text),
+    label:awaited.expression.arguments[0].text}))
+}
+
+function admitDerived(artifact){
+  const p=record(artifact,['format','base','derived','initial','superOffset','derivedOffset','bodyOffset','label'])
+  need(p.format===derivedFormat&&fieldName(p.base)&&fieldName(p.derived)&&p.base!==p.derived&&
+    [p.initial,p.superOffset,p.derivedOffset,p.bodyOffset].every(v=>integer(v)&&v>=0&&v<=999)&&
+    typeof p.label==='string'&&/^[a-z][a-z0-9-]{0,15}$/.test(p.label))
+  return p
+}
+
+export function beginDerivedClass(artifact){
+  const plan=admitDerived(artifact)
+  return {format:'portable-derived-frame/1',plan,request:{id:0,label:plan.label},heap:[]}
+}
+
+export function finishDerivedClass(artifact,delivery){
+  const p=admitDerived(artifact)
+  const {id,value}=record(delivery,['id','value'])
+  need(id===0&&integer(value))
+  const delta=value+p.superOffset
+  const instance={id:0,fields:{[p.base]:p.initial}}
+  const f=instance.fields
+  f[p.base]+=delta
+  f[p.derived]=f[p.base]+p.derivedOffset
+  f[p.derived]+=p.bodyOffset
+  return {heap:[instance],result:[f[p.base],f[p.derived]],trace:['base-field','base-body','derived-field','derived-body']}
+}
