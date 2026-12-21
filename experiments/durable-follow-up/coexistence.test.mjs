@@ -20554,3 +20554,112 @@ test('two-owner intrinsic reference evidence cannot be substituted for linked wi
     assert.deepEqual(published,['prior'])
   }finally{globalThis.fetch=saved}
 })
+
+test('linked intrinsic sibling DAG publishes only after both internal owners finish on local wire',async()=>{
+  const {compileStaticGraph:compile}=await load('linked-intrinsic-siblings-wire/static-esm-graph.mjs')
+  const reader=await load('linked-intrinsic-siblings-wire/linked-module-envelope.mjs')
+  const dir='linked-intrinsic-siblings-wire/lexical-callable-fixtures/intrinsic-interleave'
+  const source=name=>readFileSync(resolve(root,dir,name),'utf8')
+  const entry='./entry.mjs',failure='./failure.mjs',left='./left.mjs',right='./right.mjs',rejected='./rejected.mjs'
+  const fixtures=[
+    {mode:'success',entry,sources:{[entry]:source('entry.mjs'),[left]:source('left.mjs'),[right]:source('right.mjs')},
+      survivor:right,owners:[left,right]},
+    {mode:'reject-right',entry:failure,sources:{[failure]:source('failure.mjs'),[left]:source('left.mjs'),[rejected]:source('rejected.mjs')},
+      survivor:left,owners:[left,rejected]},
+    {mode:'reject-left',entry:failure,sources:{[failure]:'import "./left.mjs"; import "./right.mjs"; observe(99); export const latest = 100;',
+      [left]:source('rejected.mjs'),[right]:source('left.mjs')},survivor:right,owners:[left,right]},
+  ]
+  const fmt=reader.linkedIntrinsicSiblingsFormat,profile={asyncDag:'intrinsic-siblings-dag',namespaces:true}
+  const make=({entry,sources})=>reader.lowerLinkedModuleEnvelope(compile(sources,entry,profile))
+  const cases=fixtures.map(fixture=>{
+    const envelope=make(fixture),descriptor=reader.describeLinkedModuleCapability(envelope)
+    assert.deepEqual([descriptor.capability,descriptor.family,descriptor.topology,descriptor.awaits,descriptor.sccWidth],
+      [fmt,'intrinsic-sibling-dag','two-ready-intrinsic-sibling-owners',2,0])
+    const readOptions={exportRead:{module:fixture.entry,export:'latest',type:'number',cell:fixture.entry+':latest'}}
+    const machine=reader.createLinkedModuleStepper(envelope,readOptions),records=[]
+    for(let step;(step=machine.step());)records.push(step)
+    const outcome=machine.result()
+    assert.deepEqual(records[0].after.queue.map(({url,kind})=>[url,kind]),fixture.owners.map(url=>[url,'then']))
+    assert.equal(records[0].after.records.find(record=>record.id===fixture.entry).pending,2)
+    const order=records.filter(record=>record.job.kind==='settle').map(record=>record.job.url)
+    assert.deepEqual(order,fixture.mode==='success'?[right,left]:fixture.mode==='reject-right'?[rejected,left]:[left,right])
+    assert.equal(records.at(-1).after.records.find(record=>record.id===fixture.survivor).phase,'ok')
+    const parentWrite=records.findIndex(record=>record.after.cells.find(cell=>cell.id===readOptions.exportRead.cell).contents.kind!=='uninitialized')
+    if(fixture.mode==='success'){
+      assert.equal(parentWrite,records.length-1)
+      assert.equal(records[parentWrite].job.url,left)
+      assert.equal(records[parentWrite].job.kind,'settle')
+    }else{
+      assert.equal(parentWrite,-1)
+      assert.equal(outcome.output,undefined)
+      assert.equal(outcome.rejection,42)
+    }
+    assert.throws(()=>reader.createLinkedModuleStepper(envelope,{fixtureReplies:[]}),/does not admit fixture replies/)
+    const replay={format:reader.linkedReplayWitnessFormat,envelope,prefix:copy(records)}
+    assert.deepEqual(reader.replayLinkedModulePrefix(envelope,replay,readOptions).result,outcome)
+    return {...fixture,request:{descriptor,envelope},readOptions,outcome,replay}
+  })
+  const {execFileSync}=await import('node:child_process')
+  const {mkdtempSync,writeFileSync,rmSync}=await import('node:fs')
+  const {tmpdir}=await import('node:os')
+  const native=(path,mode)=>JSON.parse(execFileSync('node',['--max-old-space-size=32',resolve(path,'native-wire.mjs'),mode],
+    {timeout:2000,maxBuffer:8192,env:{PATH:process.env.PATH}}))
+  const scratch=mkdtempSync(resolve(tmpdir(),'authored-intrinsic-'))
+  let leftNative
+  try{
+    // Run only fixed, pinned fixture module text, never emitted or RPC-supplied JS.
+    for(const [name,contents] of Object.entries(cases[2].sources))writeFileSync(resolve(scratch,name),contents)
+    writeFileSync(resolve(scratch,'native-wire.mjs'),source('native-wire.mjs'))
+    leftNative=native(scratch,'reject')
+  }finally{rmSync(scratch,{force:true,recursive:true})}
+  const expected=[native(resolve(root,dir),'success'),native(resolve(root,dir),'reject'),leftNative]
+  assert.deepEqual(expected,[{status:'ok',observed:[1,2,22,11,99],latest:100},
+    {status:'PromiseRejection',observed:[1,2,11],rejection:42},
+    {status:'PromiseRejection',observed:[2,1,11],rejection:42}])
+  const priorCompiler=await load('intrinsic-interleave-wire/static-esm-graph.mjs')
+  assert.throws(()=>priorCompiler.compileStaticGraph(cases[0].sources,entry,{namespaces:true,asyncDag:'intrinsic-adoption-scc'}),
+    /^Error: Unsupported syntax$/)
+  const admissions=[],publications=[]
+  class Endpoint extends RpcTarget{
+    run(request,options){
+      const lane=cases.find(candidate=>JSON.stringify(candidate.request.envelope)===JSON.stringify(request.envelope))
+      assert(lane,'wrong registered intrinsic graph')
+      assert.deepEqual(options,lane.readOptions,'wrong registered port or attempted integration input')
+      const out=reader.runLinkedModuleDispatch(request,options)
+      admissions.push(lane.mode)
+      if(out.output)publications.push(lane.mode)
+      return out
+    }
+    inspect(request,replay){
+      const lane=cases.find(candidate=>JSON.stringify(candidate.request.envelope)===JSON.stringify(request.envelope))
+      assert(lane,'wrong registered intrinsic graph')
+      return reader.replayLinkedModulePrefix(lane.request.envelope,replay,lane.readOptions).result
+    }
+  }
+  const saved=globalThis.fetch,endpoint=new Endpoint();let requests=0
+  globalThis.fetch=(url,init)=>{requests++;return newHttpBatchRpcResponse(new Request(url,init),endpoint)}
+  try{
+    const rpc=RPC(http('https://fixture.invalid/linked-intrinsic-siblings'))
+    const success=cases[0],failed=cases[1]
+    const malformed=copy(success.request.envelope)
+    malformed.modules.find(module=>module.url===right).requests.push(left)
+    assert.throws(()=>reader.createLinkedModuleStepper(malformed),/sibling DAG topology/)
+    const stale=copy(success.replay)
+    stale.prefix[1].job.scalar++
+    const jobs=cases.map(({request,readOptions})=>rpc.run(request,readOptions))
+    const rejectedCalls=[
+      assert.rejects(async()=>rpc.run({...success.request,descriptor:{...success.request.descriptor,awaits:1}},
+        success.readOptions),/descriptor mismatch/),
+      assert.rejects(async()=>rpc.run(success.request,{...success.readOptions,fixtureReplies:[]}),/attempted integration input/),
+      assert.rejects(async()=>rpc.run({...success.request,envelope:malformed},success.readOptions),/wrong registered intrinsic graph/),
+      assert.rejects(async()=>rpc.inspect(failed.request,success.replay),/linked replay envelope mismatch/i),
+      assert.rejects(async()=>rpc.inspect(success.request,stale),/prefix mismatch/i)]
+    const [out]=await Promise.all([Promise.all(jobs),Promise.all(rejectedCalls)])
+    assert.equal(requests,1)
+    assert.deepEqual(copy(out),cases.map(({outcome})=>outcome))
+    assert.deepEqual(copy(out).map(result=>({status:result.status,observed:result.trace.map(([,value])=>value),
+      ...(result.output?{latest:result.output.value}:{rejection:result.rejection})})),expected)
+    assert.deepEqual(admissions,['success','reject-right','reject-left'])
+    assert.deepEqual(publications,['success'])
+  }finally{globalThis.fetch=saved}
+})
