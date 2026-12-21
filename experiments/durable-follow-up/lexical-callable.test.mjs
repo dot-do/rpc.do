@@ -2201,3 +2201,30 @@ test('indexed rest read equates omission and undefined, but own-slot presence di
   assert.throws(() => compileNamespaceSourceMapping({ ...sources,
     [entry]: sources[entry].replace('0 in rest', '2 in rest') }, entry), /bounded expression tree/)
 })
+
+test('strict named function arguments retain original actuals across parameter mutation', () => {
+  const files = new URL('./lexical-callable-fixtures/strict-arguments/', import.meta.url), entry = './entry.mjs'
+  const sources = Object.fromEntries(['entry', 'side'].map(name => ['./' + name + '.mjs',
+    readFileSync(new URL(name + '.mjs', files), 'utf8')]))
+  const paired = compileNamespaceSourceMapping(sources, entry), { envelope } = paired
+  assert.match(verifyNamespaceSourceMapping(sources, entry, paired).capability, /\+bounded-strict-arguments\+bounded-rest-count\+/)
+  const options = { exportRead: { module: entry, export: 'latest', type: 'number', cell: entry + ':latest' } }
+  const machine = createLinkedModuleStepper(envelope, options), records = []
+  for (let r; (r = machine.step());) records.push(r)
+  const result = machine.result()
+  const native = JSON.parse(execFileSync('node', ['--max-old-space-size=32', fileURLToPath(new URL('native.mjs', files))],
+    { timeout: 2000, maxBuffer: 8192, env: { PATH: process.env.PATH } }))
+  assert.deepEqual({ trace: result.trace.map(([, v]) => v), latest: result.output.value }, native)
+  assert.deepEqual(native, { trace: [9, 2, 13, 2, 114, 2, 214, 1], latest: 113 })
+  const [call] = records.flatMap(r => r.signals.filter(s => s.kind === 'bounded-ordinary-call'))
+  assert.deepEqual(call.events.filter(([tag]) => ['argument-rest', 'set-parameter', 'observe'].includes(tag)),
+    [['argument-rest', entry + ':inspect', [2]], ['set-parameter', entry + ':inspect', 0, 2, 12],
+      ['observe', entry + ':inspect', 2]])
+  assert.deepEqual(replayLinkedModulePrefix(envelope, { format: linkedReplayWitnessFormat, envelope,
+    prefix: JSON.parse(JSON.stringify(records)) }, options).result, result)
+  const forged = structuredClone(envelope)
+  forged.modules.find(({ url }) => url === entry).steps.find(op => op[1] === entry + ':inspect')[2][2] = 'rest-count'
+  assert.throws(() => createLinkedModuleStepper(forged), /linked defining callable declaration/)
+  assert.throws(() => compileNamespaceSourceMapping({ ...sources, [entry]: sources[entry].replace('function inspect(n)', '(n) =>') }, entry),
+    /bounded observable leaf/)
+})

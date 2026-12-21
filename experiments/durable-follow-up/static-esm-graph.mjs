@@ -410,14 +410,17 @@ function boundedCallTree(node, parameter, enclosing, depth = 0, localNames = new
   if (ts.isIdentifier(node) && parameters.includes(node.text))
     return parameters.length === 1 ? ['argument'] : ['parameter', parameters.indexOf(node.text)]
   const isRest = target => restName && ts.isIdentifier(target) && target.text === restName
+  const strictArguments = restName === 'arguments'
+  const indexRange = strictArguments ? [0, 1, 2] : [0, 1]
+  const prefix = strictArguments ? 'arguments' : 'rest'
   if (ts.isElementAccessExpression(node) && !node.questionDotToken && isRest(node.expression) &&
-      ts.isNumericLiteral(node.argumentExpression) && [0, 1].includes(Number(node.argumentExpression.text)))
-    return ['rest-index', Number(node.argumentExpression.text)]
+      ts.isNumericLiteral(node.argumentExpression) && indexRange.includes(Number(node.argumentExpression.text)))
+    return [prefix + '-index', Number(node.argumentExpression.text)]
   if (ts.isBinaryExpression(node) && node.operatorToken.kind === ts.SyntaxKind.InKeyword && isRest(node.right) &&
-      ts.isNumericLiteral(node.left) && [0, 1].includes(Number(node.left.text)))
-    return ['rest-has', Number(node.left.text)]
-  if (restName && ts.isPropertyAccessExpression(node) && !node.questionDotToken &&
-      ts.isIdentifier(node.expression) && node.expression.text === restName && node.name.text === 'length') return ['rest-length']
+      ts.isNumericLiteral(node.left) && indexRange.includes(Number(node.left.text)))
+    return [prefix + '-has', Number(node.left.text)]
+  if (ts.isPropertyAccessExpression(node) && !node.questionDotToken && isRest(node.expression) && node.name.text === 'length')
+    return [prefix + '-length']
   if (ts.isIdentifier(node) && localNames.has(node.text)) return ['local', node.text]
   if (ts.isIdentifier(node) && node.text === 'undefined') return ['undefined-global']
   if (ts.isVoidExpression(node) && ts.isNumericLiteral(node.expression) && Number(node.expression.text) === 0) return ['undefined-value']
@@ -479,8 +482,8 @@ function lowerOrdinaryTree([op, a, b, c], map) {
   if (op === 'choose') return [op, lowerOrdinaryTree(a, map), lowerOrdinaryTree(b, map), lowerOrdinaryTree(c, map)]
   if (op === 'observe-value' || op === 'throw-number') return [op, lowerOrdinaryTree(a, map)]
   if (op === 'const-write-error' || op === 'throw-number-at') return [op, a, lowerOrdinaryTree(b, map)]
-  if (op === 'add' || op === 'less' || op === 'strict-scalar-equal' || op === 'block' || op === 'catch-tdz' || op === 'catch-const-write' || op === 'catch-parameter-reference' || op === 'finally-return' || op === 'finally-normal') return [op, lowerOrdinaryTree(a, map), lowerOrdinaryTree(b, map)]
-  return ['argument', 'omitted-parameter', 'undefined-global', 'undefined-value', 'rest-length', 'explicit-undefined-argument'].includes(op) ? [op] : [op, a]
+  if (op === 'add' || op === 'less' || op === 'strict-scalar-equal' || op === 'block' || op === 'catch-tdz' || op === 'catch-const-write' || op === 'catch-parameter-reference' || op === 'finally-return' || op === 'finally-normal' || op === 'parameter-set') return [op, lowerOrdinaryTree(a, map), lowerOrdinaryTree(b, map)]
+  return ['argument', 'omitted-parameter', 'undefined-global', 'undefined-value', 'rest-length', 'arguments-length', 'explicit-undefined-argument'].includes(op) ? [op] : [op, a]
 }
 function boundedCallArgument(call, parameter, enclosing) {
   check(ts.isCallExpression(call) && !call.questionDotToken && !call.typeArguments &&
@@ -808,6 +811,31 @@ export function compileStaticGraph(sources, entry, { asyncDag = false, reexports
               ts.isStringLiteral(call.arguments[0]) && path(call.arguments[0].text), 'Expected entry-local literal bundle import')
             emit([dynamic === 'caught' || dynamic === 'branches' ? 'dynamic-import-catch' : 'dynamic-import', n, call.arguments[0].text])
           } else {
+            if (namespaceGraph && lexical === ts.NodeFlags.Const && ts.isFunctionExpression(initializer) &&
+                initializer.parameters.length === 1 && initializer.name?.text === n) {
+              const [formal] = initializer.parameters, [first, second, final] = initializer.body.statements
+              const assignment = first && ts.isExpressionStatement(first) && first.expression
+              const observe = second && ts.isExpressionStatement(second) && second.expression
+              check(!initializer.asteriskToken && !initializer.modifiers?.length && !initializer.type && !initializer.typeParameters &&
+                ts.isIdentifier(formal.name) && closureArgumentName(formal.name.text) && formal.name.text !== n &&
+                !formal.dotDotDotToken && !formal.type && !formal.questionToken && !formal.initializer && !formal.modifiers?.length &&
+                initializer.body.statements.length === 3 && assignment && ts.isBinaryExpression(assignment) &&
+                assignment.operatorToken.kind === ts.SyntaxKind.EqualsToken && ts.isIdentifier(assignment.left) &&
+                assignment.left.text === formal.name.text && observe && ts.isCallExpression(observe) &&
+                !observe.questionDotToken && !observe.typeArguments && ts.isIdentifier(observe.expression) &&
+                observe.expression.text === 'observe' && observe.arguments.length === 1 &&
+                final && ts.isReturnStatement(final) && final.expression, 'Expected bounded strict arguments parameter mutation')
+              const lower = expr => boundedCallTree(expr, formal.name.text, n, 0, new Set(['arguments']),
+                defaultTuples, typedResults, 'arguments')
+              const tree = ['parameter-set', lower(assignment.right),
+                ['block', ['observe-value', lower(observe.arguments[0])], lower(final.expression)]]
+              const descriptor = ['bounded-ordinary-expression', tree, 'strict-arguments-number']
+              check(isBoundedExpressionBody(descriptor), 'Expected a bounded strict arguments scalar result')
+              defaultTuples.add('rest:' + n)
+              bindings.push([n, false, modifiers.length !== 0])
+              emit(['eval-default-callable', descriptor, n])
+              continue
+            }
             if (namespaceGraph && lexical === ts.NodeFlags.Const && ts.isArrowFunction(initializer) &&
                 initializer.parameters.length === 2 && initializer.parameters[1].dotDotDotToken) {
               const [fixed, rest] = initializer.parameters
@@ -961,7 +989,7 @@ export function compileStaticGraph(sources, entry, { asyncDag = false, reexports
                     if (op === 'call-tuple' || op === 'call-rest') return [op, a, b.map(validate), ...(c ? [c] : [])]
                     if (op === 'add' || op === 'less' || op === 'strict-scalar-equal') return [op, validate(a), validate(b)]
                     if (op === 'choose') return [op, validate(a), validate(b), validate(c)]
-                    return ['argument', 'omitted-parameter', 'undefined-global', 'undefined-value', 'rest-length', 'explicit-undefined-argument'].includes(op) ? [op] : [op, a]
+                    return ['argument', 'omitted-parameter', 'undefined-global', 'undefined-value', 'rest-length', 'arguments-length', 'explicit-undefined-argument'].includes(op) ? [op] : [op, a]
                   }
                   return validate(tree)
                 }

@@ -91,9 +91,9 @@ export function boundedScalarString(value) {
 }
 export function isBoundedExpressionBody(b) {
   if (!Array.isArray(b) || b[0] !== 'bounded-ordinary-expression') return false
-  const rest = restResultHeader(b)
+  const strictArguments = b[2] === 'strict-arguments-number', rest = restResultHeader(b)
   const nullable = b[2] === 'nullable-second', resultType = expressionResultType(b)
-  if (rest ? b.length !== 3 : nullable ? b.length !== 4 || !isTypedScalar(b[3]) || typeof b[3][1] !== 'boolean' :
+  if (rest || strictArguments ? b.length !== 3 : nullable ? b.length !== 4 || !isTypedScalar(b[3]) || typeof b[3][1] !== 'boolean' :
     resultType !== 'number' ? b.length !== 3 :
     (b.length !== 2 && !([3, 4, 5].includes(b.length) && b[2] === 2)) ||
     b.length >= 4 && !isPriorParameterDefault(b[3]) || b.length === 5 && !isLaterParameterRead(b[4])) return false
@@ -104,6 +104,13 @@ export function isBoundedExpressionBody(b) {
     const [op, a, c, d] = node
     const child = n => check(n, depth + 1, locals, tdz, caught)
     if (op === 'argument' && node.length === 1 && arity === 1 || op === 'number' && node.length === 2 && closureNumber(a)) return 'number'
+    if (op === 'arguments-length' && node.length === 1 && strictArguments) return 'number'
+    if (strictArguments && node.length === 2 && [0, 1, 2].includes(a)) {
+      if (op === 'arguments-index') return a === 0 ? 'number' : 'rest-scalar'
+      if (op === 'arguments-has') return 'boolean'
+    }
+    if (op === 'parameter-set' && node.length === 3 && strictArguments && ++writes === 1 &&
+        child(a) === 'number' && child(c) === 'number') return 'number'
     if (op === 'rest-length' && node.length === 1 && rest) return 'number'
     if (rest && node.length === 2 && (a === 0 || a === 1)) {
       if (op === 'rest-index') return 'rest-scalar'
@@ -121,7 +128,7 @@ export function isBoundedExpressionBody(b) {
     if (op === 'let-shadow' && node.length === 4 && locals.has(a) &&
         check(c, depth + 1, locals, a, caught) === 'number' && !containsLocalRead(c, a))
       return check(d, depth + 1, new Map([...locals, [a, false]]), tdz, caught)
-    if (op === 'observe-value' && node.length === 2 && (caught || arity === 2 || rest || resultType !== 'number') && child(a) === 'number') return 'number'
+    if (op === 'observe-value' && node.length === 2 && (caught || arity === 2 || rest || strictArguments || resultType !== 'number') && child(a) === 'number') return 'number'
     if (op === 'catch-tdz' && node.length === 3 && !caught &&
         check(a, depth + 1, locals, null, 'tdz') === 'number' && containsTdzRead(a) &&
         check(c, depth + 1, locals, null, 'tdz') === 'number') return 'number'
@@ -200,7 +207,8 @@ const isLaterParameterRead = node => Array.isArray(node) && node.length === 2 &&
 const omittedParameter = node => Array.isArray(node) && node.length === 1 && node[0] === 'omitted-parameter'
 const explicitUndefinedArg = node => Array.isArray(node) && node.length === 1 && node[0] === 'explicit-undefined-argument'
 export const usesOrdinaryRest = body => isBoundedExpressionBody(body) && (restResultHeader(body) || hasLocalOp(body[1], 'call-rest'))
-export const ordinaryRest = body => isBoundedExpressionBody(body) && restResultHeader(body)
+export const usesStrictArguments = body => isBoundedExpressionBody(body) && body[2] === 'strict-arguments-number'
+export const ordinaryRest = body => isBoundedExpressionBody(body) && (restResultHeader(body) || body[2] === 'strict-arguments-number')
 export const usesOrdinaryRestIndex = body => isBoundedExpressionBody(body) &&
   (hasLocalOp(body[1], 'rest-index') || hasLocalOp(body[1], 'rest-has'))
 export const ordinaryHasFirstDefault = body => isBoundedExpressionBody(body) && body.length === 5
@@ -256,7 +264,7 @@ function ordinarySummary(tree, callWeight, choice) {
   if (op === 'observe-value' || op === 'throw-number') return ordinarySummary(a, callWeight, choice)
   if (op === 'throw-number-at') return ordinarySummary(b, callWeight, choice)
   if (op === 'const-write-error') return ordinarySummary(b, callWeight, choice)
-  if (['add', 'less', 'strict-scalar-equal', 'sequence', 'block', 'catch-tdz', 'catch-const-write', 'finally-return', 'finally-normal', 'catch-parameter-reference'].includes(op)) return ordinarySummary(a, callWeight, choice) + ordinarySummary(b, callWeight, choice)
+  if (['add', 'less', 'strict-scalar-equal', 'sequence', 'block', 'catch-tdz', 'catch-const-write', 'finally-return', 'finally-normal', 'catch-parameter-reference', 'parameter-set'].includes(op)) return ordinarySummary(a, callWeight, choice) + ordinarySummary(b, callWeight, choice)
   return 0
 }
 export function ordinaryCallSites(body) {
@@ -314,6 +322,18 @@ export function runBoundedOrdinaryCall(id, body, resolveEarlier, argument, deriv
     function evaluate([op, a, b, c]) {
       switch (op) {
         case 'argument': return frame.argument
+        case 'arguments-length': return frame.actualCount
+        case 'arguments-has': return a < frame.actualCount
+        case 'arguments-index': {
+          const value = frame.rest[a]
+          return value === explicitUndefined ? undefined : value
+        }
+        case 'parameter-set': {
+          const before = frame.argument
+          frame.argument = evaluate(a)
+          events.push(['set-parameter', id, 0, before, frame.argument])
+          return evaluate(b)
+        }
         case 'rest-length': return frame.actualCount - 1
         case 'rest-has': return a + 1 < frame.actualCount
         case 'rest-index': {
