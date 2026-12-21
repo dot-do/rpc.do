@@ -1402,3 +1402,20 @@ forms of the same source subtree have identical ordered kernel jobs
 and subtree trace; native fixtures verify success and rejection while
 checked replay and local Cap’n Web use the linked envelope. No host
 loader, receipt, ambient Promise, or new transport command is required.
+
+### Two distinct deferred roots with one intrinsic evaluation DAG
+
+`dynamic: 'shared-intrinsic-dag'` admits two independent static importers
+requesting distinct closed bundle targets concurrently, followed by a late
+cached request. The two target roots have exactly one common direct
+dependency, whose bounded DAG contains two serial intrinsic chains. The
+normal readiness checker validates their union (a virtual root is used only
+to characterize the graph). Runtime starts actual roots in import request
+order, on a single DFS/evaluation table and intrinsic FIFO. The second root
+joins the already-active shared dependency via a separate parent edge. It does
+not replay code or launch another subtree machine. On success two distinct
+namespace objects expose their own cells; a later import returns the existing
+namespace for its requested target. A shared rejection retains the same source
+owner and value through both target records and publishes no target namespace.
+Caches/continuations remain scoped to the run. No new Cap’n Web commands,
+external deliveries, early independent target publication, or host loading.

@@ -15,11 +15,11 @@ export function runSccTransitions(entry, records, execute) {
 }
 
 // Shared by intrinsically owned static DAGs and closed deferred subtrees.
-export function createIntrinsicDependencyStepper(entry,records,execute) {
-  return createSccTransitionStepper(entry,records,execute,true,false,2,true)
+export function createIntrinsicDependencyStepper(entry,records,execute,additionalRoots = []) {
+  return createSccTransitionStepper(entry,records,execute,true,false,2,true,additionalRoots)
 }
 
-export function createSccTransitionStepper(entry, records, execute, splitReactions = false, manualReplies = false, maxAwaits = 2, firstRejection = false) {
+export function createSccTransitionStepper(entry, records, execute, splitReactions = false, manualReplies = false, maxAwaits = 2, firstRejection = false, additionalRoots = []) {
   if (firstRejection && (!splitReactions || manualReplies || maxAwaits !== 2)) throw Error('Invalid first-rejection profile')
   if (maxAwaits !== 2 && !(maxAwaits === 3 && splitReactions && manualReplies)) throw Error('Invalid reference await budget')
   if (!Array.isArray(records) || !records.length || records.length > 16) throw Error('Invalid reference records')
@@ -281,7 +281,7 @@ export function createSccTransitionStepper(entry, records, execute, splitReactio
     return { job: { kind: 'fixture-input', url: owner.id, inputIndex: reply.inputIndex, occurrence: reply.occurrence,
       outcome: reply.fulfilled, scalar: reply.value }, transitions: [] }
   }
-  function step(reply) {
+  function step(reply, dynamicRoot) {
     const before = transitions.length
     let job
     if (reply !== undefined && (!manualReplies || !started || jobs.some(([, , kind]) => kind !== 'resume'))) {
@@ -291,6 +291,11 @@ export function createSccTransitionStepper(entry, records, execute, splitReactio
       started = true
       job = { kind: 'start', url: entry }
       visit(map.get(entry))
+    } else if (dynamicRoot !== undefined) {
+      const root=map.get(dynamicRoot)
+      if(!additionalRoots.includes(dynamicRoot)||root?.phase!=='new'||reply!==undefined)throw Error('Invalid additional intrinsic root')
+      job={kind:'start',url:dynamicRoot}
+      visit(root)
     } else if (jobs.length) {
       let index = 0
       if (manualReplies) {

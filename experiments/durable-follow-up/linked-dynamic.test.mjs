@@ -401,3 +401,56 @@ test('one dynamic target runs the same intrinsic dependency DAG as a static grap
     }
   }finally{globalThis.fetch=saved}
 })
+
+test('distinct deferred roots share one intrinsic dependency evaluation, with separate namespaces or the same failure',async()=>{
+  const base=new URL('./dynamic-esm-fixtures/shared-intrinsic-import-dag/',import.meta.url), entry='./entry.mjs'
+  const compile=source=>lowerLinkedModuleEnvelope(compileStaticGraph(source,entry,{dynamic:'shared-intrinsic-dag'}))
+  const port={exportRead:{module:entry,export:'latest',type:'number',cell:entry+':latest'}}
+  const saved=globalThis.fetch
+  class Endpoint extends RpcTarget { run(request,options){return runLinkedModuleDispatch(request,options)} }
+  globalThis.fetch=(url,init)=>{
+    assert.equal(String(url),'https://fixture.invalid/shared-intrinsic-import-dag')
+    return newHttpBatchRpcResponse(new Request(url,init),new Endpoint())
+  }
+  try{
+    for(const fixture of ['success','failure']){
+      const source=Object.fromEntries(['entry','left','right','target','other','relay','leaf','unused'].map(name=>['./'+name+'.mjs',
+        readFileSync(new URL(fixture+'/'+name+'.mjs',base),'utf8')]))
+      const envelope=compile(source),descriptor=describeLinkedModuleCapability(envelope)
+      assert.equal(descriptor.capability,'portable-linked-module-shared-deferred-intrinsic-dag/1')
+      assert.deepEqual(descriptor.deferredIntrinsicDag.targets,['./other.mjs','./target.mjs'])
+      assert.deepEqual(descriptor.deferredIntrinsicDag.initiallyReady,['./leaf.mjs'])
+      const work=createLinkedModuleStepper(envelope,port),records=[]
+      for(let step;(step=work.step());)records.push(step)
+      const native=JSON.parse(execFileSync('node',['--max-old-space-size=32',fileURLToPath(new URL('native.mjs',base)),fixture],
+        {timeout:2000,maxBuffer:8192,env:{PATH:process.env.PATH}}))
+      const actual=work.result()
+      assert.deepEqual(native,{trace:fixture==='success'?[1,2,3,6,7,8,8,12,8,4,5,false,7,true,false]:
+        [1,2,3,4,5,true,7,true,true],latest:9})
+      assert.deepEqual({trace:actual.trace.map(([,v])=>v),latest:actual.output.value},native)
+      const starts=records.filter(r=>r.job.kind==='import-start')
+      assert.deepEqual(starts.map(r=>r.job.url),['./target.mjs','./other.mjs'])
+      assert.equal(starts[1].after.modules.find(m=>m.url==='./leaf.mjs').status,'intrinsic-import-await')
+      assert.deepEqual(starts[1].after.namespaces,[])
+      assert.equal(actual.trace.filter(([url])=>url==='./leaf.mjs').length,1)
+      const terminal=records.flatMap(r=>r.signals).filter(s=>s.kind==='intrinsic-import-dag-settled')
+      assert.equal(terminal.length,2)
+      for(const result of terminal){
+        assert.equal(result.status,fixture==='success'?'ok':'PromiseRejection')
+        if(fixture==='failure')assert.deepEqual([result.origin,result.value],['./leaf.mjs',42])
+      }
+      assert.equal(work.snapshot().namespaces.length,fixture==='success'?3:0)
+      assert.equal(work.snapshot().modules.find(m=>m.url==='./unused.mjs').status,'unstarted')
+      assert.deepEqual(await RPC(http('https://fixture.invalid/shared-intrinsic-import-dag')).run({descriptor,envelope},port),actual)
+      assert.deepEqual(replayLinkedModulePrefix(envelope,{format:linkedReplayWitnessFormat,envelope,
+        prefix:JSON.parse(JSON.stringify(records))},port).result,actual)
+      assert.throws(()=>compile({...source,'./right.mjs':source['./right.mjs'].replace('./other.mjs','./target.mjs')}),/Expected two independent/)
+      assert.throws(()=>compile({...source,'./other.mjs':source['./other.mjs'].replace('./relay.mjs','./leaf.mjs')}),
+        /Expected two independent/)
+      const forged=JSON.parse(JSON.stringify(records))
+      forged.find(r=>r.job.kind==='import-start'&&r.job.url==='./other.mjs').job.url='./target.mjs'
+      assert.throws(()=>replayLinkedModulePrefix(envelope,{format:linkedReplayWitnessFormat,envelope,prefix:forged},port),/prefix mismatch/)
+      assert.throws(()=>createLinkedModuleStepper(envelope,{...port,fixtureReply:{module:'./leaf.mjs',fulfilled:true}}),/Invalid export read descriptor/)
+    }
+  }finally{globalThis.fetch=saved}
+})
