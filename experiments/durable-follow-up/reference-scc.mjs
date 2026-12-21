@@ -56,7 +56,7 @@ export function createSccTransitionStepper(entry, records, execute, splitReactio
         awaits++
         continue
       }
-      if (Array.isArray(op) && (op[0] === 'promise-pending-race-await' || op[0] === 'promise-pending-any-await') && op.length === 1 && splitReactions && !manualReplies) {
+      if (Array.isArray(op) && (op[0] === 'promise-pending-race-await' || op[0] === 'promise-pending-any-await' || op[0] === 'promise-pending-all-await') && op.length === 1 && splitReactions && !manualReplies) {
         awaits++
         continue
       }
@@ -64,7 +64,7 @@ export function createSccTransitionStepper(entry, records, execute, splitReactio
       if (op[0] === 'await' && typeof op[1] === 'boolean') awaits++
       else if (!(execute && op[0] === 'step' && Number.isSafeInteger(op[1])) && !(op[0] === 'observe' && Number.isSafeInteger(op[1]))) throw Error('Invalid reference operation')
     }
-    map.set(id, { id, requests: [...requests], body: structuredClone(body), hasTla: body.some(([op]) => op === 'await' || op === 'promise-await' || op === 'promise-then-await' || op === 'promise-branch-await' || op === 'promise-chain-await' || op === 'promise-finally-await' || op === 'promise-all-await' || op === 'promise-race-await' || op === 'promise-all-settled-await' || op === 'promise-any-await' || op === 'promise-pending-race-await' || op === 'promise-pending-any-await'),
+    map.set(id, { id, requests: [...requests], body: structuredClone(body), hasTla: body.some(([op]) => op === 'await' || op === 'promise-await' || op === 'promise-then-await' || op === 'promise-branch-await' || op === 'promise-chain-await' || op === 'promise-finally-await' || op === 'promise-all-await' || op === 'promise-race-await' || op === 'promise-all-settled-await' || op === 'promise-any-await' || op === 'promise-pending-race-await' || op === 'promise-pending-any-await' || op === 'promise-pending-all-await'),
       phase: 'new', occurrences: 0, index: null, low: null, root: null, pending: 0, parents: [], order: null, pc: 0 })
   }
   if (awaits > 2 || !map.has(entry) || [...map.values()].some((m) => m.requests.some((id) => !map.has(id)))) {
@@ -76,10 +76,10 @@ export function createSccTransitionStepper(entry, records, execute, splitReactio
     while (m.pc < m.body.length) {
       const [op, value, scalar, increment, onRejected] = m.body[m.pc++]
       if (op === 'observe') trace.push([m.id, value])
-      else if (op === 'promise-pending-race-await' || op === 'promise-pending-any-await') {
-        const any = op === 'promise-pending-any-await'
+      else if (op === 'promise-pending-race-await' || op === 'promise-pending-any-await' || op === 'promise-pending-all-await') {
+        const mode = op === 'promise-pending-all-await' ? 'all' : op === 'promise-pending-any-await' ? 'any' : 'race'
         m.pendingRace = { occurrence: ++m.occurrences, delivered: [], reactions: [],
-          ...(any ? { mode: 'any' } : {}), aggregate: reducePendingAggregate(any ? 'any' : 'race', []).state }
+          ...(mode === 'race' ? {} : { mode }), aggregate: reducePendingAggregate(mode, []).state }
         return
       } else if (settledAggregateMode(op)) {
         m.aggregateDescriptor = { mode: settledAggregateMode(op), inputs: value }

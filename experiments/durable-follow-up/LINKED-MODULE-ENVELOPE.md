@@ -558,3 +558,10 @@ reaction boundary. A reverse-arriving rejection cannot queue resume until
 another input fulfills or both reject. AggregateError reasons are collected
 in source input index order, independently of arrival order. The old
 pending-race wrapper and reader retain first-settlement behavior.
+
+The fixture pending-all profile uses the same two-input delivery boundary
+and pure prefix reducer. Reverse-arriving fulfillment does not resume the
+module until both slots are filled; the output array follows original
+input order. The first rejection instead resumes the rejected await early.
+The other authorized input can still drain afterward without resettling.
+The array is portable inspection data discarded by this expression statement.
