@@ -2,7 +2,7 @@ import { moduleScalarType, describeModuleScalar } from './module-scalar.mjs'
 import { bindingProjectionType, bindingProjectionMode, pendingAggregateSpec, pendingGroupSites, reducePendingAggregate } from './settled-aggregate.mjs'
 import { isScalarReaction, isTwoStageScalarChain, isBoundedScalarChain, isAdoptingScalarChain, isScalarFinalizer, isTwoSettledScalarInputs } from './promise-reaction.mjs'
 import { createSccTransitionStepper } from './reference-scc.mjs'
-import { asyncOpenDagSccGraphFormat, asyncOpenSiblingSccGraphFormat, asyncOpenTwoSccGraphFormat, asyncOpenSccGraphFormat, namespaceGraphFormat, chordGraphFormat, parallelChordGraphFormat, twoChordGraphFormat, figureEightGraphFormat, structuralSccGraphFormat, intrinsicPromiseGraphFormat, intrinsicBindGraphFormat, intrinsicBindNullGraphFormat, intrinsicBindChainGraphFormat, intrinsicBindAdoptionGraphFormat, intrinsicBindProjectionGraphFormat, intrinsicBindStatusGraphFormat, intrinsicThenGraphFormat, intrinsicBranchGraphFormat, intrinsicChainGraphFormat, boundedChainGraphFormat, adoptingChainGraphFormat, adoptingOutcomeGraphFormat, intrinsicFinallyGraphFormat, intrinsicAllGraphFormat, intrinsicRaceGraphFormat, intrinsicAllSettledGraphFormat, intrinsicAnyGraphFormat, pendingRaceGraphFormat, pendingAnyGraphFormat, pendingAllGraphFormat, pendingAllSettledGraphFormat, pendingBoundedGraphFormat, pendingSequenceGraphFormat, pendingGroupsGraphFormat, pendingOverlapRejectionGraphFormat, describeLinkedModuleOverlap } from './static-esm-graph.mjs'
+import { asyncOpenDependentSccGraphFormat, asyncOpenDagSccGraphFormat, asyncOpenSiblingSccGraphFormat, asyncOpenTwoSccGraphFormat, asyncOpenSccGraphFormat, namespaceGraphFormat, chordGraphFormat, parallelChordGraphFormat, twoChordGraphFormat, figureEightGraphFormat, structuralSccGraphFormat, intrinsicPromiseGraphFormat, intrinsicBindGraphFormat, intrinsicBindNullGraphFormat, intrinsicBindChainGraphFormat, intrinsicBindAdoptionGraphFormat, intrinsicBindProjectionGraphFormat, intrinsicBindStatusGraphFormat, intrinsicThenGraphFormat, intrinsicBranchGraphFormat, intrinsicChainGraphFormat, boundedChainGraphFormat, adoptingChainGraphFormat, adoptingOutcomeGraphFormat, intrinsicFinallyGraphFormat, intrinsicAllGraphFormat, intrinsicRaceGraphFormat, intrinsicAllSettledGraphFormat, intrinsicAnyGraphFormat, pendingRaceGraphFormat, pendingAnyGraphFormat, pendingAllGraphFormat, pendingAllSettledGraphFormat, pendingBoundedGraphFormat, pendingSequenceGraphFormat, pendingGroupsGraphFormat, pendingOverlapRejectionGraphFormat, describeLinkedModuleOverlap } from './static-esm-graph.mjs'
 
 export const linkedPendingOverlapRejectionFormat = 'portable-linked-module-fixture-pending-groups-scc/2'
 export const linkedPendingGroupsFormat = 'portable-linked-module-fixture-pending-groups-scc/1'
@@ -39,6 +39,7 @@ export const linkedTwoChordFormat = 'portable-linked-module-two-chord/1'
 export const linkedChordParallelFormat = 'portable-linked-module-chord-parallel-await/1'
 export const linkedChordTwoAwaitFormat = 'portable-linked-module-chord-two-await/1'
 export const linkedChordFormat = 'portable-linked-module-chord/1'
+export const linkedAsyncOpenDependentFormat = 'portable-linked-module-open-scc-dependent-dag/1'
 export const linkedAsyncOpenDagFormat = 'portable-linked-module-open-scc-async-dag/1'
 export const linkedAsyncOpenSiblingFormat = 'portable-linked-module-two-await-open-sibling/1'
 export const linkedAsyncOpenTwoFormat = 'portable-linked-module-two-await-open-scc/1'
@@ -65,7 +66,7 @@ const ordered = (list, key) => list.every((item, i) => i === 0 || key(list[i - 1
 export function lowerLinkedModuleEnvelope(plan, { syncOpen = false } = {}) {
   const modules = describeLinkedModuleOverlap(plan, { syncOpen })
   const awaits = modules.reduce((n, m) => n + m.steps.filter(([tag]) => tag === 'pause').length, 0)
-  const format = plan.format === asyncOpenDagSccGraphFormat ? linkedAsyncOpenDagFormat : plan.format === asyncOpenSiblingSccGraphFormat ? linkedAsyncOpenSiblingFormat : plan.format === asyncOpenTwoSccGraphFormat ? linkedAsyncOpenTwoFormat : plan.format === asyncOpenSccGraphFormat ? linkedAsyncOpenFormat : plan.format === namespaceGraphFormat ? linkedSyncOpenFormat : plan.format === intrinsicBindStatusGraphFormat ? linkedIntrinsicBindStatusFormat : plan.format === intrinsicBindProjectionGraphFormat ? linkedIntrinsicBindProjectionFormat : plan.format === intrinsicBindAdoptionGraphFormat ? linkedIntrinsicBindAdoptionFormat : plan.format === intrinsicBindChainGraphFormat ? linkedIntrinsicBindChainFormat : plan.format === intrinsicBindNullGraphFormat ? linkedIntrinsicBindNullFormat : plan.format === intrinsicBindGraphFormat ? linkedIntrinsicBindFormat : plan.format === pendingOverlapRejectionGraphFormat ? linkedPendingOverlapRejectionFormat : plan.format === pendingGroupsGraphFormat ? linkedPendingGroupsFormat : plan.format === pendingSequenceGraphFormat ? linkedPendingSequenceFormat : plan.format === pendingBoundedGraphFormat ? linkedPendingBoundedFormat : plan.format === pendingAllSettledGraphFormat ? linkedPendingAllSettledFormat : plan.format === pendingAllGraphFormat ? linkedPendingAllFormat : plan.format === pendingAnyGraphFormat ? linkedPendingAnyFormat : plan.format === pendingRaceGraphFormat ? linkedPendingRaceFormat : plan.format === intrinsicAnyGraphFormat ? linkedIntrinsicAnyFormat : plan.format === intrinsicAllSettledGraphFormat ? linkedIntrinsicAllSettledFormat : plan.format === intrinsicRaceGraphFormat ? linkedIntrinsicRaceFormat : plan.format === intrinsicAllGraphFormat ? linkedIntrinsicAllFormat : plan.format === intrinsicFinallyGraphFormat ? linkedIntrinsicFinallyFormat : plan.format === adoptingOutcomeGraphFormat ? linkedAdoptingOutcomeFormat : plan.format === adoptingChainGraphFormat ? linkedAdoptingChainFormat : plan.format === boundedChainGraphFormat ? linkedBoundedChainFormat : plan.format === intrinsicChainGraphFormat ? linkedIntrinsicChainFormat : plan.format === intrinsicBranchGraphFormat ? linkedIntrinsicBranchFormat : plan.format === intrinsicThenGraphFormat ? linkedIntrinsicThenFormat : plan.format === intrinsicPromiseGraphFormat ? linkedIntrinsicPromiseFormat : plan.format === structuralSccGraphFormat
+  const format = plan.format === asyncOpenDependentSccGraphFormat ? linkedAsyncOpenDependentFormat : plan.format === asyncOpenDagSccGraphFormat ? linkedAsyncOpenDagFormat : plan.format === asyncOpenSiblingSccGraphFormat ? linkedAsyncOpenSiblingFormat : plan.format === asyncOpenTwoSccGraphFormat ? linkedAsyncOpenTwoFormat : plan.format === asyncOpenSccGraphFormat ? linkedAsyncOpenFormat : plan.format === namespaceGraphFormat ? linkedSyncOpenFormat : plan.format === intrinsicBindStatusGraphFormat ? linkedIntrinsicBindStatusFormat : plan.format === intrinsicBindProjectionGraphFormat ? linkedIntrinsicBindProjectionFormat : plan.format === intrinsicBindAdoptionGraphFormat ? linkedIntrinsicBindAdoptionFormat : plan.format === intrinsicBindChainGraphFormat ? linkedIntrinsicBindChainFormat : plan.format === intrinsicBindNullGraphFormat ? linkedIntrinsicBindNullFormat : plan.format === intrinsicBindGraphFormat ? linkedIntrinsicBindFormat : plan.format === pendingOverlapRejectionGraphFormat ? linkedPendingOverlapRejectionFormat : plan.format === pendingGroupsGraphFormat ? linkedPendingGroupsFormat : plan.format === pendingSequenceGraphFormat ? linkedPendingSequenceFormat : plan.format === pendingBoundedGraphFormat ? linkedPendingBoundedFormat : plan.format === pendingAllSettledGraphFormat ? linkedPendingAllSettledFormat : plan.format === pendingAllGraphFormat ? linkedPendingAllFormat : plan.format === pendingAnyGraphFormat ? linkedPendingAnyFormat : plan.format === pendingRaceGraphFormat ? linkedPendingRaceFormat : plan.format === intrinsicAnyGraphFormat ? linkedIntrinsicAnyFormat : plan.format === intrinsicAllSettledGraphFormat ? linkedIntrinsicAllSettledFormat : plan.format === intrinsicRaceGraphFormat ? linkedIntrinsicRaceFormat : plan.format === intrinsicAllGraphFormat ? linkedIntrinsicAllFormat : plan.format === intrinsicFinallyGraphFormat ? linkedIntrinsicFinallyFormat : plan.format === adoptingOutcomeGraphFormat ? linkedAdoptingOutcomeFormat : plan.format === adoptingChainGraphFormat ? linkedAdoptingChainFormat : plan.format === boundedChainGraphFormat ? linkedBoundedChainFormat : plan.format === intrinsicChainGraphFormat ? linkedIntrinsicChainFormat : plan.format === intrinsicBranchGraphFormat ? linkedIntrinsicBranchFormat : plan.format === intrinsicThenGraphFormat ? linkedIntrinsicThenFormat : plan.format === intrinsicPromiseGraphFormat ? linkedIntrinsicPromiseFormat : plan.format === structuralSccGraphFormat
     ? (awaits === 2 ? linkedStructuralTwoAwaitUnifiedFormat : linkedStructuralSccFormat) : plan.format === figureEightGraphFormat ? linkedFigureEightFormat : plan.format === twoChordGraphFormat ? linkedTwoChordFormat : plan.format === parallelChordGraphFormat ? linkedChordParallelFormat : plan.format !== chordGraphFormat ? linkedEnvelopeFormat :
     awaits === 2
       ? linkedChordTwoAwaitFormat : linkedChordFormat
@@ -75,10 +76,11 @@ export function lowerLinkedModuleEnvelope(plan, { syncOpen = false } = {}) {
 }
 
 function admit(envelope) {
+  const asyncOpenDependent = envelope?.format === linkedAsyncOpenDependentFormat
   const asyncOpenDag = envelope?.format === linkedAsyncOpenDagFormat
   const asyncOpenSibling = envelope?.format === linkedAsyncOpenSiblingFormat
   const asyncOpenTwo = envelope?.format === linkedAsyncOpenTwoFormat
-  const openParallel = asyncOpenDag || asyncOpenSibling
+  const openParallel = asyncOpenDependent || asyncOpenDag || asyncOpenSibling
   const asyncOpen = openParallel || asyncOpenTwo || envelope?.format === linkedAsyncOpenFormat
   const syncOpen = envelope?.format === linkedSyncOpenFormat
   const parallel = envelope?.format === linkedChordParallelFormat
@@ -403,12 +405,19 @@ function admit(envelope) {
     }
     assert(initialization.size === own.size, 'Missing linked initialization')
   }
-  if (asyncOpenDag) {
+  let delayedOwner
+  if (asyncOpenDag || asyncOpenDependent) {
     const others = [...pausedModules].filter((url) => url !== openAwaitOwner)
+    if (asyncOpenDependent) {
+      assert(others.length === 2, 'Expected two outer await owners')
+      const [a, b] = others
+      assert(lineage(a).has(b) !== lineage(b).has(a), 'Expected one outer await dependency')
+      delayedOwner = lineage(a).has(b) ? { owner: a, after: b } : { owner: b, after: a }
+    }
     assert(pauses >= 2 && pauses <= 3 && imports === 0 && pausedModules.size === pauses &&
       pausedModules.has(openAwaitOwner) && !ring.has(envelope.entry) &&
       others.every((url) => url !== envelope.entry && url !== openLeaf &&
-        ![...lineage(url)].some((dep) => ring.has(dep) || (dep !== url && pausedModules.has(dep)))),
+        ![...lineage(url)].some((dep) => ring.has(dep) || (dep !== url && pausedModules.has(dep) && !(delayedOwner?.owner === url && delayedOwner.after === dep)))),
     'Async open SCC DAG needs independent bounded await owners')
   } else if (asyncOpenSibling) {
     const other = [...pausedModules].find((url) => url !== openAwaitOwner)
@@ -423,20 +432,21 @@ function admit(envelope) {
     'Async open SCC requires one await owned by the final DFS member')
   if (syncOpen) assert(pauses === 0 && imports === 0, 'Open SCC profile requires synchronous evaluation')
   let awaitPlan = null
-  let chordTopology = asyncOpenDag ? 'bounded-open-scc-and-independent-dag' : asyncOpenSibling ? 'bounded-open-tail-and-sibling-scc' : asyncOpenTwo ? 'bounded-open-serial-tail-root-scc' : asyncOpen ? 'bounded-open-leaf-await-scc' : sequential ? 'bounded-closed-scc-single-await-owner' : intrinsicBindProjection ? 'bounded-closed-scc-intrinsic-bind-projection' : intrinsicBindAdoption ? 'bounded-closed-scc-intrinsic-bind-adoption' : intrinsicBindChain ? 'bounded-closed-scc-intrinsic-bind-chain' : intrinsicBind ? 'bounded-closed-scc-intrinsic-bind' : pendingGroups ? 'bounded-closed-scc-fixture-pending-groups' : pendingSequence ? 'bounded-closed-scc-fixture-pending-sequence' : pendingBounded ? 'bounded-closed-scc-fixture-pending-aggregate' : pendingAllSettled ? 'bounded-closed-scc-fixture-pending-all-settled' : pendingAll ? 'bounded-closed-scc-fixture-pending-all' : pendingAny ? 'bounded-closed-scc-fixture-pending-any' : pendingRace ? 'bounded-closed-scc-fixture-pending-race' : intrinsicAny ? 'bounded-closed-scc-intrinsic-any' : intrinsicAllSettled ? 'bounded-closed-scc-intrinsic-all-settled' : intrinsicRace ? 'bounded-closed-scc-intrinsic-race' : intrinsicAll ? 'bounded-closed-scc-intrinsic-all' : intrinsicFinally ? 'bounded-closed-scc-intrinsic-finally' : adopting ? 'bounded-closed-scc-intrinsic-adoption' : boundedChain ? 'bounded-closed-scc-intrinsic-bounded-chain' : intrinsicChain ? 'bounded-closed-scc-intrinsic-chain' : intrinsicBranch ? 'bounded-closed-scc-intrinsic-branch' : intrinsicThen ? 'bounded-closed-scc-intrinsic-then' : intrinsicPromise ? 'bounded-closed-scc-intrinsic-promise' : structural ? 'bounded-closed-scc' : figureEight ? 'figure-eight' : twoChords ? 'spanning-cycle-two-chords' : chord ? 'single-tla' : null
+  let chordTopology = asyncOpenDependent ? 'bounded-open-scc-and-dependent-dag' : asyncOpenDag ? 'bounded-open-scc-and-independent-dag' : asyncOpenSibling ? 'bounded-open-tail-and-sibling-scc' : asyncOpenTwo ? 'bounded-open-serial-tail-root-scc' : asyncOpen ? 'bounded-open-leaf-await-scc' : sequential ? 'bounded-closed-scc-single-await-owner' : intrinsicBindProjection ? 'bounded-closed-scc-intrinsic-bind-projection' : intrinsicBindAdoption ? 'bounded-closed-scc-intrinsic-bind-adoption' : intrinsicBindChain ? 'bounded-closed-scc-intrinsic-bind-chain' : intrinsicBind ? 'bounded-closed-scc-intrinsic-bind' : pendingGroups ? 'bounded-closed-scc-fixture-pending-groups' : pendingSequence ? 'bounded-closed-scc-fixture-pending-sequence' : pendingBounded ? 'bounded-closed-scc-fixture-pending-aggregate' : pendingAllSettled ? 'bounded-closed-scc-fixture-pending-all-settled' : pendingAll ? 'bounded-closed-scc-fixture-pending-all' : pendingAny ? 'bounded-closed-scc-fixture-pending-any' : pendingRace ? 'bounded-closed-scc-fixture-pending-race' : intrinsicAny ? 'bounded-closed-scc-intrinsic-any' : intrinsicAllSettled ? 'bounded-closed-scc-intrinsic-all-settled' : intrinsicRace ? 'bounded-closed-scc-intrinsic-race' : intrinsicAll ? 'bounded-closed-scc-intrinsic-all' : intrinsicFinally ? 'bounded-closed-scc-intrinsic-finally' : adopting ? 'bounded-closed-scc-intrinsic-adoption' : boundedChain ? 'bounded-closed-scc-intrinsic-bounded-chain' : intrinsicChain ? 'bounded-closed-scc-intrinsic-chain' : intrinsicBranch ? 'bounded-closed-scc-intrinsic-branch' : intrinsicThen ? 'bounded-closed-scc-intrinsic-then' : intrinsicPromise ? 'bounded-closed-scc-intrinsic-promise' : structural ? 'bounded-closed-scc' : figureEight ? 'figure-eight' : twoChords ? 'spanning-cycle-two-chords' : chord ? 'single-tla' : null
   if (chord) assert(root && [...modules.values()].every(({ m }) => m.steps.length <= 16), 'Expected reachable bounded chord SCC')
   if (openParallel) {
     // Re-derive ready owners from an inert run using the same traversal.
     // The artifact has no host delivery order or authority.
     const topology = createSccTransitionStepper(envelope.entry, [...modules].map(([id, { m }]) => ({
       id, requests: m.requests, body: pausedModules.has(id) ? [['await', true]] : [],
-    })), undefined, true, true, asyncOpenDag ? 3 : 2)
+    })), undefined, true, true, asyncOpenDag || asyncOpenDependent ? 3 : 2)
     topology.step()
     const initiallyReady = topology.snapshot().queue.map(({ url }) => url)
-    assert(initiallyReady.length === pauses && initiallyReady.every((id) => pausedModules.has(id)),
+    assert(initiallyReady.length === pauses - (delayedOwner ? 1 : 0) &&
+      initiallyReady.every((id) => pausedModules.has(id) && delayedOwner?.owner !== id),
       'Async open SCC requires two initially pending bodies')
     awaitPlan = { owners: [...pausedModules].sort().map((module) => ({ module, occurrences: 1 })),
-      initiallyReady, resuspends: false }
+      initiallyReady, resuspends: false, ...(delayedOwner ? { delayedOwner } : {}) }
   }
   if (root && !syncOpen && !openParallel) {
     const required = asyncOpenTwo || two || structuralTwo || sequential || unifiedTwo || pendingSequence || pendingGroups ? 2 : 1
@@ -773,7 +783,18 @@ function createChordStepper(envelope, options) {
       }
       pendingReplies = options.pendingReplies.map((reply) => ({ ...reply }))
     }
-    if (Object.hasOwn(options, 'fixtureReplies')) {
+    if (Object.hasOwn(options, 'fixtureReplies') && awaitPlan?.delayedOwner) {
+      const { owner, after } = awaitPlan.delayedOwner
+      const pending = new Set(awaitPlan.initiallyReady)
+      assert(bounded(options.fixtureReplies, 3) && options.fixtureReplies.length >= 2, 'Invalid dependent fixture replies')
+      fixtureReplies = options.fixtureReplies.map((reply) => {
+        assert((shape(reply, 'fulfilled,owner') || shape(reply, 'fulfilled,occurrence,owner') && reply.occurrence === 1) &&
+          typeof reply.fulfilled === 'boolean' && pending.delete(reply.owner), 'Fixture reply targets an inactive or duplicate owner')
+        if (reply.owner === after && reply.fulfilled) pending.add(owner)
+        return { ...reply, occurrence: 1 }
+      })
+      assert(!pending.size, 'Missing dependent fixture reply')
+    } else if (Object.hasOwn(options, 'fixtureReplies')) {
       const parallel = awaitPlan?.initiallyReady.length >= 2
       const sequential = awaitPlan?.resuspends && awaitPlan.initiallyReady.length === 1
       assert((parallel || sequential) && tuple(options.fixtureReplies, parallel ? awaitPlan.initiallyReady.length : 2) &&
@@ -789,7 +810,7 @@ function createChordStepper(envelope, options) {
         fixtureReplies.every((reply, index) => reply.occurrence === index + 1), 'Invalid fixture reply occurrence sequence')
     }
   }
-  assert((envelope.format !== linkedAsyncOpenSiblingFormat && envelope.format !== linkedAsyncOpenDagFormat) || fixtureReplies, 'Open sibling waits require individually scripted host replies')
+  assert((envelope.format !== linkedAsyncOpenSiblingFormat && envelope.format !== linkedAsyncOpenDagFormat && envelope.format !== linkedAsyncOpenDependentFormat) || fixtureReplies, 'Open sibling waits require individually scripted host replies')
   assert(!pendingOwner || pendingReplies, 'Pending race requires explicit fixture replies')
   if (options && Object.hasOwn(options, 'exportRead')) {
     assert(shape(options.exportRead, 'cell,export,module,type'), 'Invalid export read descriptor')
@@ -861,7 +882,7 @@ function createChordStepper(envelope, options) {
       effects.push({ kind: tag, module: id, cell: dest, value: scalar(value.value) })
     }
   }, chordModes[envelope.format].reactions === 'split', Boolean(fixtureReplies),
-  envelope.format === linkedAsyncOpenDagFormat ? 3 : 2)
+  envelope.format === linkedAsyncOpenDagFormat || envelope.format === linkedAsyncOpenDependentFormat ? 3 : 2)
   let replyIndex = 0
   function snapshot() {
     return { format: 'portable-linked-chord-evaluation-record/1', entry,
@@ -901,6 +922,7 @@ function createChordStepper(envelope, options) {
 // and capability identifiers; the wrapper is opt-in and has no authority.
 export const linkedChordDispatchFormat = 'portable-linked-module-chord-dispatch/1'
 const chordModes = Object.freeze({
+  [linkedAsyncOpenDependentFormat]: Object.freeze({ family: 'async-open-scc', awaits: 3, topology: 'bounded-open-scc-and-dependent-dag', reactions: 'split' }),
   [linkedAsyncOpenDagFormat]: Object.freeze({ family: 'async-open-scc', awaits: null, topology: 'bounded-open-scc-and-independent-dag', reactions: 'split' }),
   [linkedAsyncOpenSiblingFormat]: Object.freeze({ family: 'async-open-scc', awaits: 2, topology: 'bounded-open-tail-and-sibling-scc', reactions: 'split' }),
   [linkedAsyncOpenTwoFormat]: Object.freeze({ family: 'async-open-scc', awaits: 2, topology: 'bounded-open-serial-tail-root-scc', reactions: 'split' }),

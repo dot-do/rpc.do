@@ -1845,3 +1845,39 @@ test('open SCC DAG derives three independent owners including a transitive body 
   assert.throws(() => createLinkedModuleStepper(coupled, options), /independent bounded await owners/)
   assert.throws(() => createLinkedModuleStepper(plan, { ...options, fixtureReplies: fixtureReplies.slice(0, 2) }), /Invalid fixture reply sequence/)
 })
+
+test('an outer DAG dependent becomes pending only after its async prerequisite fulfills', () => {
+  const names = ['./tail.js', './sibling.js', './stage.js']
+  const sources = Object.fromEntries(['c', 'root', 'tail', 'leaf', 'sibling', 'branch', 'stage'].map((m) => [
+    './' + m + '.js', readFileSync(new URL('./ring-esm-fixtures/async-open-dependent/' + m + '.js', import.meta.url), 'utf8'),
+  ]))
+  const plan = lowerLinkedModuleEnvelope(compileStaticGraph(sources, './c.js',
+    { namespaces: true, asyncDag: 'async-open-dependent-scc' }))
+  assert.equal(requiredLinkedEnvelopeCapability(plan), 'portable-linked-module-open-scc-dependent-dag/1')
+  for (const outcome of ['tailfirst', 'leaffirst', 'reject']) {
+    const order = outcome === 'tailfirst' ? [0, 1, 2] : outcome === 'reject' ? [1, 0] : [1, 2, 0]
+    const fixtureReplies = order.map((n) => ({ owner: names[n], fulfilled: !(outcome === 'reject' && n === 1) }))
+    const options = { fixtureReplies, exportRead: { module: './c.js', export: 'latest', cell: './tail.js:val', type: 'number' } }
+    const machine = createLinkedModuleStepper(plan, options), prefix = [], prefixes = [], observations = []
+    for (let step; (step = machine.step()); prefix.push(step)) {
+      assert.deepEqual(replayLinkedModulePrefix(plan, { envelope: plan, format: linkedReplayWitnessFormat, prefix }, options).next, step)
+      if (step.job.kind === 'resume') prefixes.push({ pending: prefix.at(-1).after.queue.filter(({ kind }) => kind === 'resume')
+        .map(({ url }) => names.indexOf(url)).sort(), trace: [...observations] })
+      observations.push(...step.signals.filter(({ kind }) => kind === 'observe').map(({ value }) => value.value))
+      if (step.job.kind === 'start') assert.equal(step.after.records.find(({ id }) => id === './stage.js').pending, 1)
+    }
+    const { trace, status, output } = machine.result()
+    const native = JSON.parse(execFileSync('node', ['--max-old-space-size=32',
+      fileURLToPath(new URL('./ring-esm-fixtures/native-async-open-dependent.mjs', import.meta.url)), outcome],
+    { timeout: 2000, maxBuffer: 8192, env: { PATH: process.env.PATH } }))
+    assert.deepEqual({ prefixes, trace: trace.map(([, value]) => value),
+      ...(status === 'ok' ? { latest: output.value } : { reason: status === 'FixtureRejection' ? 'fixture' : status }) }, native)
+    assert.deepEqual(runLinkedModuleEnvelope(plan, options), machine.result())
+    assert.throws(() => createLinkedModuleStepper(plan, { ...options, fixtureReplies: [
+      { owner: './stage.js', fulfilled: true }, ...fixtureReplies,
+    ].slice(0, 3) }), /inactive or duplicate owner/)
+    if (outcome === 'reject') assert.throws(() => createLinkedModuleStepper(plan, { ...options, fixtureReplies: [
+      ...fixtureReplies, { owner: './stage.js', fulfilled: true },
+    ] }), /inactive or duplicate owner/)
+  }
+})
