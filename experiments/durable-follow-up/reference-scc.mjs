@@ -69,8 +69,8 @@ export function createSccTransitionStepper(entry, records, execute, splitReactio
         awaits++
         continue
       }
-      if (Array.isArray(op) && op[0] === 'promise-bind-projection-await' && op.length === 3 &&
-        execute && splitReactions && !manualReplies && isTwoSettledScalarInputs(op[1]) &&
+      if (Array.isArray(op) && op[0] === 'promise-bind-projection-await' && op.length === 4 &&
+        execute && splitReactions && !manualReplies && ['all', 'allSettled'].includes(op[3]) && isTwoSettledScalarInputs(op[1], op[3] === 'allSettled') &&
         Number.isInteger(op[2]) && op[2] >= 0 && op[2] < body.length) {
         awaits++
         continue
@@ -125,7 +125,7 @@ export function createSccTransitionStepper(entry, records, execute, splitReactio
         return
       } else if (settledAggregateMode(op) || op === 'promise-bind-projection-await') {
         if (op === 'promise-bind-projection-await') m.aggregateBinding = scalar
-        m.aggregateDescriptor = { mode: settledAggregateMode(op) ?? 'all', inputs: value }
+        m.aggregateDescriptor = { mode: settledAggregateMode(op) ?? increment, inputs: value }
         m.aggregate = reduceSettledAggregate(m.aggregateDescriptor, 0).state
         for (const [inputIndex, [fulfilled, input]] of value.entries()) {
           jobs.push([m, fulfilled, 'aggregate-input', undefined, input, inputIndex])

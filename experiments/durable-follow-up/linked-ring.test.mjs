@@ -1575,7 +1575,7 @@ test('adopted intrinsic chains hold live binding through forwarding and late rec
 })
 
 test('literal Promise.all projection initializes or writes only at actual aggregate resume', () => {
-  for (const [fixture, value] of [['bind-all-first', 42], ['bind-all-second', 7], ['bind-all-reject', null]]) {
+  for (const [fixture, value] of [['bind-all-first', 42], ['bind-all-second', 7], ['bind-all-reject', null], ['bind-settled-value', 42], ['bind-settled-reason', 7]]) {
     const sources = Object.fromEntries(['c', 'watch', 'sibling', 'm0', 'm1', 'm2', 'm3'].map((m) => [
       './' + m + '.js', readFileSync(new URL('./ring-esm-fixtures/' + fixture + '/' + m + '.js', import.meta.url), 'utf8'),
     ]))
@@ -1593,10 +1593,13 @@ test('literal Promise.all projection initializes or writes only at actual aggreg
     }
     assert.deepEqual(prefix.slice(1,3).map(({ job }) => job.inputIndex), [0, 1])
     const target = (step) => step.after.cells.find(({ id }) => id === port.cell).contents
-    const before = fixture === 'bind-all-first' ? { kind: 'uninitialized' } : { kind: 'number', value: 1 }
+    const before = (fixture === 'bind-all-first' || fixture.startsWith('bind-settled-')) ? { kind: 'uninitialized' } : { kind: 'number', value: 1 }
     for (const step of prefix.slice(0,3)) assert.deepEqual(target(step), before)
     assert.deepEqual(target(prefix[3]), value === null ? before : { kind: 'number', value })
-    assert.deepEqual(prefix[3].job.payload, value === null ? undefined : [42, 7])
+    assert.deepEqual(prefix[3].job.payload, value === null ? undefined : fixture.startsWith('bind-settled-') ? [
+      fixture.endsWith('value') ? { status: 'fulfilled', value: 42 } : { status: 'rejected', reason: 42 },
+      { status: 'rejected', reason: 7 },
+    ] : [42, 7])
     assert.equal(prefix[3].after.records.find(({ id }) => id === './m0.js').pending, 1)
     const native = JSON.parse(execFileSync('node', ['--max-old-space-size=32',
       fileURLToPath(new URL('./ring-esm-fixtures/native-await-binding.mjs', import.meta.url)), fixture],
@@ -1605,6 +1608,14 @@ test('literal Promise.all projection initializes or writes only at actual aggreg
     assert.deepEqual({ ...result, observed: trace.map(([, n]) => n), ...(output ? { latest: output.value } : {}) }, native)
     assert.deepEqual(machine.result(), runLinkedModuleEnvelope(plan, options))
     assert.throws(() => createLinkedModuleStepper({ ...plan, format: linkedIntrinsicBindFormat }), /Invalid linked intrinsic awaited binding/)
+    if (fixture.startsWith('bind-settled-')) {
+      const wrong = fixture.endsWith('value') ? 'reason' : 'value'
+      assert.throws(() => compile({ ...sources, './m1.js': sources['./m1.js'].replace(/\.(value|reason);/, '.' + wrong + ';') }),
+        /Selected aggregate outcome field/)
+      const bad = structuredClone(plan)
+      bad.modules.find(({ url }) => url === './m1.js').steps.find(([tag]) => tag === 'promise-bind-projection-await')[4][1] = wrong
+      assert.throws(() => createLinkedModuleStepper(bad), /Invalid linked intrinsic awaited binding/)
+    }
     if (fixture === 'bind-all-first') {
       for (const index of ['2', 'val', '"0"']) {
         assert.throws(() => compile({ ...sources, './m1.js': sources['./m1.js'].replace('[0]', '[' + index + ']') }),

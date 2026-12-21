@@ -1,4 +1,4 @@
-import { pendingAggregateSpec, pendingGroupSites, reducePendingAggregate } from './settled-aggregate.mjs'
+import { bindingProjectionMode, pendingAggregateSpec, pendingGroupSites, reducePendingAggregate } from './settled-aggregate.mjs'
 import { isScalarReaction, isTwoStageScalarChain, isBoundedScalarChain, isAdoptingScalarChain, isScalarFinalizer, isTwoSettledScalarInputs } from './promise-reaction.mjs'
 import { createSccTransitionStepper } from './reference-scc.mjs'
 import { chordGraphFormat, parallelChordGraphFormat, twoChordGraphFormat, figureEightGraphFormat, structuralSccGraphFormat, intrinsicPromiseGraphFormat, intrinsicBindGraphFormat, intrinsicBindChainGraphFormat, intrinsicBindAdoptionGraphFormat, intrinsicBindProjectionGraphFormat, intrinsicThenGraphFormat, intrinsicBranchGraphFormat, intrinsicChainGraphFormat, boundedChainGraphFormat, adoptingChainGraphFormat, adoptingOutcomeGraphFormat, intrinsicFinallyGraphFormat, intrinsicAllGraphFormat, intrinsicRaceGraphFormat, intrinsicAllSettledGraphFormat, intrinsicAnyGraphFormat, pendingRaceGraphFormat, pendingAnyGraphFormat, pendingAllGraphFormat, pendingAllSettledGraphFormat, pendingBoundedGraphFormat, pendingSequenceGraphFormat, pendingGroupsGraphFormat, pendingOverlapRejectionGraphFormat, describeLinkedModuleOverlap } from './static-esm-graph.mjs'
@@ -311,7 +311,7 @@ function admit(envelope) {
       } else if (tag === 'promise-bind-await' || tag === 'promise-bind-chain-await' || tag === 'promise-bind-projection-await') {
         const projection = tag === 'promise-bind-projection-await'
         const scoped = projection ? intrinsicBindProjection && tuple(op, 5) &&
-          isTwoSettledScalarInputs(op[3]) && [0, 1].includes(op[4]) : tag === 'promise-bind-chain-await' ? tuple(op, 6) &&
+          bindingProjectionMode(op[3], op[4]) : tag === 'promise-bind-chain-await' ? tuple(op, 6) &&
           (intrinsicBindAdoption ? isAdoptingScalarChain(op[5], true) : intrinsicBindChain && isBoundedScalarChain(op[5])) : intrinsicBind && tuple(op, 5)
         assert(scoped && own.has(src) && cells.get(src).mutable &&
           (projection || typeof op[3] === 'boolean' && Number.isInteger(op[4]) && op[4] >= 0 && op[4] <= 9999) && ++pauses === 1,
@@ -709,7 +709,7 @@ function createChordStepper(envelope, options) {
   const scalar = (value) => ({ kind: typeof value, value })
   const records = [...modules].map(([id, { m }]) => ({
     id, requests: m.requests, body: m.steps.map(([tag, v, operand, increment, onRejected, chain], i) => tag === 'pause' ? ['await', v === 1] :
-      tag === 'promise-bind-projection-await' ? [tag, increment, i] :
+      tag === 'promise-bind-projection-await' ? [tag, increment, i, Array.isArray(m.steps[i][4]) ? 'allSettled' : 'all'] :
       tag === 'promise-bind-chain-await' ? [tag, increment, onRejected, chain, i] :
       tag === 'promise-bind-await' ? [tag, increment, onRejected, i] :
       tag === 'promise-await' ? ['promise-await', v, operand] :
@@ -732,8 +732,17 @@ function createChordStepper(envelope, options) {
       if (dest === 'write' && !target.ready) return 'ReferenceError'
       let value = delivered
       if (tag === 'promise-bind-projection-await') {
-        assert(tuple(delivered, 2) && delivered.every((n) => Number.isInteger(n)), 'Invalid modeled aggregate payload')
-        value = delivered[projectionIndex]
+        assert(tuple(delivered, 2), 'Invalid modeled aggregate payload')
+        if (Array.isArray(projectionIndex)) {
+          const [index, field] = projectionIndex
+          const record = delivered[index]
+          assert(record?.status === (field === 'value' ? 'fulfilled' : 'rejected') &&
+            Object.hasOwn(record, field) && Number.isInteger(record[field]), 'Invalid modeled aggregate outcome')
+          value = record[field]
+        } else {
+          assert(delivered.every((n) => Number.isInteger(n)), 'Invalid modeled aggregate payload')
+          value = delivered[projectionIndex]
+        }
       }
       target.ready = true
       target.value = value

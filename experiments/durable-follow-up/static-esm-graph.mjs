@@ -1,5 +1,5 @@
 import ts from 'typescript'
-import { settledAggregateOpcode, pendingAggregateSpec, pendingGroupSites } from './settled-aggregate.mjs'
+import { bindingProjectionMode, settledAggregateOpcode, pendingAggregateSpec, pendingGroupSites } from './settled-aggregate.mjs'
 import { isScalarReaction, isTwoStageScalarChain, isBoundedScalarChain, isAdoptingScalarChain, isScalarFinalizer, isTwoSettledScalarInputs, maxIntrinsicReactionStages } from './promise-reaction.mjs'
 
 export const namespaceExportsGraphFormat = 'portable-esm-namespace-export/1'
@@ -102,20 +102,25 @@ function boundIntrinsic(call) {
   return [callee.name.text === 'resolve', Number(call.arguments[0].text)]
 }
 
-function boundAggregateProjection(element) {
+function boundAggregateProjection(source) {
+  const field = ts.isPropertyAccessExpression(source)
+  check(!field || !source.questionDotToken, 'Optional aggregate result fields are unsupported')
+  const element = field ? source.expression : source
   check(ts.isElementAccessExpression(element) && !element.questionDotToken &&
     ts.isParenthesizedExpression(element.expression) && ts.isAwaitExpression(element.expression.expression) &&
     ts.isNumericLiteral(element.argumentExpression) && [0, 1].includes(Number(element.argumentExpression.text)),
     'Expected literal index 0 or 1 on parenthesized intrinsic await')
   const call = element.expression.expression.expression, callee = call.expression
   check(ts.isCallExpression(call) && !call.questionDotToken && !call.typeArguments &&
-    ts.isPropertyAccessExpression(callee) && !callee.questionDotToken && callee.name.text === 'all' &&
+    ts.isPropertyAccessExpression(callee) && !callee.questionDotToken && callee.name.text === (field ? 'allSettled' : 'all') &&
     ts.isIdentifier(callee.expression) && callee.expression.text === 'Promise' &&
     call.arguments.length === 1 && ts.isArrayLiteralExpression(call.arguments[0]) &&
     call.arguments[0].elements.length === 2, 'Expected two pristine settled Promise.all inputs')
   const inputs = call.arguments[0].elements.map(boundIntrinsic)
-  check(isTwoSettledScalarInputs(inputs), 'At most one projected Promise.all input may reject')
-  return [inputs, Number(element.argumentExpression.text)]
+  const index = Number(element.argumentExpression.text)
+  const selector = field ? [index, source.name.text] : index
+  check(bindingProjectionMode(inputs, selector), 'Selected aggregate outcome field is not admitted')
+  return [inputs, selector]
 }
 
 const key = (module, local) => module + ':' + local
@@ -253,7 +258,7 @@ export function compileStaticGraph(sources, entry, { asyncDag = false, reexports
               ts.isNumericLiteral(node.arguments[0]) && Number(node.arguments[0].text) === index),
               'Expected indexed pending group markers')
             steps.push(['pending-group-open', n, callee.name.text, 2])
-          } else if (asyncDag === 'intrinsic-bind-projection-scc' && ts.isElementAccessExpression(initializer)) {
+          } else if (asyncDag === 'intrinsic-bind-projection-scc' && (ts.isElementAccessExpression(initializer) || ts.isPropertyAccessExpression(initializer))) {
             check(lexical === ts.NodeFlags.Let && modifiers.length === 1, 'Expected exported let projected await initializer')
             bindings.push([n, true, true])
             steps.push(['promise-bind-projection-await', 'init', n, ...boundAggregateProjection(initializer)])
@@ -393,7 +398,7 @@ export function compileStaticGraph(sources, entry, { asyncDag = false, reexports
           check(operand[0] === 'number' && (operand[1] === 0 || operand[1] === 1), 'Invalid pause outcome')
           steps.push(['pause', operand[1]])
         } else if (ts.isBinaryExpression(e) && kind(e.operatorToken, 'EqualsToken')) {
-          if (asyncDag === 'intrinsic-bind-projection-scc' && ts.isElementAccessExpression(e.right)) {
+          if (asyncDag === 'intrinsic-bind-projection-scc' && (ts.isElementAccessExpression(e.right) || ts.isPropertyAccessExpression(e.right))) {
             steps.push(['promise-bind-projection-await', 'write', id(e.left), ...boundAggregateProjection(e.right)])
           } else if ((asyncDag === 'intrinsic-bind-scc' || asyncDag === 'intrinsic-bind-chain-scc' || asyncDag === 'intrinsic-bind-adoption-scc' ) && ts.isAwaitExpression(e.right)) {
             steps.push(asyncDag !== 'intrinsic-bind-scc' ? ['promise-bind-chain-await', 'write', id(e.left), ...boundIntrinsicChain(e.right.expression, asyncDag === 'intrinsic-bind-adoption-scc')] :
@@ -663,7 +668,7 @@ function link(plan) {
         const [, mode, target, ok, scalar, chain] = op
         const projection = op[0] === 'promise-bind-projection-await'
         const scoped = projection ? plan.format === intrinsicBindProjectionGraphFormat && tuple(op, 5) &&
-          isTwoSettledScalarInputs(ok) && [0, 1].includes(scalar) : op[0] === 'promise-bind-chain-await' ? tuple(op, 6) &&
+          bindingProjectionMode(ok, scalar) : op[0] === 'promise-bind-chain-await' ? tuple(op, 6) &&
           (plan.format === intrinsicBindAdoptionGraphFormat ? isAdoptingScalarChain(chain, true) :
             plan.format === intrinsicBindChainGraphFormat && isBoundedScalarChain(chain)) : plan.format === intrinsicBindGraphFormat && tuple(op, 5)
         check(scoped && local.get(target)?.own &&
