@@ -439,3 +439,11 @@ the lowered target matches that lexical declaration. The labeled break skips
 the rest of the block; the untagged break only exits the switch. The target is
 language data, not an effect grant. Labelled loops, nested labels, and labelled
 continue are outside this profile.
+
+The separate bounded labeled-for profile derives its one target from the
+source loop label. A nested switch propagates targeted continue without
+running the loop-body suffix, and the counted loop consumes that target and
+increments the counter. A plain switch break resumes at the suffix. The
+receiver validates target identity and maximum three iterations independently;
+labels do not authorize effects. Other labeled-loop forms remain outside this
+profile.

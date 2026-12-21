@@ -483,17 +483,18 @@ function boundedCallTree(node, parameter, enclosing, depth = 0, localNames = new
   }
   check(false, 'Expected bounded expression tree')
 }
-function lowerOrdinaryTree([op, a, b, c, d], map) {
+function lowerOrdinaryTree([op, a, b, c, d, e], map) {
   if (op === 'while-count' || op === 'do-while-count') return [op, a, b, lowerOrdinaryTree(c, map)]
   if (op === 'switch-case-scope' || op === 'switch-case-shadow') return [op, a, lowerOrdinaryTree(b, map),
     c.map(([label, rhs, breaks, initializer]) => [Array.isArray(label) ? lowerOrdinaryTree(label, map) : label, lowerOrdinaryTree(rhs, map), breaks,
       ...(initializer ? [lowerOrdinaryTree(initializer, map)] : [])]), d]
-  if (op === 'switch-label') return [op, a, lowerOrdinaryTree(b, map),
+  if (op === 'switch-label' || op === 'switch-loop') return [op, a, lowerOrdinaryTree(b, map),
     c.map(([test, rhs, target]) => [test, lowerOrdinaryTree(rhs, map), target]),
     [d[0], lowerOrdinaryTree(d[1], map)]]
   if (op === 'switch-number' || op === 'switch-number-tests') return [op, a, lowerOrdinaryTree(b, map),
     c.map(([label, rhs, breaks]) => [op === 'switch-number-tests' && label !== null ? lowerOrdinaryTree(label, map) : label,
       lowerOrdinaryTree(rhs, map), breaks])]
+  if (op === 'for-label') return [op, a, lowerOrdinaryTree(b, map), c, lowerOrdinaryTree(d, map), e]
   if (op === 'for-count') return [op, a, lowerOrdinaryTree(b, map), c, lowerOrdinaryTree(d, map)]
   if (op === 'call') return [op, map(a), lowerOrdinaryTree(b, map)]
   if (op === 'call-spread-rest') return [op, map(a), lowerOrdinaryTree(b, map), ...(c ? [c] : [])]
@@ -999,7 +1000,9 @@ export function compileStaticGraph(sources, entry, { asyncDag = false, reexports
                     assignment.operatorToken.kind === ts.SyntaxKind.EqualsToken && ts.isIdentifier(assignment.left)
                     ? assignment : null
                 }
-                for (const stmt of statements.slice(0, -1)) {
+                for (const statement of statements.slice(0, -1)) {
+                  const loopLabel = ts.isLabeledStatement(statement) && ts.isForStatement(statement.statement) ? statement.label.text : null
+                  const stmt = loopLabel ? statement.statement : statement
                   if (ts.isTryStatement(stmt)) {
                     check(!steps.some(([op]) => op === 'catch-tdz'), 'Expected one bounded TDZ handler')
                     steps.push(['catch-tdz', null, stmt])
@@ -1113,6 +1116,26 @@ export function compileStaticGraph(sources, entry, { asyncDag = false, reexports
                     const body = ts.isBlock(stmt.statement) ? [...stmt.statement.statements] : [stmt.statement]
                     const assignment = localAssignment(body.at(-1))
                     check(body.length <= 3 && assignment && assignment.left.text !== idx, 'Expected one owned loop accumulator assignment')
+                    if (loopLabel) {
+                      const [select] = body
+                      check(closureArgumentName(loopLabel) && body.length === 2 && ts.isSwitchStatement(select),
+                        'Expected a bounded labeled loop with nested switch')
+                      const clauses = select.caseBlock.clauses
+                      check(clauses.length === 3 && ts.isCaseClause(clauses[0]) && ts.isCaseClause(clauses[1]) &&
+                        ts.isDefaultClause(clauses[2]), 'Expected bounded labeled loop clauses')
+                      const arms = clauses.map((arm, i) => {
+                        const [head, tail] = arm.statements, written = localAssignment(head)
+                        check(written && written.left.text === assignment.left.text &&
+                          arm.statements.length === (i === 2 ? 1 : 2) &&
+                          (i === 2 || ts.isNumericLiteral(arm.expression) &&
+                            (i === 0 ? ts.isContinueStatement(tail) && tail.label?.text === loopLabel :
+                              ts.isBreakStatement(tail) && !tail.label)), 'Invalid bounded loop continue target or switch arm')
+                        return [i < 2 ? value(arm.expression)[1] : null, written.right, i === 0 ? loopLabel : i === 1 ? true : false]
+                      })
+                      steps.push(['for-set', assignment.left.text, assignment.right,
+                        { idx, limit, cap: Number(cap.text), loopLabel, arms, discriminant: select.expression }])
+                      continue
+                    }
                     const guards = body.slice(0, -1).map(guard => {
                       check(ts.isIfStatement(guard) && !guard.elseStatement, 'Expected bounded loop control guard')
                       const arm = ts.isBlock(guard.thenStatement) && guard.thenStatement.statements.length === 1 ?
@@ -1210,8 +1233,15 @@ export function compileStaticGraph(sources, entry, { asyncDag = false, reexports
                     continue
                   }
                   if (op === 'for-set') {
-                    const { idx, limit, cap, guards } = condition
+                    const { idx, limit, cap, guards, loopLabel, arms, discriminant } = condition
                     check(!names.has(idx) && live.has(name), 'Expected fresh counter and initialized accumulator')
+                    if (loopLabel) {
+                      const inside = node => lower(node, null, 'assignment', idx)
+                      const switchBody = ['switch-loop', name, inside(discriminant),
+                        arms.map(([test, rhs, target]) => [test, inside(rhs), target]), [loopLabel, inside(expr)]]
+                      lowered.push(['block', null, ['for-label', idx, lower(limit), cap, switchBody, loopLabel]])
+                      continue
+                    }
                     const body = guards.reduceRight((next, [guard, kind]) =>
                       ['choose', lower(guard, null, 'assignment', idx), ['loop-control', kind], next],
                     ['set', name, lower(expr, null, 'assignment', idx), ['number', 0]])
