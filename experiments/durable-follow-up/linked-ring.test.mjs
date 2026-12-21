@@ -7,7 +7,7 @@ import { RpcTarget, newHttpBatchRpcResponse } from 'capnweb'
 import { RPC } from '../../src/index.ts'
 import { http } from '../../src/transports.ts'
 import { compileStaticGraph, runAsyncGraph } from './static-esm-graph.mjs'
-import { linkedEnvelopeFormat, linkedEnvelopeRingCapability, linkedEnvelopeBoundedRingCapability, linkedChordFormat, linkedChordTwoAwaitFormat, linkedChordParallelFormat, linkedTwoChordFormat, linkedFigureEightFormat, linkedStructuralSccFormat, linkedStructuralTwoAwaitFormat, linkedStructuralSequentialAwaitFormat, linkedStructuralTwoAwaitUnifiedFormat, linkedIntrinsicPromiseFormat, linkedIntrinsicThenFormat, linkedIntrinsicBranchFormat, describeLinkedModuleCapability, runLinkedModuleDispatch, lowerLinkedModuleEnvelope,
+import { linkedEnvelopeFormat, linkedEnvelopeRingCapability, linkedEnvelopeBoundedRingCapability, linkedChordFormat, linkedChordTwoAwaitFormat, linkedChordParallelFormat, linkedTwoChordFormat, linkedFigureEightFormat, linkedStructuralSccFormat, linkedStructuralTwoAwaitFormat, linkedStructuralSequentialAwaitFormat, linkedStructuralTwoAwaitUnifiedFormat, linkedIntrinsicPromiseFormat, linkedIntrinsicThenFormat, linkedIntrinsicBranchFormat, linkedIntrinsicChainFormat, describeLinkedModuleCapability, runLinkedModuleDispatch, lowerLinkedModuleEnvelope,
   requiredLinkedEnvelopeCapability, runLinkedModuleEnvelope, createLinkedModuleStepper,
   replayLinkedModulePrefix, linkedReplayWitnessFormat } from './linked-module-envelope.mjs'
 
@@ -773,5 +773,43 @@ test('intrinsic two-arm reaction selects only one data recipe and gates settleme
       malformed.modules.find(({ url }) => url === './m1.js').steps.find(([op]) => op === 'promise-branch-await')[4] = ['call', 1]
       assert.throws(() => createLinkedModuleStepper(malformed), /Invalid linked intrinsic branch await/)
     }
+  }
+})
+
+test('two bounded intrinsic reaction stages preserve intermediate rejection and late recovery', () => {
+  for (const [fixture, intermediate, actions] of [
+    ['chain-recover', 7, ['throw', 'add']], ['chain-reject', 42, ['pass', 'pass']],
+  ]) {
+    const sources = Object.fromEntries(['c', 'watch', 'sibling', 'm0', 'm1', 'm2', 'm3'].map((m) => [
+      './' + m + '.js', readFileSync(new URL('./ring-esm-fixtures/' + fixture + '/' + m + '.js', import.meta.url), 'utf8'),
+    ]))
+    const compile = (source) => lowerLinkedModuleEnvelope(compileStaticGraph(source, './c.js',
+      { asyncDag: 'intrinsic-chain-scc', namespaces: true }))
+    const plan = compile(sources)
+    assert.equal(describeLinkedModuleCapability(plan).capability, linkedIntrinsicChainFormat)
+    const machine = createLinkedModuleStepper(plan)
+    const prefix = []
+    for (const kind of ['start', 'then', 'then', 'resume', 'settle']) {
+      const step = machine.step()
+      assert.equal(step.job.kind, kind)
+      assert.deepEqual(replayLinkedModulePrefix(plan, { format: linkedReplayWitnessFormat, envelope: plan, prefix }).next, step)
+      prefix.push(step)
+    }
+    assert.deepEqual(prefix.slice(1,3).map(({ job }) => job.stage), [1, 2])
+    assert.deepEqual(prefix.slice(1,3).map(({ transitions }) => transitions[0][3]), actions)
+    assert.equal(prefix[2].job.scalar, intermediate)
+    assert.equal(prefix[2].job.outcome, false)
+    for (const step of prefix.slice(0,4)) assert.equal(step.after.records.find(({ id }) => id === './m0.js').pending, 1)
+    assert.equal(machine.step(), null)
+    const { trace, ...completion } = machine.result()
+    const native = JSON.parse(execFileSync('node', ['--max-old-space-size=32',
+      fileURLToPath(new URL('./ring-esm-fixtures/native-intrinsic-promise.mjs', import.meta.url)), fixture],
+    { timeout: 2000, maxBuffer: 8192, env: { PATH: process.env.PATH } }))
+    const { reactionScalar, ...nativeResult } = native
+    assert.equal(prefix[3].job.scalar, reactionScalar ?? nativeResult.rejection)
+    assert.deepEqual({ ...completion, observed: trace.map(([, n]) => n) }, nativeResult)
+    assert.throws(() => compile({ ...sources, './m1.js': sources['./m1.js'].replace('throw 999', 'throw other') }),
+      /Expected bounded scalar throw/)
+    assert.throws(() => createLinkedModuleStepper(plan, { fixtureReplies: [] }), /Invalid fixture reply sequence/)
   }
 })

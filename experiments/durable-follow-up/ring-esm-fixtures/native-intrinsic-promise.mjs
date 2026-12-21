@@ -1,5 +1,7 @@
 const fixture = process.argv[2]
 const choices = {
+  'chain-reject': () => import('./chain-reject/c.js'),
+  'chain-recover': () => import('./chain-recover/c.js'),
   'branch-fulfill': () => import('./branch-fulfill/c.js'),
   'branch-recover': () => import('./branch-recover/c.js'),
   'branch-pass': () => import('./branch-pass/c.js'),
@@ -21,7 +23,8 @@ catch (error) {
   rejection = error
   status = 'PromiseRejection'
 }
-const reactionScalar = fixture === 'then-ok' ? await Promise.resolve(42).then(x => x + 5) :
+const reactionScalar = fixture === 'chain-recover' ? await Promise.resolve(42).then(x => { throw 7; }, e => { throw 888; }).then(x => { throw 999; }, e => e + 5) :
+  fixture === 'then-ok' ? await Promise.resolve(42).then(x => x + 5) :
   fixture === 'branch-fulfill' ? await Promise.resolve(42).then(x => x + 1, e => { throw 777; }) :
   fixture === 'branch-recover' ? await Promise.reject(42).then(x => { throw 777; }, e => e + 5) : undefined
 process.stdout.write(JSON.stringify({ status, observed, rejection, reactionScalar }))

@@ -444,3 +444,12 @@ not callback code; body resume and module settlement remain distinct.
 Native controls include a deliberately throwing unused arm on both
 fulfillment and recovery, explicit absence/rethrow, and a selected literal
 throw. No multi-stage chain, arbitrary call, host Promise or thenable.
+
+`portable-linked-module-intrinsic-chain-scc/1` admits exactly two direct
+`.then` stages over the same intrinsic integer seed. Each stage has one or
+two bounded scalar recipe slots. The scheduler queues one reaction per
+stage and passes its fulfillment/rejection bit and scalar to the next,
+then queues the owned await resume and module settlement. Native controls
+show a selected throw of 7 recovered to 12 by the second stage, and rejection
+42 passed through both stages. Unselected recipes are validated but never
+run. No host replies, adoption, thenables or arbitrary callbacks are admitted.

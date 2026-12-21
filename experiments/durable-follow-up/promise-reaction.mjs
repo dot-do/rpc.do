@@ -14,3 +14,6 @@ export function runScalarReaction(fulfilled, scalar, onFulfilled, onRejected) {
   if (op === 'add') return [true, scalar + n, op]
   return [false, op === 'throw-input' ? scalar : n, op]
 }
+
+export const isTwoStageScalarChain = (stages) => Array.isArray(stages) && stages.length === 2 &&
+  stages.every((pair) => Array.isArray(pair) && pair.length === 2 && pair.every(isScalarReaction))

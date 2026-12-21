@@ -1,4 +1,4 @@
-import { boundedPromiseInteger, isScalarReaction, runScalarReaction } from './promise-reaction.mjs'
+import { boundedPromiseInteger, isScalarReaction, isTwoStageScalarChain, runScalarReaction } from './promise-reaction.mjs'
 
 // Experimental scheduler oracle, not a wire admission/execution path.
 // Closed inert operations only: observe scalar, and at most one modeled await.
@@ -38,11 +38,17 @@ export function createSccTransitionStepper(entry, records, execute, splitReactio
         awaits++
         continue
       }
+      if (Array.isArray(op) && op[0] === 'promise-chain-await' && op.length === 4 &&
+        splitReactions && !manualReplies && typeof op[1] === 'boolean' && boundedPromiseInteger(op[2]) &&
+        isTwoStageScalarChain(op[3])) {
+        awaits++
+        continue
+      }
       if (!Array.isArray(op) || op.length !== 2) throw Error('Invalid reference operation')
       if (op[0] === 'await' && typeof op[1] === 'boolean') awaits++
       else if (!(execute && op[0] === 'step' && Number.isSafeInteger(op[1])) && !(op[0] === 'observe' && Number.isSafeInteger(op[1]))) throw Error('Invalid reference operation')
     }
-    map.set(id, { id, requests: [...requests], body: structuredClone(body), hasTla: body.some(([op]) => op === 'await' || op === 'promise-await' || op === 'promise-then-await' || op === 'promise-branch-await'),
+    map.set(id, { id, requests: [...requests], body: structuredClone(body), hasTla: body.some(([op]) => op === 'await' || op === 'promise-await' || op === 'promise-then-await' || op === 'promise-branch-await' || op === 'promise-chain-await'),
       phase: 'new', occurrences: 0, index: null, low: null, root: null, pending: 0, parents: [], order: null, pc: 0 })
   }
   if (awaits > 2 || !map.has(entry) || [...map.values()].some((m) => m.requests.some((id) => !map.has(id)))) {
@@ -54,7 +60,10 @@ export function createSccTransitionStepper(entry, records, execute, splitReactio
     while (m.pc < m.body.length) {
       const [op, value, scalar, increment, onRejected] = m.body[m.pc++]
       if (op === 'observe') trace.push([m.id, value])
-      else if (op === 'promise-branch-await') {
+      else if (op === 'promise-chain-await') {
+        jobs.push([m, value, 'then', undefined, scalar, undefined, increment[0], increment, 0])
+        return
+      } else if (op === 'promise-branch-await') {
         jobs.push([m, value, 'then', undefined, scalar, undefined, [increment, onRejected]])
         return
       } else if (op === 'promise-then-await') {
@@ -148,11 +157,12 @@ export function createSccTransitionStepper(entry, records, execute, splitReactio
     pc: m.pc, order: m.order, pending: m.pending, parents: m.parents.map(({ id }) => id),
   }))
   let started = false, stepIndex = 0
-  const describeJob = ([m, outcome, kind = 'settle', occurrence, scalar, increment, handlers]) => ({
+  const describeJob = ([m, outcome, kind = 'settle', occurrence, scalar, increment, handlers, chain, stage]) => ({
     kind, url: m.id, outcome, ...(manualReplies && kind === 'resume' ? { occurrence } : {}),
     ...(scalar !== undefined ? { scalar } : {}),
     ...(increment !== undefined ? { increment } : {}),
     ...(handlers ? { handlers: structuredClone(handlers) } : {}),
+    ...(chain ? { stage: stage + 1 } : {}),
   })
   function snapshot() {
     return { step: stepIndex, records: snapshotRecords(),
@@ -184,14 +194,16 @@ export function createSccTransitionStepper(entry, records, execute, splitReactio
       const [queued] = jobs.splice(index, 1)
       if (reply !== undefined) queued[1] = reply.fulfilled
       job = describeJob(queued)
-      const [m, ok, , , scalar, increment, handlers] = queued
+      const [m, ok, , , scalar, increment, handlers, chain, stage] = queued
       if (job.kind === 'then') {
         // The admitted handler is pure integer addition. A rejection does
         // not call the fulfillment handler; it preserves its original value.
         const [fulfilled, value, action] = runScalarReaction(ok, scalar, handlers ? handlers[0] : ['add', increment],
           handlers ? handlers[1] : null)
         if (handlers) transitions.push(['select-handler', m.id, ok ? 'fulfill' : 'reject', action])
-        jobs.push([m, fulfilled, 'resume', ++m.occurrences, value])
+        if (chain && stage + 1 < chain.length) {
+          jobs.push([m, fulfilled, 'then', undefined, value, undefined, chain[stage + 1], chain, stage + 1])
+        } else jobs.push([m, fulfilled, 'resume', ++m.occurrences, value])
       } else if (job.kind === 'resume') {
         if (ok === true) body(m, true)
         else jobs.push([m, scalar === undefined ? 'FixtureRejection' : 'PromiseRejection', 'settle', undefined, scalar])
