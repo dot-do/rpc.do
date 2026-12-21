@@ -5763,19 +5763,35 @@ test('owned class argument must settle before allocation and only scalar receive
     {owner:'private-same',profile:privateProfile,artifact:sameBrandValues,run:runBrand},
     {owner:'private-alt',profile:privateProfile,artifact:changedBrandValues,run:runBrand},
   ])
+  const superRunner=await load('super-wire/portable-class.mjs')
+  const {emitTypeScriptModuleArtifact:emitSuper}=await load('super-wire/portable-ts.mjs')
+  const typedSuper=typedDerived
+    .replace('this.base + delta; }','this.base + delta; } read(): Count { return this.base; }')
+    .replace('this.derived + 5; }','this.derived + 5; } override read(): Count { return super.read() + this.derived; }')
+    .replace('obj.base, obj.derived','obj.base, obj.read()')
+  const compileSuper=(source)=>{
+    const {entry:which,javascript:emission}=emitSuper({'./state.ts':'export {};',
+      './types.ts':'export type Count = number; export type Fields = [Count, Count];','./entry.ts':source}).moduleArtifact
+    return emission[which]
+  }
+  const method=superRunner.lowerDerivedClass(compileSuper(typedSuper))
+  assert.throws(()=>superRunner.lowerDerivedClass(compileSuper(typedSuper.replace('super.read()','this.read()'))),/Outside/)
+  const superProfile='portable-owned-super-method/1'
+  const superOwners=new Set(['super-zero','super-six'])
   const newer='portable-owned-derived-class-argument/1'
   const derivedPlans=new Map([['derived',standard],['shifted',shifted],['derived-reject',standard]])
-  const owners=['different','same','reject',...derivedPlans.keys()]
+  const owners=['different','same','reject',...derivedPlans.keys(),...superOwners]
   const fixtures=new Map([['different',4],['same',8],['reject','unavailable'],
-    ['derived',4],['shifted',4],['derived-reject','unavailable']])
+    ['derived',4],['shifted',4],['derived-reject','unavailable'],['super-zero',0],['super-six',6]])
   const active=new Map(),allocations=new Map(),published=[]
   let requests=0
   class Endpoint extends RpcTarget{
     open(owner,reader,submitted){
       const adopted=derivedPlans.get(owner)
-      assert(reader===(adopted?newer:profile)&&fixtures.has(owner)&&!active.has(owner),'wrong constructor reader or owner')
-      assert.deepEqual(submitted,adopted??plan,'unregistered class artifact')
-      const frame=adopted?derived.beginDerivedClass(adopted):begin(plan)
+      const methodOwner=superOwners.has(owner)
+      assert(reader===(methodOwner?superProfile:adopted?newer:profile)&&fixtures.has(owner)&&!active.has(owner),'wrong constructor reader or owner')
+      assert.deepEqual(submitted,methodOwner?method:adopted??plan,'unregistered class artifact')
+      const frame=methodOwner?superRunner.beginDerivedClass(method):adopted?derived.beginDerivedClass(adopted):begin(plan)
       active.set(owner,frame)
       allocations.set(owner,frame.heap.length)
       return {receipt:{owner,...frame.request},phase:'waiting',allocationCount:frame.heap.length}
@@ -5793,7 +5809,8 @@ test('owned class argument must settle before allocation and only scalar receive
       }
       const adopted=derivedPlans.get(owner)
       const payload={id:frame.request.id,value}
-      const {heap,result,trace}=adopted?derived.finishDerivedClass(adopted,payload):finish(plan,payload)
+      const {heap,result,trace}=superOwners.has(owner)?superRunner.finishDerivedClass(method,payload):
+        adopted?derived.finishDerivedClass(adopted,payload):finish(plan,payload)
       allocations.set(owner,heap.length)
       active.delete(owner)
       published.push(owner)
@@ -5824,22 +5841,27 @@ test('owned class argument must settle before allocation and only scalar receive
     const result=reference().then((observations)=>({status:'ok',observations}),reason=>({status:'argument-rejected',reason,allocationCount:0}))
     return {resolve,reject,tape,result}
   }
-  const nativeDerived=(shift)=>{
+  const nativeDerived=(shift,withMethod=false)=>{
     let resolve,reject
     const gate=new Promise((yes,no)=>{resolve=yes;reject=no}),trace=[]
     async function reference(){
-      class Base{base=(trace.push('base-field'),3);constructor(delta){trace.push('base-body');this.base+=delta}}
+      class Base{
+        base=(trace.push('base-field'),3)
+        constructor(delta){trace.push('base-body');this.base+=delta}
+        read(){trace.push('base-method');return this.base}
+      }
       class Derived extends Base{
         derived=(trace.push('derived-field'),this.base+7)
         constructor(delta){super(delta+shift);trace.push('derived-body');this.derived+=5}
+        read(){trace.push('derived-method');return super.read()+this.derived}
       }
       const obj=new Derived(await gate)
-      return [obj.base,obj.derived]
+      return [obj.base,withMethod?obj.read():obj.derived]
     }
     const result=reference().then((observations)=>({status:'ok',observations,trace}),reason=>({status:'argument-rejected',reason,allocationCount:0}))
     return {resolve,reject,tape:trace,result}
   }
-  const refs=[native(),native(),native(),nativeDerived(2),nativeDerived(4),nativeDerived(2)]
+  const refs=[native(),native(),native(),nativeDerived(2),nativeDerived(4),nativeDerived(2),nativeDerived(2,true),nativeDerived(2,true)]
   const saved=globalThis.fetch,endpoint=new Endpoint()
   globalThis.fetch=(url,init)=>{requests++;return newHttpBatchRpcResponse(new Request(url,init),endpoint)}
   try{
@@ -5854,9 +5876,12 @@ test('owned class argument must settle before allocation and only scalar receive
     await assert.rejects(async()=>rpc.privateBrand('private-same',newer,sameBrandValues),/unregistered artifact owner or profile/)
     await assert.rejects(async()=>rpc.privateBrand('private-same',privateProfile,sameBrandValues,{brands:[0,0]}),/no external private brand descriptor/)
     assert.deepEqual(brandRuns,[])
+    await assert.rejects(async()=>rpc.open('super-zero',newer,method),/wrong constructor reader/)
+    await assert.rejects(async()=>rpc.open('super-zero',superProfile,standard),/unregistered class artifact/)
     const startRequests=requests
-    const [a,b,c,d,e,f,p,brandSame,brandAlt]=await Promise.all([...owners.map((owner)=>rpc.open(owner,derivedPlans.has(owner)?newer:profile,
-      derivedPlans.get(owner)??plan)),rpc.earlier(),rpc.privateBrand('private-same',privateProfile,sameBrandValues),
+    const [a,b,c,d,e,f,g,h,p,brandSame,brandAlt]=await Promise.all([...owners.map((owner)=>rpc.open(owner,
+      superOwners.has(owner)?superProfile:derivedPlans.has(owner)?newer:profile,
+      superOwners.has(owner)?method:derivedPlans.get(owner)??plan)),rpc.earlier(),rpc.privateBrand('private-same',privateProfile,sameBrandValues),
       rpc.privateBrand('private-alt',privateProfile,changedBrandValues)])
     assert.equal(requests-startRequests,1)
     function nativeBrand(first,second){
@@ -5871,24 +5896,29 @@ test('owned class argument must settle before allocation and only scalar receive
     assert.deepEqual([brandSame,brandAlt],[{reads:[4,4],caughtBrandMismatch:true},{reads:[9,7],caughtBrandMismatch:true}])
     assert.deepEqual(brandRuns,[[4,4,true],[9,7,true]])
     assert.deepEqual(p,{done:false,value:22})
-    assert([a,b,c,d,e,f].every((x)=>x.phase==='waiting'&&x.allocationCount===0))
+    assert([a,b,c,d,e,f,g,h].every((x)=>x.phase==='waiting'&&x.allocationCount===0))
     assert(refs.every(({tape})=>tape.length===0))
     await assert.rejects(async()=>rpc.deliver('same',a.receipt),/wrong constructor argument receipt/)
     await assert.rejects(async()=>rpc.deliver('different',a.receipt,8),/cannot supply/)
     await assert.rejects(async()=>rpc.deliver('derived',e.receipt),/wrong constructor argument receipt/)
-    assert.deepEqual([...allocations.values()],[0,0,0,0,0,0]);assert.deepEqual(published,[])
-    const responses=await Promise.all([a,b,c,d,e,f].map(({receipt})=>rpc.deliver(receipt.owner,receipt)))
+    await assert.rejects(async()=>rpc.deliver('super-zero',d.receipt),/wrong constructor argument receipt/)
+    assert.deepEqual([...allocations.values()],[0,0,0,0,0,0,0,0]);assert.deepEqual(published,[])
+    const responses=await Promise.all([a,b,c,d,e,f,g,h].map(({receipt})=>rpc.deliver(receipt.owner,receipt)))
     refs[0].resolve(4);refs[1].resolve(8);refs[2].reject('unavailable')
-    refs[3].resolve(4);refs[4].resolve(4);refs[5].reject('unavailable')
+    refs[3].resolve(4);refs[4].resolve(4);refs[5].reject('unavailable');refs[6].resolve(0);refs[7].resolve(6)
     assert.deepEqual(responses,await Promise.all(refs.map(({result})=>result)))
     assert.deepEqual(responses.slice(0,2).map(({observations})=>observations),[[7,11,false],[11,11,false]])
     assert.deepEqual(responses.slice(3,5).map(({observations})=>observations),[[9,21],[11,23]])
     const order=['base-field','base-body','derived-field','derived-body']
-    assert.deepEqual(refs.map(({tape})=>tape),[
-      ['field',['ctor',4],'field',['ctor',8]],['field',['ctor',8],'field',['ctor',8]],[],order,order,[],
+    const methodOrder=[...order,'derived-method','base-method']
+    assert.deepEqual(responses.slice(6),[
+      {status:'ok',observations:[5,22],trace:methodOrder},{status:'ok',observations:[11,34],trace:methodOrder},
     ])
-    assert.deepEqual([...allocations.values()],[2,2,0,1,1,0])
-    assert.deepEqual(published,['different','same','derived','shifted'])
+    assert.deepEqual(refs.map(({tape})=>tape),[
+      ['field',['ctor',4],'field',['ctor',8]],['field',['ctor',8],'field',['ctor',8]],[],order,order,[],methodOrder,methodOrder,
+    ])
+    assert.deepEqual([...allocations.values()],[2,2,0,1,1,0,1,1])
+    assert.deepEqual(published,['different','same','derived','shifted','super-zero','super-six'])
     await assert.rejects(async()=>rpc.deliver('different',a.receipt),/no owned constructor argument/)
   }finally{globalThis.fetch=saved}
 })

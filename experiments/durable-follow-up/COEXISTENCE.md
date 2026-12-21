@@ -856,3 +856,11 @@ flag only. A separately registered alternate value pair works; substituting
 it, forging brand metadata, or switching the reader under the original
 registration fails before execution. This is a bounded private-field
 fixture, not a general object or reflective brand interface.
+
+Exact `e81354a` with unchanged typed emission from `cb41ad2` adds an
+opt-in super-method reader alongside base, derived constructor, and
+private brand. Lookup begins at the base method but keeps the same
+derived receiver: reads return [5,22] and [11,34] with a derived-method,
+base-method trace after normal initialization. Native matches both.
+Under the wrong generation or owner no receiver is allocated; recursive
+replacement of the source super call is outside the bounded profile.
