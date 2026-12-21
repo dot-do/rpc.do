@@ -4,7 +4,11 @@ import {
 } from './ordinary-translation-witness.mjs'
 
 export const ordinaryPureCertificateFormat = 'portable-ordinary-pure-certificate/1'
+export const ordinaryAbruptCertificateFormat = 'portable-ordinary-abrupt-certificate/1'
 const claim = 'one-argument-f64-small-integer/1'
+const abruptClaim = 'one-argument-f64-small-integer-throw-finally-return/1'
+const abruptFlow = Object.freeze(['initialize-const', 'protected-throw<number>', 'enter-finally-with-throw<number>',
+  'cleanup-return<number>', 'public-return<number>'])
 const fail = message => { throw Error('Ordinary pure certificate ' + message) }
 const need = (value, message = 'rule mismatch') => { if (!value) fail(message) }
 const exact = (left, right) => Object.is(left, right)
@@ -30,36 +34,58 @@ const proposalRules = Object.freeze({
   ConstantBody: 'bind-const', Decimal: 'literal', Formal: 'formal', ScopedRead: 'read-const',
   Sum: 'add-ltr', LessThan: 'less-ltr', Select: 'select-lazy',
 })
-function propose(source, target) {
-  const rule = proposalRules[source.rule]
+function propose(source, target, cleanupReturnSpan) {
+  const rule = proposalRules[source.rule] ?? (cleanupReturnSpan && {
+    TryThrowFinallyReturn: 'finally-replace-throw', ThrowValue: 'protected-throw-number',
+  }[source.rule])
   need(typeof rule === 'string' && source.children.length === target.children.length, 'unsupported pure grammar')
   return { rule, span: source.span, operand: target.path, datum: source.value,
-    premises: source.children.map((child, index) => propose(child, target.children[index])) }
+    premises: source.children.map((child, index) => {
+      const term = propose(child, target.children[index], cleanupReturnSpan)
+      return rule === 'finally-replace-throw' && index === 1 ?
+        { rule: 'cleanup-return-number', span: cleanupReturnSpan, operand: target.children[index].path, datum: null, premises: [term] } :
+        term
+    }) }
 }
 
-export function createOrdinaryPureCertificate(source, envelope, selector) {
+function createCertificate(source, envelope, selector, abrupt) {
   const left = projectOrdinaryTranslationSourceWithBinders(source, selector)
   const right = projectOrdinaryTranslationTarget(envelope, selector)
-  const certificate = { format: ordinaryPureCertificateFormat, claim, module: selector.module, binding: selector.binding,
-    instruction: right.instruction, formal: left.argument, proof: propose(left.tree, right.tree) }
-  verifyOrdinaryPureCertificate(source, envelope, selector, certificate)
+  if (abrupt) need(left.cleanupReturnSpan, 'expected a protected throw and cleanup return')
+  const certificate = { format: abrupt ? ordinaryAbruptCertificateFormat : ordinaryPureCertificateFormat,
+    claim: abrupt ? abruptClaim : claim, module: selector.module, binding: selector.binding,
+    instruction: right.instruction, formal: left.argument,
+    ...(abrupt ? { flow: [...abruptFlow] } : {}),
+    proof: propose(left.tree, right.tree, abrupt ? left.cleanupReturnSpan : undefined) }
+  verifyCertificate(source, envelope, selector, certificate, abrupt)
   return certificate
 }
 
-export function verifyOrdinaryPureCertificate(source, envelope, selector, certificate) {
-  const packet = values(certificate, ['format', 'claim', 'module', 'binding', 'instruction', 'formal', 'proof'])
-  need(packet.format === ordinaryPureCertificateFormat && packet.claim === claim && packet.module === selector.module &&
+export const createOrdinaryPureCertificate = (source, envelope, selector) => createCertificate(source, envelope, selector, false)
+export const createOrdinaryAbruptCertificate = (source, envelope, selector) => createCertificate(source, envelope, selector, true)
+
+export const verifyOrdinaryPureCertificate = (source, envelope, selector, certificate) =>
+  verifyCertificate(source, envelope, selector, certificate, false)
+export const verifyOrdinaryAbruptCertificate = (source, envelope, selector, certificate) =>
+  verifyCertificate(source, envelope, selector, certificate, true)
+
+function verifyCertificate(source, envelope, selector, certificate, abrupt) {
+  const format = abrupt ? ordinaryAbruptCertificateFormat : ordinaryPureCertificateFormat
+  const expectedClaim = abrupt ? abruptClaim : claim
+  const packet = values(certificate, ['format', 'claim', 'module', 'binding', 'instruction', 'formal', 'proof', ...(abrupt ? ['flow'] : [])])
+  need(packet.format === format && packet.claim === expectedClaim && packet.module === selector.module &&
     packet.binding === selector.binding, 'selector or claim mismatch')
+  if (abrupt) need(anchor(packet.flow, abruptFlow), 'protected/cleanup event order mismatch')
   const left = projectOrdinaryTranslationSourceWithBinders(source, selector)
   const right = projectOrdinaryTranslationTarget(envelope, selector)
   need(packet.instruction === right.instruction && packet.formal === left.argument, 'definition or formal mismatch')
 
-  let checked = 0
+  let checked = 0, completions
   // Return the conclusion type only after the rule and every ordered premise
   // have both independently projected trees as evidence. env is lexical, not
   // a runtime valuation. This function never calls either evaluator.
   function prove(source, target, proof, env, depth) {
-    need(depth <= 6 && ++checked <= 20, 'proof bounds exceeded')
+    need(depth <= 6 && ++checked <= (abrupt ? 23 : 20), 'proof bounds exceeded')
     const term = values(proof, ['rule', 'span', 'operand', 'datum', 'premises'])
     need(anchor(term.span, source.span) && anchor(term.operand, target.path), 'source or operand anchor mismatch')
     const leaves = vector(term.premises, source.children.length)
@@ -78,6 +104,32 @@ export function verifyOrdinaryPureCertificate(source, envelope, selector, certif
         need(depth === 0 && env.local === undefined && source.value === target.value &&
           source.value !== env.formal && step(0) === 'number', 'initializer/binding mismatch')
         need(step(1, { ...env, local: source.value }) === 'number', 'body scope mismatch')
+        return type
+      }
+      case 'protected-throw-number': {
+        need(abrupt, 'unsupported pure grammar')
+        form('ThrowValue', 'throw-number', 'completion', 1)
+        need(step(0) === 'number', 'protected throw payload mismatch')
+        return 'throw<number>'
+      }
+      case 'finally-replace-throw': {
+        need(abrupt && left.cleanupReturnSpan, 'unsupported pure grammar')
+        const type = form('TryThrowFinallyReturn', 'finally-return', 'number', 2)
+        need(step(0) === 'throw<number>', 'expected pending numeric throw')
+        const cleanup = values(leaves[1], ['rule', 'span', 'operand', 'datum', 'premises'])
+        need(cleanup.rule === 'cleanup-return-number' && cleanup.datum === null &&
+          anchor(cleanup.span, left.cleanupReturnSpan) && anchor(cleanup.operand, target.children[1].path),
+        'cleanup return anchor/type mismatch')
+        const [returned] = vector(cleanup.premises, 1)
+        checked++
+        const cleanupCompletion = prove(source.children[1], target.children[1], returned, env, depth + 1) === 'number' ?
+          'return<number>' : null
+        need(cleanupCompletion === 'return<number>', 'cleanup must replace the pending throw with a numeric return')
+        completions = {
+          pending: { kind: 'throw', type: 'number', valueOperand: target.children[0].children[0].path },
+          cleanup: { kind: 'return', type: 'number', valueOperand: target.children[1].path },
+          public: { kind: 'return', selected: 'cleanup' },
+        }
         return type
       }
       case 'literal':
@@ -106,5 +158,5 @@ export function verifyOrdinaryPureCertificate(source, envelope, selector, certif
   }
   need(prove(left.tree, right.tree, packet.proof, { formal: left.argument, local: undefined }, 0) === 'number',
     'unexpected conclusion')
-  return { format: ordinaryPureCertificateFormat, claim, checked }
+  return { format, claim: expectedClaim, checked, ...(abrupt ? { flow: [...abruptFlow], completions } : {}) }
 }

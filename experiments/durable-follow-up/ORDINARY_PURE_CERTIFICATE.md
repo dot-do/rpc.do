@@ -73,3 +73,38 @@ arms and check stale proof terms, lexical-binding mistakes, reordered
 operands and swapped arms, an altered literal including target negative
 zero, proof data accessors, and rejected abrupt grammar. These are sanity
 and negative controls, not the proof.
+
+## Protected throw and replacement return
+
+The separate `portable-ordinary-abrupt-certificate/1` seals an already
+admitted body `const x = E; try { throw L } finally { return R }`.
+Its two control rules check that the protected operand is the actual
+`throw-number` instruction with an inductively checked numeric payload,
+and that the cleanup return statement (including its keyword) corresponds
+to the cleanup operand of `finally-return` and has a numeric proof. The
+const initialization, protected throw, pending entering finally, cleanup
+return, and public return transitions retain that order. The result
+exposes separate checked operand paths for the pending throw and selected
+return, not a single expression standing in for both. These paths are
+symbolic pointers into inert IR, not reported actual runtime values.
+
+**Extension of the lemma.** Under the same related valuations, modeled
+fresh const initialization happens first and both sides get the same
+initialized local. By the expression induction the left/protected
+expression evaluates in matching order to equal Number `p`. Assuming
+the source and target throw rules and journal surfaces are faithful, the
+pending completion is `Throw(p)` on both sides before either enters the
+cleanup. Only then does the cleanup evaluate; its guard is ordered before
+the selected arm, and the dormant arm produces no effects. Its inductive
+proof gives equal Number `q`. Each completion algebra replaces the pending
+`Throw(p)` with `Return(q)`; the observable public outcome is `q`,
+but equivalence also requires the earlier protected payload and evaluation
+order. Equal answers with distinct pending throws therefore do not prove
+interchangeability. The existing safe numeric bound also covers the
+protected and cleanup expressions because all their nodes share the same
+source grammar budget. These are modeled internal diagnostics, not a
+claim that native external code can observe a throw overridden by finally;
+native controls confirm the public result while target event tests check
+the separate protected evidence. No arbitrary host effects, catch, normal
+cleanup, loops, nested handlers, async work, optimization, or machine
+checked runtime proof is covered.

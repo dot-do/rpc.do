@@ -6,6 +6,7 @@ import { fileURLToPath } from 'node:url'
 import { compileNamespaceSourceMapping } from './linked-source-manifest.mjs'
 import { runBoundedOrdinaryCall } from './bounded-recursion.mjs'
 import {
+  createOrdinaryAbruptCertificate, ordinaryAbruptCertificateFormat, verifyOrdinaryAbruptCertificate,
   createOrdinaryPureCertificate, ordinaryPureCertificateFormat, verifyOrdinaryPureCertificate,
 } from './ordinary-translation-certificate.mjs'
 
@@ -86,4 +87,73 @@ test('structural Number equality rejects stale signed-zero IR despite ordinary e
   const abrupt = new URL('../ordinary-witness-abrupt/entry.mjs', base)
   const abruptSource = readFileSync(abrupt, 'utf8')
   assert.throws(() => createOrdinaryPureCertificate(abruptSource, compile(abruptSource), selector), /unsupported pure grammar/)
+})
+
+const abruptFixtures = new URL('./lexical-callable-fixtures/ordinary-abrupt-certificate/', import.meta.url)
+const abruptSource = name => readFileSync(new URL(name + '/entry.mjs', abruptFixtures), 'utf8')
+const abruptEvents = new Set(['initialize-local', 'branch', 'throw-number', 'enter-finally', 'return-finally'])
+
+test('protected and cleanup terms distinguish same public answer with two different pending throws', () => {
+  for (const mode of ['a', 'b']) {
+    const source = abruptSource(mode), envelope = compile(source)
+    const certificate = createOrdinaryAbruptCertificate(source, envelope, selector)
+    const verified = verifyOrdinaryAbruptCertificate(source, envelope, selector, copy(certificate))
+    assert.equal(verified.format, ordinaryAbruptCertificateFormat)
+    assert.deepEqual(verified.flow, ['initialize-const', 'protected-throw<number>', 'enter-finally-with-throw<number>',
+      'cleanup-return<number>', 'public-return<number>'])
+    assert.deepEqual(verified.completions, {
+      pending: { kind: 'throw', type: 'number', valueOperand: [1, 3, 1, 1] },
+      cleanup: { kind: 'return', type: 'number', valueOperand: [1, 3, 2] },
+      public: { kind: 'return', selected: 'cleanup' },
+    })
+    const protectedBlock = certificate.proof.premises[1]
+    assert.equal(protectedBlock.rule, 'finally-replace-throw')
+    const [attempt, cleanup] = protectedBlock.premises
+    assert.equal(attempt.rule, 'protected-throw-number')
+    assert.equal(cleanup.rule, 'cleanup-return-number')
+    assert.equal(source.slice(...cleanup.span), 'return n < 3 ? prior + 5 : prior + 7')
+    assert.deepEqual(cleanup.operand, [1, 3, 2])
+    const target = emitted(envelope, certificate)
+    const modeled = [0, 2, 3].map(n => runBoundedOrdinaryCall('./entry.mjs:f', target,
+      () => assert.fail('Unexpected effect call'), n, 1))
+    assert.deepEqual(modeled.map(item => item.result), [7, 9, 12])
+    for (const [index, n] of [0, 2, 3].entries()) {
+      const thrown = n + 2 + (mode === 'a' ? 10 : 20)
+      const owner = './entry.mjs:f'
+      assert.deepEqual(modeled[index].events.filter(([name]) => abruptEvents.has(name)), [
+        ['initialize-local', owner, 'prior', n + 2],
+        ['throw-number', owner, thrown],
+        ['enter-finally', owner, { kind: 'throw', reason: 'number', value: thrown }],
+        ['branch', owner, n < 3],
+        ['return-finally', owner, [7, 9, 12][index]],
+      ])
+    }
+    const native = JSON.parse(execFileSync('node', ['--max-old-space-size=32',
+      fileURLToPath(new URL('native.mjs', abruptFixtures)), mode], { timeout: 2000, maxBuffer: 8192, env: { PATH: process.env.PATH } }))
+    assert.deepEqual(native, { trace: [9, modeled[0].result], latest: modeled[2].result })
+  }
+})
+
+test('abrupt proof rejects same-answer mutations, reordered effects, and wrong terminal typing', () => {
+  const source = abruptSource('a'), next = abruptSource('b')
+  const envelope = compile(source), nextEnvelope = compile(next)
+  const certificate = createOrdinaryAbruptCertificate(source, envelope, selector)
+  assert.throws(() => verifyOrdinaryAbruptCertificate(next, nextEnvelope, selector, certificate), /certificate/)
+  assert.throws(() => verifyOrdinaryAbruptCertificate(source, nextEnvelope, selector, certificate), /certificate/)
+  for (const mutate of [
+    proof => { [proof.flow[1], proof.flow[2]] = [proof.flow[2], proof.flow[1]] },
+    proof => { proof.proof.premises[1].premises.reverse() },
+    proof => { proof.proof.premises[1].premises[1].rule = 'protected-throw-number' },
+    proof => { proof.proof.premises[1].premises[1].span = proof.proof.premises[1].premises[1].premises[0].span },
+    proof => { proof.proof.premises[1].premises[0].premises[0].premises.reverse() },
+  ]) {
+    const forged = copy(certificate)
+    mutate(forged)
+    assert.throws(() => verifyOrdinaryAbruptCertificate(source, envelope, selector, forged), /certificate/)
+  }
+  const forged = structuredClone(envelope)
+  const control = emitted(forged, certificate)[1][3]
+  ;[control[1], control[2]] = [control[2], control[1]]
+  assert.throws(() => verifyOrdinaryAbruptCertificate(source, forged, selector, certificate), /target relation mismatch/)
+  assert.throws(() => verifyOrdinaryPureCertificate(source, envelope, selector, certificate), /certificate/)
 })

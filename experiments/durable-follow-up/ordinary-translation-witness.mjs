@@ -69,7 +69,7 @@ function parseSourceDeclaration(source, module, binding, includeBinders = false)
     throw Error('Outside ordinary translation source expression grammar')
   }
   const init = read(decl.initializer, false)
-  let result
+  let result, cleanupReturnSpan
   if (ts.isReturnStatement(last) && last.expression) result = read(last.expression, true)
   else {
     check(ts.isTryStatement(last) && !last.catchClause && last.finallyBlock &&
@@ -78,6 +78,7 @@ function parseSourceDeclaration(source, module, binding, includeBinders = false)
     const [attempt] = last.tryBlock.statements, [cleanup] = last.finallyBlock.statements
     check(ts.isThrowStatement(attempt) && attempt.expression && ts.isReturnStatement(cleanup) && cleanup.expression,
       'Expected one numeric throw and finally return')
+    cleanupReturnSpan = span(cleanup)
     const thrown = read(attempt.expression, true), returned = read(cleanup.expression, true)
     check(thrown.type === 'number' && returned.type === 'number', 'Expected numeric abrupt and cleanup premises')
     result = { rule: 'TryThrowFinallyReturn', type: 'number', span: span(last), value: null,
@@ -85,7 +86,7 @@ function parseSourceDeclaration(source, module, binding, includeBinders = false)
   }
   check(init.type === 'number' && result.type === 'number', 'Expected numeric ordinary translation result')
   const tree = { rule: 'ConstantBody', type: 'number', span: span(fn.body), children: [init, result], value: name }
-  return includeBinders ? { argument, tree } : tree
+  return includeBinders ? { argument, tree, ...(cleanupReturnSpan ? { cleanupReturnSpan } : {}) } : tree
 }
 
 export const projectOrdinaryTranslationSourceWithBinders = (source, { module, binding }) => parseSourceDeclaration(source, module, binding, true)
