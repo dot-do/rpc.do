@@ -31994,3 +31994,147 @@ test('optional structural and process diagnostics check already-registered DAG a
     assert(results.every(outcome=>['diagnostic','proof','checked','contract','nodes','steps'].every(k=>!Object.hasOwn(outcome,k))))
   }finally{globalThis.fetch=saved}
 })
+
+test('optional SCC and active join certificates leave registered artifact authority unchanged', async () => {
+  const {fileURLToPath}=await import('node:url')
+  const {default:ts}=await import('typescript')
+  const entry='./entry.mjs',target='./target.mjs',unused='./unused.mjs',plainUrls=[entry,'./left.mjs','./right.mjs',target,unused]
+  const leaf='./leaf.mjs',relay='./relay.mjs',other='./other.mjs',cases=[]
+  function checkedSource(base,mode,urls=plainUrls){
+  const path=url=>fileURLToPath(new URL(mode+'/'+url,base))
+  const options={strict:true,checkJs:true,allowJs:true,noEmit:true,types:[],lib:['lib.es2022.d.ts'],
+    libReplacement:false,target:ts.ScriptTarget.ES2022,module:ts.ModuleKind.ESNext,moduleResolution:ts.ModuleResolutionKind.Bundler}
+  const host=ts.createCompilerHost(options),get=host.getSourceFile.bind(host),ambient=path('fixture.d.ts')
+  host.getSourceFile=(file,...args)=>file===ambient?ts.createSourceFile(file,'declare function observe(value:number|boolean):void;',args[0]):get(file,...args)
+  const program=ts.createProgram([ambient,...urls.map(path)],options,host)
+  assert.equal(ts.version,'5.9.3')
+  assert.deepEqual(ts.getPreEmitDiagnostics(program).map(d=>ts.flattenDiagnosticMessageText(d.messageText,' ')),[])
+  return Object.fromEntries(urls.map(url=>{
+    const code=readFileSync(path(url),'utf8')
+    assert.equal(program.getSourceFile(path(url)).text,code)
+    return [url,code]
+  }))
+}
+
+  async function lane(pin){
+    const {compileStaticGraph}=await load(pin+'/static-esm-graph.mjs')
+    const {lowerLinkedModuleEnvelope}=await load(pin+'/linked-module-envelope.mjs')
+    const {readDeferredImportCut:read,encodeDeferredImportCut:encode,runDeferredImportReference:ref}
+      =await load(pin+'/deferred-import-program-cut.mjs')
+    const {inspectDeferredImportCutAdapter}=await load(pin+'/deferred-import-program-cut-adapter.mjs')
+    return {pin,read,ref,compile:(source,dynamic,rootEntry=entry)=>encode(lowerLinkedModuleEnvelope(compileStaticGraph(source,rootEntry,{dynamic}))),
+      run:raw=>inspectDeferredImportCutAdapter(raw,{readDeferredImportCut:read})}
+  }
+
+  const scc=await lane('mixed-computed-scc-certificate'),active=await lane('mixed-computed-active-certificate')
+  const {certifyDeferredSccCheckpoints:certifyScc}=await load(scc.pin+'/deferred-scc-certificate.mjs')
+  const {certifyDeferredSccCheckpoints:certifySccLater}=await load(active.pin+'/deferred-scc-certificate.mjs')
+  const {certifyEagerDeferredCheckpoints:certifyActive,checkSharedJoinModel}
+    =await load(active.pin+'/deferred-active-certificate.mjs')
+  const model=checkSharedJoinModel()
+  assert.deepEqual([model.states,model.transitions],[15,20])
+  for(const status of ['ok','failed']){
+    assert.deepEqual(model.find(['start','active',status,'deliver-eager','deliver-deferred']),
+      model.find(['start',status,'cached','deliver-eager','deliver-deferred']))
+    assert.throws(()=>model.find(['start','cached',status,'deliver-eager','deliver-deferred']),/no finite path/)
+  }
+  const deferred='./deferred.mjs',left='./left.mjs',right='./right.mjs',eager='./eager.mjs',requester='./requester.mjs'
+  const alternates=new Map()
+  for(const [tag,pin,folder,graph,rootEntry,ids,modes] of [
+    ['scc','mixed-computed-deferred-component','intrinsic-condensation','intrinsic-condensation',deferred,
+      [deferred,entry,'./external.mjs','./importleft.mjs','./importright.mjs',left,right],['rootsuccess','tailtdz']],
+    ['active','mixed-computed-eager-deferred','eager-deferred','eager-deferred-intrinsic',entry,
+      [eager,entry,leaf,relay,requester,target],['success','failure']],
+  ]){
+    const old=await lane(pin), diagnostics=tag==='scc'?scc:active
+    const base=pathToFileURL(resolve(root,pin,'fixtures',folder)+'/')
+    for(const mode of modes){
+      const source=checkedSource(base,mode,ids),bytes=old.compile(source,graph,rootEntry),baseline=old.run(bytes)
+      for(const pair of [scc,active]){
+        assert.deepEqual(pair.compile(source,graph,rootEntry),bytes)
+        assert.deepEqual(pair.run(bytes),baseline)
+        assert.deepEqual(pair.ref(bytes),baseline)
+      }
+      const id=tag+'-'+mode,success=mode==='rootsuccess'||mode==='success'
+      const verify=({bytes:proposed=bytes,steps,outcome}={})=>{
+        const {program}=diagnostics.read(proposed),trace=diagnostics.run(proposed)
+        if(tag==='scc'){
+          const found=certifyScc(program,steps??trace.steps)
+          assert.deepEqual(found,certifySccLater(program,steps??trace.steps))
+          assert.deepEqual([found.root,found.owner,found.reader,found.initialized],[entry,left,right,success])
+          assert.equal(found.facts.representatives.get(right),success?right:left)
+        }else{
+          const found=certifyActive(program,steps??trace.steps,outcome??trace.outcome)
+          assert.deepEqual(found,{eager,target,relay,owner:leaf,terminal:success?'ok':'failed',states:15,transitions:20})
+        }
+        return proposed
+      }
+      assert.deepEqual(verify(),bytes)
+      cases.push({owner:id,bytes,format:old.read(bytes).format,baseline,verify,run:raw=>old.run(raw).outcome})
+      if(!success){
+        const key=tag==='scc'?entry:eager
+        const changed=tag==='scc'?source[key].replace('observe(99)','observe(98)'):source[key].replace('observe(30)','observe(31)')
+        assert.notEqual(changed,source[key])
+        const variant=diagnostics.compile({...source,[key]:changed},graph,rootEntry)
+        assert.notDeepEqual(variant,bytes)
+        assert.deepEqual(diagnostics.run(variant),baseline)
+        assert.deepEqual(verify({bytes:variant}),variant)
+        alternates.set(id,variant)
+      }
+    }
+  }
+  const ran=[],seen=[],pack=(format,bytes)=>({format,bytes})
+  const registry=createRegisteredArtifacts(cases.map(({owner,format,bytes,run})=>({
+    owner,profile:format,artifact:pack(format,bytes),run(artifact){
+      assert.deepEqual(artifact.bytes,bytes);ran.push(owner);return run(artifact.bytes)
+    },
+  })))
+  class Endpoint extends RpcTarget {
+    run(owner,format,bytes,...extra){
+      assert.equal(extra.length,0,'not a certificate wire command')
+      assert(bytes instanceof Uint8Array);seen.push([owner,bytes])
+      return registry.run(owner,format,pack(format,bytes))
+    }
+  }
+  const saved=globalThis.fetch,endpoint=new Endpoint();let requests=0
+  globalThis.fetch=(url,init)=>{requests++;return newHttpBatchRpcResponse(new Request(url,init),endpoint)}
+  try{
+    const rpc=RPC(http('https://fixture.invalid/local-certificates-and-registered-roots'))
+    let submissions=0
+    const submit=(record,witness=undefined)=>{
+      const bytes=witness===undefined?record.bytes:record.verify(witness)
+      submissions++
+      return rpc.run(record.owner,record.format,bytes)
+    }
+    const [,tdz,,failed]=cases
+    const wrongRoot=structuredClone(tdz.baseline.steps)
+    wrongRoot.find(s=>s.job[0]==='import-start').job[1]=left
+    assert.throws(()=>submit(tdz,{steps:wrongRoot}),/activation does not match authored target/)
+    const wrongRepresentative=structuredClone(tdz.baseline.steps)
+    wrongRepresentative.find(s=>s.job[0]==='import-start').after.modules.find(m=>m[0]===right)[4]=right
+    assert.throws(()=>submit(tdz,{steps:wrongRepresentative}),/component representative/)
+    const wrongOrigin=structuredClone(tdz.baseline.steps)
+    wrongOrigin.find(s=>s.terminal).terminal[2]=left
+    assert.throws(()=>submit(tdz,{steps:wrongOrigin}),/TDZ root published or lost origin/)
+    const wrongAttachment=structuredClone(failed.baseline.steps)
+    wrongAttachment.find(s=>s.job[0]==='import-start').intrinsic.transitions=
+      wrongAttachment.find(s=>s.job[0]==='import-start').intrinsic.transitions.filter(([event])=>event!=='parent')
+    assert.throws(()=>submit(failed,{steps:wrongAttachment}),/shared dependency edge must attach/)
+    const wrongOwnerTerminal=structuredClone(failed.baseline.steps)
+    wrongOwnerTerminal.find(s=>s.terminals).terminals.find(([id])=>id===target)[2]=relay
+    assert.throws(()=>submit(failed,{steps:wrongOwnerTerminal}),/consumer terminal lacks matching owner lineage/)
+    assert.equal(submissions,0);assert.equal(requests,0);assert.deepEqual(seen,[])
+
+    const wrong=Array.from(alternates,([owner,bytes])=>[cases.find(record=>record.owner===owner),bytes])
+    const [results]=await Promise.all([
+      Promise.all(cases.map((record,i)=>i%2===0?submit(record,{}):submit(record))),
+      ...wrong.map(([record,bytes])=>assert.rejects(async()=>submit(record,{bytes}),/artifact differs from receiver registration/)),
+      assert.rejects(async()=>rpc.run(tdz.owner,tdz.format,tdz.bytes,{root:right}),/not a certificate wire command/),
+    ])
+    assert.equal(requests,1);assert.equal(submissions,cases.length+wrong.length)
+    assert.deepEqual(copy(results),cases.map(record=>record.baseline.outcome))
+    assert.deepEqual(ran,cases.map(record=>record.owner))
+    assert.deepEqual(seen,cases.map(({owner,bytes})=>[owner,bytes]).concat(wrong.map(([record,bytes])=>[record.owner,bytes])))
+    assert(results.every(outcome=>['certificate','checked','facts','model','transitions','steps'].every(k=>!Object.hasOwn(outcome,k))))
+  }finally{globalThis.fetch=saved}
+})
