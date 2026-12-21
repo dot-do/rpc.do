@@ -485,8 +485,8 @@ function boundedCallTree(node, parameter, enclosing, depth = 0, localNames = new
 }
 function lowerOrdinaryTree([op, a, b, c, d], map) {
   if (op === 'while-count' || op === 'do-while-count') return [op, a, b, lowerOrdinaryTree(c, map)]
-  if (op === 'switch-case-scope') return [op, a, lowerOrdinaryTree(b, map),
-    c.map(([label, rhs, breaks, initializer]) => [label, lowerOrdinaryTree(rhs, map), breaks,
+  if (op === 'switch-case-scope' || op === 'switch-case-shadow') return [op, a, lowerOrdinaryTree(b, map),
+    c.map(([label, rhs, breaks, initializer]) => [Array.isArray(label) ? lowerOrdinaryTree(label, map) : label, lowerOrdinaryTree(rhs, map), breaks,
       ...(initializer ? [lowerOrdinaryTree(initializer, map)] : [])]), d]
   if (op === 'switch-number' || op === 'switch-number-tests') return [op, a, lowerOrdinaryTree(b, map),
     c.map(([label, rhs, breaks]) => [op === 'switch-number-tests' && label !== null ? lowerOrdinaryTree(label, map) : label,
@@ -1033,9 +1033,10 @@ export function compileStaticGraph(sources, entry, { asyncDag = false, reexports
                         (index === (tested ? 2 : 1) ? breaks : !breaks),
                       'Expected bounded fall-through and one default-isolating break')
                       const fallback = index === (tested ? 1 : 2)
-                      if (!fallback) check(tested ? ts.isCallExpression(clause.expression) : ts.isNumericLiteral(clause.expression),
-                        'Expected bounded numeric literal or known case test')
-                      return [fallback ? null : tested ? clause.expression : value(clause.expression)[1],
+                      if (!fallback) check(tested ? ts.isCallExpression(clause.expression) :
+                        ts.isNumericLiteral(clause.expression) || caseLocal && ts.isCallExpression(clause.expression),
+                      'Expected bounded numeric literal or known case test')
+                      return [fallback ? null : ts.isNumericLiteral(clause.expression) ? value(clause.expression)[1] : clause.expression,
                         assignment.right, Boolean(breaks), initializer]
                     })
                     steps.push(['switch-set', target, stmt.expression, { tested, arms, caseLocal }])
@@ -1161,11 +1162,13 @@ export function compileStaticGraph(sources, entry, { asyncDag = false, reexports
                   if (op === 'switch-set') {
                     check(live.has(name), 'Expected initialized switch accumulator')
                     const { tested, arms, caseLocal } = condition
-                    check(!caseLocal || !names.has(caseLocal), 'Expected fresh CaseBlock-only binding')
-                    const phase = caseLocal ? 'switch-case-scope' : tested ? 'switch-number-tests' : 'switch-number'
+                    const shadow = caseLocal && names.has(caseLocal)
+                    check(!caseLocal || caseLocal !== name && (!shadow || live.has(caseLocal)), 'Expected distinct initialized CaseBlock shadow')
+                    const phase = shadow ? 'switch-case-shadow' : caseLocal ? 'switch-case-scope' :
+                      tested ? 'switch-number-tests' : 'switch-number'
                     const lowerBody = node => lower(node, null, 'case-scope', caseLocal)
                     lowered.push(['block', null, [phase, name, lower(expr),
-                      arms.map(([label, rhs, breaks, initializer]) => [tested && label !== null ? lower(label) : label,
+                      arms.map(([label, rhs, breaks, initializer]) => [label !== null && typeof label !== 'number' ? lowerBody(label) : label,
                         lowerBody(rhs), breaks, ...(initializer ? [lowerBody(initializer)] : [])]),
                       ...(caseLocal ? [caseLocal] : [])]])
                     continue

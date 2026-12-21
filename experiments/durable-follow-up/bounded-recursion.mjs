@@ -126,7 +126,7 @@ export function isBoundedExpressionBody(b) {
     if (op === 'string' && node.length === 2 && boundedScalarString(a)) return 'string'
     if (isTypedScalar(node)) return node[1] === null ? 'null' : 'boolean'
     if (op === 'case-local' && node.length === 2 && caseScope !== null && a === caseScope) return 'number'
-    if (op === 'local' && node.length === 2 && typeof a === 'string' && locals.has(a) && a !== tdz) return 'number'
+    if (op === 'local' && node.length === 2 && typeof a === 'string' && locals.has(a) && a !== tdz && a !== caseScope) return 'number'
     if (['let', 'let-mutable'].includes(op) && node.length === 4 && closureArgumentName(a) && !locals.has(a) && child(c) === 'number')
       return check(d, depth + 1, new Map([...locals, [a, op === 'let-mutable']]), tdz, caught)
     if (op === 'tdz-local' && node.length === 2 && caught === 'tdz' && tdz !== null && a === tdz) return 'number'
@@ -159,16 +159,19 @@ export function isBoundedExpressionBody(b) {
         check(c, depth + 1, locals, null, 'finally') === 'number') return 'number'
     if (op === 'catch-parameter-reference' && node.length === 3 && !caught && Array.isArray(a) && a[0] === 'call-tuple' &&
         child(a) === 'number' && child(c) === 'number') return 'number'
-    if (op === 'switch-case-scope' && node.length === 5 && !loop && !caught && caseScope === null &&
-        ++writes === 1 && locals.get(a) === true && child(c) === 'number' && closureArgumentName(e) && !locals.has(e) &&
+    if (['switch-case-scope', 'switch-case-shadow'].includes(op) && node.length === 5 && !loop && !caught &&
+        caseScope === null && ++writes === 1 && locals.get(a) === true && child(c) === 'number' &&
+        closureArgumentName(e) && e !== a && locals.has(e) === (op === 'switch-case-shadow') &&
         Array.isArray(d) && d.length === 3) {
-      const [first, second, last] = d
-      maximum = Math.max(maximum, 38)
-      if (Array.from(d).every((arm, i) => Array.isArray(arm) && arm.length === (i === 0 ? 4 : 3)) &&
-          closureNumber(first[0]) && closureNumber(second[0]) && first[0] !== second[0] &&
-          first[2] === false && second[2] === true && last[0] === null && last[2] === false &&
-          check(first[3], depth + 1, locals, tdz, caught, loop, e) === 'number' &&
-          d.every(arm => check(arm[1], depth + 1, locals, tdz, caught, loop, e) === 'number')) return 'number'
+      const [first, second, last] = d, shadow = op === 'switch-case-shadow'
+      maximum = Math.max(maximum, shadow ? 44 : 38)
+      if (!Array.from(d).every((arm, i) => Array.isArray(arm) && arm.length === (i === 0 ? 4 : 3))) return null
+      const scopedChild = value => check(value, depth + 1, locals, tdz, caught, loop, e)
+      const knownTest = value => Array.isArray(value) && value[0] === 'call' && scopedChild(value) === 'number'
+      const labels = closureNumber(first[0]) && closureNumber(second[0]) && first[0] !== second[0] ||
+        shadow && knownTest(first[0]) && knownTest(second[0])
+      if (labels && first[2] === false && second[2] === true && last[0] === null && last[2] === false &&
+          scopedChild(first[3]) === 'number' && d.every(arm => scopedChild(arm[1]) === 'number')) return 'number'
     }
     if (['switch-number', 'switch-number-tests'].includes(op) && node.length === 4 && !loop && !caught &&
         ++writes === 1 && locals.get(a) === true && child(c) === 'number' && Array.isArray(d) && d.length === 3) {
@@ -282,7 +285,8 @@ export const usesOrdinaryNumberCatch = body => isBoundedExpressionBody(body) && 
 export const usesOrdinaryConstCatch = body => isBoundedExpressionBody(body) && hasLocalOp(body[1], 'catch-const-write')
 export const usesOrdinaryTdzCatch = body => isBoundedExpressionBody(body) && hasLocalOp(body[1], 'catch-tdz')
 export const usesOrdinaryShadow = body => isBoundedExpressionBody(body) && hasLocalOp(body[1], 'let-shadow')
-export const usesOrdinarySwitchScope = body => isBoundedExpressionBody(body) && hasLocalOp(body[1], 'switch-case-scope')
+export const usesOrdinarySwitchScope = body => isBoundedExpressionBody(body) && (hasLocalOp(body[1], 'switch-case-scope') || hasLocalOp(body[1], 'switch-case-shadow'))
+export const usesOrdinarySwitchShadow = body => isBoundedExpressionBody(body) && hasLocalOp(body[1], 'switch-case-shadow')
 export const usesOrdinarySwitchTests = body => isBoundedExpressionBody(body) && hasLocalOp(body[1], 'switch-number-tests')
 export const usesOrdinarySwitch = body => isBoundedExpressionBody(body) &&
   (hasLocalOp(body[1], 'switch-number') || hasLocalOp(body[1], 'switch-number-tests') || usesOrdinarySwitchScope(body))
@@ -322,9 +326,9 @@ function ordinarySummary(tree, callWeight, choice) {
   if (['let', 'let-mutable', 'let-shadow', 'set', 'catch-number'].includes(op)) return ordinarySummary(b, callWeight, choice) + ordinarySummary(c, callWeight, choice)
   if (op === 'choose') return ordinarySummary(a, callWeight, choice) +
     choice(ordinarySummary(b, callWeight, choice), ordinarySummary(c, callWeight, choice))
-  if (['switch-number', 'switch-number-tests', 'switch-case-scope'].includes(op)) {
+  if (['switch-number', 'switch-number-tests', 'switch-case-scope', 'switch-case-shadow'].includes(op)) {
     const discriminant = ordinarySummary(b, callWeight, choice)
-    const tests = op === 'switch-number-tests' ? c.reduce((sum, [test]) =>
+    const tests = op === 'switch-number-tests' || op === 'switch-case-shadow' && Array.isArray(c[0][0]) ? c.reduce((sum, [test]) =>
       sum + ordinarySummary(test, callWeight, choice), 0) : 0
     return discriminant + tests + c.reduce((sum, arm) => sum + (arm.length === 4 ? ordinarySummary(arm[3], callWeight, choice) : 0) +
       ordinarySummary(arm[1], callWeight, choice), 0)
@@ -493,11 +497,15 @@ export function runBoundedOrdinaryCall(id, body, resolveEarlier, argument, deriv
           }
           return cell.value
         }
+        case 'switch-case-shadow':
         case 'switch-case-scope':
         case 'switch-number-tests':
         case 'switch-number': {
-          const value = evaluate(b), tested = op === 'switch-number-tests', scoped = op === 'switch-case-scope'
-          if (scoped && locals.has(d)) throw Error('Invalid bounded CaseBlock scope')
+          // The discriminant is outside the CaseBlock environment.
+          const value = evaluate(b), shadow = op === 'switch-case-shadow'
+          const tested = op === 'switch-number-tests' || shadow && Array.isArray(c[0][0])
+          const scoped = shadow || op === 'switch-case-scope', outer = scoped ? locals.get(d) : undefined
+          if (scoped && Boolean(outer) !== shadow) throw Error('Invalid bounded CaseBlock scope')
           if (scoped) locals.set(d, { caseScope: true, uninitialized: true })
           try {
             let start = -1, fallback = -1
@@ -531,7 +539,10 @@ export function runBoundedOrdinaryCall(id, body, resolveEarlier, argument, deriv
             }
             return 0
           } finally {
-            if (scoped) locals.delete(d)
+            if (scoped) {
+              if (outer) locals.set(d, outer)
+              else locals.delete(d)
+            }
           }
         }
         case 'tdz-local':
