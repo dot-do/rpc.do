@@ -12840,3 +12840,81 @@ test('bounded recursive wire calls report native scalars and separate modeled fr
     assert.deepEqual(recorded,['depth3','depth2'])
   }finally{globalThis.fetch=saved}
 })
+
+test('bounded ordinary cross-calls project native results and separate internal frame order',async()=>{
+  const {execFileSync}=await import('node:child_process')
+  const {compileNamespaceSourceMapping:compile}=await load('ordinary-call-wire/linked-source-manifest.mjs')
+  const {createLinkedModuleStepper:stepper,requiredLinkedEnvelopeCapability:required}=await load('ordinary-call-wire/linked-module-envelope.mjs')
+  const dir='ordinary-call-wire/lexical-callable-fixtures/ordinary',entry='./entry.mjs'
+  const exportRead={module:entry,export:'latest',type:'number',cell:entry+':latest'}
+  const sources=(path,names)=>Object.fromEntries(names.map(name=>['./'+name+'.mjs',readFileSync(resolve(root,path,name+'.mjs'),'utf8')]))
+  const original=sources(dir,['entry','side']),{envelope:artifact,manifest}=compile(original,entry),profile=required(artifact)
+  assert.equal(manifest.capability,profile)
+  assert.match(profile,/\+bounded-ordinary-call\+/)
+  const alternate=compile({...original,[entry]:original[entry].replace('4 + g(n + 2)','6 + g(n + 2)')},entry).envelope
+  assert.notDeepEqual(artifact,alternate);assert.equal(required(alternate),profile)
+  assert.deepEqual(manifest.sites.filter(site=>site.kind==='ordinary-callable').map(site=>site.cell),
+    [entry+':g',entry+':f',entry+':h'])
+  const forged=structuredClone(artifact)
+  forged.modules.find(module=>module.url===entry).steps.find(op=>op[2]?.[0]==='bounded-ordinary-caller')[2][1]=entry+':f'
+  assert.throws(()=>stepper(forged,{exportRead}),/initialized linked ordinary leaf/)
+  const earlierCompiler=await load('recursion-wire/linked-source-manifest.mjs')
+  const earlierReader=await load('recursion-wire/linked-module-envelope.mjs')
+  const source=sources('recursion-wire/lexical-callable-fixtures/recursive',['entry','side'])
+  const old=earlierCompiler.compileNamespaceSourceMapping(source,entry)
+  assert.equal(JSON.stringify(compile(source,entry)),JSON.stringify(old))
+  const previous=[{old:old.envelope,options:{exportRead},reader:earlierReader.requiredLinkedEnvelopeCapability(old.envelope),earlierReader}]
+  let requests=0
+  const recorded=[]
+  class Endpoint extends RpcTarget{
+    run(owner,reader,submitted,...args){
+      assert.equal(args.length,0,'no caller callee, frame or argument')
+      assert(['ordinary','alternate'].includes(owner)&&reader===profile,'wrong ordinary reader or owner')
+      const allowed=owner==='ordinary'?artifact:alternate
+      assert.deepEqual(submitted,allowed,'wrong authored ordinary artifact')
+      const machine=stepper(allowed,{exportRead}),frames=[]
+      for(let record;(record=machine.step());)
+        for(const {kind,closure,events} of record.signals)if(kind==='bounded-ordinary-call')frames.push({closure,events})
+      const result=machine.result()
+      recorded.push(owner)
+      return {trace:result.trace.map(([,value])=>value),latest:result.output.value,frames}
+    }
+    older(index,reader,plan){
+      const {old,options,reader:expected,earlierReader}=previous[index]
+      assert.equal(reader,expected);assert.deepEqual(plan,old)
+      const active=stepper(plan,options);while(active.step()){}
+      return {old:earlierReader.runLinkedModuleEnvelope(plan,options),current:active.result()}
+    }
+  }
+  const saved=globalThis.fetch,endpoint=new Endpoint()
+  globalThis.fetch=(url,init)=>{requests++;return newHttpBatchRpcResponse(new Request(url,init),endpoint)}
+  try{
+    const rpc=RPC(http('https://fixture.invalid/bounded-ordinary-calls'))
+    await assert.rejects(async()=>rpc.run('ordinary',profile,forged),/wrong authored ordinary artifact/)
+    await assert.rejects(async()=>rpc.run('ordinary',profile,alternate),/wrong authored ordinary artifact/)
+    await assert.rejects(async()=>rpc.run('ordinary',previous[0].reader,artifact),/wrong ordinary reader or owner/)
+    await assert.rejects(async()=>rpc.run('ordinary',profile,artifact,{callee:'./entry.mjs:f',argument:4}),/no caller callee, frame or argument/)
+    assert.deepEqual(recorded,[])
+    const before=requests
+    const [full,short,...prior]=await Promise.all([rpc.run('ordinary',profile,artifact),rpc.run('alternate',profile,alternate)]
+      .concat(previous.map(({old,reader},i)=>rpc.older(i,reader,old))))
+    assert.equal(requests-before,1)
+    for(const [i,value] of prior.entries()){
+      assert.deepEqual(copy(value.old),copy(value.current));assert.equal(value.current.output.value,[11][i])
+    }
+    const opts={timeout:2000,maxBuffer:8192,env:{PATH:process.env.PATH}}
+    const native=JSON.parse(execFileSync('node',['--max-old-space-size=32',resolve(root,dir,'native.mjs')],opts))
+    const otherNative=JSON.parse(execFileSync('node',['--max-old-space-size=32','--input-type=module','-e',
+      "const g=n=>n+5,f=n=>6+g(n+2),h=n=>g(n+3)+9;console.log(JSON.stringify({trace:[9,f(3),h(2),g(0),f(1)],latest:f(2)}))"],opts))
+    assert.deepEqual(copy({trace:full.trace,latest:full.latest}),native)
+    assert.deepEqual(copy({trace:short.trace,latest:short.latest}),otherNative)
+    const f=entry+':f',g=entry+':g',h=entry+':h'
+    assert.deepEqual(copy(full.frames[0].events),[['enter',f,3],['literal',f,4],['argument',g,5],
+      ['enter',g,5],['return',g,10],['return',f,14]])
+    assert.deepEqual(copy(full.frames[1].events),[['enter',h,2],['argument',g,5],['enter',g,5],
+      ['return',g,10],['literal',h,9],['return',h,19]])
+    assert.deepEqual(copy(short.frames[0].events),[['enter',f,3],['literal',f,6],['argument',g,5],
+      ['enter',g,5],['return',g,10],['return',f,16]])
+    assert.deepEqual(recorded,['ordinary','alternate'])
+  }finally{globalThis.fetch=saved}
+})

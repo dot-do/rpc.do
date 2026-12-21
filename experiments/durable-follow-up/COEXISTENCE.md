@@ -1630,3 +1630,16 @@ nondecreasing source, forged depth, caller fuel/argument, and
 valid other registration cannot authorize a run. The prior
 mixed callable and nested reply callback readers coexist as
 byte-identical predecessor artifacts.
+
+### Bounded ordinary calls
+
+Exact `6d41610a` registers ordinary leaf g and callers f and h.
+Node confirms public trace and terminal result for two authored f
+literals. The separate model ledger shows f's literal before g
+and h's literal after g returns; each call sees its own argument.
+An invalid callee/self-retarget fails admission, and neither a
+valid alternate artifact nor caller-proposed frames or callable
+coordinates can substitute. The predecessor bounded recursive
+artifact and source map remain byte-identical, with the old/new
+reader results equal in the same batch. This is the bounded
+ordinary shape, not unrestricted call dispatch.
