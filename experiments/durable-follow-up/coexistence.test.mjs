@@ -23568,3 +23568,97 @@ test('owned /22 owned array spread keeps alias live and trailing evaluation orde
     assert.deepEqual(ran,[...lanes.keys()]);assert.deepEqual(accepted,['entry','abrupt'])
   }finally{globalThis.fetch=saved}
 })
+
+test('owned /23 spread defaults check raw tuples independently of scalar output over mixed wire',async()=>{
+  const reader=await load('owned-spread23-wire/linked-module-envelope.mjs')
+  const {compileStaticGraph:compile}=await load('owned-spread23-wire/static-esm-graph.mjs')
+  const oldReader=await load('owned-spread22-wire/linked-module-envelope.mjs')
+  const {compileStaticGraph:compileOld}=await load('owned-spread22-wire/static-esm-graph.mjs')
+  const {emitTypeScriptModuleArtifact:emit,explicitEmitProfile}=await load('owned-spread23-wire/portable-ts.mjs')
+  const {execFileSync}=await import('node:child_process')
+  const entry='./entry.mjs',dir='owned-spread23-wire/lexical-callable-fixtures/owned-record'
+  const path=dir+'/array-spread-defaults'
+  const read=(path,names)=>Object.fromEntries(names.map(name=>[name,readFileSync(resolve(root,path,name),'utf8')]))
+  const port=name=>({exportRead:{module:entry,export:name,cell:entry+':'+name,type:'number'}})
+  const make=(sources,ownedRecords='array-spread-defaults')=>reader.lowerLinkedModuleEnvelope(compile(sources,entry,{ownedRecords}))
+  const capture=(runtime,envelope,selected=port('latest'))=>{
+    const machine=runtime.createLinkedModuleStepper(envelope,selected),prefix=[]
+    for(let step;(step=machine.step());)prefix.push(step)
+    return {plan:{descriptor:runtime.describeLinkedModuleCapability(envelope),envelope},result:machine.result(),selected,
+      witness:{format:runtime.linkedReplayWitnessFormat,envelope,prefix:copy(prefix)}}
+  }
+  const authored=capture(reader,make(read(path,[entry])))
+  assert.equal(authored.plan.descriptor.capability,'portable-linked-module-owned-record/23')
+  const opts={timeout:2000,maxBuffer:8192,env:{PATH:process.env.PATH}}
+  const native=JSON.parse(execFileSync('node',['--max-old-space-size=32',resolve(root,dir,'native/array-spread-defaults.mjs')],opts))
+  assert.deepEqual(native,{trace:[18,18,16,15,2,0,10],latest:16})
+  assert.deepEqual({trace:authored.result.trace.map(([,value])=>value),latest:authored.result.output.value},native)
+  const u={kind:'undefined'}
+  const events=witness=>witness.prefix.flatMap(step=>step.signals).filter(signal=>signal.kind==='owned-ordinary-frame').map(signal=>signal.event)
+  assert.deepEqual(events(authored.witness).filter(([op])=>op==='enter').map(([, ,raw])=>raw),
+    [[u,8],[u,8],[4],[],[0,0],[4,0],[4]])
+  assert.deepEqual(events(authored.witness).filter(([op])=>op==='default-parameter').map(([, ,...event])=>event),
+    [[0,4],[0,4],[1,7],[0,4],[1,7],[1,7]])
+  const checked=emit(read(path+'/typed',['./entry.mts','./state.mts']),{emitProfile:explicitEmitProfile})
+  assert.equal(checked.checkerGraph.compiler,'typescript@5.9.3')
+  assert.equal(checked.checkerGraph.emitProfile,'ts-5.9.3-program-emit/1')
+  assert.deepEqual(checked.moduleArtifact.javascript,read(path+'/emitted',[entry,'./state.mjs']))
+  const typedEnvelope=make(checked.moduleArtifact.javascript)
+  const typedControl=()=>{
+    function pair(a=4,b=a+3){return a+a+b+arguments.length}
+    return {explicitResult:pair(...[undefined,8]),sparseResult:pair(...[,8]),missingResult:pair(...[]),latest:pair(...[0,0])}
+  }
+  const expected=JSON.parse(execFileSync('node',['--max-old-space-size=32','--input-type=module','-e',
+    'console.log(JSON.stringify(('+typedControl.toString()+')()))'],opts))
+  assert.deepEqual(expected,{explicitResult:18,sparseResult:18,missingResult:15,latest:2})
+  const lanes=new Map([['authored',authored]])
+  for(const [name,value] of Object.entries(expected)){
+    const row=capture(reader,typedEnvelope,port(name))
+    assert.equal(row.result.output.value,value)
+    assert.deepEqual(events(row.witness).filter(([op])=>op==='enter').map(([, ,raw])=>raw),[[u,8],[u,8],[],[0,0]])
+    lanes.set(name,row)
+  }
+  const priorSource=read('owned-spread22-wire/lexical-callable-fixtures/owned-record/array-spread',[entry])
+  const prior=capture(reader,make(priorSource,'array-spread'))
+  const old=capture(oldReader,oldReader.lowerLinkedModuleEnvelope(compileOld(priorSource,entry,{ownedRecords:'array-spread'})))
+  assert.equal(JSON.stringify(prior),JSON.stringify(old))
+  lanes.set('prior',prior)
+  const modified=copy(authored.witness)
+  events(modified).find(([op])=>op==='enter')[2][0]=4
+  const wrong=copy(authored.plan);wrong.envelope.format='portable-linked-module-owned-record/22'
+  assert.throws(()=>reader.createLinkedModuleStepper(wrong.envelope,authored.selected),/Invalid linked owned record declaration/)
+  const ran=[],verified=[]
+  function bind(name,plan){
+    const lane=lanes.get(name);assert(lane)
+    assert.deepEqual(plan,lane.plan,'wrong registered raw arguments artifact');return lane
+  }
+  class Endpoint extends RpcTarget{
+    run(name,plan,options){
+      const lane=bind(name,plan)
+      assert.deepEqual(options,lane.selected,'wrong registered scalar port')
+      const value=reader.runLinkedModuleDispatch(plan,options);ran.push(name);return value
+    }
+    inspect(name,plan,witness){
+      const lane=bind(name,plan)
+      const value=reader.replayLinkedModulePrefix(plan.envelope,witness,lane.selected).result
+      assert.deepEqual(value,lane.result);verified.push(name);return value.status
+    }
+  }
+  const saved=globalThis.fetch,endpoint=new Endpoint();let requests=0
+  globalThis.fetch=(url,init)=>{requests++;return newHttpBatchRpcResponse(new Request(url,init),endpoint)}
+  try{
+    const rpc=RPC(http('https://fixture.invalid/owned-array-spread-defaults'))
+    const [results,status]=await Promise.all([
+      Promise.all([...lanes].map(([name,lane])=>rpc.run(name,lane.plan,lane.selected))),
+      rpc.inspect('authored',authored.plan,authored.witness),
+      assert.rejects(async()=>rpc.inspect('authored',authored.plan,modified),/prefix mismatch/),
+      assert.rejects(async()=>rpc.inspect('prior',prior.plan,authored.witness),/envelope mismatch/),
+      assert.rejects(async()=>rpc.run('authored',wrong,authored.selected),/wrong registered raw arguments artifact/),
+      assert.rejects(async()=>rpc.run('explicitResult',lanes.get('explicitResult').plan,port('sparseResult')),/wrong registered scalar port/),
+    ])
+    assert.equal(requests,1)
+    assert.deepEqual(copy(results),[...lanes.values()].map(lane=>lane.result))
+    assert.equal(status,authored.result.status)
+    assert.deepEqual(ran,[...lanes.keys()]);assert.deepEqual(verified,['authored'])
+  }finally{globalThis.fetch=saved}
+})
