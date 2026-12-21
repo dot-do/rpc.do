@@ -1462,3 +1462,6 @@ rpc	9cade32709c1b2689f3d300bc011b1ba5d26e7a9	experiments/durable-follow-up/lexic
 rpc	9cade32709c1b2689f3d300bc011b1ba5d26e7a9	experiments/durable-follow-up/lexical-callable-fixtures/nested-finally/entry-return.mjs	closure-stacked-wire/lexical-callable-fixtures/nested-finally/entry-return.mjs
 rpc	9cade32709c1b2689f3d300bc011b1ba5d26e7a9	experiments/durable-follow-up/lexical-callable-fixtures/nested-finally/barrel-return.mjs	closure-stacked-wire/lexical-callable-fixtures/nested-finally/barrel-return.mjs
 rpc	9cade32709c1b2689f3d300bc011b1ba5d26e7a9	experiments/durable-follow-up/lexical-callable-fixtures/nested-finally/producer-return.mjs	closure-stacked-wire/lexical-callable-fixtures/nested-finally/producer-return.mjs
+rpc	25b17a584e299cc3c4c3c247abc8db94cfc3bb24	experiments/durable-follow-up/portable-byte-view.mjs	resize-view-wire/portable-byte-view.mjs
+rpc	e82ecbd75a27189d48d917fcc4524356aefab57d	experiments/durable-follow-up/portable-ts.mjs	resize-view-wire/portable-ts.mjs
+rpc	e82ecbd75a27189d48d917fcc4524356aefab57d	experiments/durable-follow-up/portable-esm.mjs	resize-view-wire/portable-esm.mjs

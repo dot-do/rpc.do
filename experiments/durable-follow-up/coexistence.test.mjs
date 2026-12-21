@@ -11252,3 +11252,139 @@ test('shared owned handler stack unwinds two finally sites before publication on
     }
   }finally{globalThis.fetch=saved}
 })
+
+test('registered resizable buffer projects fixed and tracking semantics without checker sidecar authority',async()=>{
+  const {lowerResizableView:lower,runResizableView:run}=await load('resize-view-wire/portable-byte-view.mjs')
+  const {emitTypeScriptModuleArtifact,resizableBufferLibProfile}=await load('resize-view-wire/portable-ts.mjs')
+  const uint8=await load('byte-view-wire/portable-byte-view.mjs')
+  const legacyData=await load('data-view-wire/portable-byte-view.mjs')
+    const typed = `
+      import type { Row } from "./types.js";
+      export function run(): Row[] {
+        const buffer: ArrayBuffer = new ArrayBuffer(4, { maxByteLength: 8 });
+        const whole: Uint8Array<ArrayBuffer> = new Uint8Array(buffer),
+          fixed: Uint8Array<ArrayBuffer> = new Uint8Array(buffer, 1, 3),
+          tracking: Uint8Array<ArrayBuffer> = new Uint8Array(buffer, 1);
+        whole[1] = 7; whole[3] = 99;
+        const before: Row = [fixed.length, fixed.byteOffset, fixed[0], tracking.length, tracking[0]];
+        buffer.resize(2);
+        const shrunk: Row = [fixed.length, fixed.byteOffset, fixed[0], tracking.length, tracking[0]];
+        fixed[0] = 9; tracking[0] = 8;
+        buffer.resize(4);
+        return [before, shrunk, [fixed.length, fixed.byteOffset, fixed[0], fixed[2], tracking.length, tracking[0], tracking[2]]];
+      }`
+    const sources = source => ({
+      './state.ts': 'export {};', './types.ts': 'export type Row = (number | undefined)[];', './entry.ts': source,
+    })
+    assert.throws(() => emitTypeScriptModuleArtifact(sources(typed)),
+      error => error.phase === 'typecheck' && error.codes.includes(2550) && error.codes.includes(2554))
+    assert.throws(() => emitTypeScriptModuleArtifact(sources(typed), { libProfile: 'esnext' }),
+      error => error.phase === 'compiler-input')
+    const emit = source => {
+      const { moduleArtifact, checkerGraph } = emitTypeScriptModuleArtifact(sources(source), {
+        libProfile: resizableBufferLibProfile,
+      })
+      const { entry, javascript } = copy(moduleArtifact)
+      assert.deepEqual(Object.keys(javascript), ['./entry.js'])
+      assert.ok(checkerGraph.semanticInputs.bundledDeclarations.includes('lib.es2024.arraybuffer.d.ts'))
+      assert.match(javascript[entry], /new ArrayBuffer\(4, \{ maxByteLength: 8 \}\)/)
+      assert.doesNotMatch(javascript[entry], /import|: Row|Uint8Array<|__/)
+      return {js:javascript[entry],checkerGraph,moduleArtifact}
+    }
+    const olderTyped = (endian, offset) => `
+      import type { Reading } from "./types.js";
+      export function run(): Reading[] {
+        const buffer: ArrayBuffer = new ArrayBuffer(5),
+          whole: Uint8Array<ArrayBuffer> = new Uint8Array(buffer),
+          view: DataView<ArrayBuffer> = new DataView(buffer, 1, 3);
+        view.setUint16(0, 4660, ${endian});
+        const little: number = view.getUint16(0, true), big: number = view.getUint16(0, false);
+        let readFailed: boolean = false, writeFailed: boolean = false;
+        try { view.getUint16(${offset}, false); }
+        catch (error: unknown) { readFailed = error instanceof RangeError; }
+        try { view.setUint16(${offset}, 999, false); }
+        catch (error: unknown) { writeFailed = error instanceof RangeError; }
+        return [little, big, whole[1], whole[2], whole[5], readFailed, writeFailed, view.byteOffset, view.byteLength];
+      }`
+    const emitOlder = source => {
+      const { entry, javascript } = copy(emitTypeScriptModuleArtifact({
+        './state.ts': 'export {};', './types.ts': 'export type Reading = number | boolean | undefined;',
+        './entry.ts': source,
+      }).moduleArtifact)
+      assert.deepEqual(Object.keys(javascript), ['./entry.js'])
+      assert.match(javascript[entry], /new DataView\(buffer, 1, 3\)/)
+      assert.doesNotMatch(javascript[entry], /import|Reading|DataView<|Uint8Array<|: unknown/)
+      return javascript[entry]
+    }
+
+  const u8=uint8.lowerByteView(`export function run(){
+    const buffer=new ArrayBuffer(4),whole=new Uint8Array(buffer),sub=new Uint8Array(buffer,1,2);
+    whole[1]=257;sub[1]=-1;sub[2]=13;
+    return [whole[1],whole[2],whole[3],sub[0],sub[1],sub[2],sub.byteOffset,sub.length];
+  }`)
+
+  const authored=emit(typed),plan=lower(authored.js)
+  const noShrink=lower(emit(typed.replace('buffer.resize(2)','buffer.resize(4)')).js)
+  assert.equal(plan.format,noShrink.format);assert.notDeepEqual(plan,noShrink)
+  assert(!Object.hasOwn(authored.moduleArtifact,'checkerGraph'))
+  assert.doesNotMatch(JSON.stringify(plan),/lib\.es2024|checkerGraph/)
+  assert.throws(()=>lower(emit(typed.replace('resize(2)','transfer(2)')).js),/Outside/)
+  const bad={...plan,shrink:9}
+  assert.throws(()=>run(bad),/Outside/)
+  const data=legacyData.lowerDataView(emitOlder(olderTyped(true,2)))
+  const observed=[]
+  const registry=createRegisteredArtifacts([
+    ...[['shrink',plan],['no-shrink',noShrink]].map(([owner,artifact])=>({owner,artifact,profile:artifact.format,run(p){
+      const out=run(p)
+      assert(out.bytes.every(value=>Number.isInteger(value)&&value>=0&&value<=255))
+      observed.push(owner)
+      return out
+    }})),{owner:'uint8',artifact:u8,profile:u8.format,run:uint8.runByteView},
+    {owner:'data',artifact:data,profile:data.format,run:legacyData.runDataView},
+  ])
+  const native=shrink=>{
+    const buffer=new ArrayBuffer(4,{maxByteLength:8})
+    const whole=new Uint8Array(buffer),fixed=new Uint8Array(buffer,1,3),tracking=new Uint8Array(buffer,1)
+    whole[1]=7;whole[3]=99
+    const before=[fixed.length,fixed.byteOffset,fixed[0],tracking.length,tracking[0]]
+    buffer.resize(shrink)
+    const shrunk=[fixed.length,fixed.byteOffset,fixed[0],tracking.length,tracking[0]]
+    fixed[0]=9;tracking[0]=8
+    buffer.resize(4)
+    const grown=[fixed.length,fixed.byteOffset,fixed[0],fixed[2],tracking.length,tracking[0],tracking[2]]
+    return {bytes:Array.from(whole),result:[before,shrunk,grown].map(row=>row.map(v=>v===undefined?{kind:'undefined'}:v))}
+  }
+  let requests=0
+  class Endpoint extends RpcTarget{
+    observe(owner,reader,artifact,...extra){
+      assert.equal(extra.length,0,'no declaration, buffer or transfer authority')
+      return registry.run(owner,reader,artifact)
+    }
+  }
+  const saved=globalThis.fetch,endpoint=new Endpoint()
+  globalThis.fetch=(url,init)=>{requests++;return newHttpBatchRpcResponse(new Request(url,init),endpoint)}
+  try{
+    const rpc=RPC(http('https://fixture.invalid/owned-resizable-buffer'))
+    await assert.rejects(async()=>rpc.observe('shrink',plan.format,noShrink),/artifact differs/)
+    await assert.rejects(async()=>rpc.observe('shrink',plan.format,bad),/artifact differs/)
+    await assert.rejects(async()=>rpc.observe('shrink',data.format,data),/unregistered artifact owner or profile/)
+    await assert.rejects(async()=>rpc.observe('shrink',plan.format,plan,authored.checkerGraph),/no declaration, buffer or transfer authority/)
+    assert.deepEqual(observed,[])
+    const before=requests
+    const rows=await Promise.all([['shrink',plan],['no-shrink',noShrink],['uint8',u8],['data',data]].map(([owner,artifact])=>
+      rpc.observe(owner,artifact.format,artifact)))
+    assert.equal(requests-before,1)
+    assert.deepEqual(copy(rows.pop()).bytes,[0,52,18,0,0])
+    assert.deepEqual(copy(rows.pop()).bytes,[0,1,255,0])
+    const {execFileSync}=await import('node:child_process')
+    const expected=JSON.parse(execFileSync('node',['--max-old-space-size=32','--input-type=module','-e',
+      'console.log(JSON.stringify([2,4].map('+native.toString()+')))'],
+      {timeout:2000,maxBuffer:8192,encoding:'utf8',env:{PATH:process.env.PATH}}))
+    assert.deepEqual(copy(rows),expected)
+    assert.deepEqual(copy(rows[0]),{bytes:[0,8,0,0],result:[
+      [3,1,7,3,7],[0,0,{kind:'undefined'},1,7],[3,1,8,0,3,8,0],
+    ]})
+    assert.deepEqual(copy(rows[1]).bytes,[0,8,0,99])
+    assert.deepEqual(observed,['shrink','no-shrink'])
+  }finally{globalThis.fetch=saved}
+})

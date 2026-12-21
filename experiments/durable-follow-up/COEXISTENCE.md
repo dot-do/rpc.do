@@ -1449,3 +1449,15 @@ Node checks all five paths. A site-2 permit cannot advance site 3,
 read-only prefix inspection cannot advance either, and a terminal
 permit is refused. The same checkpoint also runs the earlier nested
 finally/catch fixture beside its original reader in the same batch.
+
+### Owned resizable byte views
+
+Exact `25b17a5` / `e82ecbd` use bundled ES2024 ArrayBuffer
+declarations only as an explicit checker input; emitted ES2022 source
+is unchanged and its sidecar never grants receiver authority. A
+typechecked transfer still fails lowering. When shrinking to two bytes,
+the fixed view goes out of bounds while the tracking view still sees 7;
+only the tracking write lands. Regrowth zero-fills truncated bytes:
+99 does not reappear. The separately registered no-shrink fixture
+retains 99, but cannot substitute for the shrink artifact. Native
+Node verifies both, and earlier Uint8Array/DataView readers coexist.
