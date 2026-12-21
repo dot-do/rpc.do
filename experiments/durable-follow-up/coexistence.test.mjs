@@ -25507,3 +25507,91 @@ test('computed Promise.any keeps indexed rejection data private over mixed wire'
     assert.deepEqual(ran,[...lanes.keys()])
   }finally{globalThis.fetch=saved}
 })
+
+test('computed finally preserves or overrides pending completion with exact FIFO cleanup over mixed wire',async()=>{
+  const reader=await load('intrinsic-finally45-wire/linked-module-envelope.mjs')
+  const {compileStaticGraph:compile}=await load('intrinsic-finally45-wire/static-esm-graph.mjs')
+  const oldReader=await load('intrinsic-any44-wire/linked-module-envelope.mjs')
+  const {compileStaticGraph:compileOld}=await load('intrinsic-any44-wire/static-esm-graph.mjs')
+  const entry='./entry.mjs',target='./entry.mjs',dir='intrinsic-finally45-wire/lexical-callable-fixtures/computed-finally'
+  const op=id=>({exportRead:{module:id,export:'latest',cell:id+':latest',type:'number'}})
+  const read=(path,names)=>Object.fromEntries(names.map(name=>['./'+name+'.mjs',readFileSync(resolve(root,path,name+'.mjs'),'utf8')]))
+  const options={asyncDag:'computed-aggregate-dag'}
+  const capture=(runtime,compiler,source,entry,options,port)=>{
+    const envelope=runtime.lowerLinkedModuleEnvelope(compiler(source,entry,options))
+    const machine=runtime.createLinkedModuleStepper(envelope,port),prefix=[]
+    for(let step;(step=machine.step());)prefix.push(step)
+    return {plan:{descriptor:runtime.describeLinkedModuleCapability(envelope),envelope},result:machine.result(),port,
+      witness:{format:runtime.linkedReplayWitnessFormat,envelope,prefix:copy(prefix)}}
+  }
+  const priorSource=read('intrinsic-any44-wire/lexical-callable-fixtures/computed-any/recover',['entry','owner','sibling'])
+  const priorOptions={asyncDag:'computed-aggregate-dag'}
+  const prior=capture(reader,compile,priorSource,target,priorOptions,op(target))
+  assert.equal(JSON.stringify(prior),JSON.stringify(capture(oldReader,compileOld,priorSource,target,priorOptions,op(target))))
+  const {execFileSync}=await import('node:child_process')
+  const lanes=new Map()
+  for(const [fixture,value] of [['fulfilled',13],['retained',43],['rejected',42],['thrown',44],['anyreject',42]]){
+    const source=read(dir+'/'+fixture,['entry','owner','sibling'])
+    const lane=capture(reader,compile,source,entry,options,op(entry)),prefix=lane.witness.prefix
+    const cleanup=prefix.find(step=>step.transitions.some(row=>row[0]==='computed-finally'))
+    assert.deepEqual(cleanup.signals.map(signal=>signal.value.value),[9])
+    assert.equal(cleanup.after.cells.find(cell=>cell.id==='./owner.mjs:result').contents.kind,'uninitialized')
+    assert.deepEqual(prefix.filter(step=>step.job.kind.startsWith('computed-finally-')).map(step=>step.job.kind),
+      fixture==='thrown'?[]:['computed-finally-thunk','computed-finally-adopt','computed-finally-forward'])
+    const native=JSON.parse(execFileSync('node',['--max-old-space-size=32',resolve(root,dir,'native.mjs'),fixture],
+      {timeout:2000,maxBuffer:8192,env:{PATH:process.env.PATH}}))
+    assert.deepEqual({trace:lane.result.trace.map(([,v])=>v),latest:lane.result.output.value},native)
+    assert.equal(lane.result.output.value,value)
+    assert.equal(prefix.filter(step=>step.job.kind==='computed-any-catch').length,fixture==='anyreject'?1:0)
+    const length=Math.min(17,prefix.length)
+    lane.witness.prefix=prefix.slice(0,length)
+    const check=reader.replayLinkedModulePrefix(lane.plan.envelope,lane.witness,lane.port)
+    assert.deepEqual(check.snapshot,prefix[length-1].after)
+    assert.deepEqual(check.next,prefix[length]??null)
+    if(fixture==='rejected'){
+      const invalid={...source,'./owner.mjs':source['./owner.mjs'].replace('Promise.reject(42)','unmodeled(42)')}
+      assert.throws(()=>compile(invalid,entry,options),/Expected/)
+    }
+    lanes.set(fixture,lane)
+  }
+  lanes.set('prior',prior)
+  const success=lanes.get('rejected'),right=lanes.get('thrown'),failed=lanes.get('anyreject')
+  assert.equal(success.result.output.value,failed.result.output.value)
+  assert.notDeepEqual(success.witness.prefix,failed.witness.prefix)
+  const wrong=copy(success.plan);wrong.descriptor.capability='portable-linked-module-computed-all-dag/1'
+  assert.throws(()=>reader.runLinkedModuleDispatch(wrong,success.port),/descriptor mismatch/)
+  const changed=copy(success.witness);changed.prefix=copy(failed.witness.prefix)
+  const host={fixtureReplies:[]}
+  assert.throws(()=>reader.createLinkedModuleStepper(success.plan.envelope,host),/does not admit fixture replies/)
+  const ran=[]
+  function bind(name,plan){
+    const lane=lanes.get(name);assert(lane)
+    assert.deepEqual(plan,lane.plan,'wrong registered computed cleanup artifact');return lane
+  }
+  class Endpoint extends RpcTarget{
+    run(name,plan,port){
+      const lane=bind(name,plan);assert.deepEqual(port,lane.port,'no external cleanup reply')
+      const value=reader.runLinkedModuleDispatch(plan,port);ran.push(name);return value
+    }
+    inspect(name,plan,witness){
+      const lane=bind(name,plan),accepted=reader.replayLinkedModulePrefix(plan.envelope,witness,lane.port)
+      return accepted.snapshot.queue.length
+    }
+  }
+  const saved=globalThis.fetch,endpoint=new Endpoint();let requests=0
+  globalThis.fetch=(url,init)=>{requests++;return newHttpBatchRpcResponse(new Request(url,init),endpoint)}
+  try{
+    const rpc=RPC(http('https://fixture.invalid/computed-finally-mixed'))
+    const [results,remaining]=await Promise.all([
+      Promise.all([...lanes].map(([name,lane])=>rpc.run(name,lane.plan,lane.port))),
+      rpc.inspect('rejected',success.plan,success.witness),
+      assert.rejects(async()=>rpc.inspect('rejected',success.plan,failed.witness),/envelope mismatch/),
+      assert.rejects(async()=>rpc.inspect('rejected',success.plan,changed),/prefix mismatch/),
+      assert.rejects(async()=>rpc.run('rejected',wrong,success.port),/wrong registered computed cleanup artifact/),
+      assert.rejects(async()=>rpc.run('thrown',right.plan,host),/no external cleanup reply/),
+    ])
+    assert.equal(requests,1);assert.deepEqual(copy(results),[...lanes.values()].map(lane=>lane.result))
+    assert.equal(remaining,success.witness.prefix.at(-1).after.queue.length)
+    assert.deepEqual(ran,[...lanes.keys()])
+  }finally{globalThis.fetch=saved}
+})

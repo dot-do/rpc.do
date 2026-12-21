@@ -2487,3 +2487,6 @@ Exact `5986800b7ae8754c915ce9265ae1af997fafc1e9` runs alongside byte-identical c
 
 ### Computed intrinsic Promise.any
 Exact `f08521253d626794cfb53f0402e314cb085f939a` coexists with byte-identical computed race and allSettled artifacts, results and replay in one socketless Cap’n Web batch. Native controls confirm early reason 42 does not settle the result and later fulfillment yields 13. When both reject, private catch projects only permitted ordered scalars (43 at index 0, 42 at index 1, or Boolean AggregateError name check), with no raw error or array in the catch job. A controlled different reason retaining the same Boolean result has a distinct history and cannot substitute for the approved witness. Wrong mode and raw-error output are refused.
+
+### Computed intrinsic finally
+Exact `a57566a1b568c7b4d8299336653829741dff704e` coexists with byte-identical computed any in one socketless Cap’n Web batch. Native and modeled successful cleanup preserve fulfillment 13 or rejection 43; rejected cleanup overrides with 42 via thunk/adopt/forward, whereas synchronous cleanup throw 44 needs none of those jobs. Only the any arm gets its guarded catch; selecting its same scalar 42 does not let its distinct history validate as ordinary rejected cleanup. External cleanup replies, invalid computation and foreign proof are refused.
