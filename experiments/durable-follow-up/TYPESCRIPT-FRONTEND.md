@@ -303,3 +303,11 @@ null fails replay. The missing field requests the fallback pause, producing
 the authored observation trace and return value. Computed and multistep
 optional accesses retain their syntax and are explicitly rejected. This
 tests internal semantics, not undefined return/transport representation.
+
+Resizable-buffer fixtures can opt into the pinned
+`ts-5.9.3-es2024-arraybuffer-declarations/1` checker profile. It adds only
+TypeScript 5.9.3's bundled `lib.es2024.arraybuffer.d.ts` to the default ES2022
+declarations; the ES2022 ESM emit target and source resolver are unchanged.
+Actual declaration reads are recorded in the checker sidecar, not in the
+emitted module artifact. These types do not enable a runtime API: a checked
+`transfer()` call can still be rejected by the portable resizable-view backend.

@@ -4,7 +4,7 @@ import { mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
 import { test } from 'node:test'
-import { emitTypeScriptModuleArtifact } from './portable-ts.mjs'
+import { emitTypeScriptModuleArtifact, resizableBufferLibProfile } from './portable-ts.mjs'
 
 const root = fileURLToPath(new URL('../../', import.meta.url))
 const clone = value => JSON.parse(JSON.stringify(value))
@@ -2266,5 +2266,66 @@ test('typed DataView emits unchanged endian and bounds operations over shared by
     assert.throws(() => emit(typed(true, 2).replace('4660, true', '4660, 1')),
       error => error.phase === 'typecheck' && error.codes.includes(2345))
     assert.throws(() => lowerDataView(emit(typed(true, 2).replace('4660, true', '4660, Boolean(1)'))), /Outside/)
+  }, 'portable-byte-view.mjs')
+})
+
+test('bundled resizable ArrayBuffer declarations enable unchanged ES2022 output without runtime shims', async () => {
+  await withGenerator('25b17a584e299cc3c4c3c247abc8db94cfc3bb24', ({
+    lowerResizableView, runResizableView,
+  }) => {
+    const typed = `
+      import type { Row } from "./types.js";
+      export function run(): Row[] {
+        const buffer: ArrayBuffer = new ArrayBuffer(4, { maxByteLength: 8 });
+        const whole: Uint8Array<ArrayBuffer> = new Uint8Array(buffer),
+          fixed: Uint8Array<ArrayBuffer> = new Uint8Array(buffer, 1, 3),
+          tracking: Uint8Array<ArrayBuffer> = new Uint8Array(buffer, 1);
+        whole[1] = 7; whole[3] = 99;
+        const before: Row = [fixed.length, fixed.byteOffset, fixed[0], tracking.length, tracking[0]];
+        buffer.resize(2);
+        const shrunk: Row = [fixed.length, fixed.byteOffset, fixed[0], tracking.length, tracking[0]];
+        fixed[0] = 9; tracking[0] = 8;
+        buffer.resize(4);
+        return [before, shrunk, [fixed.length, fixed.byteOffset, fixed[0], fixed[2], tracking.length, tracking[0], tracking[2]]];
+      }`
+    const sources = source => ({
+      './state.ts': 'export {};', './types.ts': 'export type Row = (number | undefined)[];', './entry.ts': source,
+    })
+    assert.throws(() => emitTypeScriptModuleArtifact(sources(typed)),
+      error => error.phase === 'typecheck' && error.codes.includes(2550) && error.codes.includes(2554))
+    assert.throws(() => emitTypeScriptModuleArtifact(sources(typed), { libProfile: 'esnext' }),
+      error => error.phase === 'compiler-input')
+    const emit = source => {
+      const { moduleArtifact, checkerGraph } = emitTypeScriptModuleArtifact(sources(source), {
+        libProfile: resizableBufferLibProfile,
+      })
+      const { entry, javascript } = clone(moduleArtifact)
+      assert.deepEqual(Object.keys(javascript), ['./entry.js'])
+      assert.ok(checkerGraph.semanticInputs.bundledDeclarations.includes('lib.es2024.arraybuffer.d.ts'))
+      assert.match(javascript[entry], /new ArrayBuffer\(4, \{ maxByteLength: 8 \}\)/)
+      assert.doesNotMatch(javascript[entry], /import|: Row|Uint8Array<|__/)
+      return javascript[entry]
+    }
+    const js = emit(typed)
+    assert.match(js, /buffer\.resize\(2\);/)
+    assert.match(js, /buffer\.resize\(4\);/)
+    const plan = clone(lowerResizableView(js))
+    const buffer = new ArrayBuffer(4, { maxByteLength: 8 })
+    const whole = new Uint8Array(buffer), fixed = new Uint8Array(buffer, 1, 3), tracking = new Uint8Array(buffer, 1)
+    whole[1] = 7; whole[3] = 99
+    const before = [fixed.length, fixed.byteOffset, fixed[0], tracking.length, tracking[0]]
+    buffer.resize(2)
+    const shrunk = [fixed.length, fixed.byteOffset, fixed[0], tracking.length, tracking[0]]
+    fixed[0] = 9; tracking[0] = 8
+    buffer.resize(4)
+    const grown = [fixed.length, fixed.byteOffset, fixed[0], fixed[2], tracking.length, tracking[0], tracking[2]]
+    const encode = row => row.map(value => value === undefined ? { kind: 'undefined' } : value)
+    assert.deepEqual(runResizableView(plan), { bytes: Array.from(whole), result: [before, shrunk, grown].map(encode) })
+    assert.deepEqual(runResizableView(plan), { bytes: [0, 8, 0, 0], result: [
+      [3, 1, 7, 3, 7], [0, 0, { kind: 'undefined' }, 1, 7], [3, 1, 8, 0, 3, 8, 0],
+    ] })
+    assert.throws(() => emit(typed.replace('resize(2)', 'resize("bad")')),
+      error => error.phase === 'typecheck' && error.codes.includes(2345))
+    assert.throws(() => lowerResizableView(emit(typed.replace('resize(2)', 'transfer(2)'))), /Outside/)
   }, 'portable-byte-view.mjs')
 })

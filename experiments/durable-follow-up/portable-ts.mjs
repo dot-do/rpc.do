@@ -31,8 +31,12 @@ function diagnostics(phase, items) {
  */
 export const dynamicImportProfile = 'typed-entry-literal-imports/1'
 export const explicitEmitProfile = 'ts-5.9.3-program-emit/1'
+export const resizableBufferLibProfile = 'ts-5.9.3-es2024-arraybuffer-declarations/1'
 
-export function checkAndEraseTypeScriptFixture(sources, { emitProfile, dynamicProfile } = {}) {
+export function checkAndEraseTypeScriptFixture(sources, { emitProfile, dynamicProfile, libProfile } = {}) {
+  if (libProfile !== undefined && libProfile !== resizableBufferLibProfile) {
+    throw new FrontendError('compiler-input', 'Unknown TypeScript declaration profile')
+  }
   if (emitProfile !== undefined && emitProfile !== explicitEmitProfile) {
     throw new FrontendError('compiler-input', 'Unknown TypeScript emit profile')
   }
@@ -70,7 +74,8 @@ export function checkAndEraseTypeScriptFixture(sources, { emitProfile, dynamicPr
     strict: true,
     noEmit: !programEmit,
     types: [],
-    lib: ['lib.es2022.d.ts'],
+    lib: libProfile === resizableBufferLibProfile
+      ? ['lib.es2022.d.ts', 'lib.es2024.arraybuffer.d.ts'] : ['lib.es2022.d.ts'],
     libReplacement: false,
     target: ts.ScriptTarget.ES2022,
     module: ts.ModuleKind.ESNext,
