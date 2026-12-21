@@ -1971,3 +1971,13 @@ fail admission; valid branded data is retained in the checkpoint and
 never escapes as a bare return. Native label visits distinguish
 short-circuiting from the fallback operand. The earlier scalar/1 program
 has an unchanged artifact and result in the same local batch.
+
+### Ready undefined from an actual Module export
+
+Pins `ff285011913900efbeaea436a2e02bb3f426307f` and `5833fe24`.
+The checked TypeScript emitter returns bytes used unchanged; the canonical ESM cell starts uninitialized, then publishes the explicit undefined tag
+and native trace. A missing or mismatched port cannot produce a result;
+the consumer cannot open its undefined route before that cell is ready.
+The actual published tag drives the existing checked Scalar/2 program,
+with raw string, false and null separately retained. The native nullish
+outcomes and pause labels match and prior Scalar/1 remains unchanged.
