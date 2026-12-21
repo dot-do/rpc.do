@@ -3,6 +3,7 @@ import { ownedExpressionValue, reduceOwnedMemberCall } from './owned-member-call
 import { addOrdinaryNumbers, isBoundedExpressionBody, runBoundedOrdinaryCall } from './bounded-recursion.mjs'
 
 export const ownedRecordGraphFormat = 'portable-esm-owned-record/1'
+export const ownedRecordDerivedPrivateGraphFormat = 'portable-esm-owned-record/16'
 export const ownedRecordPrivateGraphFormat = 'portable-esm-owned-record/15'
 export const ownedRecordSuperGraphFormat = 'portable-esm-owned-record/14'
 export const ownedRecordDerivedGraphFormat = 'portable-esm-owned-record/13'
@@ -128,11 +129,12 @@ function validOwnedSuperArgument(body) {
   }
   return check(body[1])
 }
-export function validOwnedDerived(constructor, methods, superTarget = null) {
+export function validOwnedDerived(constructor, methods, superTarget = null, field = null) {
   return Array.isArray(constructor) && constructor.length >= 1 && constructor.length <= 2 &&
     Array.from(constructor).every(op => tuple(op, 2) && (op[0] === 'super' ? validOwnedSuperArgument(op[1]) :
-      op[0] === 'write' && validOwnedSetter(op[1]))) && constructor.filter(op => op[0] === 'super').length === 1 &&
-    validOwnedClassMethods(methods, superTarget)
+      op[0] === 'write' && validOwnedSetter(op[1], field))) && constructor.filter(op => op[0] === 'super').length === 1 &&
+    (field === null || ownedPrivateName(field) && constructor.some(op => op[0] === 'write')) &&
+    validOwnedClassMethods(methods, superTarget, field)
 }
 export function runOwnedSuperArgument(body, id, actual) {
   if (!validOwnedSuperArgument(body) || !validNumber(actual)) throw Error('Invalid bounded super argument')
@@ -492,7 +494,7 @@ function lowerOwnedClass(node, name, lowerOrdinary, derived = false, superTarget
             check(e.arguments.length === 1, 'Expected one bounded super argument')
             return ['super', ['bounded-ordinary-expression', lowerOrdinary(e.arguments[0], [param], name, null)]]
           }
-          return ['write', lowerOwnedReceiverWriter(member, [stmt], name, ownedReceiverProperty, lowerOrdinary)]
+          return ['write', lowerOwnedReceiverWriter(member, [stmt], name, receiverProperty, lowerOrdinary, privateName)]
         })
       } else constructor = lowerOwnedReceiverWriter(member, stmts, name, receiverProperty, lowerOrdinary, privateName)
     } else {
@@ -516,13 +518,13 @@ function lowerOwnedClass(node, name, lowerOrdinary, derived = false, superTarget
         lowerOrdinary(stmts[0].expression, params, name, property), ...(params.length === 2 ? [2] : [])]])
     }
   }
-  check((derived ? validOwnedDerived(constructor, methods, superTarget) : privateName ?
+  check((derived ? validOwnedDerived(constructor, methods, superTarget, privateName) : privateName ?
     validOwnedPrivateClass(constructor, methods, privateName) : validOwnedClass(constructor, methods)), 'Invalid bounded class descriptor')
   return privateName ? [constructor, methods, privateName] : [constructor, methods]
 }
 
 export function compileOwnedRecordGraph(sources, entry, mode = false, lowerOrdinary = null) {
-  const privateClasses = mode === 'private-class', superMethods = mode === 'super-method', derivedClasses = superMethods || mode === 'derived-class', classes = privateClasses || derivedClasses || mode === 'class', updates = mode === 'compound', setters = classes || updates || mode === 'setter', accessors = setters || mode === 'accessor', prototypes = accessors || mode === 'prototype', argumentTree = prototypes || mode === 'reference-arguments', method = argumentTree || mode === 'method', ordinary = method || mode === 'ordinary', callable = ordinary || mode === 'callable', nested = callable || mode === 'nested', aliases = nested || mode === 'aliases'
+  const derivedPrivate = mode === 'derived-private', privateClasses = derivedPrivate || mode === 'private-class', superMethods = derivedPrivate || mode === 'super-method', derivedClasses = superMethods || mode === 'derived-class', classes = privateClasses || derivedClasses || mode === 'class', updates = mode === 'compound', setters = classes || updates || mode === 'setter', accessors = setters || mode === 'accessor', prototypes = accessors || mode === 'prototype', argumentTree = prototypes || mode === 'reference-arguments', method = argumentTree || mode === 'method', ordinary = method || mode === 'ordinary', callable = ordinary || mode === 'callable', nested = callable || mode === 'nested', aliases = nested || mode === 'aliases'
   const entries = Object.entries(sources)
   check(path(entry) && entries.length > 0 && entries.length <= 8, 'Invalid owned record modules')
   const modules = entries.map(([url, source]) => {
@@ -566,8 +568,9 @@ export function compileOwnedRecordGraph(sources, entry, mode = false, lowerOrdin
         if (parent) check(methods.prototype(proto, ownedClassPrototypeKey(parent)), 'Invalid private derived prototype')
         for (const [key, body] of entries) methods.install(proto, key, ownedArity(body))
         bindings.push([name, true, mods.length === 1])
-        steps.push(parent ? ['owned-derived-class-def', name, parent, constructor, entries] :
-          privateName ? ['owned-private-class-def', name, constructor, entries, privateName] :
+        steps.push(parent ? (privateName ?
+          ['owned-derived-private-class-def', name, parent, constructor, entries, privateName] :
+          ['owned-derived-class-def', name, parent, constructor, entries]) : privateName ? ['owned-private-class-def', name, constructor, entries, privateName] :
             ['owned-class-def', name, constructor, entries])
       } else if (callable && ts.isFunctionDeclaration(stmt)) {
         const fn = identifier(stmt.name), mods = stmt.modifiers ?? [], params = stmt.parameters
@@ -703,7 +706,7 @@ export function compileOwnedRecordGraph(sources, entry, mode = false, lowerOrdin
     }
     return { url, imports, bindings, steps, exports, requests, namespaceImports, effectImports }
   })
-  return { format: privateClasses ? ownedRecordPrivateGraphFormat : superMethods ? ownedRecordSuperGraphFormat : derivedClasses ? ownedRecordDerivedGraphFormat : classes ? ownedRecordClassGraphFormat : updates ? ownedRecordUpdateGraphFormat : setters ? ownedRecordSetterGraphFormat : accessors ? ownedRecordAccessorGraphFormat : prototypes ? ownedRecordPrototypeGraphFormat : argumentTree ? ownedRecordArgumentGraphFormat : method ? ownedRecordMethodGraphFormat : ordinary ? ownedRecordOrdinaryGraphFormat : callable ? ownedRecordCallableGraphFormat : nested ? ownedRecordNestedGraphFormat : aliases ? ownedRecordAliasGraphFormat : ownedRecordGraphFormat, entry, modules }
+  return { format: derivedPrivate ? ownedRecordDerivedPrivateGraphFormat : privateClasses ? ownedRecordPrivateGraphFormat : superMethods ? ownedRecordSuperGraphFormat : derivedClasses ? ownedRecordDerivedGraphFormat : classes ? ownedRecordClassGraphFormat : updates ? ownedRecordUpdateGraphFormat : setters ? ownedRecordSetterGraphFormat : accessors ? ownedRecordAccessorGraphFormat : prototypes ? ownedRecordPrototypeGraphFormat : argumentTree ? ownedRecordArgumentGraphFormat : method ? ownedRecordMethodGraphFormat : ordinary ? ownedRecordOrdinaryGraphFormat : callable ? ownedRecordCallableGraphFormat : nested ? ownedRecordNestedGraphFormat : aliases ? ownedRecordAliasGraphFormat : ownedRecordGraphFormat, entry, modules }
 }
 
 export function createOwnedRecordHeap(invokeGetter = null, invokeSetter = null, journalPrivate = null) {
@@ -718,13 +721,16 @@ export function createOwnedRecordHeap(invokeGetter = null, invokeSetter = null, 
     return token
   }
   function installPrivate(receiver, brand) {
-    if (!isHandle(receiver) || !brands.has(brand) || privateSlots.has(receiver)) throw Error('Invalid private installation')
-    privateSlots.set(receiver, { brand, value: undefined })
+    if (!isHandle(receiver) || !brands.has(brand)) throw Error('Invalid private installation')
+    let slots = privateSlots.get(receiver)
+    if (!slots) { slots = new Map(); privateSlots.set(receiver, slots) }
+    if (slots.has(brand) || slots.size >= 2) throw Error('Invalid private installation')
+    slots.set(brand, { value: undefined })
     journalPrivate?.('install', brands.get(brand).classId, idOf(receiver))
   }
   function privateSlot(receiver, brand, name) {
-    const slot = privateSlots.get(receiver), selected = brands.get(brand)
-    if (!selected || selected.name !== name || slot?.brand !== brand) {
+    const slot = privateSlots.get(receiver)?.get(brand), selected = brands.get(brand)
+    if (!selected || selected.name !== name || !slot) {
       journalPrivate?.('reject', selected?.classId, idOf(receiver) ?? null)
       throw new TypeError('Owned private brand mismatch')
     }

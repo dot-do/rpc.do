@@ -993,3 +993,22 @@ checked TypeScript 5.9.3 emit preserves native private syntax. No
 private reflection or in-operator, arbitrary field initialization,
 private inheritance/static members/accessors, ambient host private
 objects or new transport command.
+
+The /16 profile composes the same Construct and owned private brand
+operations for one derived layer. Private storage on a receiver is
+now a bounded two-entry map keyed by opaque, class-specific tokens.
+Base construction installs and writes Base's brand/slot on the
+receiver allocated with original newTarget. After successful Base
+return and derived this binding, derived instance initialization
+installs its distinct brand before the derived body writes. Both
+classes may use the same spelling without sharing values; lexical
+reads through `super`, ordinary calls and borrowed methods still use
+the method's own brand on the actual receiver. A throw in Base leaves
+only Base's private install/write journal, with no Derived brand,
+derived this or destination bind. Authored native catch independently
+checks the failed receiver's two brand predicates; the portable model
+never exposes that receiver. A Base-only instance rejects a borrowed
+Derived method even when scalar values match. Unchanged native
+private syntax from checked TypeScript 5.9.3 also passes. No general
+private reflection, independent field initializers, multiple derived
+levels, synthetic brand grants, or new wire command.

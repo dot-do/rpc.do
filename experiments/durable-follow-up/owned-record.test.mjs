@@ -963,3 +963,78 @@ test('class-private slot is branded by lexical class, not spelling, public field
       /Invalid owned nested key/)
   } finally { globalThis.fetch = saved }
 })
+
+test('derived Construct installs distinct lexical Base and Derived brands on one private receiver', async () => {
+  const base = new URL('./lexical-callable-fixtures/owned-record/', import.meta.url), entry = './entry.mjs'
+  const port = { exportRead: { module: entry, export: 'latest', type: 'number', cell: entry + ':latest' } }
+  const compile = sources => lowerLinkedModuleEnvelope(compileStaticGraph(sources, entry, { ownedRecords: 'derived-private' }))
+  class Endpoint extends RpcTarget {
+    run(request, options) { return runLinkedModuleDispatch(request, options) }
+  }
+  const saved = globalThis.fetch
+  globalThis.fetch = (url, init) => {
+    assert.equal(String(url), 'https://fixture.invalid/owned-record')
+    return newHttpBatchRpcResponse(new Request(url, init), new Endpoint())
+  }
+  try {
+    for (const [fixture, expected] of [
+      ['success', { trace: [10, 18, 35, 15, 23], latest: 28 }],
+      ['wrong-brand', { trace: [10, 10, 10], error: 'TypeError' }],
+      ['base-throw', { trace: [7], error: 42 }],
+      ['typed', { trace: [10, 22], latest: 36 }],
+    ]) {
+      const owners = fixture === 'typed' ? [entry, './state.mjs'] : [entry]
+      const sources = Object.fromEntries(owners.map(id => [id, readFileSync(new URL(fixture === 'typed' ?
+        'derived-private-typed/emitted/' + id.slice(2) : 'derived-private/' + fixture + '.mjs', base), 'utf8')]))
+      const envelope = compile(sources), descriptor = describeLinkedModuleCapability(envelope)
+      assert.equal(descriptor.capability, 'portable-linked-module-owned-record/16')
+      const stepper = createLinkedModuleStepper(envelope, port), records = []
+      for (let step; (step = stepper.step());) records.push(step)
+      const actual = stepper.result(), signals = records.flatMap(r => r.signals)
+      const native = JSON.parse(execFileSync('node', ['--max-old-space-size=32',
+        fileURLToPath(new URL('native/derived-private.mjs', base)), fixture],
+        { timeout: 2000, maxBuffer: 8192, env: { PATH: process.env.PATH } }))
+      assert.deepEqual(native, expected)
+      assert.deepEqual({ trace: actual.trace.map(([, v]) => v), ...(actual.output ? { latest: actual.output.value } : {
+        error: signals.find(s => s.kind === 'owned-constructor-throw')?.completion.value ??
+          signals.find(s => s.kind === 'owned-private-throw')?.error,
+      }) }, native)
+      const module = owners[1] ?? entry
+      const installs = signals.filter(s => s.kind === 'owned-private-install')
+      const writes = signals.filter(s => s.kind === 'owned-private-write')
+      assert.ok(signals.filter(s => s.kind.startsWith('owned-private-')).every(s => !Object.hasOwn(s, 'value')))
+      assert.doesNotMatch(JSON.stringify(stepper.snapshot()), /#slot/)
+      const phase = s => ['owned-constructor-enter', 'owned-private-install', 'owned-private-write', 'owned-derived-this-bind',
+        'owned-constructor-bind', 'owned-constructor-throw'].includes(s.kind)
+      if (fixture === 'base-throw') {
+        assert.deepEqual(signals.filter(phase).map(s => s.kind),
+          ['owned-constructor-enter', 'owned-private-install', 'owned-private-write', 'owned-constructor-throw'])
+        assert.deepEqual([installs[0].brand, writes[0].brand], [module + ':Base', module + ':Base'])
+        assert.equal(stepper.snapshot().cells.find(c => c.id === entry + ':child').contents.kind, 'uninitialized')
+      } else {
+        assert.deepEqual(signals.filter(phase).slice(0, 7).map(s => s.kind), [
+          'owned-constructor-enter', 'owned-private-install', 'owned-private-write', 'owned-derived-this-bind',
+          'owned-private-install', 'owned-private-write', 'owned-constructor-bind',
+        ])
+        assert.deepEqual(installs.slice(0, 2).map(s => s.brand), [module + ':Base', module + ':Derived'])
+        assert.equal(installs[0].receiver, installs[1].receiver)
+        if (fixture === 'wrong-brand') {
+          const rejected = signals.find(s => s.kind === 'owned-private-reject')
+          assert.equal(rejected.brand, module + ':Derived')
+          assert.equal(rejected.receiver, installs[2].receiver)
+        } else {
+          const supers = signals.filter(s => s.kind === 'owned-super-reference')
+          assert.ok(supers.length > 0)
+          const firstRead = signals.find(s => s.kind === 'owned-private-read' && s.receiver === supers[0].receiver)
+          assert.equal(firstRead.brand, module + (fixture === 'success' ? ':Base' : ':Derived'))
+        }
+      }
+      assert.deepEqual(replayLinkedModulePrefix(envelope, { format: linkedReplayWitnessFormat, envelope,
+        prefix: JSON.parse(JSON.stringify(records)) }, port).result, actual)
+      assert.deepEqual(await RPC(http('https://fixture.invalid/owned-record')).run({ descriptor, envelope }, port), actual)
+      const forged = structuredClone(envelope), def = forged.modules.find(m => m.url === module).steps.find(s => s[0] === 'owned-derived-private-class-def')
+      def[5] = '#wrong'
+      assert.throws(() => createLinkedModuleStepper(forged, port), /Invalid linked owned derived class descriptor/)
+    }
+  } finally { globalThis.fetch = saved }
+})
