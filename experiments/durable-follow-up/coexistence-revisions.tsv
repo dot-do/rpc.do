@@ -1094,3 +1094,8 @@ rpc	8fba1d83a9c5e993d89a2336faee8465cfedd107	experiments/durable-follow-up/lexic
 rpc	8fba1d83a9c5e993d89a2336faee8465cfedd107	experiments/durable-follow-up/lexical-callable-fixtures/parallel/left.mjs	parallel-closure/lexical-callable-fixtures/parallel/left.mjs
 rpc	8fba1d83a9c5e993d89a2336faee8465cfedd107	experiments/durable-follow-up/lexical-callable-fixtures/parallel/native.mjs	parallel-closure/lexical-callable-fixtures/parallel/native.mjs
 rpc	8fba1d83a9c5e993d89a2336faee8465cfedd107	experiments/durable-follow-up/lexical-callable-fixtures/parallel/right.mjs	parallel-closure/lexical-callable-fixtures/parallel/right.mjs
+rpc	f4db5863ec2a248d584ed03851395e57af77fb0a	experiments/durable-follow-up/portable-accessor.mjs	computed-write/portable-accessor.mjs
+rpc	b2a48cb813bbe443f880c4935e6f166e5fa31080	experiments/durable-follow-up/portable-accessor.mjs	computed-write/prior-read.mjs
+rpc	37bbce88bbbcc8d47d09fee31eb8df84490546fb	experiments/durable-follow-up/portable-ts.mjs	computed-write/portable-ts.mjs
+rpc	37bbce88bbbcc8d47d09fee31eb8df84490546fb	experiments/durable-follow-up/portable-esm.mjs	computed-write/portable-esm.mjs
+rpc	37bbce88bbbcc8d47d09fee31eb8df84490546fb	experiments/durable-follow-up/typescript-property-key-native.control.mjs	computed-write/native.mjs

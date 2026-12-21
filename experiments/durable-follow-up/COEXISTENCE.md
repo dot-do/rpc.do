@@ -1031,3 +1031,12 @@ sequence. Forward, reverse, and right-rejection traces match native
 queueMicrotask checkpoints and contrast with the separately transported
 legacy separate-turn schedule. The caller cannot pass a schedule and an
 await owner with an unfinished dependency cannot be staged in this batch.
+
+Exact `f4db586` computed compound write with unchanged typed output
+from `37bbce8` retains one converted property reference across its owned
+RHS. The pinned Bun control agrees: conversion, getter, RHS, setter;
+RHS rejection skips setter and a conversion throw skips the grant.
+The pinned Node v26.9.0 trace is a diagnostic with a second conversion,
+not a parity claim or an alternate contract. The earlier computed read
+and ordinary += profiles share the batch. A different retained key
+or foreign receipt fails and no raw receiver reference is returned.

@@ -7238,3 +7238,107 @@ test('parallel async closure bodies honor owned order and publish only successfu
     assert.deepEqual(published,['forward','reverse','same-forward','same-reverse'])
   }finally{globalThis.fetch=saved}
 })
+
+test('registered computed compound writes retain one converted property reference across their own RHS',async()=>{
+  const {execFileSync}=await import('node:child_process')
+  const {lowerPropertyKey:lower,beginPropertyKey:begin,finishPropertyKey:finish}=await load('computed-write/portable-accessor.mjs')
+  const previous=await load('computed-write/prior-read.mjs'),priorAdd=await load('accessor-wire/portable-accessor.mjs')
+  const {emitTypeScriptModuleArtifact}=await load('computed-write/portable-ts.mjs')
+  const typed=`
+    import type { Count } from "./types.js";
+    declare function observe(label: string): void;
+    declare function pause(label: "rhs"): Promise<Count>;
+    export async function run(fail: boolean): Promise<Count> {
+      const key = { [Symbol.toPrimitive](hint: string): "p" {
+        observe(hint); if (fail) throw 12; return "p";
+      } };
+      const target = {
+        v: 4, get p(): Count { observe("get"); return this.v; },
+        set p(n: Count) { observe("set"); this.v = n; }
+      };
+      try { target[key as unknown as "p"] += await pause("rhs"); return target.v; }
+      catch (error: unknown) { return error as Count; }
+    }`
+  const emit=(source)=>{
+    const {entry,javascript}=emitTypeScriptModuleArtifact({'./state.ts':'export {};',
+      './types.ts':'export type Count = number;','./entry.ts':source}).moduleArtifact
+    return javascript[entry]
+  }
+  const plan=lower(emit(typed))
+  const other=lower(emit(typed.replace('v: 4','v: 8')))
+  const prior=previous.lowerPropertyKey(emit(typed.replace(',\n        set p(n: Count) { observe("set"); this.v = n; }','')
+    .replace('target[key as unknown as "p"] += await pause("rhs"); return target.v;',
+      'return target[key as unknown as "p"] + await pause("rhs");')))
+  const added=priorAdd.lowerAccessor("export async function run(fail){const target={v:4,get p(){if(fail)throw 12;return this.v;},set p(n){this.v=n;}};try{target.p+=await pause('rhs');return target.v;}catch(error){return error;}}")
+  assert.equal(new Set([plan.format,prior.format,added.format]).size,3)
+  const lanes=new Map([['write',{plan,begin,finish,fail:false,reply:{id:0,value:5}}],
+    ['reject',{plan,begin,finish,fail:false,reply:{id:0,reject:42}}],['conversion-throw',{plan,begin,finish,fail:true}],
+    ['read',{plan:prior,begin:previous.beginPropertyKey,finish:previous.finishPropertyKey,fail:false,reply:{id:0,value:5}}],
+    ['plain-add',{plan:added,begin:priorAdd.beginAccessor,finish:priorAdd.finishAccessor,fail:false,reply:{id:0,value:5}}]])
+  const waiting=new Map(),writes=[]
+  const project=(state)=>({result:state.result,trace:state.trace,...(state.heap?{stored:state.heap[0].v}:{})})
+  let requests=0
+  class Endpoint extends RpcTarget{
+    open(owner,reader,artifact,...extras){
+      const entry=lanes.get(owner)
+      assert.equal(extras.length,0,'no caller property reference')
+      assert(entry&&reader===entry.plan.format&&!waiting.has(owner),'wrong property reader')
+      assert.deepEqual(artifact,entry.plan,'wrong registered property artifact')
+      const state=entry.begin(entry.plan,entry.fail)
+      if([ 'write','reject' ].includes(owner))assert.deepEqual(state.reference,{receiver:0,key:'p'})
+      const receipt=state.request?{owner,...state.request}:null
+      waiting.set(owner,{state,receipt})
+      return {...project(state),receipt}
+    }
+    resume(owner,receipt,...extras){
+      assert.equal(extras.length,0,'no caller key, receiver or RHS')
+      const wait=waiting.get(owner)
+      assert(wait?.receipt,'no owned property grant')
+      assert.deepEqual(receipt,wait.receipt,'foreign property grant')
+      const entry=lanes.get(owner)
+      const result=entry.finish(entry.plan,wait.state,entry.reply)
+      wait.receipt=null
+      if(result.trace.includes('set'))writes.push(owner)
+      return project(result)
+    }
+  }
+  const control=resolve(root,'computed-write/native.mjs')
+  const native=JSON.parse(execFileSync(process.execPath,[control,'write'],
+    {timeout:2000,maxBuffer:8192,encoding:'utf8',env:{PATH:process.env.PATH}}))
+  const nodeVersion=execFileSync('node',['--version'],{timeout:2000,encoding:'utf8'}).trim()
+  if(nodeVersion==='v26.9.0'){
+    const diagnostic=JSON.parse(execFileSync('node',[control,'write'],{timeout:2000,maxBuffer:8192,encoding:'utf8'}))
+    assert.deepEqual(diagnostic[0].trace,['string','get','rhs','string','set'])
+    assert.deepEqual(diagnostic.slice(1),native.slice(1))
+  }
+  const saved=globalThis.fetch,endpoint=new Endpoint()
+  globalThis.fetch=(url,init)=>{requests++;return newHttpBatchRpcResponse(new Request(url,init),endpoint)}
+  try{
+    const rpc=RPC(http('https://fixture.invalid/computed-compound-reference'))
+    await assert.rejects(async()=>rpc.open('write',prior.format,plan),/wrong property reader/)
+    await assert.rejects(async()=>rpc.open('write',plan.format,other),/wrong registered property artifact/)
+    await assert.rejects(async()=>rpc.open('write',plan.format,plan,{key:'v'}),/no caller property reference/)
+    assert.equal(waiting.size,0)
+    const before=requests
+    const [a,b,c,d,e]=await Promise.all([...lanes].map(([owner,{plan}])=>rpc.open(owner,plan.format,plan)))
+    assert.equal(requests-before,1)
+    for(const outcome of [a,b]){
+      assert.deepEqual(outcome.trace,['string','get','rhs'])
+      assert.equal(outcome.stored,4)
+      assert.deepEqual(Object.keys(outcome).sort(),['receipt','result','stored','trace'])
+    }
+    const bad={...waiting.get('write').state,reference:{receiver:0,key:'v'}}
+    assert.throws(()=>finish(plan,bad,{id:0,value:5}),/Outside/)
+    await assert.rejects(async()=>rpc.resume('write',a.receipt,bad),/no caller key, receiver or RHS/)
+    await assert.rejects(async()=>rpc.resume('write',b.receipt),/foreign property grant/)
+    await assert.rejects(async()=>rpc.resume('conversion-throw',a.receipt),/no owned property grant/)
+    assert.deepEqual(writes,[])
+    const [write,reject,read,plain]=await Promise.all([a,b,d,e].map(({receipt})=>rpc.resume(receipt.owner,receipt)))
+    assert.deepEqual([write,reject,{result:c.result,trace:c.trace,stored:c.stored}],
+      native.map(({result,trace,heap})=>({result,trace,stored:heap[0].v})))
+    assert.deepEqual(write,{result:9,trace:['string','get','rhs','set'],stored:9})
+    assert.deepEqual(read,{result:9,trace:['string','get','rhs']})
+    assert.deepEqual(plain,{result:9,trace:['get','rhs','set'],stored:9})
+    assert.deepEqual(writes,['write','plain-add'])
+  }finally{globalThis.fetch=saved}
+})
