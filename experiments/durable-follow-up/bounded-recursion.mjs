@@ -101,9 +101,9 @@ export function isBoundedExpressionBody(b) {
     if (op === 'catch-const-write' && node.length === 3 && !caught && Array.isArray(a) &&
         a[0] === 'const-write-error' && check(a, depth + 1, locals, null, 'type') === 'number' &&
         check(c, depth + 1, locals, null, 'type') === 'number') return 'number'
-    if (op === 'throw-number' && node.length === 2 && caught === 'number' && child(a) === 'number') return 'number'
+    if (op === 'throw-number' && node.length === 2 && ['number', 'root-number'].includes(caught) && child(a) === 'number') return 'number'
     if (op === 'catch-number' && node.length === 4 && !caught && closureArgumentName(a) && !locals.has(a) &&
-        Array.isArray(c) && c[0] === 'throw-number' && check(c, depth + 1, locals, null, 'number') === 'number' &&
+        Array.isArray(c) && ['throw-number', 'add', 'call'].includes(c[0]) && check(c, depth + 1, locals, null, 'number') === 'number' &&
         check(d, depth + 1, new Map([...locals, [a, false]])) === 'number') return 'number'
     if (op === 'block' && node.length === 3 && child(a) === 'number') return child(c)
     if (op === 'set' && node.length === 4 && ++writes === 1 && a !== tdz && locals.get(a) === true &&
@@ -113,13 +113,19 @@ export function isBoundedExpressionBody(b) {
     if (node.length === 4 && op === 'choose' && child(a) === 'boolean' && child(c) === 'number' && child(d) === 'number') return 'number'
     return null
   }
-  return check(b[1], 0) === 'number'
+  return check(b[1], 0, new Map(), null, b[1]?.[0] === 'throw-number' ? 'root-number' : false) === 'number'
 }
 
 function containsLocalRead(node, name) {
   return Array.isArray(node) && (node[0] === 'local' && node[1] === name || node.slice(1).some(n => containsLocalRead(n, name)))
 }
 const containsTdzRead = node => hasLocalOp(node, 'tdz-local')
+export const usesOrdinaryFrameUnwind = body => isBoundedExpressionBody(body) &&
+  (body[1][0] === 'throw-number' || hasCrossFrameCatch(body[1]))
+function hasCrossFrameCatch(node) {
+  return Array.isArray(node) && (node[0] === 'catch-number' && node[2][0] !== 'throw-number' ||
+    node.slice(1).some(hasCrossFrameCatch))
+}
 export const usesOrdinaryNumberCatch = body => isBoundedExpressionBody(body) && hasLocalOp(body[1], 'catch-number')
 export const usesOrdinaryConstCatch = body => isBoundedExpressionBody(body) && hasLocalOp(body[1], 'catch-const-write')
 export const usesOrdinaryTdzCatch = body => isBoundedExpressionBody(body) && hasLocalOp(body[1], 'catch-tdz')
@@ -168,7 +174,7 @@ export function ordinaryCallBudget(body, earlierBudgets = []) {
 export function runBoundedOrdinaryCall(id, body, resolveEarlier, argument, derivedBudget) {
   if (!boundedRecursiveArgument(argument) || !Number.isInteger(derivedBudget) || derivedBudget < 1 || derivedBudget > 15)
     throw Error('Invalid bounded ordinary call')
-  const events = [], active = new Set(), completions = new WeakSet()
+  const events = [], frames = [], active = new Set(), completions = new WeakSet()
   function abrupt(reason, value) {
     const completion = Object.freeze({ kind: 'throw', reason, value })
     completions.add(completion)
@@ -179,10 +185,12 @@ export function runBoundedOrdinaryCall(id, body, resolveEarlier, argument, deriv
   let fuel = derivedBudget
   function invoke(id, body, argument) {
     const tree = normalizeOrdinaryBody(body)
-    if (!fuel-- || active.has(id) || active.size >= 4 || !tree) throw Error('Invalid bounded ordinary call graph')
+    if (!fuel-- || active.has(id) || frames.length >= 4 || !tree) throw Error('Invalid bounded ordinary call graph')
     active.add(id)
     events.push(['enter', id, argument])
-    const locals = new Map()
+    const frame = { id, argument, locals: new Map() }
+    const { locals } = frame
+    frames.push(frame)
     function evaluate([op, a, b, c]) {
       switch (op) {
         case 'argument': return argument
@@ -279,7 +287,16 @@ export function runBoundedOrdinaryCall(id, body, resolveEarlier, argument, deriv
       const result = evaluate(tree)
       events.push(['return', id, result])
       return result
-    } finally { active.delete(id) }
+    } catch (completion) {
+      if (matches(completion, 'number')) events.push(['unwind-call-frame', id, completion.value])
+      throw completion
+    } finally {
+      if (frames.pop() !== frame) throw Error('Invalid bounded call unwind')
+      active.delete(id)
+    }
   }
-  return { result: invoke(id, body, argument), events }
+  try { return { result: invoke(id, body, argument), events } } catch (completion) {
+    if (!matches(completion, 'number')) throw completion
+    return { completion, events }
+  }
 }

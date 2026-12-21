@@ -754,6 +754,18 @@ export function compileStaticGraph(sources, entry, { asyncDag = false, reexports
             if (namespaceGraph && lexical === ts.NodeFlags.Const && ts.isArrowFunction(initializer) &&
                 initializer.parameters.length === 1 && ts.isBlock(initializer.body) && !initializer.modifiers?.length) {
               const parameter = initializer.parameters[0], [first, last] = initializer.body.statements
+              if (first && ts.isThrowStatement(first)) {
+                check(initializer.body.statements.length === 1 && first.expression &&
+                  !initializer.type && !initializer.typeParameters && ts.isIdentifier(parameter.name) && parameter.name.text !== n &&
+                  !parameter.dotDotDotToken && !parameter.initializer && !parameter.type && !parameter.questionToken &&
+                  !parameter.modifiers?.length, 'Expected bounded throwing function')
+                const descriptor = ['bounded-ordinary-expression', ['throw-number',
+                  boundedCallTree(first.expression, parameter.name.text, n)]]
+                check(isBoundedExpressionBody(descriptor), 'Expected bounded typed throwing function')
+                bindings.push([n, false, modifiers.length !== 0])
+                emit(['eval-default-callable', descriptor, n])
+                continue
+              }
               if (first && ts.isVariableStatement(first)) {
                 check(!initializer.type && !initializer.typeParameters && ts.isIdentifier(parameter.name) &&
                   !parameter.dotDotDotToken && !parameter.initializer && !parameter.type && !parameter.questionToken &&
@@ -860,19 +872,21 @@ export function compileStaticGraph(sources, entry, { asyncDag = false, reexports
                 let terminal
                 if (ts.isTryStatement(ret)) {
                   const handler = ret.catchClause, binding = handler?.variableDeclaration
-                  const [throwStmt] = ret.tryBlock.statements
+                  const [tryStmt] = ret.tryBlock.statements
                   const [returnStmt] = handler?.block.statements ?? []
-                  check(!ret.finallyBlock && ret.tryBlock.statements.length === 1 && throwStmt && ts.isThrowStatement(throwStmt) &&
-                    throwStmt.expression && binding && ts.isIdentifier(binding.name) && !binding.type && !binding.initializer &&
+                  check(!ret.finallyBlock && ret.tryBlock.statements.length === 1 && tryStmt && (ts.isThrowStatement(tryStmt) || ts.isReturnStatement(tryStmt)) &&
+                    tryStmt.expression && binding && ts.isIdentifier(binding.name) && !binding.type && !binding.initializer &&
                     closureArgumentName(binding.name.text) && !names.has(binding.name.text) &&
                     binding.name.text !== parameter.name.text && binding.name.text !== n &&
                     handler.block.statements.length === 1 && returnStmt && ts.isReturnStatement(returnStmt) && returnStmt.expression,
                   'Expected bounded numeric throw and scoped catch return')
-                  const thrown = lower(throwStmt.expression)
+                  const attempt = lower(tryStmt.expression)
+                  const tryTree = ts.isThrowStatement(tryStmt) ? ['throw-number', attempt] : attempt
+                  check(['throw-number', 'add', 'call'].includes(tryTree[0]), 'Expected bounded throw or ordinary call expression')
                   const caught = binding.name.text
                   names.set(caught, false)
                   live.add(caught)
-                  terminal = ['catch-number', caught, ['throw-number', thrown], lower(returnStmt.expression)]
+                  terminal = ['catch-number', caught, tryTree, lower(returnStmt.expression)]
                 } else {
                   check(ts.isReturnStatement(ret) && ret.expression, 'Expected final bounded local return')
                   terminal = lower(ret.expression)

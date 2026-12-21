@@ -1722,3 +1722,40 @@ test('bounded source throw carries the exact evaluated number into a separately 
   assert.throws(() => compileNamespaceSourceMapping({ ...sources, [entry]: sources[entry].replace('catch (reason)', 'catch (value)') }, entry),
     /numeric throw and scoped catch return/)
 })
+
+test('numeric throws unwind normally entered function frames and skip the caller right operand', () => {
+  const files = new URL('./lexical-callable-fixtures/unwind-number/', import.meta.url)
+  const native = mode => JSON.parse(execFileSync('node', ['--max-old-space-size=32',
+    fileURLToPath(new URL('native.mjs', files)), mode], { timeout: 2000, maxBuffer: 8192, env: { PATH: process.env.PATH } }))
+  for (const mode of ['entry', 'uncaught']) {
+    const entry = './' + mode + '.mjs'
+    const sources = Object.fromEntries([mode, 'side'].map(name => ['./' + name + '.mjs',
+      readFileSync(new URL(name + '.mjs', files), 'utf8')]))
+    const paired = compileNamespaceSourceMapping(sources, entry), { envelope } = paired
+    assert.match(verifyNamespaceSourceMapping(sources, entry, paired).capability, /\+bounded-call-unwind\+/)
+    const options = { exportRead: { module: entry, export: 'latest', type: 'number', cell: entry + ':latest' } }
+    const machine = createLinkedModuleStepper(envelope, options), records = []
+    for (let r; (r = machine.step());) records.push(r)
+    const result = machine.result(), trace = result.trace.map(([, value]) => value)
+    const signals = records.flatMap(r => r.signals)
+    if (mode === 'uncaught') {
+      assert.equal(result.status, 'SourceThrow')
+      assert.equal(result.output, undefined)
+      const completion = signals.find(s => s.kind === 'uncaught-synchronous-throw').completion
+      assert.deepEqual({ trace, error: completion.value }, native(mode))
+      assert.deepEqual(trace, [9, 6])
+      continue
+    }
+    assert.deepEqual({ latest: result.output.value, trace }, native(mode))
+    assert.deepEqual(trace, [9, 2, 14, 24, 29, 3, 15, 25, 30, 1, 13, 23])
+    const [call] = signals.filter(s => s.kind === 'bounded-ordinary-call')
+    assert.deepEqual(call.events.filter(([op]) => ['throw-number', 'unwind-call-frame', 'catch-number'].includes(op)),
+      [['throw-number', entry + ':fail', 23], ['unwind-call-frame', entry + ':fail', 23],
+        ['unwind-call-frame', entry + ':middle', 23], ['catch-number', entry + ':f', 'reason', 23]])
+    assert.equal(call.events.some(([op, , value]) => op === 'observe' && value === 31), false)
+    const forged = structuredClone(envelope)
+    const tree = forged.modules.find(({ url }) => url === entry).steps.find(op => op[1] === entry + ':f')[2][1]
+    tree[3][2][2][1] = entry + ':f'
+    assert.throws(() => createLinkedModuleStepper(forged, options), /linked ordinary callee within depth 4/)
+  }
+})
