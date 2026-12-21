@@ -2,6 +2,7 @@ import { createHash } from 'node:crypto'
 import { runPlan } from '../plan.mjs'
 import { program } from './program.mjs'
 import { replay } from './evidence.mjs'
+import { confirmed, intent, join, label, matches, providerAttempt } from './computation.mjs'
 
 const day = 86_400_000
 const sleepLimit = 365 * day
@@ -34,7 +35,10 @@ function inputOf(request) {
 async function checkpoint(tx, a) {
   const pending = (await tx.get('Pending', 'index')) ?? { items: [] }
   pending.items = pending.items.filter((item) => item.key !== a.key)
-  if (a.wait) pending.items.push(a.wait)
+  if (a.wait) {
+    if (a.computation) a.wait.computation = true
+    pending.items.push(a.wait)
+  }
   tx.put('Pending', 'index', pending)
   tx.put('Action', a.key, a)
 }
@@ -53,17 +57,30 @@ async function drive(tx, a, grant, now, interpret) {
     switch (op) {
       case 'request':
         return a.input
-      case 'ai.reconnectRequest':
+      case 'ai.reconnectRequest': {
+        if (a.computation && a.state === 'waiting') {
+          if (!a.judgment || a.attempt !== step || !matches(a, await tx.get('Computation', a.computation.id)))
+            stop(a, 'held')
+        }
         if (a.judgment) {
           if (step !== a.attempt || arg !== a.input.note) throw Error('Conflicting judgment')
           return a.judgment
         }
         if (a.attempt) throw Error('Unresolved attempt')
-        if (a.remaining.units < 1 || !Number.isSafeInteger(grant.units) || grant.units < 1)
-          stop(a, 'exhausted')
-        a.remaining.units--
-        a.attempt = step
+        const reserve = () => {
+          if (a.remaining.units < 1 || !Number.isSafeInteger(grant.units) || grant.units < 1)
+            stop(a, 'exhausted')
+          a.remaining.units--
+        }
+        if (a.computation) {
+          const value = await join(tx, a, step, now, reserve)
+          if (value) return value
+        } else {
+          reserve()
+          a.attempt = step
+        }
         return stop(a, 'reserved')
+      }
       case 'until': {
         a.due = Date.parse(arg + 'T09:00:00Z')
         if (!Number.isSafeInteger(a.due) || a.due >= a.remaining.deadline) stop(a, 'exhausted')
@@ -122,7 +139,11 @@ async function drive(tx, a, grant, now, interpret) {
   }
   a.grantRevision = grant?.revision ?? null
   try {
-    if (grant?.execute !== true || grant.read !== true || (a.shared && grant.allowReuse !== true))
+    if (
+      grant?.execute !== true ||
+      grant.read !== true ||
+      ((a.shared || a.computation) && grant.allowReuse !== true)
+    )
       stop(a, 'denied')
     if (
       ![
@@ -162,39 +183,31 @@ async function drive(tx, a, grant, now, interpret) {
   }
 }
 
-function confirmed(reply, a) {
-  if (
-    reply?.attempt !== a.attempt ||
-    reply.confidence < 0 ||
-    reply.confidence > 1 ||
-    reply.model !== a.model ||
-    reply.cost !== 1 ||
-    reply.evidence !== a.input.note ||
-    !Number.isFinite(reply.confidence)
-  )
-    return false
-  if (reply.decision === 'dated')
-    return (
-      typeof reply.day === 'string' &&
-      /^\d{4}-\d\d-\d\d$/.test(reply.day) &&
-      Number.isFinite(Date.parse(reply.day)) &&
-      new Date(reply.day).toISOString().startsWith(reply.day)
-    )
-  return ['declined', 'uncertain'].includes(reply.decision) && reply.day === undefined
+const sharedKey = (key) => typeof key === 'string' && /^F[a-f0-9]{64}$/.test(key)
+// Persist the reuse requirement independently of the computation link.
+// Missing linkage cannot turn a shared judgment into a legacy paid step.
+function bound(a) {
+  if (a.computation) return a.shared === true && validKey(a.key)
+  if (a.shared || a.wait?.computation) return sharedKey(a.key) && !a.wait?.computation
+  return !a.judgment || a.judgment.attempt === a.attempt
 }
 
-const sharedKey = (key) => typeof key === 'string' && /^F[a-f0-9]{64}$/.test(key)
 const tree = (plan, host, budget) => runPlan(plan.code, host, budget)
 
 // One authenticated principal and one Verb per endpoint. The credential is
 // scoped outside the plan. This experiment admits only approved exact bytes.
 export function actions({ store, clock, judge, afterWait, reader = true, receipt, interpret = tree }) {
-  async function run(plan, key, find = false) {
-    if (!plan || Object.keys(plan).sort().join() !== 'artifact,input') return { state: 'invalid' }
-    const { artifact, input: request } = plan
+  async function run(plan, key, find = false, transaction = store.transaction) {
+    if (!plan) return { state: 'invalid' }
+    const { artifact, input: request, computation } = plan
+    const fields = Object.keys(plan).sort().join()
+    if (fields !== 'artifact,input') {
+      if (find || fields !== 'artifact,computation,input' || !intent(computation)) return { state: 'invalid' }
+      if (!receipt) return { state: 'unsupported' }
+    }
     const input = inputOf(request)
     if (!input || (!find && !validKey(key))) return { state: 'invalid' }
-    const admitted = await store.transaction(async (tx) => {
+    const admit = async (tx) => {
       const grant = await tx.get('Grant', 'sales')
       if (
         grant?.read !== true ||
@@ -215,8 +228,13 @@ export function actions({ store, clock, judge, afterWait, reader = true, receipt
           'F' + digest(JSON.stringify(['North/sales', 'review@1', digest(artifact), defaults.model, input]))
       }
       const prev = await tx.get('Action', key)
+      if ((computation || prev?.shared || prev?.computation) && grant.allowReuse !== true)
+        return { state: 'denied' }
       if (prev) {
+        if (!bound(prev)) return { state: 'held' }
         if (
+          prev.computation?.policy !== computation?.policy ||
+          prev.computation?.variant !== computation?.variant ||
           JSON.stringify(prev.input) !== JSON.stringify(input) ||
           (artifact !== null && prev.artifact !== artifact)
         )
@@ -229,11 +247,19 @@ export function actions({ store, clock, judge, afterWait, reader = true, receipt
           Number.isSafeInteger(prev.remaining.deadline) &&
           clock.now() < prev.remaining.deadline
         )
-          return { lookup: prev }
+          return prev.computation ? resume(tx, prev, grant) : { lookup: prev }
         return find ? { ...ref(prev), match: 'found', key } : ref(prev)
       }
       defaults ??= await tx.get('Defaults', 'sales')
-      if (!defaults || !Number.isSafeInteger(defaults.next) || !defaults.model) return { state: 'held' }
+      if (
+        !defaults ||
+        !Number.isSafeInteger(defaults.next) ||
+        typeof defaults.model !== 'string' ||
+        !defaults.model
+      )
+        return { state: 'held' }
+      if (computation && (defaults.computation !== computation.policy || !label(defaults.freshness)))
+        return { state: 'denied' }
       const bytes = artifact === null ? defaults.artifact : artifact
       if (!reader || !approved.has(bytes)) return { state: 'unsupported' }
       const { rev } = JSON.parse(bytes)
@@ -253,6 +279,7 @@ export function actions({ store, clock, judge, afterWait, reader = true, receipt
         model: defaults.model,
         principal: 'North/sales',
         verb: 'review@1',
+        ...(computation && { shared: true, computation: { ...computation, freshness: defaults.freshness } }),
         wakes: [],
         remaining: { units: grant.units, tasks: grant.tasks, deadline: grant.expires, steps: grant.steps },
       }
@@ -265,53 +292,116 @@ export function actions({ store, clock, judge, afterWait, reader = true, receipt
         return { ...ref(a), match: 'created', key }
       }
       await drive(tx, a, grant, clock.now(), interpret)
-      tx.put('Action', key, a)
+      if (a.computation) {
+        if (a.wait) await checkpoint(tx, a)
+        else tx.put('Action', key, a)
+        if (a.state !== 'reserved') return ref(a)
+        if (a.computation.payer !== a.id) return a.wait.at <= clock.now() ? { lookup: a } : { join: a }
+      } else tx.put('Action', key, a)
       return a.state === 'reserved' ? { claim: a } : ref(a)
-    })
-    if (!admitted.claim && !admitted.lookup) return admitted
-    const result = await settle(admitted)
+    }
+    const admitted = await transaction(admit, { key })
+    if (admitted.join && !transaction.paid?.has(admitted.join.computation.id)) return ref(admitted.join)
+    if (!admitted.claim && !admitted.lookup && !admitted.join) return admitted
+    const result = await settle(admitted, transaction)
     return find ? { ...result, match: 'found', key } : result
   }
 
-  async function settle(admitted) {
+  async function hold(tx, a) {
+    a.state = 'held'
+    delete a.wait
+    await checkpoint(tx, a)
+    return ref(a)
+  }
+
+  // Use a retained result first, including when a different Action already
+  // recovered the bill. Only an outstanding attempt needs provider lookup.
+  async function resume(tx, a, grant, repair = false) {
+    const record = await tx.get('Computation', a.computation.id)
+    if (!matches(a, record)) return hold(tx, a)
+    if (record.state === 'confirmed') return finish(tx, a, grant, record.judgment)
+    if (clock.now() < record.checkAt) return ref(a)
+    return { lookup: a, repair }
+  }
+
+  async function finish(tx, a, grant, reply) {
+    delete a.wait
+    a.judgment = reply
+    a.judgedAt = clock.now()
+    await drive(tx, a, grant, a.judgedAt, interpret)
+    await checkpoint(tx, a)
+    return ref(a)
+  }
+
+  async function settle(admitted, transaction) {
     // Only the winner dispatches, after its reservation commits. A lost reply
     // or worker death leaves the attempt fenced, never a new paid fallback.
-    const { attempt, model, key, input } = admitted.claim ?? admitted.lookup
+    const source = admitted.claim ?? admitted.lookup ?? admitted.join
+    const { attempt, model, key, input } = source
+    const id = source.computation?.id
+    const calls = id && (admitted.lookup ? transaction.receipts : transaction.paid)
     const dispatch = admitted.claim ? judge : receipt
     let reply
     try {
-      reply = await dispatch({ attempt, model, note: input.note })
+      let call = calls?.get(id)
+      if (!call && !admitted.join) {
+        call = dispatch({ attempt: providerAttempt(source), model, note: input.note })
+        calls?.set(id, call)
+      }
+      reply = await call
     } catch {
       /* retain reservation */
     }
-    const saved = await store.transaction(async (tx) => {
+    const commit = transaction.confirm ?? store.transaction
+    const save = async (tx) => {
       const a = await tx.get('Action', key)
-      if (a.attempt !== attempt || (a.state !== 'reserved' && !(admitted.lookup && a.state === 'uncertain')))
-        return ref(a)
+      if (!bound(a)) return hold(tx, a)
       const valid = confirmed(reply, a)
+      if (
+        a.attempt !== attempt ||
+        (a.state !== 'reserved' &&
+          !(a.state === 'uncertain' && (admitted.lookup || (a.computation && valid))))
+      )
+        return ref(a)
+      if (!retained(a)) throw Error('Unavailable Program')
+      if (a.computation) {
+        const record = await tx.get('Computation', a.computation.id)
+        if (!matches(a, record)) return hold(tx, a)
+        if (record.state === 'confirmed')
+          return finish(tx, a, await tx.get('Grant', 'sales'), record.judgment)
+        if (valid) {
+          tx.put('Computation', record.id, { ...record, state: 'confirmed', judgment: reply })
+        }
+      }
       // A receipt miss is inconclusive. Another retry may find it later.
       if (admitted.lookup && !valid && !admitted.repair) return ref(a)
-      if (!retained(a)) throw Error('Unavailable Program')
-      if (valid || admitted.repair) delete a.wait
-      if (valid) {
-        a.judgment = reply
-        a.judgedAt = clock.now()
-        await drive(tx, a, await tx.get('Grant', 'sales'), a.judgedAt, interpret)
-      } else a.state = 'uncertain'
+      if (valid) return finish(tx, a, await tx.get('Grant', 'sales'), reply)
+      if (admitted.repair) {
+        if (source.wait?.wake !== a.wait?.wake || source.wait?.at !== a.wait?.at) return ref(a)
+        // A slow original response can race a negative receipt lookup.
+        // Allow one delayed recheck, then require explicit reconciliation.
+        if (a.computation && a.wait && !a.rechecked && clock.now() + 60_000 < a.remaining.deadline) {
+          a.rechecked = true
+          a.wait = { ...a.wait, at: clock.now() + 60_000, wake: a.wait.wake + '/again' }
+        } else delete a.wait
+      }
+      a.state = 'uncertain'
       await checkpoint(tx, a)
       return ref(a)
-    })
+    }
+    const saved = await commit(save, { key, computation: id })
     if (saved.state === 'waiting') await afterWait()
     return saved
   }
 
-  async function deliver({ key, wake, at }) {
+  async function deliver({ key, wake, at }, transaction = store.transaction) {
     if (!reader) return false
-    const outcome = await store.transaction(async (tx) => {
+    const consume = async (tx) => {
       const a = await tx.get('Action', key)
       const now = clock.now()
       if (a?.wait?.wake !== wake || a.wait.at !== at || at > now) return false
       const grant = await tx.get('Grant', 'sales')
+      if (!bound(a)) return hold(tx, a)
       if (a.shared && ['reserved', 'uncertain'].includes(a.state)) {
         // A start can die after paying. The original window retains only
         // a receipt lookup, never permission for another paid dispatch.
@@ -325,7 +415,7 @@ export function actions({ store, clock, judge, afterWait, reader = true, receipt
           now < grant.expires &&
           now < a.remaining.deadline
         )
-          return { lookup: a, repair: true }
+          return a.computation ? resume(tx, a, grant, true) : { lookup: a, repair: true }
         a.state = 'uncertain'
         delete a.wait
         await checkpoint(tx, a)
@@ -339,8 +429,9 @@ export function actions({ store, clock, judge, afterWait, reader = true, receipt
       if (a.state === 'reserved') a.wait = { key, wake: 'North/' + a.id + '/receipt', at }
       await checkpoint(tx, a)
       return a.state === 'reserved' ? { claim: a } : true
-    })
-    if (outcome && (outcome.claim || outcome.lookup)) await settle(outcome)
+    }
+    const outcome = await transaction(consume, { key })
+    if (outcome && (outcome.claim || outcome.lookup)) await settle(outcome, transaction)
     return Boolean(outcome)
   }
 
@@ -357,8 +448,13 @@ export function actions({ store, clock, judge, afterWait, reader = true, receipt
         return { state: 'denied' }
       const a = await tx.get('Action', key)
       if (!a) return { state: 'absent' }
+      if ((a.shared || a.computation) && grant.allowReuse !== true) return { state: 'denied' }
+      if (!bound(a)) return { state: 'inconclusive' }
       if (!reader || !retained(a)) return { state: 'missing-reader' }
-      return replay(a, a.input?.id && (await tx.get('Task', 'reconnect/' + a.input.id + '/' + key)))
+      const computation = a.computation?.id && (await tx.get('Computation', a.computation.id))
+      return replay(a, a.input?.id && (await tx.get('Task', 'reconnect/' + a.input.id + '/' + key)), {
+        computation,
+      })
     })
   }
 

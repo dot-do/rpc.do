@@ -1,9 +1,11 @@
+import { matches, providerAttempt } from './computation.mjs'
+
 // Historical follow-up evidence only. The caller authenticates the reader and
 // approves the retained artifact bytes. Never dispatch the Program during replay.
 const missing = (...values) => values.some((value) => value == null)
 const named = (value) => typeof value === 'string' && value.length > 0
 
-export function replay(action, task, { reader = true } = {}) {
+export function replay(action, task, { reader = true, computation } = {}) {
   const result = (state) => ({ state, id: action?.id, rev: action?.rev })
   const incomplete = result('inconclusive')
   const conflict = result('contradiction')
@@ -35,7 +37,15 @@ export function replay(action, task, { reader = true } = {}) {
     return unavailable
   if (![id, key, model, input.id, input.note].every(named)) return conflict
   if (!Number.isSafeInteger(input.revision) || input.revision < 1) return conflict
-  if (attempt !== 'North/' + id + '/ai.reconnectRequest#1/1' || j.attempt !== attempt || j.model !== model)
+  if (action.computation) {
+    if (!computation) return incomplete
+    if (!matches(action, computation)) return conflict
+  }
+  if (
+    attempt !== 'North/' + id + '/ai.reconnectRequest#1/1' ||
+    j.attempt !== providerAttempt(action) ||
+    j.model !== model
+  )
     return conflict
   if (
     j.cost !== 1 ||

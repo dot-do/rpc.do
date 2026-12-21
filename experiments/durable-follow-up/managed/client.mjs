@@ -26,8 +26,10 @@ export async function bind(rpc, artifact, save) {
     target.maxWaitDays < 394
   )
     throw Error('Unsupported durable Program')
-  return async (key, input) => {
-    const request = { artifact, input }
+  return async (key, input, computation) => {
+    if (computation !== undefined && (!target.computation || target.computation !== computation?.policy))
+      throw Error('Unsupported computation policy')
+    const request = { artifact, input, ...(computation !== undefined && { computation }) }
     await save(key, request)
     return rpc.run(request, key)
   }

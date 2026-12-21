@@ -1,17 +1,32 @@
-// Local harness. Only capabilities, run and replay are visible over RPC.
+// Local harness. Only capabilities, run, findOrCreate and replay are visible over RPC.
 // Clock advances and fault injection are private to the parent test process.
 import { once } from 'node:events'
 import { createServer } from 'node:http'
 import { RpcTarget, nodeHttpBatchRpcResponse } from 'capnweb'
 import { connectOwner } from './owner.mjs'
+import { ownerBatch } from './owner-batch.mjs'
+import { policy } from './computation.mjs'
 import { actions } from './actions.mjs'
 import { scheduler, virtualClock } from './scheduler.mjs'
 
 const [config] = await once(process, 'message')
 const { owner, provider, credential, fault, now, reader, executor, delivery, dir } = config
 const clock = virtualClock(now)
-const stats = { reads: 0, batches: 0, deliveries: 0, accepted: 0, lookups: 0, reopened: 0 }
+const stats = {
+  ownerCalls: 0,
+  ownerBatches: 0,
+  ownerReads: 0,
+  reads: 0,
+  batches: 0,
+  deliveries: 0,
+  accepted: 0,
+  lookups: 0,
+  reopened: 0,
+}
 const store = connectOwner(owner.url, owner.token, async (url, init) => {
+  stats.ownerCalls++
+  if (url.pathname === '/v1/get-many') stats.ownerReads++
+  if (url.pathname === '/v1/batch') stats.ownerBatches++
   if (url.pathname === '/v1/get' && JSON.parse(init.body).type === 'Opportunity') stats.reads++
   return fetch(url, init)
 })
@@ -60,6 +75,13 @@ const timers = await schedule({
   dir,
   fault,
   stats,
+  async deliverGroup(items) {
+    const batch = ownerBatch(store, 'Task')
+    const accepted = await Promise.all(items.map((item) => service.deliver(item, batch)))
+    stats.deliveries += items.length
+    stats.accepted += accepted.filter(Boolean).length
+    if (fault === 'after-commit') crash()
+  },
   async deliver(item) {
     stats.deliveries++
     if (await service.deliver(item)) stats.accepted++
@@ -69,11 +91,20 @@ const timers = await schedule({
 if (reader) await timers.recover()
 
 class Target extends RpcTarget {
+  #batch = ownerBatch(store, 'Action')
   capabilities() {
-    return { executor, delivery, run: 'program/1', reader: reader ? 'follow-up/1' : null, maxWaitDays: 400 }
+    return {
+      executor,
+      delivery,
+      ...(reader && delivery === 'pipeline' && { computation: policy }),
+      run: 'program/1',
+      reader: reader ? 'follow-up/1' : null,
+      maxWaitDays: 400,
+    }
   }
   run(plan, key) {
-    return service.run(plan, key)
+    if (delivery !== 'pipeline' && plan?.computation !== undefined) return { state: 'unsupported' }
+    return service.run(plan, key, false, plan?.computation ? this.#batch : undefined)
   }
   findOrCreate(plan) {
     return delivery === 'pipeline' ? service.findOrCreate(plan) : { state: 'unsupported' }

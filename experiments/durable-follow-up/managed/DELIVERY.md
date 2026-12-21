@@ -60,3 +60,49 @@ The [16-Action check](volume.node.mjs) submits 16 independent keys serially to o
 The initial scan made 1 + 2 + … + 16 puts, replaced 16 timers at the hop and removed 16 at the end. The committed test checks registration, replacement and cancellation. These are observed adapter storage puts. Both runs wrote 148 owner journal versions including setup. Alarm settings, reads, RPC calls, active duration, archive delivery and model charges are separate costs. [Durable Object pricing](https://developers.cloudflare.com/durable-objects/platform/pricing/) treats alarm settings as writes. This local comparison cannot establish an invoice or a throughput ceiling.
 
 The next bottleneck is the fixture's full `Pending/index` rewrite and repeated Program bytes. Partition by owner and due range, bound each drain, retain immutable Programs by digest, and measure verified effects per unit of total cost. Track unpublished and unaudited versions. [v4 batching](https://github.com/dot-do/dotdo/blob/c6e6196c5d2a369b74b5e33e763747de9b72b0b7/packages/runtime/bench/BATCH.md) saved calls for a busy owner while leaving owner SQL writes almost unchanged. The [earlier transport comparison](https://github.com/dot-do/dotdo/blob/c6e6196c5d2a369b74b5e33e763747de9b72b0b7/poc/mutation-parquet/transport/README.md) measured mutation delivery. Compare the same Action workloads end to end before adding another transport. [K2](https://developers.cloudflare.com/k2/reference/delivery-guarantees/) is a candidate when independent consumers need bounded redelivery. [Pipelines](https://developers.cloudflare.com/basin-pipelines/) can deliver batches into R2. In both cases the retained wait and effect receipt stay at the owner.
+
+## Sharing one judgment across Actions
+
+The [compiled Function](program.mjs) stays unchanged. The binding checks that the target advertises the computation policy. In this experiment only the delayed delivery target supports it. The operator must also enable `Defaults.computation = 'reconnect@1'`, choose a freshness epoch and grant permission to reuse a judgment.
+
+```js
+const computation = { policy: 'reconnect@1', variant: 'control' }
+const [first, second] = await Promise.all([
+  submit('R1', input, computation),
+  submit('R2', input, computation),
+])
+```
+
+| Caller intent | Identity | Result for two eligible requests |
+| --- | --- | --- |
+| Retry one request | Same R key and request | One Action and one task |
+| Find the same review | Background `findOrCreate(plan)` under review policy | One F key, one Action and one task |
+| Share an approved judgment | Different R keys and matching computation | Two Actions, one charge and two tasks |
+| Pay for fresh work | Different R keys with no sharing request | Two Actions, two charges and two tasks |
+
+A different variant requests a different computation. Reusing an R key with different sharing intent conflicts. A retry keeps its original pins through changes to defaults. The operator rotates the freshness epoch for new work. Revoking `allowReuse` stops use of retained results on pending work. A clock alone does not expire a freshness epoch.
+
+The [identity](computation.mjs) includes the owner-local principal, Verb, Function policy revision, Program digest, model revision, source ID and revision, exact note, freshness and variant. The [open adapter](find-computation.mjs) permits exact matching only. Its mint decision is provisional. The managed writer commits the reservation with the paying Action, its debit and its recovery obligation under one owner head before calling the provider. A concurrent loser rereads and joins. A missing grant, an unreadable index or an unresolved attempt cannot authorize another dispatch.
+
+The experiment assigns one synthetic unit to the Action that reserves the call. An authorized follower can join at zero remaining model units. It keeps the unmodified provider receipt and records zero attributed units. Sum the per-Action attributions for confirmed work or use the provider ledger. Summing the cost field in every copy of the judgment would overstate spend. Each Action spends its own steps, checks its own deadline and task allowance, and has a distinct effect key. The current opportunity and grant can be read once within a guarded batch. A conflicting write invalidates the whole decision.
+
+A batch can share a pending promise. Recovery relies on the saved attempt and a [separate provider ledger](provider.mjs). A replacement can look up one receipt for a whole group, even before the paying Action resumes. A negative lookup can race the original response. The scheduler permits one delayed recheck and then leaves an uncertain charge reserved for explicit reconciliation. An earlier duplicate miss cannot consume a later wake. Replay checks the retained judgment against the computation, local step, eventual wake and task without executing the Program. Incomplete evidence cannot prove completion.
+
+### Local request counts
+
+The [16-Action check](sharing.node.mjs) measures one Cap’n Web batch of distinct R keys on the same input. It shuts down the worker and SQLite owner, reopens the owner at day 394 and advances the simulated file window one minute. Both runs used this RPC branch with one charge, 16 tasks and three owner write batches. The same test with a kill immediately after the charge recovered all 16 with one receipt lookup. Closing the opportunity suppressed all 16 effects.
+
+| Executor requests to the runtime gateway | Reservation and confirmation | Cold start through task delivery | Total |
+| --- | ---: | ---: | ---: |
+| [Single reads](https://github.com/dot-do/dotdo/commit/6acc37baf5e1c133eaf6b6db8f1c57b0833ed63f) | 27 | 26 | 53 |
+| [Bounded reads](https://github.com/dot-do/dotdo/commit/db142e9e7f49c90be5f10747419e2f077c89617e) | 5 | 8 | 13 |
+
+These are HTTP requests observed by the executor. They exclude observer traffic, replay, provider traffic and internal registry, authorization and owner calls. The cold-start measurement includes indexed sweeps. There are no simulated idle sweeps between admission and day 394. Measure hosted active duration, owner and registry requests, SQL work and idle discovery before estimating a bill. The experiment uses local workerd, R2, SQLite, synthetic model billing and virtual time. Pipeline file production is simulated.
+
+The [batcher](owner-batch.mjs) groups up to 16 independent Actions per authenticated request or private window. Oversized groups are divided between complete Actions before submitting a write. An ambiguous write result is never split. The [owner](owner.mjs) checks ordered versions with the existing ai-database provider. It uses the returned head to guard mutations. Current-state reads never depend on the lagging projection.
+
+### Compatibility and next check
+
+The open primitive adds an opt-in multi-key read. It requires no SQL migration. The experiment adds a Computation row, a link and a reuse requirement on participating Actions. The earlier runtime and client together still support the point-read path. Use matching runtime and client versions. Drain shared Actions and retain a compatible evidence reader before rolling back the RPC executor. Keep billed attempts and their identities through reconciliation. No deletion or garbage collection policy is implemented here.
+
+This covers one Function and one authenticated principal in one owner. A shared monthly balance, delegation to nested Programs, cross-owner sharing, hosted scheduling and general graph identity remain open. The next check is to measure runtime and registry calls and active duration for the same burst and for sparse owners, including idle recovery, before changing the delivery policy.

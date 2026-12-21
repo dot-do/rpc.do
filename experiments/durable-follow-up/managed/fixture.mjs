@@ -116,6 +116,7 @@ export async function fixture(t, options = {}) {
       rpc,
       exit,
       submit: reader && (await bind(rpc, artifact, save)),
+      stats: () => command({}),
       advance: (at) => command({ at }),
       stop: () => {
         child.kill()

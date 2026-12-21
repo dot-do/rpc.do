@@ -15,7 +15,7 @@ const notice = (through) => ({ payload: JSON.stringify({ v: 1, through }) })
 
 // The owner retains pending work through send failures or missing output.
 // Indexed delivery reads it here. A signaled owner decides when to claim.
-export function batchDelivery({ store, clock, deliver, drain, bucket, stream, stats }) {
+export function batchDelivery({ store, clock, deliver, deliverGroup, drain, bucket, stream, stats }) {
   if (drain && (store || deliver)) throw Error('Use one delivery mode per private inbox')
 
   // A known owner already has a durable retry alarm. Its private nudge
@@ -38,6 +38,18 @@ export function batchDelivery({ store, clock, deliver, drain, bucket, stream, st
     return (pending?.items ?? []).filter((item) => item.at <= through)
   }
 
+  async function dispatch(items) {
+    for (let i = 0; i < items.length; ) {
+      if (!deliverGroup || !items[i].computation) {
+        await deliver(items[i++])
+        continue
+      }
+      const begin = i
+      while (items[i]?.computation && i - begin < 16) i++
+      await deliverGroup(items.slice(begin, i))
+    }
+  }
+
   async function consume(key, through, wake) {
     const file = await bucket.get(key)
     if (!file) return
@@ -58,7 +70,7 @@ export function batchDelivery({ store, clock, deliver, drain, bucket, stream, st
     // Compare against the trusted intent before looking up any work.
     if (rows.some((row) => row?.payload === notice(through).payload)) {
       if (wake) await wake()
-      else for (const item of await due(through)) await deliver(item)
+      else await dispatch(await due(through))
     }
     // Crash before this acknowledgment leaves the entire file replayable.
     await bucket.delete(key)
@@ -101,10 +113,8 @@ export function batchDelivery({ store, clock, deliver, drain, bucket, stream, st
       if (remaining.length && now < through + 5 * minute) return
       // The owner can recover without the stream, even if the send succeeded
       // and its output never arrived. Avoid an unbounded republish loop.
-      for (const item of remaining) {
-        stats.fallbacks++
-        await deliver(item)
-      }
+      stats.fallbacks += remaining.length
+      await dispatch(remaining)
       await bucket.delete(marker)
     }
     if (drain || !(await due(now)).length) return
