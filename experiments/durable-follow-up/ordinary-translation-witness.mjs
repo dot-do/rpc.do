@@ -17,7 +17,7 @@ const identifier = (node, name) => node && ts.isIdentifier(node) && node.text ==
 // Body ::= const local = e; return e;
 // Numbers here are nonnegative decimal literals <=9999, with numeric
 // inputs, numeric local binding, boolean guard, and numeric result.
-function parseSourceDeclaration(source, module, binding) {
+function parseSourceDeclaration(source, module, binding, includeBinders = false) {
   check(typeof source === 'string' && source.length <= 8192 &&
     typeof module === 'string' && /^\.\/[a-z][a-z0-9]{0,23}\.m?js$/.test(module) && safeName(binding),
   'Invalid ordinary translation source selector')
@@ -84,9 +84,11 @@ function parseSourceDeclaration(source, module, binding) {
       children: [{ rule: 'ThrowValue', type: 'completion', span: span(attempt), value: null, children: [thrown] }, returned] }
   }
   check(init.type === 'number' && result.type === 'number', 'Expected numeric ordinary translation result')
-  return { rule: 'ConstantBody', type: 'number', span: span(fn.body), children: [init, result], value: name }
+  const tree = { rule: 'ConstantBody', type: 'number', span: span(fn.body), children: [init, result], value: name }
+  return includeBinders ? { argument, tree } : tree
 }
 
+export const projectOrdinaryTranslationSourceWithBinders = (source, { module, binding }) => parseSourceDeclaration(source, module, binding, true)
 export const projectOrdinaryTranslationSource = (source, { module, binding }) => parseSourceDeclaration(source, module, binding)
 
 // The target grammar has its own scope, position, and type checks prior to
