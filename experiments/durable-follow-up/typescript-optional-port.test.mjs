@@ -422,3 +422,52 @@ test('typed optional calls capture closure identity and distinguish null from no
     assert.throws(() => emit(typed('cell')), error => error.phase === 'typecheck' && error.codes.includes(2349))
   })
 })
+
+test('typed ESM member calls keep this across an awaited receiver write', async () => {
+  await withBackend('6b17ea31ec32470712ea56b94d5e1592eaf363e7', async ({
+    lowerPause, startSteppedPauseFunction, resumeSteppedPauseFunction,
+  }) => {
+    const typed = (target, guarded = false) => `
+      import type { Count, Counter } from "./types.js";
+      declare function pause(label: "arg"): Promise<Count>;
+      declare function observe(value: Count): void;
+      export async function run(cell: Count): Promise<Count> {
+        try {
+          const a = { score: cell, run: async function(this: Counter, v: Count): Promise<Count> {
+            return this.score + v;
+          } }, b = a, c = a.run;
+          return await ${target}(a.score = await pause("arg"));
+        } ${guarded ? 'catch { return 77; } ' : ''}finally { observe(cell); }
+      }`;
+    const emit = (source) => {
+      const { entry, javascript } = clone(emitTypeScriptModuleArtifact({
+        ...fixture, './entry.ts': source,
+        './types.ts': 'export type Count = number; export interface Counter { score: Count }',
+      }).moduleArtifact)
+      assert.deepEqual(Object.keys(javascript), ['./entry.js'])
+      assert.match(javascript[entry], /async function \(v\)/)
+      assert.doesNotMatch(javascript[entry], /this:|Count|Counter|import|declare| as /)
+      return javascript[entry]
+    }
+    const options = { functionPort: true, settledAwait: true }
+    for (const [target, receiver, guarded, expected] of [
+      ['b.run', 0, false, { kind: 'return', value: 14 }],
+      ['(c as (v: Count) => Promise<Count>)', null, false, { kind: 'throw', value: null, error: 'TypeError' }],
+      ['(c as (v: Count) => Promise<Count>)', null, true, { kind: 'return', value: 77 }],
+    ]) {
+      const js = emit(typed(target, guarded))
+      const plan = clone(lowerPause(js, options))
+      const arg = startSteppedPauseFunction(plan, 4)
+      assert.equal(arg.label, 'arg')
+      assert.deepEqual(arg.checkpoint.frame.methodTarget, { id: 0, receiver })
+      assert.equal(arg.checkpoint.heap.objects[0].value, 4)
+      const reply = { kind: 'resolve', value: 7, step: arg.step }
+      const bad = clone(arg.checkpoint)
+      bad.frame.methodTarget.receiver = receiver === 0 ? null : 0
+      assert.throws(() => resumeSteppedPauseFunction(plan, bad, reply), /Outside/)
+      assert.deepEqual(resumeSteppedPauseFunction(plan, clone(arg.checkpoint), reply),
+        { result: expected, observations: [4] })
+    }
+    assert.throws(() => emit(typed('c')), error => error.phase === 'typecheck' && error.codes.includes(2684))
+  })
+})
