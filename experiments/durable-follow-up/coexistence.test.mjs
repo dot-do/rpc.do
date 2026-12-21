@@ -11018,3 +11018,94 @@ test('owned nested handler stack unwinds inner cleanup before the separate outer
     }
   }finally{globalThis.fetch=saved}
 })
+
+test('owned DataView projects endian operations and checked bounds without buffer transfer',async()=>{
+  const {lowerDataView:lower,runDataView:run}=await load('data-view-wire/portable-byte-view.mjs')
+  const {emitTypeScriptModuleArtifact}=await load('data-view-wire/portable-ts.mjs')
+  const uint8=await load('byte-view-wire/portable-byte-view.mjs')
+    const typed = (endian, offset) => `
+      import type { Reading } from "./types.js";
+      export function run(): Reading[] {
+        const buffer: ArrayBuffer = new ArrayBuffer(5),
+          whole: Uint8Array<ArrayBuffer> = new Uint8Array(buffer),
+          view: DataView<ArrayBuffer> = new DataView(buffer, 1, 3);
+        view.setUint16(0, 4660, ${endian});
+        const little: number = view.getUint16(0, true), big: number = view.getUint16(0, false);
+        let readFailed: boolean = false, writeFailed: boolean = false;
+        try { view.getUint16(${offset}, false); }
+        catch (error: unknown) { readFailed = error instanceof RangeError; }
+        try { view.setUint16(${offset}, 999, false); }
+        catch (error: unknown) { writeFailed = error instanceof RangeError; }
+        return [little, big, whole[1], whole[2], whole[5], readFailed, writeFailed, view.byteOffset, view.byteLength];
+      }`
+    const emit = source => {
+      const { entry, javascript } = copy(emitTypeScriptModuleArtifact({
+        './state.ts': 'export {};', './types.ts': 'export type Reading = number | boolean | undefined;',
+        './entry.ts': source,
+      }).moduleArtifact)
+      assert.deepEqual(Object.keys(javascript), ['./entry.js'])
+      assert.match(javascript[entry], /new DataView\(buffer, 1, 3\)/)
+      assert.doesNotMatch(javascript[entry], /import|Reading|DataView<|Uint8Array<|: unknown/)
+      return javascript[entry]
+    }
+
+  const u8=uint8.lowerByteView(`export function run(){
+    const buffer=new ArrayBuffer(4),whole=new Uint8Array(buffer),sub=new Uint8Array(buffer,1,2);
+    whole[1]=257;sub[1]=-1;sub[2]=13;
+    return [whole[1],whole[2],whole[3],sub[0],sub[1],sub[2],sub.byteOffset,sub.length];
+  }`)
+  const cases=[[true,2],[false,2],[true,1]].map(([little,offset],i)=>({owner:'data-'+i,artifact:lower(emit(typed(little,offset)))}))
+  const [a,b]=cases,bad={...a.artifact,write:[0,10,1]}
+  assert.throws(()=>run(bad),/Outside/)
+  assert.throws(()=>lower(emit(typed(true,2)).replace('const little =','buffer.transfer(); const little =')),/Outside/)
+  const observed=[]
+  const registry=createRegisteredArtifacts([...cases.map(({owner,artifact})=>({owner,artifact,profile:artifact.format,run(p){
+    const out=run(p)
+    assert(out.bytes.every(value=>Number.isInteger(value)&&value>=0&&value<=255))
+    assert(out.result.every(value=>['number','boolean'].includes(typeof value)||value?.kind==='undefined'))
+    observed.push(owner)
+    return out
+  }})),{owner:'uint8',artifact:u8,profile:u8.format,run:uint8.runByteView}])
+  const native=([littleEndian,offset])=>{
+    const buffer=new ArrayBuffer(5),whole=new Uint8Array(buffer),view=new DataView(buffer,1,3)
+    view.setUint16(0,4660,littleEndian)
+    const little=view.getUint16(0,true),big=view.getUint16(0,false)
+    let readFailed=false,writeFailed=false
+    try{view.getUint16(offset,false)}catch(error){readFailed=error instanceof RangeError}
+    try{view.setUint16(offset,999,false)}catch(error){writeFailed=error instanceof RangeError}
+    return {bytes:Array.from(whole),result:[little,big,whole[1],whole[2],whole[5]===undefined?{kind:'undefined'}:whole[5],
+      readFailed,writeFailed,view.byteOffset,view.byteLength]}
+  }
+  let requests=0
+  class Endpoint extends RpcTarget{
+    bytes(owner,reader,artifact,...extra){
+      assert.equal(extra.length,0,'no caller buffer, view or transfer authority')
+      return registry.run(owner,reader,artifact)
+    }
+  }
+  const saved=globalThis.fetch,endpoint=new Endpoint()
+  globalThis.fetch=(url,init)=>{requests++;return newHttpBatchRpcResponse(new Request(url,init),endpoint)}
+  try{
+    const rpc=RPC(http('https://fixture.invalid/owned-data-view-endian'))
+    await assert.rejects(async()=>rpc.bytes(a.owner,a.artifact.format,b.artifact),/artifact differs/)
+    await assert.rejects(async()=>rpc.bytes(a.owner,a.artifact.format,bad),/artifact differs/)
+    await assert.rejects(async()=>rpc.bytes(a.owner,u8.format,u8),/unregistered artifact owner or profile/)
+    await assert.rejects(async()=>rpc.bytes(a.owner,a.artifact.format,a.artifact,{buffer:[0,0,0,0,0],transfer:true}),/no caller buffer, view or transfer authority/)
+    assert.deepEqual(observed,[])
+    const before=requests
+    const all=await Promise.all([...cases,{owner:'uint8',artifact:u8}].map(({owner,artifact})=>rpc.bytes(owner,artifact.format,artifact)))
+    assert.equal(requests-before,1)
+    assert.deepEqual(copy(all.pop()),{bytes:[0,1,255,0],result:[1,255,0,1,255,{kind:'undefined'},1,2]})
+    const {execFileSync}=await import('node:child_process')
+    const expected=JSON.parse(execFileSync('node',['--max-old-space-size=32','--input-type=module','-e',
+      'console.log(JSON.stringify([[true,2],[false,2],[true,1]].map('+native.toString()+')))'],
+      {timeout:2000,maxBuffer:8192,encoding:'utf8',env:{PATH:process.env.PATH}}))
+    assert.deepEqual(copy(all),expected)
+    assert.deepEqual(copy(all).map(out=>[out.bytes,out.result.slice(0,2),out.result.slice(5,7)]),[
+      [[0,52,18,0,0],[4660,13330],[true,true]],
+      [[0,18,52,0,0],[13330,4660],[true,true]],
+      [[0,52,3,231,0],[4660,13330],[false,false]],
+    ])
+    assert.deepEqual(observed,cases.map(({owner})=>owner))
+  }finally{globalThis.fetch=saved}
+})

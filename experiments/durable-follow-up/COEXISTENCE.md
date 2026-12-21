@@ -1426,3 +1426,14 @@ skip outer catch, while outer catch binds the exact surviving source
 or fixture cause. Six strict Node traces match. No early publication,
 no stale/foreign permit, and no caller replay witness authority;
 the earlier flat reader remains in the opening batch.
+
+### DataView endianness over owned bytes
+
+Exact `914ec30` / `062a405` distinguish endian interpretation and
+actual shared bytes for both byte orders. Offset 2 refuses within the
+three-byte view despite available underlying backing bytes and leaves
+the buffer unchanged; in-bounds offset 1 writes visible bytes. Strict
+Node agrees, and Uint8 reads outside the full length remain tagged
+undefined. Only copied scalar observations cross the wire: attempted
+source transfer or caller buffer/view/transfer requests are refused.
+The earlier bounded Uint8Array reader shares the opening batch.

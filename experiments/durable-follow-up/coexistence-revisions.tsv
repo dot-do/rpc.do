@@ -1441,3 +1441,6 @@ rpc	ba0622d2ee5cae853dcf28de3c32fd67a19ab429	experiments/durable-follow-up/lexic
 rpc	ba0622d2ee5cae853dcf28de3c32fd67a19ab429	experiments/durable-follow-up/lexical-callable-fixtures/nested/entry-override.mjs	closure-nested-wire/lexical-callable-fixtures/nested/entry-override.mjs
 rpc	ba0622d2ee5cae853dcf28de3c32fd67a19ab429	experiments/durable-follow-up/lexical-callable-fixtures/nested/barrel-override.mjs	closure-nested-wire/lexical-callable-fixtures/nested/barrel-override.mjs
 rpc	ba0622d2ee5cae853dcf28de3c32fd67a19ab429	experiments/durable-follow-up/lexical-callable-fixtures/nested/producer-override.mjs	closure-nested-wire/lexical-callable-fixtures/nested/producer-override.mjs
+rpc	914ec30e939bc90a56d282f7deefe1a77c4ab9fe	experiments/durable-follow-up/portable-byte-view.mjs	data-view-wire/portable-byte-view.mjs
+rpc	062a4058c3da42cf602e0e2481a6bb7d7dbae6dd	experiments/durable-follow-up/portable-ts.mjs	data-view-wire/portable-ts.mjs
+rpc	062a4058c3da42cf602e0e2481a6bb7d7dbae6dd	experiments/durable-follow-up/portable-esm.mjs	data-view-wire/portable-esm.mjs
