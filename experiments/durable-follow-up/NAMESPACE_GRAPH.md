@@ -417,3 +417,9 @@ callee is entered. A caught assignment to an initialized immutable cell
 evaluates its admitted RHS call first, then completes with TypeError
 without mutating the cell. Only the matching modeled completion is
 handled; receiver/type/budget failures cannot be caught by source.
+
+The synchronous expression evaluator and owned async cleanup lowering
+share pure completion constructors and the finally selection rule:
+normal cleanup preserves the incoming completion; an abrupt cleanup
+replaces it. Sync exception token identity and async site/occurrence
+validation are separate runtime policies, not properties of a data record.

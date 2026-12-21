@@ -1,3 +1,4 @@
+import { normalCompletion, returnCompletion, throwCompletion, completeFinally } from './language-completion.mjs'
 // Scalar expression IR used inside linked closure frames. Admission and
 // evaluation are data-only; the runner alone can commit a capture write.
 export const closureArgumentName = (value) => typeof value === 'string' &&
@@ -217,8 +218,9 @@ export function stepClosureCleanup(delta, { site, argument, retained, bodyComple
   if (!fulfillment) return { local: retained, completion: { kind: 'fixture-rejection', site }, next: site === 1 ? 2 : null }
   const value = closureEvaluator(argument, reply, () => retained, null)(site === 1 ? model.local[1][1] : model.cleanup)
   const abrupt = model.pendingReturn && (site === 1 ? model.bodyKind : model.overrideKind)
-  const completion = abrupt ? { kind: abrupt, value, ...(abrupt === 'throw' ? { origin: { kind: 'source', site } } : {}) } :
-    site === 2 ? bodyCompletion : { kind: 'normal' }
+  const current = abrupt === 'throw' ? throwCompletion({ value, origin: { kind: 'source', site } }) :
+    abrupt === 'return' ? returnCompletion(value) : normalCompletion()
+  const completion = site === 2 ? completeFinally(bodyCompletion, current) : current
   return { local: abrupt ? retained : value, completion, next: site === 1 ? 2 : null }
 }
 
@@ -234,8 +236,8 @@ export function stepClosureCatch(delta, { site, argument, retained, caught, fulf
   const value = closureEvaluator(argument, reply, () => retained, null, caught?.value)
     (site === 1 ? model.local[1][1] : model.catcher)
   return site === 1 && model.bodyKind === 'throw' ?
-    { completion: { kind: 'throw', value, origin: { kind: 'source', site } }, next: 2 } :
-    { completion: { kind: 'return', value }, next: null }
+    { completion: throwCompletion({ value, origin: { kind: 'source', site } }), next: 2 } :
+    { completion: returnCompletion(value), next: null }
 }
 
 export function stepClosureCatchFinally(delta, input) {
@@ -252,9 +254,9 @@ export function stepClosureCatchFinally(delta, input) {
       (fulfillment ? !closureNumber(reply) : reply !== undefined)) throw Error('Invalid joined cleanup completion')
   if (!fulfillment) return { local: retained, completion: { kind: 'fixture-rejection', site: 3 }, next: null }
   const value = closureEvaluator(argument, reply, () => retained, null)(model.tail[2])
-  return model.tail[0] === 'finally-return' ?
-    { local: retained, completion: { kind: 'return', value }, next: null } :
-    { local: value, completion: prior, next: null }
+  const returning = model.tail[0] === 'finally-return'
+  return { local: returning ? retained : value,
+    completion: completeFinally(prior, returning ? returnCompletion(value) : normalCompletion()), next: null }
 }
 
 // Compile the admitted two-level source scope into the same typed
@@ -331,7 +333,7 @@ export function stepNestedClosureHandlers(delta, input) {
     else {
       const [mode, , expression] = input.handler.action
       const value = closureEvaluator(input.argument, input.reply, () => local, null)(expression)
-      completion = mode === 'finally-return' ? { kind: 'return', value } : pending
+      completion = completeFinally(pending, mode === 'finally-return' ? returnCompletion(value) : normalCompletion())
       if (mode !== 'finally-return') local = value
     }
   }

@@ -1,3 +1,4 @@
+import { normalCompletion, returnCompletion, throwCompletion, completeFinally } from './language-completion.mjs'
 import { closureNumber, closureArgumentName } from './closure-transition.mjs'
 
 export const boundedRecursiveArgument = n => closureNumber(n) && n < 4
@@ -105,7 +106,7 @@ export function isBoundedExpressionBody(b) {
     if (op === 'catch-number' && node.length === 4 && !caught && closureArgumentName(a) && !locals.has(a) &&
         Array.isArray(c) && ['throw-number', 'add', 'call'].includes(c[0]) && check(c, depth + 1, locals, null, 'number') === 'number' &&
         check(d, depth + 1, new Map([...locals, [a, false]])) === 'number') return 'number'
-    if (op === 'finally-return' && node.length === 3 && !caught &&
+    if (['finally-return', 'finally-normal'].includes(op) && node.length === 3 && !caught &&
         check(a, depth + 1, locals, null, 'number') === 'number' &&
         check(c, depth + 1, locals, null, 'number') === 'number') return 'number'
     if (op === 'block' && node.length === 3 && child(a) === 'number') return child(c)
@@ -123,7 +124,8 @@ function containsLocalRead(node, name) {
   return Array.isArray(node) && (node[0] === 'local' && node[1] === name || node.slice(1).some(n => containsLocalRead(n, name)))
 }
 const containsTdzRead = node => hasLocalOp(node, 'tdz-local')
-export const usesOrdinaryFinally = body => isBoundedExpressionBody(body) && hasLocalOp(body[1], 'finally-return')
+export const usesOrdinaryNormalFinally = body => isBoundedExpressionBody(body) && hasLocalOp(body[1], 'finally-normal')
+export const usesOrdinaryFinally = body => isBoundedExpressionBody(body) && (hasLocalOp(body[1], 'finally-return') || hasLocalOp(body[1], 'finally-normal'))
 export const usesOrdinaryFrameUnwind = body => isBoundedExpressionBody(body) &&
   (body[1][0] === 'throw-number' || hasCrossFrameCatch(body[1]))
 function hasCrossFrameCatch(node) {
@@ -152,7 +154,7 @@ function ordinarySummary(tree, callWeight, choice) {
     choice(ordinarySummary(b, callWeight, choice), ordinarySummary(c, callWeight, choice))
   if (op === 'observe-value' || op === 'throw-number') return ordinarySummary(a, callWeight, choice)
   if (op === 'const-write-error') return ordinarySummary(b, callWeight, choice)
-  if (['add', 'less', 'sequence', 'block', 'catch-tdz', 'catch-const-write', 'finally-return'].includes(op)) return ordinarySummary(a, callWeight, choice) + ordinarySummary(b, callWeight, choice)
+  if (['add', 'less', 'sequence', 'block', 'catch-tdz', 'catch-const-write', 'finally-return', 'finally-normal'].includes(op)) return ordinarySummary(a, callWeight, choice) + ordinarySummary(b, callWeight, choice)
   return 0
 }
 export function ordinaryCallees(body) {
@@ -180,7 +182,7 @@ export function runBoundedOrdinaryCall(id, body, resolveEarlier, argument, deriv
     throw Error('Invalid bounded ordinary call')
   const events = [], frames = [], active = new Set(), completions = new WeakSet()
   function abrupt(reason, value) {
-    const completion = Object.freeze({ kind: 'throw', reason, value })
+    const completion = Object.freeze(throwCompletion({ reason, value }))
     completions.add(completion)
     return completion
   }
@@ -242,18 +244,25 @@ export function runBoundedOrdinaryCall(id, body, resolveEarlier, argument, deriv
             events.push(['catch-number', id, a, completion.value])
             try { return evaluate(c) } finally { locals.delete(a) }
           }
+        case 'finally-normal':
         case 'finally-return': {
-          let pending
-          try { pending = { kind: 'return', value: evaluate(a) } } catch (completion) {
+          let pending, cleanup
+          try { pending = returnCompletion(evaluate(a)) } catch (completion) {
             if (!matches(completion, 'number')) throw completion
             pending = completion
           }
           events.push(['enter-finally', id, pending])
-          // The finally return replaces either admitted pending completion.
-          // An abrupt finally itself propagates through the ordinary frames.
-          const value = evaluate(b)
-          events.push(['return-finally', id, value])
-          return value
+          try {
+            const value = evaluate(b)
+            cleanup = op === 'finally-return' ? returnCompletion(value) : normalCompletion()
+            events.push(op === 'finally-return' ? ['return-finally', id, value] : ['normal-finally', id])
+          } catch (completion) {
+            if (!matches(completion, 'number')) throw completion
+            cleanup = completion
+          }
+          const final = completeFinally(pending, cleanup)
+          if (final.kind === 'throw') throw final
+          return final.value
         }
         case 'observe-value': {
           const value = evaluate(a)
