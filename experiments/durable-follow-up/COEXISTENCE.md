@@ -1235,3 +1235,15 @@ validates only the scalar and key summaries that cross the wire.
 An authentic differently configured receiver artifact, malformed
 parent, wrong reader, or caller prototype state is not admitted.
 Independent frozen-accessor and descriptor readers remain in the batch.
+
+### Joined closure source sites
+
+Exact `f257ed65` distinguishes runtime occurrence from stable source
+site. Skip visits (1,1) then (2,3); take visits (1,1), (2,2), (3,3);
+optional-stage rejection visits only (1,1) and (2,2), retaining the original
+capture without publication. Receiver-owned permits match both coordinates:
+a genuine (2,2) taken receipt cannot substitute for the skip lane’s (2,3),
+and copying the wrong site onto the skip lane’s real receipt still fails.
+The owned stepper supplies the source site from the active frame. Node
+corroborates visible traces; the earlier linear and guarded readers
+retain their own artifact/capability gates in the same batch.
