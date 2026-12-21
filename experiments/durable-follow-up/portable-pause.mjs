@@ -83,6 +83,7 @@ export function lowerPause(source, { functionPort = false, sync = false, settled
   let overlapNames = []
   let closureNames = []
   let iterationClosures = false
+  let customIterator = false
   let heapNames = []
   let heapField
   let lexicalActive = false
@@ -744,6 +745,20 @@ export function lowerPause(source, { functionPort = false, sync = false, settled
       need(ts.isExpressionStatement(stmt))
       const call = stmt.expression
       const pattern = ts.isParenthesizedExpression(call) ? call.expression : null
+      if (customIterator && pattern && ts.isBinaryExpression(pattern) &&
+          pattern.operatorToken.kind === ts.SyntaxKind.EqualsToken && ts.isArrayLiteralExpression(pattern.left) &&
+          named(pattern.right,'iter')) {
+        need(pattern.left.elements.length >= 1 && pattern.left.elements.length <= 2)
+        for(const entry of pattern.left.elements){
+          need(ts.isBinaryExpression(entry) && entry.operatorToken.kind === ts.SyntaxKind.EqualsToken && named(entry.left,cellName))
+          code.push(['customIteratorNext'])
+          const branch=['defaultUndefined',-1]
+          code.push(branch);emit(code,entry.right,0);branch[1]=code.length
+          code.push(['setCell'],['drop'])
+        }
+        code.push(['customIteratorClose'])
+        return
+      }
       if (heapArrayLength && pattern && ts.isBinaryExpression(pattern) &&
           pattern.operatorToken.kind === ts.SyntaxKind.EqualsToken && ts.isArrayLiteralExpression(pattern.left)) {
         const binding=heapBinding(pattern.right)
@@ -901,7 +916,32 @@ export function lowerPause(source, { functionPort = false, sync = false, settled
       for (const jump of breaks) jump[1] = exit[1]
     }
     for (const [i, stmt] of items.entries()) {
-      if ((heapField || heapArrayLength) && !isCleanup && ts.isVariableStatement(stmt)) {
+      if (settledAwait && !isCleanup && i === 0 && ts.isVariableStatement(stmt) &&
+          stmt.getText().replace(/\s/g,'') === 'leti=0;') {
+        customIterator=true
+      } else if (settledAwait && customIterator && i === 1 && ts.isVariableStatement(stmt)) {
+        const [decl]=stmt.declarationList.declarations
+        need(!stmt.modifiers?.length && stmt.declarationList.declarations.length === 1 &&
+          (stmt.declarationList.flags & ts.NodeFlags.BlockScoped) === ts.NodeFlags.Const && named(decl.name,'iter') &&
+          !decl.type && !decl.exclamationToken && decl.initializer && ts.isObjectLiteralExpression(decl.initializer) &&
+          decl.initializer.properties.length === 3)
+        const methods=decl.initializer.properties
+        need(methods.every((method)=>ts.isMethodDeclaration(method) && !method.modifiers?.length &&
+          !method.asteriskToken && !method.type && !method.typeParameters && method.parameters.length === 0 &&
+          method.getText().indexOf('"') === -1 && method.getText().indexOf("'") === -1))
+        const [iteratorMethod,nextMethod,returnMethod]=methods
+        need(iteratorMethod.body?.statements.length === 1 && ts.isReturnStatement(iteratorMethod.body.statements[0]) &&
+          nextMethod.body?.statements.length === 1 && ts.isReturnStatement(nextMethod.body.statements[0]) &&
+          returnMethod.body?.statements.length === 2 && ts.isExpressionStatement(returnMethod.body.statements[0]) &&
+          (ts.isReturnStatement(returnMethod.body.statements[1]) || ts.isThrowStatement(returnMethod.body.statements[1])))
+        const [iter,next,close]=methods.map(method=>method.getText().replace(/\s/g,''))
+        need(iter==='[Symbol.iterator](){returnthis;}')
+        const data=/^next\(\)\{returni\+\+<([0-2])\?\{done:false,value:(undefined|(?:0|[1-9][0-9]{0,2}))\}:\{done:true\};\}$/.exec(next)
+        const finish=/^return\(\)\{observe\(((?:0|[1-9][0-9]{0,2}))\);(?:return\{\}|throw((?:0|[1-9][0-9]{0,2})));\}$/.exec(close)
+        need(data && finish)
+        code.push(['customIteratorInit',[Number(data[1]),data[2]==='undefined'?null:Number(data[2]),
+          Number(finish[1]),finish[2]===undefined?null:Number(finish[2])]])
+      } else       if ((heapField || heapArrayLength) && !isCleanup && ts.isVariableStatement(stmt)) {
         const list=stmt.declarationList
         const [decl]=list.declarations
         need(!restDeclared && !stmt.modifiers?.length && (list.flags & ts.NodeFlags.BlockScoped) === ts.NodeFlags.Let &&
@@ -1080,6 +1120,7 @@ export function lowerPause(source, { functionPort = false, sync = false, settled
     overlapNames = []
     closureNames = []
     iterationClosures = false
+    customIterator = false
     heapNames = []
     heapField = undefined
     restDeclared = false
@@ -1202,6 +1243,9 @@ function validatePlan(plan, functionPort = false, settledAwait = false) {
       } else if (op === 'setCell') {
         need(row.length === 1 && (functionPort || plan.initial !== null) && depth >= 1)
         next(depth)
+      } else if (['customIteratorInit','customIteratorNext','customIteratorClose'].includes(op)) {
+        need(functionPort && settledAwait && row.length === (op === 'customIteratorInit' ? 2 : 1))
+        next(depth + (op === 'customIteratorNext' ? 1 : 0))
       } else if (['arrayIteratorStart','arrayIteratorAdvance','arrayIteratorEnd','arrayIteratorRest'].includes(op)) {
         need(functionPort && settledAwait && row.length === (['arrayIteratorEnd','arrayIteratorRest'].includes(op) ? 1 : 2))
         next(depth + (op === 'arrayIteratorAdvance' && arg === 'take' ? 1 : 0))

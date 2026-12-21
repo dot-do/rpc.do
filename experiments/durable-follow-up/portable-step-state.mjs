@@ -49,6 +49,7 @@ function admit(plan) {
   let arrayLength = 0
   let arrayIterator = -1
   let arrayRest = false
+  let customIterator = -1
   let optionalOps = false
   let closures = false
   let closureCalls = 0
@@ -75,6 +76,22 @@ function admit(plan) {
       if (op === 'push' || op === 'await' || op === 'awaitBoolean' || op === 'awaitScalar') {
         need(row.length === 2 && (op === 'push' ? integer(arg) || typeof arg === 'boolean' : validLabel(arg)))
         depth++
+        continue
+      }
+      if (['customIteratorInit','customIteratorNext','customIteratorClose'].includes(op)) {
+        need(rows === plan.instructions && depth === 0 && row.length === (op === 'customIteratorInit' ? 2 : 1))
+        if (op === 'customIteratorInit') {
+          need(customIterator === -1 && index === 0 && Array.isArray(arg) && arg.length === 4 &&
+            Number.isInteger(arg[0]) && arg[0] >= 0 && arg[0] <= 2 &&
+            (arg[1] === null || integer(arg[1])) && integer(arg[2]) && (arg[3] === null || integer(arg[3])))
+          customIterator=0
+        } else if (op === 'customIteratorNext') {
+          need(customIterator >= 0 && customIterator < 2)
+          customIterator++;depth++
+        } else {
+          need(customIterator > 0)
+          customIterator=-2
+        }
         continue
       }
       if (['arrayIteratorStart','arrayIteratorAdvance','arrayIteratorEnd','arrayIteratorRest'].includes(op)) {
@@ -119,7 +136,7 @@ function admit(plan) {
         continue
       }
       if (op === 'defaultUndefined') {
-        need(rows === plan.instructions && heap && (heap !== 3 || arrayIterator > 0) && row.length === 2 && depth >= 1 &&
+        need(rows === plan.instructions && (heap && (heap !== 3 || arrayIterator > 0) || customIterator > 0) && row.length === 2 && depth >= 1 &&
           Number.isInteger(arg) && arg > index+1 && arg < rows.length && rows[arg]?.[0] === 'setCell' &&
           (!joinDepth.has(arg) || joinDepth.get(arg) === depth))
         joinDepth.set(arg,depth)
@@ -391,7 +408,8 @@ function admit(plan) {
   if (lexicalScope) need(lexicalScope === 3 && !loops && !optionalOps && !overlap && !requestRaces &&
     !closures && !heap && plan.helper === null && plan.instructions.every(([op]) => !shortCircuit.has(op)))
   if (closures) need(closureCalls > 0 && !loops && !overlap && !requestRaces && !heap && plan.helper === null)
-  need(arrayIterator < 0)
+  need(arrayIterator < 0 && customIterator < 0)
+  if (customIterator === -2) need(!loops && !overlap && !requestRaces && !heap && !closures && plan.helper === null)
   if (optionalOps) need(!loops)
   if (heapComputed) need(heapPending === 0)
   if (heapMethod) need(!methodOpen && !optionalOps && plan.instructions.every(([op]) => !shortCircuit.has(op)))
@@ -411,7 +429,17 @@ function initial(plan, input, raceOwner) {
     cells: { entry: input }, tape: [], ...(raceOwner === undefined ? {} : { raceOwner }), pending: null, loopPending: null, outcome: null, replies: [] }
 }
 
+function closeCustomIterator(state, pending) {
+  const iterator=state.frame.customIterator
+  if (!iterator || iterator.done || iterator.closed) return pending
+  iterator.closed=true
+  observeScalar(state.tape,iterator.observation,need)
+  if (pending.kind === 'throw' || iterator.closeThrow === null) return pending
+  return completion('throw',iterator.closeThrow)
+}
+
 function leave(plan, state, completionRecord) {
+  completionRecord=closeCustomIterator(state,completionRecord)
   state.loopPending = null
   if (state.frame.phase === 'helper') {
     need(state.caller !== null)
@@ -647,7 +675,20 @@ function advance(plan, state, reply) {
       for(let i=0;i<depth;i++) id = state.heap.objects[id].reference.target
       return id
     }
-    if (op === 'arrayIteratorStart') {
+    if (op === 'customIteratorInit') {
+      const [limit,scalar,observation,closeThrow]=arg
+      state.frame.customIterator={index:0,done:false,closed:false,limit,scalar,observation,closeThrow}
+    } else if (op === 'customIteratorNext') {
+      const iter=state.frame.customIterator
+      let value=undefinedScalar
+      if(!iter.done && iter.index++ < iter.limit) value=iter.scalar === null ? undefinedScalar : iter.scalar
+      else iter.done=true
+      operands.push(value)
+    } else if (op === 'customIteratorClose') {
+      const closed=closeCustomIterator(state,completion('normal'))
+      delete state.frame.customIterator
+      if(closed.kind === 'throw'){leave(plan,state,closed);state.steps++;return null}
+    } else if (op === 'arrayIteratorStart') {
       state.frame.arrayIterator={id:objectId(arg),index:0,done:false}
     } else if (op === 'arrayIteratorAdvance') {
       const cursor=state.frame.arrayIterator

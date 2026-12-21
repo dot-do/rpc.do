@@ -2914,3 +2914,33 @@ test('array rest drains live slots and turns source holes into own undefined val
   const b=resumeSteppedPauseFunction(hasUndefined,a.checkpoint,{step:a.step,kind:'resolve',value:7})
   assert.deepEqual(b.checkpoint.pending,{kind:'return',value:true})
 })
+
+test('authored custom iterator closes early, preserves abrupt initializer, and skips close when exhausted', async () => {
+  const {startSteppedPauseFunction,resumeSteppedPauseFunction}=await import('./portable-step-state.mjs')
+  const options={functionPort:true,settledAwait:true}
+  for(const [limit,closeThrows,reject] of [[1,false,false],[1,true,false],[1,true,true],[0,true,false]]){
+    const source="export async function run(cell){try{let i=0; const iter={ [Symbol.iterator](){return this;}, next(){return i++ < "+
+      limit+" ? {done:false,value:undefined} : {done:true};}, return(){observe(42);"+
+      (closeThrows?'throw 7;':'return {};')+"}}; ([cell=await pause('default')]=iter); return cell;}finally{observe(cell);}}"
+    const plan=clone(lowerPause(source,options))
+    const tape=[]
+    const observe=v=>tape.push(v)
+    const pause=async()=>{if(reject)throw 'initializer';return 8}
+    const native=async(cell)=>{
+      try{let i=0;const iter={ [Symbol.iterator](){return this}, next(){return i++<limit?{done:false,value:undefined}:{done:true}},
+        return(){observe(42);if(closeThrows)throw 7;return {}}}
+        ;([cell=await pause()]=iter);return cell
+      }finally{observe(cell)}
+    }
+    const expected=await native(4).then(value=>({kind:'return',value}),value=>({kind:'throw',value}))
+    const edge=startSteppedPauseFunction(plan,4)
+    assert.equal(edge.label,'default')
+    assert.equal(edge.checkpoint.frame.customIterator.done,limit===0)
+    const reply={step:edge.step,kind:reject?'reject':'resolve',value:reject?'initializer':8}
+    const forged=clone(edge.checkpoint);forged.frame.customIterator.done=!forged.frame.customIterator.done
+    assert.throws(()=>resumeSteppedPauseFunction(plan,forged,reply),/Outside/)
+    assert.deepEqual(resumeSteppedPauseFunction(plan,clone(edge.checkpoint),reply),{result:expected,observations:tape})
+    assert.throws(()=>lowerPause(source.replace('return this','returnthis'),options),/Outside/)
+    assert.throws(()=>lowerPause(source.replace('observe(42)','pause(42)'),options),/Outside/)
+  }
+})

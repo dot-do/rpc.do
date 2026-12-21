@@ -779,3 +779,13 @@ slots, turning source holes into present undefined records rather
 than holes on the new array. Literal presence, length, scalar reads
 of defined slots, and comparison to undefined are supported.
 Arbitrary iterables and IteratorClose callbacks are not modeled.
+
+A separate authored iterator grammar recognizes an own
+`[Symbol.iterator]() { return this; }`, a finite counter-based
+`next` returning a fixed scalar or undefined, and a `return` whose
+only observation is a literal scalar followed by an empty record or
+literal throw. The compiler lowers the methods into inert descriptors;
+no user callback executes. Early destructuring calls the modeled return,
+but an exhausted iterator does not. If a paused default rejects,
+IteratorClose preserves that original throw even if return throws.
+Generic protocol objects and arbitrary method bodies remain unsupported.
