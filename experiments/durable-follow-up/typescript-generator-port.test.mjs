@@ -704,3 +704,70 @@ test('unchanged typed class emit waits before construction and preserves receive
     assert.throws(() => lowerClass(outside), /Outside/)
   }, 'portable-class.mjs')
 })
+
+test('typed derived class emit preserves base and derived initialization around super', async () => {
+  await withGenerator('2c939c025a34c008722c03cda02583d2c9f45e50', async ({
+    lowerDerivedClass, beginDerivedClass, finishDerivedClass,
+  }) => {
+    const typed = `
+      import type { Count, Fields } from "./types.js";
+      declare function pause(label: "delta"): Promise<Count>;
+      export async function run(): Promise<Fields> {
+        class Base {
+          public base: Count = 3;
+          constructor(delta: Count) { this.base = this.base + delta; }
+        }
+        class Derived extends Base {
+          public derived: Count = this.base + 7;
+          constructor(delta: Count) { super(delta + 2); this.derived = this.derived + 5; }
+        }
+        const obj = new Derived(await pause("delta"));
+        return [obj.base, obj.derived];
+      }`
+    const emit = source => {
+      const { entry, javascript } = clone(emitTypeScriptModuleArtifact({
+        './state.ts': 'export {};', './types.ts': 'export type Count = number; export type Fields = [Count, Count];',
+        './entry.ts': source,
+      }).moduleArtifact)
+      assert.deepEqual(Object.keys(javascript), ['./entry.js'])
+      assert.match(javascript[entry], /class Derived extends Base/)
+      assert.match(javascript[entry], /derived = this\.base \+ 7;/)
+      assert.doesNotMatch(javascript[entry], /import|declare|public|Count|Fields/)
+      return javascript[entry]
+    }
+    const plan = clone(lowerDerivedClass(emit(typed)))
+    const initial = beginDerivedClass(plan)
+    assert.deepEqual(initial.heap, [])
+    assert.deepEqual(initial.request, { id: 0, label: 'delta' })
+    for (const value of [-3, 4]) {
+      const trace = []
+      let release
+      const gate = new Promise(resolve => { release = resolve })
+      class Base {
+        base = (trace.push('base-field'), 3)
+        constructor(delta) { trace.push('base-body'); this.base += delta }
+      }
+      class Derived extends Base {
+        derived = (trace.push('derived-field'), this.base + 7)
+        constructor(delta) { super(delta + 2); trace.push('derived-body'); this.derived += 5 }
+      }
+      const reference = (async () => new Derived(await gate))()
+      await Promise.resolve()
+      assert.deepEqual(trace, [])
+      release(value)
+      const instance = await reference
+      const actual = finishDerivedClass(plan, { id: 0, value })
+      assert.deepEqual(actual.result, [instance.base, instance.derived])
+      assert.deepEqual(actual.result, [value + 5, value + 17])
+      assert.deepEqual(trace, ['base-field', 'base-body', 'derived-field', 'derived-body'])
+      assert.deepEqual(actual.trace, trace)
+    }
+    assert.throws(() => finishDerivedClass(plan, { id: 1, value: 4 }), /Outside/)
+    assert.throws(() => emit(typed.replace('super(delta + 2); this.derived = this.derived + 5;',
+      'this.derived = this.derived + 5; super(delta + 2);')),
+    error => error.phase === 'typecheck' && error.codes.includes(17009))
+    const outside = emit(typed.replace('public base: Count = 3;', 'static kind = 1; public base: Count = 3;'))
+    assert.match(outside, /static kind = 1;/)
+    assert.throws(() => lowerDerivedClass(outside), /Outside/)
+  }, 'portable-class.mjs')
+})
