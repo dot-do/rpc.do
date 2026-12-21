@@ -635,3 +635,45 @@ test('guarded await is activated only by the taken source edge', () => {
   assert.throws(() => createLinkedModuleStepper(envelope, { exportRead,
     fixtureReplies: [{ owner, occurrence: 1, fulfilled: true, value: 2 }] }), /missing eligible owner/)
 })
+
+test('skip and taken edges join one stable source site at different dynamic occurrences', () => {
+  const files = new URL('./lexical-callable-fixtures/join-await/', import.meta.url)
+  const sources = Object.fromEntries(['entry', 'producer', 'barrel', 'side'].map(name => ['./' + name + '.mjs',
+    readFileSync(new URL(name + '.mjs', files), 'utf8')]))
+  const entry = './entry.mjs', owner = './producer.mjs', paired = compileNamespaceSourceMapping(sources, entry), { envelope } = paired
+  assert.match(requiredLinkedEnvelopeCapability(envelope), /\+site-join\+guarded-await$/)
+  const site = verifyNamespaceSourceMapping(sources, entry, paired).sites.find(({ kind }) => kind === 'factory-create')
+  assert.deepEqual(site.captureWrite.sites, [[1, 'first'], [2, 'second'], [3, 'final']])
+  const exportRead = { module: entry, export: 'latest', type: 'number', cell: entry + ':latest' }
+  for (const mode of ['skip', 'take', 'reject']) {
+    const first = { owner, occurrence: 1, site: 1, fulfilled: true, value: mode === 'skip' ? 4 : 2 }
+    const second = { owner, occurrence: 2, site: 2, fulfilled: true, value: 5 }
+    const final = { owner, occurrence: mode === 'skip' ? 2 : 3, site: 3, fulfilled: true, value: 1 }
+    const fixtureReplies = mode === 'skip' ? [first, final] : mode === 'take' ? [first, second, final] :
+      [first, { owner, occurrence: 2, site: 2, fulfilled: false }]
+    const options = { exportRead, fixtureReplies }, machine = createLinkedModuleStepper(envelope, options), records = []
+    for (let r; (r = machine.step());) records.push(r)
+    const result = machine.result(), observations = [], checkpoints = []
+    for (const { job, signals } of records) {
+      if (job.kind === 'deliver-namespace-fixture') checkpoints.push([...observations])
+      observations.push(...signals.filter(({ kind }) => kind === 'observe').map(({ value }) => value.value))
+    }
+    const native = JSON.parse(execFileSync('node', ['--max-old-space-size=32',
+      fileURLToPath(new URL('native.mjs', files)), mode],
+    { timeout: 2000, maxBuffer: 8192, env: { PATH: process.env.PATH } }))
+    assert.deepEqual({ checkpoints, trace: result.trace.map(([, value]) => value), awaits: checkpoints.length,
+      ...(result.output ? { latest: result.output.value } : { reason: 'fixture' }) }, native)
+    assert.deepEqual(records.filter(({ job }) => job.kind === 'deliver-namespace-fixture')
+      .map(({ job }) => [job.occurrence, job.site]), mode === 'skip' ? [[1, 1], [2, 3]] : mode === 'take' ? [[1, 1], [2, 2], [3, 3]] : [[1, 1], [2, 2]])
+    assert.equal(records[2].after.capturedParameters[0].value, 7)
+    assert.equal(records.at(-1).after.capturedParameters[0].value, mode === 'skip' ? 11 : mode === 'take' ? 16 : 7)
+    const witness = { format: linkedReplayWitnessFormat, envelope, prefix: records.slice(0, 3) }
+    assert.deepEqual(replayLinkedModulePrefix(envelope, witness, options).next, records[3])
+    const forged = structuredClone(witness)
+    forged.prefix[2].after.asyncClosureFrames[0].site = mode === 'skip' ? 2 : 3
+    assert.throws(() => replayLinkedModulePrefix(envelope, forged, options), /prefix mismatch/)
+    assert.throws(() => createLinkedModuleStepper(envelope, { exportRead,
+      fixtureReplies: [first, { ...fixtureReplies[1], site: mode === 'skip' ? 2 : 3 }, ...fixtureReplies.slice(2)] }),
+    /inactive or stale/)
+  }
+})

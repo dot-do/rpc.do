@@ -234,14 +234,21 @@ function closureLocalProgram(statements, argument, reply, capture, result, preAw
     return expr && ts.isBinaryExpression(expr) && expr.operatorToken.kind === ts.SyntaxKind.EqualsToken &&
       ts.isIdentifier(expr.left) && expr.left.text === local ? lower(expr.right) : null
   }
-  if (statements.length === 4 && preAwait && ts.isIfStatement(control) && !control.elseStatement &&
+  if ([4, 5].includes(statements.length) && preAwait && ts.isIfStatement(control) && !control.elseStatement &&
       ts.isBlock(control.thenStatement) && control.thenStatement.statements.length === 2) {
     const [awaited, update] = control.thenStatement.statements
     const second = boundIntermediateAwait(awaited)
     const assign = second && assignment(update, node => closureNumericTree(node, argument, second, local))
-    if (assign && second !== capture) return ['branch-local-program', argument, reply, local,
-      [['let', tree(binding.initializer)], ['set', assign]], tree(result), ['await-if', tree(control.expression), second]]
+    const join = statements.length === 5
+    const joined = join && boundIntermediateAwait(statements[3])
+    if (assign && second !== capture && (!join || joined && joined !== capture)) {
+      return [join ? 'join-branch-local-program' : 'branch-local-program', argument, reply, local,
+        [['let', tree(binding.initializer)], ['set', assign]],
+        join ? closureNumericTree(result, argument, joined, local) : tree(result),
+        ['await-if', tree(control.expression), second], ...(join ? [joined] : [])]
+    }
   }
+  if (statements.length === 5) return null
   const assigned = ts.isIfStatement(control) ? !control.elseStatement && assignment(control.thenStatement) : assignment(control)
   if (!assigned) return null
   const effect = ts.isIfStatement(control) ? ['if-set', tree(control.expression), assigned] : ['set', assigned]
@@ -580,10 +587,10 @@ export function compileStaticGraph(sources, entry, { asyncDag = false, reexports
               const inner = initializer.body, parameter = initializer.parameters[0]
               const asyncBody = ts.isArrowFunction(inner) && inner.modifiers?.length === 1 &&
                 inner.modifiers[0].kind === ts.SyntaxKind.AsyncKeyword && ts.isBlock(inner.body) &&
-                [2, 4, 6, 8].includes(inner.body.statements.length)
+                [2, 4, 5, 6, 8].includes(inner.body.statements.length)
               const statements = asyncBody ? inner.body.statements : []
               const stagedBody = statements.length >= 6
-              const localBody = stagedBody || statements.length === 4
+              const localBody = stagedBody || statements.length === 4 || statements.length === 5
               const preAwait = localBody && ts.isVariableStatement(statements[0]) &&
                 Boolean(statements[0].declarationList.flags & ts.NodeFlags.Let)
               const awaitStatement = statements[stagedBody ? statements.length - 3 : preAwait ? 1 : 0], returnStatement = statements[statements.length - 1]
@@ -866,9 +873,10 @@ function link(plan) {
       const capture = namespaceGraph && step[0] === 'eval-default-callable' && tuple(step[1], 2) && step[1][0] === 'capture' && name(step[1][1])
       const factory = namespaceGraph && step[0] === 'eval-default-callable' && tuple(step, 3) && name(target) &&
         ((tuple(step[1], 2) || (tuple(step[1], 3) && number(step[1][2]) || tuple(step[1], 4) && !['pause', 'eval', 'arguments'].includes(step[1][1]) &&
-          [0, 1].includes(step[1][3]) && isClosureDelta(step[1][2]) && step[1][2]?.[1] !== step[1][1] && step[1][2]?.[2] !== step[1][1] && (!['local-program', 'suspended-local-program', 'staged-local-program', 'branch-local-program'].includes(step[1][2]?.[0]) || step[1][2][3] !== step[1][1]) && (step[1][2]?.[0] !== 'staged-local-program' ||
+          [0, 1].includes(step[1][3]) && isClosureDelta(step[1][2]) && step[1][2]?.[1] !== step[1][1] && step[1][2]?.[2] !== step[1][1] && (!['local-program', 'suspended-local-program', 'staged-local-program', 'branch-local-program', 'join-branch-local-program'].includes(step[1][2]?.[0]) || step[1][2][3] !== step[1][1]) && (step[1][2]?.[0] !== 'staged-local-program' ||
           step[1][3] === 1 && closureStageBindings(step[1][2]).every(([binding]) => binding !== step[1][1])) &&
-          (step[1][2]?.[0] !== 'branch-local-program' || step[1][3] === 1 && step[1][2][6][2] !== step[1][1]))) && step[1][0] === 'factory-create' && name(step[1][1]) ||
+          (!['branch-local-program', 'join-branch-local-program'].includes(step[1][2]?.[0]) || step[1][3] === 1 &&
+          step[1][2][6][2] !== step[1][1] && step[1][2]?.[7] !== step[1][1]))) && step[1][0] === 'factory-create' && name(step[1][1]) ||
          tuple(step[1], 3) && step[1][0] === 'factory-call' && name(step[1][1]) && number(step[1][2]))
       check((factory || (named || tuple(step, 2)) && (number(step[1]) || capture)) && def && !def.callable &&
         (factory ? !def.mutable && (step[1][0] !== 'factory-create' || !def.exported) : named ? !def.exported && bounded(m.exports) && m.exports.some((item) =>

@@ -17,10 +17,11 @@ export function normalizeClosureDelta(value) {
     return { tree: ['add', ['read', 'argument'], ['read', 'reply']], argument: true, reply: true }
   }
   const staged = value[0] === 'staged-local-program'
-  const branch = value[0] === 'branch-local-program'
+  const join = value[0] === 'join-branch-local-program'
+  const branch = join || value[0] === 'branch-local-program'
   const preAwait = branch || staged || value[0] === 'suspended-local-program'
   const local = preAwait || value[0] === 'local-program'
-  if (local ? value.length !== (staged || branch ? 7 : 6) || !closureArgumentName(value[3]) || [value[1], value[2]].includes(value[3]) ||
+  if (local ? value.length !== (join ? 8 : staged || branch ? 7 : 6) || !closureArgumentName(value[3]) || [value[1], value[2]].includes(value[3]) ||
       !Array.isArray(value[4]) || value[4].length !== 2 : value.length !== 4 || value[0] !== 'numeric-expression') return null
   const stages = closureStageBindings(value)
   let nodes = 0, conditional = false
@@ -66,16 +67,17 @@ export function normalizeClosureDelta(value) {
   }
   if (branch) {
     const edge = value[6]
-    if (!Array.isArray(edge) || edge.length !== 3 || edge[0] !== 'await-if' ||
+    if (join && value[4][1][0] !== 'set' || !Array.isArray(edge) || edge.length !== 3 || edge[0] !== 'await-if' ||
         !closureArgumentName(edge[2]) || [value[1], value[2], value[3]].includes(edge[2]) ||
-        walk(edge[1], 0, true) !== 'boolean') return null
+        walk(edge[1], 0, true) !== 'boolean' || join &&
+        (!closureArgumentName(value[7]) || [value[1], value[2], value[3], edge[2]].includes(value[7]))) return null
     conditional = true
   }
   const tree = local ? value[5] : value[3]
   const priorReads = new Set(reads)
   if (branch) reads.clear()
-  return walk(tree, 0, local) === 'number' && (branch ? !reads.has('reply') && new Set([...priorReads, ...reads]).size === 2 : reads.size === 2) ?
-    { tree, argument: true, reply: true, ...(local ? { local: value[4], ...(preAwait ? { preAwait: true } : {}) } : {}), ...(conditional ? { conditional: true } : {}), ...(staged ? { stages: stages.map(([, expression]) => expression) } : {}), ...(branch ? { branch: value[6][1] } : {}) } : null
+  return walk(tree, 0, local) === 'number' && (branch ? (join || !reads.has('reply')) && new Set([...priorReads, ...reads]).size === 2 : reads.size === 2) ?
+    { tree, argument: true, reply: true, ...(local ? { local: value[4], ...(preAwait ? { preAwait: true } : {}) } : {}), ...(conditional ? { conditional: true } : {}), ...(staged ? { stages: stages.map(([, expression]) => expression) } : {}), ...(branch ? { branch: value[6][1], ...(join ? { joins: true } : {}) } : {}) } : null
 }
 export const isClosureDelta = (value) => normalizeClosureDelta(value) !== null
 
@@ -113,6 +115,21 @@ export function closureTakesAwait(delta, argument, retained, reply) {
   const model = normalizeClosureDelta(delta)
   if (!model?.branch || !closureNumber(argument) || !Number.isSafeInteger(retained) || !closureNumber(reply)) throw Error('Invalid guarded closure stage')
   return closureEvaluator(argument, reply, () => retained, null)(model.branch)
+}
+
+export function closureJoinSuccessor(delta, site, argument, retained, reply) {
+  const model = normalizeClosureDelta(delta)
+  if (!model?.joins || !Number.isSafeInteger(retained) || !closureNumber(argument) || !closureNumber(reply)) throw Error('Invalid joined closure stage')
+  if (site === 1) return closureTakesAwait(delta, argument, retained, reply) ? 2 : 3
+  if (site === 2) return 3
+  if (site !== 3) throw Error('Unknown joined closure site')
+  return null
+}
+export function advanceOptionalClosureLocal(delta, argument, retained, reply) {
+  const model = normalizeClosureDelta(delta)
+  if (!model?.joins || model.local[1][0] !== 'set' || !Number.isSafeInteger(retained) ||
+      !closureNumber(argument) || !closureNumber(reply)) throw Error('Invalid joined closure update')
+  return closureEvaluator(argument, reply, () => retained, null)(model.local[1][1])
 }
 
 export function stepClosureAddition(delta, captured, argument, completion, reply, retained, skipEffect = false) {

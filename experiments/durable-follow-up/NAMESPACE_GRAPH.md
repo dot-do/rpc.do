@@ -214,3 +214,12 @@ evaluating that pure branch relation, and the live runner independently
 takes the edge from its owned frame. A skipped edge never registers
 occurrence 2; a taken edge does not publish until its own reply and the
 caller reaction. The existing linear list encodings are unchanged.
+
+A joined guarded path recognizes a following common awaited source site.
+The receiver distinguishes source-site identity (initial 1, guarded 2,
+joined 3) from dynamic occurrence. In the skip route the joined site
+has occurrence 2; in the taken route it has occurrence 3. Both reply
+admission and the live invocation check both numbers. Statically
+recompiled source mappings expose each site's binding, not authority.
+Rejected optional input prevents the join from activating; intermediate
+private writes still do not publish. This does not admit arbitrary CFGs.
