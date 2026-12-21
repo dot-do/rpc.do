@@ -7,7 +7,7 @@ import { RpcTarget, newHttpBatchRpcResponse } from 'capnweb'
 import { RPC } from '../../src/index.ts'
 import { http } from '../../src/transports.ts'
 import { compileStaticGraph, runAsyncGraph } from './static-esm-graph.mjs'
-import { linkedEnvelopeFormat, linkedEnvelopeRingCapability, linkedEnvelopeBoundedRingCapability, linkedChordFormat, linkedChordTwoAwaitFormat, linkedChordParallelFormat, linkedTwoChordFormat, linkedFigureEightFormat, linkedStructuralSccFormat, linkedStructuralTwoAwaitFormat, linkedStructuralSequentialAwaitFormat, linkedStructuralTwoAwaitUnifiedFormat, linkedIntrinsicPromiseFormat, linkedIntrinsicThenFormat, linkedIntrinsicBranchFormat, linkedIntrinsicChainFormat, linkedBoundedChainFormat, linkedAdoptingChainFormat, linkedAdoptingOutcomeFormat, describeLinkedModuleCapability, runLinkedModuleDispatch, lowerLinkedModuleEnvelope,
+import { linkedEnvelopeFormat, linkedEnvelopeRingCapability, linkedEnvelopeBoundedRingCapability, linkedChordFormat, linkedChordTwoAwaitFormat, linkedChordParallelFormat, linkedTwoChordFormat, linkedFigureEightFormat, linkedStructuralSccFormat, linkedStructuralTwoAwaitFormat, linkedStructuralSequentialAwaitFormat, linkedStructuralTwoAwaitUnifiedFormat, linkedIntrinsicPromiseFormat, linkedIntrinsicThenFormat, linkedIntrinsicBranchFormat, linkedIntrinsicChainFormat, linkedBoundedChainFormat, linkedAdoptingChainFormat, linkedAdoptingOutcomeFormat, linkedIntrinsicFinallyFormat, describeLinkedModuleCapability, runLinkedModuleDispatch, lowerLinkedModuleEnvelope,
   requiredLinkedEnvelopeCapability, runLinkedModuleEnvelope, createLinkedModuleStepper,
   replayLinkedModulePrefix, linkedReplayWitnessFormat } from './linked-module-envelope.mjs'
 
@@ -914,4 +914,43 @@ test('rejected intrinsic adoption forwards once and delays late recovery versus 
   assert.throws(() => createLinkedModuleStepper({ ...plan, format: linkedAdoptingChainFormat }), /Invalid linked intrinsic chain await/)
   assert.throws(() => compile({ ...source, './m1.js': source['./m1.js'].replace('Promise.reject(x + 5)', 'Promise.reject(Promise.resolve(x + 5))') },
     'intrinsic-adoption-outcome-scc'), /Expected scalar parameter plus integer literal/)
+})
+
+test('scalar finally restores prior outcome after native cleanup turns; throwing cleanup replaces it', () => {
+  const native = (fixture) => JSON.parse(execFileSync('node', ['--max-old-space-size=32',
+    fileURLToPath(new URL('./ring-esm-fixtures/native-intrinsic-finally.mjs', import.meta.url)), fixture],
+  { timeout: 2000, maxBuffer: 8192, env: { PATH: process.env.PATH } }))
+  for (const fixture of ['finally-ok', 'finally-reject', 'finally-throw']) {
+    const sources = Object.fromEntries(['c', 'watch', 'sibling', 'm0', 'm1', 'm2', 'm3'].map((m) => [
+      './' + m + '.js', readFileSync(new URL('./ring-esm-fixtures/' + fixture + '/' + m + '.js', import.meta.url), 'utf8'),
+    ]))
+    const compile = (source) => lowerLinkedModuleEnvelope(compileStaticGraph(source, './c.js',
+      { asyncDag: 'intrinsic-finally-scc', namespaces: true }))
+    const plan = compile(sources)
+    assert.equal(requiredLinkedEnvelopeCapability(plan), linkedIntrinsicFinallyFormat)
+    const machine = createLinkedModuleStepper(plan), prefix = []
+    const cleanup = fixture !== 'finally-throw' ? ['cleanup-thunk', 'adopt-cleanup', 'forward'] : []
+    for (const kind of ['start', 'finally', ...cleanup, 'resume', 'settle']) {
+      const step = machine.step()
+      assert.equal(step.job.kind, kind)
+      assert.deepEqual(replayLinkedModulePrefix(plan, { format: linkedReplayWitnessFormat, envelope: plan, prefix }).next, step)
+      prefix.push(step)
+    }
+    if (cleanup.length) assert.deepEqual(prefix[1].after.queue.map(({ kind }) => kind), ['cleanup-thunk', 'adopt-cleanup'])
+    for (const step of prefix.slice(0,-1)) assert.equal(step.after.records.find(({ id }) => id === './m0.js').pending, 1)
+    const result = machine.result()
+    const { bodyAt, scalar, ...control } = native(fixture)
+    assert.deepEqual({ status: result.status, observed: result.trace.map(([, n]) => n),
+      ...(result.rejection === undefined ? {} : { rejection: result.rejection }) }, control)
+    assert.equal(prefix.at(-2).job.scalar, scalar ?? control.rejection)
+    if (fixture === 'finally-ok') {
+      // The cleanup thunk and adoption are queued together, so the
+      // recurring native marker sees two extra turns, not three.
+      assert.deepEqual([bodyAt, native('finally-control').bodyAt], [4, 2])
+      const op = sources['./m1.js']
+      for (const bad of ['() => Promise.resolve(7)', '() => ({ then: f })', 'x => x + 7', 'async () => 7']) {
+        assert.throws(() => compile({ ...sources, './m1.js': op.replace('() => 7', bad) }))
+      }
+    }
+  }
 })

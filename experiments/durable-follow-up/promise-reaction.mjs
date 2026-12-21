@@ -29,3 +29,6 @@ export const isAdoptingScalarChain = (stages, allowReject = false) => Array.isAr
   stages.length <= maxIntrinsicReactionStages && Array.from(stages).every((pair) =>
     Array.isArray(pair) && pair.length === 2 && Array.from(pair).every((recipe) => isScalarReaction(recipe) || isAdoptRecipe(recipe, allowReject))) &&
   stages.flat().filter((recipe) => isAdoptRecipe(recipe, allowReject)).length === 1
+
+export const isScalarFinalizer = (recipe) => Array.isArray(recipe) && recipe.length === 2 &&
+  ['cleanup', 'throw'].includes(recipe[0]) && boundedPromiseInteger(recipe[1])

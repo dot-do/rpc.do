@@ -478,3 +478,14 @@ A native ticker sees two extra turns compared with throwing the same
 scalar directly; later recovery and module output are otherwise unchanged.
 The /1 reader still accepts only fulfilled intrinsic adoption. No nested
 adoption, arbitrary thenables or host calls are admitted.
+
+`portable-linked-module-intrinsic-finally-scc/1` models direct settled
+intrinsic Promise `.finally(() => integer)` or a nullary arrow with one
+literal throw. A returning cleanup schedules both its intrinsic restoration
+thunk and adoption; the adoption schedules forwarding of the thunk's
+restored completion. Forwarding schedules owned await resumption, then
+module settlement. Native ticks distinguish this queue from direct
+scalar-return `.then`: thunk and adoption share an initial queue frontier,
+so three cleanup-related jobs produce two extra recurring marker turns.
+Fulfillment and rejection carry their original scalar, while a synchronous
+cleanup throw skips these jobs and replaces the reason outright.

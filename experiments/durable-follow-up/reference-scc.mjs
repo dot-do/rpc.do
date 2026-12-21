@@ -1,4 +1,4 @@
-import { boundedPromiseInteger, isScalarReaction, isBoundedScalarChain, isAdoptingScalarChain, runScalarReaction } from './promise-reaction.mjs'
+import { boundedPromiseInteger, isScalarReaction, isBoundedScalarChain, isAdoptingScalarChain, isScalarFinalizer, runScalarReaction } from './promise-reaction.mjs'
 
 // Experimental scheduler oracle, not a wire admission/execution path.
 // Closed inert operations only: observe scalar, and at most one modeled await.
@@ -44,11 +44,17 @@ export function createSccTransitionStepper(entry, records, execute, splitReactio
         awaits++
         continue
       }
+      if (Array.isArray(op) && op[0] === 'promise-finally-await' && op.length === 4 &&
+        splitReactions && !manualReplies && typeof op[1] === 'boolean' && boundedPromiseInteger(op[2]) &&
+        isScalarFinalizer(op[3])) {
+        awaits++
+        continue
+      }
       if (!Array.isArray(op) || op.length !== 2) throw Error('Invalid reference operation')
       if (op[0] === 'await' && typeof op[1] === 'boolean') awaits++
       else if (!(execute && op[0] === 'step' && Number.isSafeInteger(op[1])) && !(op[0] === 'observe' && Number.isSafeInteger(op[1]))) throw Error('Invalid reference operation')
     }
-    map.set(id, { id, requests: [...requests], body: structuredClone(body), hasTla: body.some(([op]) => op === 'await' || op === 'promise-await' || op === 'promise-then-await' || op === 'promise-branch-await' || op === 'promise-chain-await'),
+    map.set(id, { id, requests: [...requests], body: structuredClone(body), hasTla: body.some(([op]) => op === 'await' || op === 'promise-await' || op === 'promise-then-await' || op === 'promise-branch-await' || op === 'promise-chain-await' || op === 'promise-finally-await'),
       phase: 'new', occurrences: 0, index: null, low: null, root: null, pending: 0, parents: [], order: null, pc: 0 })
   }
   if (awaits > 2 || !map.has(entry) || [...map.values()].some((m) => m.requests.some((id) => !map.has(id)))) {
@@ -60,7 +66,10 @@ export function createSccTransitionStepper(entry, records, execute, splitReactio
     while (m.pc < m.body.length) {
       const [op, value, scalar, increment, onRejected] = m.body[m.pc++]
       if (op === 'observe') trace.push([m.id, value])
-      else if (op === 'promise-chain-await') {
+      else if (op === 'promise-finally-await') {
+        jobs.push([m, value, 'finally', undefined, scalar, increment])
+        return
+      } else if (op === 'promise-chain-await') {
         jobs.push([m, value, 'then', undefined, scalar, undefined, increment[0], increment, 0])
         return
       } else if (op === 'promise-branch-await') {
@@ -155,12 +164,13 @@ export function createSccTransitionStepper(entry, records, execute, splitReactio
   const snapshotRecords = () => [...map.values()].map((m) => ({
     id: m.id, phase: m.phase, index: m.index, low: m.low, root: m.root?.id ?? null,
     pc: m.pc, order: m.order, pending: m.pending, parents: m.parents.map(({ id }) => id),
+    ...(m.cleanupCompletion ? { cleanupCompletion: { ...m.cleanupCompletion } } : {}),
   }))
   let started = false, stepIndex = 0
   const describeJob = ([m, outcome, kind = 'settle', occurrence, scalar, increment, handlers, chain, stage]) => ({
     kind, url: m.id, outcome, ...(manualReplies && kind === 'resume' ? { occurrence } : {}),
     ...(scalar !== undefined ? { scalar } : {}),
-    ...(increment !== undefined ? { increment } : {}),
+    ...(increment !== undefined ? { increment: structuredClone(increment) } : {}),
     ...(handlers ? { handlers: structuredClone(handlers) } : {}),
     ...(chain ? { stage: stage + 1 } : {}),
   })
@@ -200,7 +210,23 @@ export function createSccTransitionStepper(entry, records, execute, splitReactio
           jobs.push([m, fulfilled, 'then', undefined, value, undefined, chain[stage + 1], chain, stage + 1])
         } else jobs.push([m, fulfilled, 'resume', ++m.occurrences, value])
       }
-      if (job.kind === 'then') {
+      if (job.kind === 'finally') {
+        const [action, value] = increment
+        if (action === 'throw') downstream(false, value)
+        else {
+          // Finally's return value is ignored. Await the cleanup promise;
+          // its continuation restores the original completion.
+          jobs.push([m, ok, 'cleanup-thunk', undefined, scalar, value])
+          jobs.push([m, ok, 'adopt-cleanup', undefined, scalar])
+        }
+      } else if (job.kind === 'cleanup-thunk') {
+        m.cleanupCompletion = { ok, scalar }
+      } else if (job.kind === 'adopt-cleanup') {
+        const completion = m.cleanupCompletion
+        if (!completion) throw Error('Cleanup continuation not settled')
+        delete m.cleanupCompletion
+        jobs.push([m, completion.ok, 'forward', undefined, completion.scalar])
+      } else if (job.kind === 'then') {
         // The admitted handler is pure integer addition. A rejection does
         // not call the fulfillment handler; it preserves its original value.
         const [fulfilled, value, action] = runScalarReaction(ok, scalar, handlers ? handlers[0] : ['add', increment],
