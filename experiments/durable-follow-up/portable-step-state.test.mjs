@@ -2593,3 +2593,38 @@ test('paused finally loop jump can replace pending JS return or throw', async ()
     assert.throws(()=>startPauseFunction(bad,0),/Outside/)
   }
 })
+
+test('two escaped closures have independent captures and one aliased identity across pauses', async () => {
+  const {startSteppedPauseFunction,resumeSteppedPauseFunction}=await import('./portable-step-state.mjs')
+  const options={functionPort:true,settledAwait:true}
+  const source="export async function run(cell){try{const make=x=>async v=>{x=x+v+await pause('delta');return x;}, a=make(cell),b=make(cell),c=a; observe(a===c); observe(a===b); observe(await a(1)); observe(await c(2)); return await b(3);}finally{observe(cell);}}"
+  const plan=clone(lowerPause(source,options))
+  const tape=[],labels=[],values=[5,6,7]
+  const observe=v=>tape.push(v)
+  const pause=async label=>{labels.push(label);return values[labels.length-1]}
+  const native=async(cell)=>{
+    try{const make=x=>async v=>{x=x+v+await pause('delta');return x},a=make(cell),b=make(cell),c=a
+      observe(a===c);observe(a===b);observe(await a(1));observe(await c(2));return await b(3)}
+    finally{observe(cell)}
+  }
+  const expected={result:{kind:'return',value:await native(4)},observations:tape}
+  let edge=startSteppedPauseFunction(plan,4)
+  const distinct=new Set()
+  for(const [i,value] of values.entries()){
+    assert.equal(edge.label,labels[i])
+    distinct.add(edge.step)
+    const state=edge.checkpoint
+    assert.deepEqual(state.closures.bindings,[0,1,0])
+    assert.deepEqual(state.closures.cells.map(x=>x.value),[[4,4],[10,4],[18,4]][i])
+    assert.deepEqual(state.frame.closureCall,{closure:i===2?1:0,environment:i===2?1:0,cell:i===2?1:0,base:[5,12,7][i]})
+    const reply={step:edge.step,kind:'resolve',value}
+    const forged=clone(state);forged.frame.closureCall.cell=1-forged.frame.closureCall.cell
+    assert.throws(()=>resumeSteppedPauseFunction(plan,forged,reply),/Outside/)
+    edge=resumeSteppedPauseFunction(plan,clone(state),reply)
+  }
+  assert.equal(distinct.size,3)
+  assert.deepEqual(edge,expected)
+  assert.deepEqual(expected,{result:{kind:'return',value:14},observations:[true,false,10,18,4]})
+  for(const bad of [source.replace('return x','return v'),source.replace('c=a','c=make(cell)'),source.replace('return await b(3)','return a')])
+    assert.throws(()=>lowerPause(bad,options),/Outside/)
+})

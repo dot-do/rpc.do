@@ -43,6 +43,8 @@ function admit(plan) {
   let heapDeletes = 0
   let arrayLength = 0
   let optionalOps = false
+  let closures = false
+  let closureCalls = 0
   const field = isOwnHeapField
   const binding = (i) => i === 0 || i === 1 || heap === 2 &&
     (i === 2 || Array.isArray(i) && i.length === 2 && [0,1,2].includes(i[0]) && [1,2].includes(i[1]) &&
@@ -64,6 +66,20 @@ function admit(plan) {
       if (op === 'push' || op === 'await' || op === 'awaitBoolean' || op === 'awaitScalar') {
         need(row.length === 2 && (op === 'push' ? integer(arg) || typeof arg === 'boolean' : validLabel(arg)))
         depth++
+        continue
+      }
+      if (['closureAllocate','closureSame','closureCall'].includes(op)) {
+        need(rows === plan.instructions && row.length === 2)
+        if (op === 'closureAllocate') {
+          need(!closures && index === 2 && depth === 2 && validLabel(arg))
+          closures=true;depth-=2
+        } else {
+          need(closures)
+          if (op === 'closureSame') {
+            need(Array.isArray(arg) && arg.length === 2 && Array.from(arg).every(i=>[0,1,2].includes(i)))
+            depth++
+          } else need([0,1,2].includes(arg) && depth >= 1 && ++closureCalls <= 3)
+        }
         continue
       }
       if (op === 'optionalComputedStart') {
@@ -264,6 +280,7 @@ function admit(plan) {
     need(calls >= 1)
     block(plan.helper, false, true)
   }
+  if (closures) need(closureCalls > 0 && !loops && !overlap && !requestRaces && !heap && plan.helper === null)
   if (optionalOps) need(!loops)
   if (heapComputed) need(heapPending === 0)
   if (heapForwarded || heapComputed) need(plan.instructions.every(([op]) => !shortCircuit.has(op)))
@@ -372,6 +389,37 @@ function advance(plan, state, reply) {
     return null
   }
   const [op, arg] = rows[pc]
+  if (op === 'closureCall') {
+    let call=state.frame.closureCall
+    if (!call) {
+      need(reply === undefined)
+      const closure=state.closures.records[state.closures.bindings[arg]]
+      const captured=state.closures.cells[closure.cell]
+      const actual=operands.pop()
+      need(integer(actual))
+      const base=applyEagerOperator('+',captured.value,actual,need)
+      need(integer(base))
+      state.frame.closureCall={closure:closure.id,environment:closure.environment,cell:closure.cell,base}
+      state.steps++
+      return null
+    }
+    const step=pauseOccurrence(offset+pc,state.replies)
+    if (reply === undefined) return {kind:'pause',label:state.closures.label,step}
+    need(exact(reply,'kind,step,value') && reply.step === step &&
+      (reply.kind === 'resolve' ? integer(reply.value) : reply.kind === 'reject' && typeof reply.value === 'string' && reply.value.length <= 80))
+    state.replies.push({kind:reply.kind,step,value:reply.value})
+    delete state.frame.closureCall
+    if(reply.kind === 'reject') leave(plan,state,completion('throw',reply.value))
+    else {
+      const value=applyEagerOperator('+',call.base,reply.value,need)
+      need(integer(value))
+      state.closures.cells[call.cell].value=value
+      operands.push(value)
+      state.frame.pc++
+    }
+    state.steps++
+    return null
+  }
   if (op === 'initOverlap') {
     need(reply === undefined && !state.overlap)
     state.overlap = arg.map((labels, group) => ({settled:null, requests:labels.map((label,index) =>
@@ -480,7 +528,13 @@ function advance(plan, state, reply) {
       for(let i=0;i<depth;i++) id = state.heap.objects[id].reference.target
       return id
     }
-    if (op === 'optionalNested') {
+    if (op === 'closureAllocate') {
+      const values=operands.splice(-2)
+      need(values.every(integer))
+      state.closures={label:arg,bindings:[0,1,0],records:[{id:0,environment:0,cell:0},{id:1,environment:1,cell:1}],
+        cells:values.map((value,id)=>({id,value}))}
+    } else if (op === 'closureSame') operands.push(state.closures.bindings[arg[0]] === state.closures.bindings[arg[1]])
+    else if (op === 'optionalNested') {
       const [[receiver,ref],first,last,grouped]=arg
       let result
       let error=false
@@ -689,6 +743,7 @@ function restore(plan, snapshot) {
   const fields = 'caller,cells,format,frame,input,loopPending,outcome,pending,plan,replies,steps,tape'.split(',')
   if (snapshot && Object.hasOwn(snapshot, 'requestRace')) fields.push('requestRace')
   if (snapshot && Object.hasOwn(snapshot, 'requestRaceHistory')) fields.push('requestRaceHistory')
+  if (snapshot && Object.hasOwn(snapshot, 'closures')) fields.push('closures')
   if (snapshot && Object.hasOwn(snapshot, 'heap')) fields.push('heap')
   if (snapshot && Object.hasOwn(snapshot, 'overlap')) fields.push('overlap')
   if (snapshot && Object.hasOwn(snapshot, 'raceOwner')) fields.push('raceOwner')

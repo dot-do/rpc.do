@@ -706,3 +706,14 @@ that pending completion. Admission pins the cleanup jump to the
 lexically owning loop; replay pins the original abrupt kind/value.
 Arbitrary protected control flow and labeled jumps from cleanup
 remain outside this form.
+
+A bounded escaped-closure form recognizes a two-level arrow factory
+`x => async v => { x = x + v + await pause('label'); return x; }`,
+two instances and one alias to the first, and up to three direct awaited
+scalar calls. The factory's only behavior is creating an isolated
+captured cell and closure record. A call retains closure, environment,
+cell ID, and the computed left operand across its pause; only a
+successful reply updates that captured cell. The alias shares identity
+and mutation, while the second allocation is independent. General
+closure source bodies, arbitrary captures/escape/recursion, and host
+callable values are not modeled.

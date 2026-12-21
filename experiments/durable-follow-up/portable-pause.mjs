@@ -81,6 +81,7 @@ export function lowerPause(source, { functionPort = false, sync = false, settled
   }
   let loweringHelper = false
   let overlapNames = []
+  let closureNames = []
   let heapNames = []
   let heapField
   let heapLink
@@ -399,6 +400,12 @@ export function lowerPause(source, { functionPort = false, sync = false, settled
         }
       }
 
+      const lhsClosure = ts.isIdentifier(n.left) ? closureNames.indexOf(n.left.text) : -1
+      const rhsClosure = ts.isIdentifier(n.right) ? closureNames.indexOf(n.right.text) : -1
+      if (op === '===' && lhsClosure >= 0 && rhsClosure >= 0) {
+        instructions.push(['closureSame',[lhsClosure,rhsClosure]])
+        return
+      }
       if (op === '===' && lhsObject !== null && rhsObject !== null) {
         instructions.push(['heapSame',[lhsObject,rhsObject]])
         return
@@ -489,6 +496,13 @@ export function lowerPause(source, { functionPort = false, sync = false, settled
     } else if (ts.isAwaitExpression(n)) {
       need(!sync)
       const call = n.expression
+      const binding = ts.isCallExpression(call) && ts.isIdentifier(call.expression) ? closureNames.indexOf(call.expression.text) : -1
+      if (binding >= 0) {
+        need(!call.questionDotToken && !call.typeArguments && call.arguments.length === 1)
+        emit(instructions,call.arguments[0],depth+1)
+        instructions.push(['closureCall',binding])
+        return
+      }
       const group = ts.isIdentifier(call) ? overlapNames.indexOf(call.text) : -1
       if (group >= 0) { instructions.push(['awaitOverlap',group]); return }
       if (helperBody && ts.isCallExpression(call) && !call.questionDotToken && !call.typeArguments &&
@@ -736,7 +750,43 @@ export function lowerPause(source, { functionPort = false, sync = false, settled
     for (const [i, stmt] of items.entries()) {
       if (settledAwait && !isCleanup && !loweringHelper && i === 0 && ts.isVariableStatement(stmt)) {
         const list = stmt.declarationList
-        need(!stmt.modifiers?.length && (list.flags & ts.NodeFlags.BlockScoped) === ts.NodeFlags.Const && [2,3].includes(list.declarations.length))
+        need(!stmt.modifiers?.length && (list.flags & ts.NodeFlags.BlockScoped) === ts.NodeFlags.Const && [2,3,4].includes(list.declarations.length))
+        if (list.declarations.length === 4) {
+          const [factory,one,two,alias] = list.declarations
+          const named = (node,name) => node && ts.isIdentifier(node) && node.text === name
+          const parameter = (arrow,name) => arrow.parameters.length === 1 && named(arrow.parameters[0].name,name) &&
+            !arrow.parameters[0].initializer && !arrow.parameters[0].type && !arrow.parameters[0].dotDotDotToken &&
+            !arrow.parameters[0].questionToken && !arrow.parameters[0].modifiers?.length && !arrow.type && !arrow.typeParameters
+          for (const decl of list.declarations) need(!decl.type && !decl.exclamationToken)
+          need(named(factory.name,'make') && named(one.name,'a') && named(two.name,'b') && named(alias.name,'c') &&
+            named(alias.initializer,'a') && factory.initializer && ts.isArrowFunction(factory.initializer))
+          const outer=factory.initializer
+          need(!outer.modifiers?.length && parameter(outer,'x') && ts.isArrowFunction(outer.body))
+          const inner=outer.body
+          need(inner.modifiers?.length === 1 && inner.modifiers[0].kind === ts.SyntaxKind.AsyncKeyword &&
+            parameter(inner,'v') && ts.isBlock(inner.body) && inner.body.statements.length === 2)
+          const [write,ret]=inner.body.statements
+          need(ts.isExpressionStatement(write) && ts.isBinaryExpression(write.expression) &&
+            named(write.expression.left,'x') && write.expression.operatorToken.kind === ts.SyntaxKind.EqualsToken &&
+            ts.isReturnStatement(ret) && named(ret.expression,'x'))
+          const addition=write.expression.right
+          need(ts.isBinaryExpression(addition) && addition.operatorToken.kind === ts.SyntaxKind.PlusToken &&
+            ts.isBinaryExpression(addition.left) && addition.left.operatorToken.kind === ts.SyntaxKind.PlusToken &&
+            named(addition.left.left,'x') && named(addition.left.right,'v') && ts.isAwaitExpression(addition.right))
+          const wait=addition.right.expression
+          need(ts.isCallExpression(wait) && named(wait.expression,'pause') && !wait.questionDotToken && !wait.typeArguments &&
+            wait.arguments.length === 1 && ts.isStringLiteral(wait.arguments[0]) && validLabel(wait.arguments[0].text))
+          for (const decl of [one,two]) {
+            const call=decl.initializer
+            need(call && ts.isCallExpression(call) && !call.questionDotToken && !call.typeArguments &&
+              named(call.expression,'make') && call.arguments.length === 1)
+            emit(code,call.arguments[0],0)
+          }
+          need(code.length === 2 && code.every(([op]) => op === 'push' || op === 'getCell'))
+          code.push(['closureAllocate',wait.arguments[0].text])
+          closureNames=['a','b','c']
+          continue
+        }
         const [first, second, alias] = list.declarations
         if (alias) {
           for (const decl of [first,second,alias]) need(ts.isIdentifier(decl.name) && /^[abc]$/.test(decl.name.text) &&
@@ -813,6 +863,7 @@ export function lowerPause(source, { functionPort = false, sync = false, settled
       }
     }
     overlapNames = []
+    closureNames = []
     heapNames = []
     heapField = undefined
     heapLink = undefined
@@ -931,6 +982,10 @@ function validatePlan(plan, functionPort = false, settledAwait = false) {
       } else if (op === 'setCell') {
         need(row.length === 1 && (functionPort || plan.initial !== null) && depth >= 1)
         next(depth)
+      } else if (['closureAllocate','closureSame','closureCall'].includes(op)) {
+        need(functionPort && settledAwait && row.length === 2 &&
+          (op === 'closureAllocate' ? depth >= 2 : op === 'closureCall' ? depth >= 1 : true))
+        next(depth + (op === 'closureAllocate' ? -2 : op === 'closureSame' ? 1 : 0))
       } else if (op === 'optionalComputedStart') {
         need(functionPort && settledAwait && row.length === 3 && Number.isInteger(row[2]) &&
           row[2] > i+2 && row[2] < rows.length && rows[row[2]-1][0] === 'optionalComputedSelect')
