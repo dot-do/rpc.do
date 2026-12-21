@@ -402,9 +402,9 @@ function namespacePath(node, quoted = false) {
   }
   return [id(node), ...reversed.reverse()]
 }
-function boundedCallTree(node, parameter, enclosing, depth = 0, localNames = new Set(), defaultTuples = new Set()) {
+function boundedCallTree(node, parameter, enclosing, depth = 0, localNames = new Set(), defaultTuples = new Set(), typedResults = new Map()) {
   check(depth <= 6, 'Expected bounded expression tree')
-  const recurse = n => boundedCallTree(n, parameter, enclosing, depth + 1, localNames, defaultTuples)
+  const recurse = n => boundedCallTree(n, parameter, enclosing, depth + 1, localNames, defaultTuples, typedResults)
   if (ts.isParenthesizedExpression(node)) return recurse(node.expression)
   const parameters = Array.isArray(parameter) ? parameter : [parameter]
   if (ts.isIdentifier(node) && parameters.includes(node.text))
@@ -433,13 +433,17 @@ function boundedCallTree(node, parameter, enclosing, depth = 0, localNames = new
       return ['call-tuple', id(node.expression), [recurse(node.arguments[0])]]
     if (node.arguments.length === 2 || node.arguments.length === 1 && defaultTuples.has(node.expression.text))
       return ['call-tuple', id(node.expression), node.arguments.map(recurse)]
-    if (node.arguments.length === 1) return ['call', id(node.expression), recurse(node.arguments[0])]
+    if (node.arguments.length === 1) {
+      const callee = id(node.expression), typed = typedResults.get(callee)
+      return typed ? ['typed-call', callee, typed, recurse(node.arguments[0])] : ['call', callee, recurse(node.arguments[0])]
+    }
 
   }
   check(false, 'Expected bounded expression tree')
 }
 function lowerOrdinaryTree([op, a, b, c], map) {
   if (op === 'call') return [op, map(a), lowerOrdinaryTree(b, map)]
+  if (op === 'typed-call') return [op, map(a), b, lowerOrdinaryTree(c, map)]
   if (op === 'call-tuple') return [op, map(a), b.map(node => lowerOrdinaryTree(node, map))]
   if (['let', 'let-mutable', 'let-shadow', 'set', 'catch-number'].includes(op)) return [op, a, lowerOrdinaryTree(b, map), lowerOrdinaryTree(c, map)]
   if (op === 'choose') return [op, lowerOrdinaryTree(a, map), lowerOrdinaryTree(b, map), lowerOrdinaryTree(c, map)]
@@ -590,7 +594,7 @@ export function compileStaticGraph(sources, entry, { asyncDag = false, reexports
     const file = ts.createSourceFile(url, source, ts.ScriptTarget.ESNext, true, ts.ScriptKind.JS)
     check(!file.parseDiagnostics.length && file.statements.length <= 64)
     const imports = [], bindings = [], steps = [], exports = [], requests = [], namespaceImports = [], effectImports = []
-    const jsonAliases = new Set(), factories = new Set(), defaultTuples = new Set()
+    const jsonAliases = new Set(), factories = new Set(), defaultTuples = new Set(), typedResults = new Map()
     const coordinates = (stmt, statement) => ({ module: url, statement, start: stmt.getStart(file), end: stmt.end })
     if (namespaceGraph) for (const [statement, stmt] of file.statements.entries()) {
       if (!ts.isImportDeclaration(stmt) || !kind(stmt.moduleSpecifier, 'StringLiteral') || !jsonModuleId(stmt.moduleSpecifier.text)) continue
@@ -779,17 +783,18 @@ export function compileStaticGraph(sources, entry, { asyncDag = false, reexports
                   initializer.body.operatorToken.kind === ts.SyntaxKind.LessThanToken ||
                   ts.isConditionalExpression(initializer.body) && [
                     ts.SyntaxKind.NullKeyword, ts.SyntaxKind.TrueKeyword, ts.SyntaxKind.FalseKeyword,
-                  ].includes(initializer.body.whenTrue.kind) ||
+                  ].some(kind => kind === initializer.body.whenTrue.kind || kind === initializer.body.whenFalse.kind) ||
                   [ts.SyntaxKind.NullKeyword, ts.SyntaxKind.TrueKeyword, ts.SyntaxKind.FalseKeyword].includes(initializer.body.kind))) {
               const parameter = initializer.parameters[0]
               check(!initializer.modifiers?.length && !initializer.type && !initializer.typeParameters &&
                 ts.isIdentifier(parameter.name) && closureArgumentName(parameter.name.text) && parameter.name.text !== n &&
                 !parameter.dotDotDotToken && !parameter.initializer && !parameter.type && !parameter.questionToken &&
                 !parameter.modifiers?.length, 'Expected a bounded scalar result parameter')
-              const tree = boundedCallTree(initializer.body, parameter.name.text, n, 0, new Set(), defaultTuples)
+              const tree = boundedCallTree(initializer.body, parameter.name.text, n, 0, new Set(), defaultTuples, typedResults)
               const descriptor = ['boolean-result', 'null-result'].map(type => ['bounded-ordinary-expression', tree, type])
                 .find(isBoundedExpressionBody)
               check(descriptor, 'Expected typed Boolean or null result')
+              typedResults.set(n, ordinaryResultType(descriptor))
               bindings.push([n, false, modifiers.length !== 0])
               emit(['eval-default-callable', descriptor, n])
               continue
@@ -803,7 +808,7 @@ export function compileStaticGraph(sources, entry, { asyncDag = false, reexports
               'Expected two typed scalar parameters')
               const params = initializer.parameters.map(p => p.name.text)
               check(new Set(params).size === 2 && !params.includes(n), 'Expected distinct scalar parameters')
-              const lower = expr => boundedCallTree(expr, params, n, 0, new Set(), defaultTuples)
+              const lower = expr => boundedCallTree(expr, params, n, 0, new Set(), defaultTuples, typedResults)
               let tree
               if (ts.isBlock(initializer.body)) {
                 const [first, last] = initializer.body.statements
@@ -837,7 +842,7 @@ export function compileStaticGraph(sources, entry, { asyncDag = false, reexports
                   !parameter.dotDotDotToken && !parameter.initializer && !parameter.type && !parameter.questionToken &&
                   !parameter.modifiers?.length, 'Expected bounded throwing function')
                 const descriptor = ['bounded-ordinary-expression', ['throw-number',
-                  boundedCallTree(first.expression, parameter.name.text, n, 0, new Set(), defaultTuples)]]
+                  boundedCallTree(first.expression, parameter.name.text, n, 0, new Set(), defaultTuples, typedResults)]]
                 check(isBoundedExpressionBody(descriptor), 'Expected bounded typed throwing function')
                 bindings.push([n, false, modifiers.length !== 0])
                 emit(['eval-default-callable', descriptor, n])
@@ -884,7 +889,7 @@ export function compileStaticGraph(sources, entry, { asyncDag = false, reexports
                   }
                 }
                 function lower(expr, forbidden = null, effect = 'assignment') {
-                  const tree = boundedCallTree(expr, parameter.name.text, n, 0, names, defaultTuples)
+                  const tree = boundedCallTree(expr, parameter.name.text, n, 0, names, defaultTuples, typedResults)
                   function validate([op, a, b, c]) {
                     if (op === 'local') {
                       check(live.has(a), 'Local used before initialization')
@@ -892,6 +897,7 @@ export function compileStaticGraph(sources, entry, { asyncDag = false, reexports
                       check(a !== forbidden, effect === 'shadow' ? 'Shadowed local used before initialization' : 'Self-read outside the bounded assignment subset')
                     }
                     if (op === 'call') return [op, a, validate(b)]
+                    if (op === 'typed-call') return [op, a, b, validate(c)]
                     if (op === 'call-tuple') return [op, a, b.map(validate)]
                     if (op === 'add' || op === 'less' || op === 'strict-scalar-equal') return [op, validate(a), validate(b)]
                     if (op === 'choose') return [op, validate(a), validate(b), validate(c)]
@@ -1011,6 +1017,24 @@ export function compileStaticGraph(sources, entry, { asyncDag = false, reexports
               }
               const call = first && ts.isExpressionStatement(first) && first.expression
               const tail = last && ts.isReturnStatement(last) && last.expression
+              if (call && ts.isCallExpression(call) && tail &&
+                  (!ts.isBinaryExpression(tail) || tail.operatorToken.kind !== ts.SyntaxKind.PlusToken) &&
+                  initializer.body.statements.length === 2) {
+                check(!initializer.type && !initializer.typeParameters && ts.isIdentifier(parameter.name) &&
+                  closureArgumentName(parameter.name.text) && !parameter.dotDotDotToken && !parameter.initializer &&
+                  !parameter.type && !parameter.questionToken && !parameter.modifiers?.length &&
+                  !call.questionDotToken && !call.typeArguments && ts.isIdentifier(call.expression) && call.expression.text === 'observe' &&
+                  call.arguments.length === 1, 'Expected bounded typed observation')
+                const lower = expr => boundedCallTree(expr, parameter.name.text, n, 0, new Set(), defaultTuples, typedResults)
+                const tree = ['block', ['observe-value', lower(call.arguments[0])], lower(tail)]
+                const descriptor = ['boolean-result', 'null-result'].map(type => ['bounded-ordinary-expression', tree, type])
+                  .find(isBoundedExpressionBody)
+                check(descriptor, 'Expected typed observable Boolean or null result')
+                typedResults.set(n, ordinaryResultType(descriptor))
+                bindings.push([n, false, modifiers.length !== 0])
+                emit(['eval-default-callable', descriptor, n])
+                continue
+              }
               check(initializer.body.statements.length === 2 && !initializer.type && !initializer.typeParameters &&
                 ts.isIdentifier(parameter.name) && !reserved(parameter.name.text) && !parameter.dotDotDotToken &&
                 !parameter.initializer && !parameter.type && !parameter.questionToken && !parameter.modifiers?.length &&
@@ -1724,8 +1748,8 @@ function link(plan) {
         if (op[1]?.[0] === 'factory-call') {
           check(local.get(op[1][1])?.own && local.get(op[1][1]).cell.factory === 'factory-create' && init.has(op[1][1]), 'Expected previously initialized owned factory')
         } else if (ordinaryCallees(op[1]).length) {
-          const depths = ordinaryCallSites(op[1]).map(([n, arity, tuple, missingFirst, nullableArg]) => init.has(n) && local.get(n)?.own &&
-            ordinarySiteMatches(local.get(n).cell, arity, tuple, missingFirst, nullableArg) ? local.get(n).cell.ordinaryDepth : null)
+          const depths = ordinaryCallSites(op[1]).map(([n, arity, tuple, missingFirst, nullableArg, resultType]) => init.has(n) && local.get(n)?.own &&
+            ordinarySiteMatches(local.get(n).cell, arity, tuple, missingFirst, nullableArg, resultType) ? local.get(n).cell.ordinaryDepth : null)
           const depth = ordinaryCallDepth(op[1], depths)
           const budget = ordinaryCallBudget(op[1], ordinaryCallees(op[1]).map(n => local.get(n)?.cell.ordinaryBudget))
           check(depth && budget, 'Expected previously initialized ordinary callee within depth 4')

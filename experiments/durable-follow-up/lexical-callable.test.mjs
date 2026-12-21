@@ -1991,9 +1991,37 @@ test('ordinary scalar functions return actual Boolean and null values through ty
   assert.deepEqual(native, { trace: [9, true, false, null], latest: null, eligible: false })
   const numericUse = sources[entry].replace('observe(decide(1))',
     'const invalid = (n) => { const x = decide(n + 1); return x + 1 }; observe(invalid(0))')
-  assert.throws(() => compileNamespaceSourceMapping({ ...sources, [entry]: numericUse }, entry), /ordinary callee within depth 4/)
+  assert.throws(() => compileNamespaceSourceMapping({ ...sources, [entry]: numericUse }, entry), /typed bounded local expression/)
   const forged = structuredClone(envelope)
   const body = forged.modules.find(({ url }) => url === entry).steps.find(op => op[1] === entry + ':decide')[2]
   body[2] = 'null-result'
   assert.throws(() => createLinkedModuleStepper(forged), /linked defining callable declaration/)
+})
+
+test('typed ordinary caller consumes null and Boolean results with strict comparisons, never coercion', () => {
+  const files = new URL('./lexical-callable-fixtures/typed-caller/', import.meta.url), entry = './entry.mjs'
+  const sources = Object.fromEntries(['entry', 'side'].map(name => ['./' + name + '.mjs',
+    readFileSync(new URL(name + '.mjs', files), 'utf8')]))
+  const paired = compileNamespaceSourceMapping(sources, entry), { envelope } = paired
+  assert.match(verifyNamespaceSourceMapping(sources, entry, paired).capability, /\+bounded-typed-call\+bounded-typed-result\+/)
+  const native = JSON.parse(execFileSync('node', ['--max-old-space-size=32', fileURLToPath(new URL('native.mjs', files))],
+    { timeout: 2000, maxBuffer: 8192, env: { PATH: process.env.PATH } }))
+  for (const [key, type] of [['latest', 'null'], ['eligible', 'boolean']]) {
+    const options = { exportRead: { module: entry, export: key, type, cell: entry + ':' + key } }
+    const machine = createLinkedModuleStepper(envelope, options), steps = []
+    for (let r; (r = machine.step());) steps.push(r)
+    const result = machine.result()
+    assert.deepEqual(result.trace.map(([, value]) => value), native.trace)
+    assert.equal(result.output.value, native[key])
+    const [first] = steps.flatMap(step => step.signals.filter(s => s.kind === 'bounded-ordinary-call'))
+    assert.deepEqual(first.events.filter(([kind]) => kind === 'return'),
+      [['return', entry + ':absent', null], ['return', entry + ':decide', true], ['return', entry + ':combined', false]])
+  }
+  assert.deepEqual(native, { trace: [9, 4, 1, false, 5, 2, true, 0, 5, 2], latest: null, eligible: true })
+  const forged = structuredClone(envelope)
+  const f = forged.modules.find(({ url }) => url === entry).steps.find(op => op[1] === entry + ':combined')[2][1]
+  f[1][1][1] = entry + ':decide'
+  assert.throws(() => createLinkedModuleStepper(forged), /linked ordinary callee within depth 4/)
+  assert.throws(() => compileNamespaceSourceMapping({ ...sources,
+    [entry]: sources[entry].replace('absent(n + 3) === null', 'decide(n + 3) === null') }, entry), /typed Boolean or null result/)
 })
