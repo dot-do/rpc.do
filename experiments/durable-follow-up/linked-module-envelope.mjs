@@ -223,7 +223,7 @@ function admit(envelope) {
         tag === 'eval-default-callable' && cell === op[2][1] && descriptor?.[0] === 'factory-create' && descriptor.length === 4)
       cell.asyncClosure = Boolean(asyncFactory)
       cell.parameterizedClosure = Boolean(asyncFactory && Array.isArray(asyncFactory[2][2]))
-      cell.replyClosure = Boolean(asyncFactory && asyncFactory[2][2]?.[0] === 'argument-reply')
+      cell.replyClosure = Boolean(asyncFactory && ['argument-reply', 'numeric-expression'].includes(asyncFactory[2][2]?.[0]))
     }
     assert(ordered(m.cells, ([id]) => id), 'Noncanonical cells')
   }
@@ -774,6 +774,7 @@ function admit(envelope) {
     }
   }
   return { modules, cells, scope: lineage(envelope.entry), callableRoutes, asyncClosureSites, parallelAsyncClosures, scalarReplyOwners,
+    namespaceExpressionUsed: namespaceGraph && [...cells.values()].some((cell) => cell.literal?.[2]?.[0] === 'numeric-expression'),
     namespaceClosureArgumentUsed: namespaceGraph && [...cells.values()].some((cell) => cell.parameterizedClosure),
     namespaceAsyncClosureUsed: namespaceGraph && [...cells.values()].some((cell) => cell.factory === 'factory-create' && cell.literal.length === 4),
     namespaceMutableFactoryUsed: namespaceGraph && [...cells.values()].some((cell) => cell.factory === 'factory-create' && cell.literal.length >= 3),
@@ -786,9 +787,9 @@ export function requiredLinkedEnvelopeCapability(envelope) {
   return capabilityFor(envelope.format, admission)
 }
 
-function capabilityFor(format, { imports, pauses, sccSize, namespaceJson, namespaceCallableUsed, namespaceCaptureUsed, namespaceFactoryUsed, namespaceMutableFactoryUsed, namespaceAsyncClosureUsed, parallelAsyncClosures, namespaceClosureArgumentUsed, scalarReplyOwners }) {
+function capabilityFor(format, { imports, pauses, sccSize, namespaceJson, namespaceCallableUsed, namespaceCaptureUsed, namespaceFactoryUsed, namespaceMutableFactoryUsed, namespaceAsyncClosureUsed, parallelAsyncClosures, namespaceClosureArgumentUsed, scalarReplyOwners, namespaceExpressionUsed }) {
   if (format === linkedNamespaceGraphFormat && (namespaceJson || namespaceCallableUsed)) {
-    return format + (namespaceJson ? '+closed-json' : '') + (namespaceMutableFactoryUsed ? '+mutable-parameter-factory' + (pauses ? '+capture-checkpoint' : '') + (namespaceAsyncClosureUsed ? '+async-closure' + (parallelAsyncClosures ? '+parallel-owned' : '') + (namespaceClosureArgumentUsed ? '+scalar-call-frame' : '') + (scalarReplyOwners.size ? '+scalar-fixture-reply' : '') : '') : namespaceFactoryUsed ? '+parameter-factory' : namespaceCaptureUsed ? '+lexical-callable' : namespaceCallableUsed ? '+literal-callable' : '')
+    return format + (namespaceJson ? '+closed-json' : '') + (namespaceMutableFactoryUsed ? '+mutable-parameter-factory' + (pauses ? '+capture-checkpoint' : '') + (namespaceAsyncClosureUsed ? '+async-closure' + (parallelAsyncClosures ? '+parallel-owned' : '') + (namespaceClosureArgumentUsed ? '+scalar-call-frame' : '') + (scalarReplyOwners.size ? '+scalar-fixture-reply' : '') + (namespaceExpressionUsed ? '+numeric-expression' : '') : '') : namespaceFactoryUsed ? '+parameter-factory' : namespaceCaptureUsed ? '+lexical-callable' : namespaceCallableUsed ? '+literal-callable' : '')
   }
   if (format === linkedNamespaceGraphFormat || format === linkedNamespaceAsyncFormat || format === linkedNamespaceCallableFormat || format === linkedUnicodeNamespaceExportsFormat || format === linkedQuotedNamespaceExportsFormat || format === linkedNamespaceExportsFormat || format === linkedDefaultCallableFormat || format === linkedDynamicBlockedFormat || format === linkedJsonHostFormat || format === linkedImportMetaFormat || format === linkedDynamicBranchFormat || format === linkedDynamicJoinFormat || format === linkedDynamicCatchFormat || format === linkedSyncOpenFormat || Object.hasOwn(chordModes, format)) return format
   if (sccSize >= 4) return linkedEnvelopeBoundedRingCapability

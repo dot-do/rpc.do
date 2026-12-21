@@ -3,7 +3,7 @@ import { readFileSync } from 'node:fs'
 import { fileURLToPath } from 'node:url'
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { stepClosureAddition } from './closure-transition.mjs'
+import { stepClosureAddition, normalizeClosureDelta } from './closure-transition.mjs'
 import { RpcTarget, newHttpBatchRpcResponse } from 'capnweb'
 import { RPC } from '../../src/index.ts'
 import { http } from '../../src/transports.ts'
@@ -362,4 +362,37 @@ test('bounded async frame joins scalar reply with its immutable argument, withou
     { exportRead, fixtureReplyBatch: [right, { ...left, fulfilled: false }] }), /inactive or stale/)
   assert.throws(() => compileNamespaceSourceMapping({ ...sources,
     './left.mjs': sources['./left.mjs'].replace('const reply', 'let reply') }, entry), /bounded lexical factory/)
+})
+
+test('typed numeric tree preserves grouped operand order and normalizes legacy expression recipes', () => {
+  assert.deepEqual([3, ['argument', 'delta'], ['argument-reply', 'delta', 'reply']].map(op => normalizeClosureDelta(op).tree),
+    [['number', 3], ['read', 'argument'], ['add', ['read', 'argument'], ['read', 'reply']]])
+  const files = new URL('./lexical-callable-fixtures/expression/', import.meta.url)
+  const sources = Object.fromEntries(['entry', 'left', 'right'].map(name => ['./' + name + '.mjs',
+    readFileSync(new URL(name + '.mjs', files), 'utf8')]))
+  const entry = './entry.mjs', paired = compileNamespaceSourceMapping(sources, entry), { envelope } = paired
+  assert.match(requiredLinkedEnvelopeCapability(envelope), /\+numeric-expression$/)
+  const manifest = verifyNamespaceSourceMapping(sources, entry, paired)
+  const tree = manifest.sites.filter(({ kind }) => kind === 'factory-create').map(({ captureWrite }) => captureWrite.expression)
+  assert.deepEqual(tree, [
+    ['add', ['read', 'argument'], ['add', ['read', 'reply'], ['number', 3]]],
+    ['add', ['add', ['number', 5], ['read', 'reply']], ['read', 'argument']],
+  ])
+  const options = { exportRead: { module: entry, export: 'latest', type: 'number', cell: entry + ':latest' },
+    fixtureReplyBatch: [{ owner: './right.mjs', occurrence: 1, fulfilled: true, value: 9 },
+      { owner: './left.mjs', occurrence: 1, fulfilled: true, value: 4 }] }
+  const machine = createLinkedModuleStepper(envelope, options), records = []
+  for (let rec; (rec = machine.step());) records.push(rec)
+  const result = machine.result()
+  const native = JSON.parse(execFileSync('node', ['--max-old-space-size=32',
+    fileURLToPath(new URL('native.mjs', files)), 'reverse', 'same-turn'],
+  { timeout: 2000, maxBuffer: 8192, env: { PATH: process.env.PATH } }))
+  assert.deepEqual({ trace: result.trace.map(([, value]) => value), latest: result.output.value },
+    { trace: native.trace, latest: native.latest })
+  assert.deepEqual(records[4].after.capturedParameters.map(({ value }) => value), [16, 30])
+  const malformed = structuredClone(envelope)
+  malformed.modules.find(({ url }) => url === './left.mjs').steps.find(([, , op]) => op?.[0] === 'factory-create')[2][2][3][0] = 'subtract'
+  assert.throws(() => createLinkedModuleStepper(malformed, options), /defining callable/)
+  assert.throws(() => compileNamespaceSourceMapping({ ...sources,
+    './left.mjs': sources['./left.mjs'].replace('reply + 3', 'reply + missing') }, entry), /bounded lexical factory/)
 })

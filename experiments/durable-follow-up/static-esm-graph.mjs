@@ -1,4 +1,4 @@
-import { isClosureDelta, closureArgumentName } from './closure-transition.mjs'
+import { isClosureDelta, closureArgumentName, closureNumber } from './closure-transition.mjs'
 import { jsonModuleId, hasExactJsonAttribute, linkedJsonNamespacePolicy, prepareNamespaceJsonHost } from './json-import.mjs'
 import { createImportMetaRegistry } from './import-meta.mjs'
 import ts from 'typescript'
@@ -189,6 +189,19 @@ function moduleName(node, defaults, quoted = false) {
     return node.text
   }
   return defaults && kind(node, 'Identifier') && node.text === 'default' ? 'default' : id(node)
+}
+function closureNumericTree(node, argument, reply, depth = 0) {
+  if (depth > 12 || !node) return null
+  if (ts.isParenthesizedExpression(node)) return closureNumericTree(node.expression, argument, reply, depth + 1)
+  if (ts.isNumericLiteral(node) && closureNumber(Number(node.text))) return ['number', Number(node.text)]
+  if (ts.isIdentifier(node)) return node.text === argument ? ['read', 'argument'] :
+    node.text === reply ? ['read', 'reply'] : null
+  if (ts.isBinaryExpression(node) && node.operatorToken.kind === ts.SyntaxKind.PlusToken) {
+    const left = closureNumericTree(node.left, argument, reply, depth + 1)
+    const right = closureNumericTree(node.right, argument, reply, depth + 1)
+    if (left && right) return ['add', left, right]
+  }
+  return null
 }
 function namespacePath(node, quoted = false) {
   const reversed = []
@@ -534,14 +547,19 @@ export function compileStaticGraph(sources, entry, { asyncDag = false, reexports
                 Number(pause.arguments[0].text) : null
               const result = asyncBody ? ts.isReturnStatement(returnStatement) && returnStatement.expression : inner?.body
               const formal = ts.isArrowFunction(inner) && inner.parameters[0]
-              const argumentDelta = asyncBody && formal && ts.isIdentifier(formal.name) && closureArgumentName(formal.name.text) &&
+              const hasFormal = asyncBody && formal && ts.isIdentifier(formal.name) && closureArgumentName(formal.name.text) &&
                 !formal.dotDotDotToken && !formal.type && !formal.questionToken && !formal.initializer && !formal.modifiers?.length &&
-                formal.name.text !== parameter?.name.text && result && ts.isBinaryExpression(result) &&
+                formal.name.text !== parameter?.name.text && result && ts.isBinaryExpression(result)
+              const legacyDelta = hasFormal &&
                 (!replyName ? ts.isIdentifier(result.right) && result.right.text === formal.name.text :
                   replyName !== formal.name.text && replyName !== parameter.name.text && ts.isBinaryExpression(result.right) &&
                   result.right.operatorToken.kind === ts.SyntaxKind.PlusToken &&
                   ts.isIdentifier(result.right.left) && result.right.left.text === formal.name.text &&
                   ts.isIdentifier(result.right.right) && result.right.right.text === replyName)
+              const candidate = hasFormal && replyName && replyName !== formal.name.text && replyName !== parameter.name.text &&
+                ['numeric-expression', formal.name.text, replyName, closureNumericTree(result.right, formal.name.text, replyName)]
+              const expressionDelta = candidate && isClosureDelta(candidate) ? candidate : null
+              const argumentDelta = legacyDelta || expressionDelta
               const addition = result && ts.isBinaryExpression(result) &&
                 result.operatorToken.kind === ts.SyntaxKind.PlusEqualsToken &&
                 ts.isIdentifier(result.left) && result.left.text === parameter?.name.text && (!replyName && ts.isNumericLiteral(result.right) || argumentDelta)
@@ -554,7 +572,7 @@ export function compileStaticGraph(sources, entry, { asyncDag = false, reexports
               factories.add(n)
               bindings.push([n, false, false])
               emit(['eval-default-callable', addition ?
-                ['factory-create', id(parameter.name), argumentDelta ? (replyName ? ['argument-reply', formal.name.text, replyName] : ['argument', formal.name.text]) : value(result.right)[1], ...(asyncBody ? [outcome] : [])] :
+                ['factory-create', id(parameter.name), argumentDelta ? (legacyDelta ? (replyName ? ['argument-reply', formal.name.text, replyName] : ['argument', formal.name.text]) : expressionDelta) : value(result.right)[1], ...(asyncBody ? [outcome] : [])] :
                 ['factory-create', id(parameter.name)], n])
               continue
             }

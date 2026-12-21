@@ -146,3 +146,13 @@ fulfilled reply to a matching payload-bearing owner has a bounded integer
 and authorized scalar payload feed the same pure transition. Old
 payload-free plans retain their options and capability names. This is
 still a fixture-only ABI, not general host value delivery.
+
+Literal, argument, and argument-plus-reply recipes normalize to one typed
+numeric expression tree before execution. Existing source and wire recipes
+retain their prior digest and capability. New bounded grouped additions
+derive `+numeric-expression` and retain left/right order, literal leaves,
+and binding-slot reads. Both operands still come only from the owned frame;
+unsupported nodes or excessive depth/size fail admission. Evaluation is in
+the existing pure transition, not a second runner. This is a basis for
+a shared expression lowering and preservation argument, not an arbitrary
+ECMAScript expression interpreter or proof.
