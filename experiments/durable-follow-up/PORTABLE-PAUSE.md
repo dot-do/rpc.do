@@ -604,3 +604,12 @@ serialization never traverses a host cycle. Identity, scalar read,
 and scalar write may follow at most two named link hops after
 assignment. No other reference assignment is permitted, and the
 object itself cannot escape or be imported.
+
+A bounded computed scalar access can use a literal key or a
+conditional between two literal keys. The frame captures the
+numeric receiver ID, evaluates the selected key, and requires an
+existing own scalar field before a write RHS starts. A suspended RHS
+retains that exact target across replay. Unknown selected fields are
+out-of-profile aborts, not undefined, inherited lookup, or new
+property creation. Nested computed access and prototype names are
+not admitted.

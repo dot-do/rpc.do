@@ -2114,3 +2114,32 @@ test('two-node heap cycle is numeric and replayable across an actual source paus
   badPlan.instructions.find(([op])=>op==='heapWrite')[1]=[0,3]
   assert.throws(()=>startSteppedPauseFunction(badPlan,4),/Outside/)
 })
+
+test('computed heap target and conditional key resolve before a paused write RHS', async () => {
+  const {startSteppedPauseFunction,resumeSteppedPauseFunction}=await import('./portable-step-state.mjs')
+  const options={functionPort:true,settledAwait:true}
+  const source="export async function run(cell){try{const a={score:cell}, b=a; b[(cell = cell + 1) < 10 ? 'score' : 'missing'] = cell + await pause('delta'); return a['score'];}finally{observe(cell);}}"
+  const plan=clone(lowerPause(source,options))
+  const tape=[]
+  const observe=v=>tape.push(v)
+  const pause=async()=>7
+  const native=async(cell)=>{
+    try {const a={score:cell},b=a;b[(cell=cell+1)<10?'score':'missing']=cell+await pause();return a['score']}
+    finally{observe(cell)}
+  }
+  const expected={result:{kind:'return',value:await native(4)},observations:tape}
+  const edge=startSteppedPauseFunction(plan,4)
+  assert.equal(edge.label,'delta')
+  assert.deepEqual(edge.checkpoint.frame.heapTarget,{id:0,key:'score'})
+  assert.deepEqual(edge.checkpoint.cells,{entry:5})
+  assert.deepEqual(edge.checkpoint.frame.operands,[5])
+  const reply={step:edge.step,kind:'resolve',value:7}
+  assert.deepEqual(resumeSteppedPauseFunction(plan,clone(edge.checkpoint),reply),expected)
+  for(const forged of [{id:1,key:'score'},{id:0,key:'missing'}]){
+    const bad=clone(edge.checkpoint)
+    bad.frame.heapTarget=forged
+    assert.throws(()=>resumeSteppedPauseFunction(plan,bad,reply),/Outside/)
+  }
+  assert.throws(()=>startSteppedPauseFunction(plan,10),/Outside/)
+  assert.throws(()=>lowerPause(source.replace("a['score']","a['__proto__']"),options),/Outside/)
+})

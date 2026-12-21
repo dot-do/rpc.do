@@ -34,6 +34,12 @@ function admit(plan) {
   let overlapAwaits = 0
   let heap = false
   let heapForwarded = false
+  let heapComputed = false
+  let heapPending = 0
+  const field = (name) => typeof name === 'string' && /^[a-z][a-z0-9]{0,15}$/.test(name)
+  const binding = (i) => i === 0 || i === 1 || heap === 2 &&
+    (i === 2 || Array.isArray(i) && i.length === 2 && [0,1,2].includes(i[0]) && [1,2].includes(i[1]) &&
+      (heapForwarded || i[0] > 0 && i[1] === 1))
   function block(rows, cleanup, helper = false) {
     need(Array.isArray(rows) && rows.length > 0 && rows.length <= 42)
     let depth = 0
@@ -51,6 +57,27 @@ function admit(plan) {
         depth++
         continue
       }
+      if (typeof op === 'string' && op.startsWith('heapComputed')) {
+        need(rows === plan.instructions && heap)
+        heapComputed = true
+        if (op === 'heapComputedTarget') {
+          need(row.length === 2 && heapPending === 0 && binding(arg))
+          heapPending = 1
+        } else if (op === 'heapComputedSelect' || op === 'heapComputedKey') {
+          need(row.length === 2 && heapPending === 1)
+          if (op === 'heapComputedKey') need(field(arg))
+          else {
+            need(depth >= 1 && Array.isArray(arg) && arg.length === 2 && Array.from(arg).every(field))
+            depth--
+          }
+          heapPending = 2
+        } else {
+          need(row.length === 1 && heapPending === 2 && (op === 'heapComputedRead' || op === 'heapComputedWrite' && depth >= 1))
+          if (op === 'heapComputedRead') depth++
+          heapPending = 0
+        }
+        continue
+      }
       if (op === 'heapForward') {
         need(rows === plan.instructions && heap === 2 && !heapForwarded && row.length === 1 && depth === 0)
         heapForwarded = true
@@ -58,10 +85,6 @@ function admit(plan) {
       }
       if (['heapGraphAlloc','heapAlloc','heapRead','heapWrite','heapSame'].includes(op)) {
         need(row.length === 2 && rows === plan.instructions)
-        const field = (name) => typeof name === 'string' && /^[a-z][a-z0-9]{0,15}$/.test(name)
-        const binding = (i) => i === 0 || i === 1 || heap === 2 &&
-          (i === 2 || Array.isArray(i) && i.length === 2 && [0,1,2].includes(i[0]) && [1,2].includes(i[1]) &&
-            (heapForwarded || i[0] > 0 && i[1] === 1))
         if (op === 'heapAlloc' || op === 'heapGraphAlloc') {
           const count = op === 'heapAlloc' ? 1 : 2
           need(!heap && index === count && depth === count &&
@@ -166,7 +189,8 @@ function admit(plan) {
     need(calls >= 1)
     block(plan.helper, false, true)
   }
-  if (heapForwarded) need(plan.instructions.every(([op]) => !shortCircuit.has(op)))
+  if (heapComputed) need(heapPending === 0)
+  if (heapForwarded || heapComputed) need(plan.instructions.every(([op]) => !shortCircuit.has(op)))
   if (heap) need(!loops && !overlap && !requestRaces && plan.helper === null)
   if (overlap) need(overlapAwaits === 2 && !loops && !requestRaces && plan.helper === null &&
     plan.instructions.every(([op]) => op !== 'await' && !shortCircuit.has(op)))
@@ -348,7 +372,22 @@ function advance(plan, state, reply) {
       for(let i=0;i<depth;i++) id = state.heap.objects[id].reference.target
       return id
     }
-    if (op === 'heapForward') {
+    if (op === 'heapComputedTarget') {
+      state.frame.heapTarget = {id:objectId(arg)}
+    } else if (op === 'heapComputedSelect' || op === 'heapComputedKey') {
+      const key = op === 'heapComputedKey' ? arg : arg[operands.pop() ? 0 : 1]
+      need(state.heap.objects[state.frame.heapTarget.id].field === key)
+      state.frame.heapTarget.key = key
+    } else if (op === 'heapComputedRead' || op === 'heapComputedWrite') {
+      const object = state.heap.objects[state.frame.heapTarget.id]
+      if (op === 'heapComputedRead') operands.push(object.value)
+      else {
+        const value = operands.at(-1)
+        need(value === null || typeof value === 'boolean' || integer(value))
+        object.value = value
+      }
+      delete state.frame.heapTarget
+    } else if (op === 'heapForward') {
       const [first, second] = state.heap.objects
       first.reference = {field:second.reference.field,target:second.id}
     } else if (op === 'heapGraphAlloc') {

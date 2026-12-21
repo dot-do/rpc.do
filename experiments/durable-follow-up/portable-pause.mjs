@@ -230,6 +230,30 @@ export function lowerPause(source, { functionPort = false, sync = false, settled
     return binding
   }
 
+  let computingHeapKey = false
+  function computedHeap(n) {
+    if (!ts.isElementAccessExpression(n)) return null
+    const ref = heapReference(n.expression)
+    if (ref === null) return null
+    need(!n.questionDotToken)
+    return ref
+  }
+
+  function emitComputedTarget(instructions, ref, key, depth) {
+    need(!computingHeapKey)
+    computingHeapKey = true
+    const literal = (node) => {
+      need(ts.isStringLiteral(node) && /^[a-z][a-z0-9]{0,15}$/.test(node.text))
+      return node.text
+    }
+    instructions.push(['heapComputedTarget',ref])
+    while (ts.isParenthesizedExpression(key)) key=key.expression
+    if (ts.isConditionalExpression(key)) {
+      emit(instructions,key.condition,depth+1)
+      instructions.push(['heapComputedSelect',[literal(key.whenTrue),literal(key.whenFalse)]])
+    } else instructions.push(['heapComputedKey',literal(key)])
+  }
+
   function emit(instructions, n, depth) {
     need(n && depth <= 16 && instructions.length < 40)
     if (ts.isParenthesizedExpression(n)) return emit(instructions, n.expression, depth + 1)
@@ -238,6 +262,10 @@ export function lowerPause(source, { functionPort = false, sync = false, settled
       instructions.push(['push', Number(n.text)])
     } else if (n.kind === ts.SyntaxKind.TrueKeyword || n.kind === ts.SyntaxKind.FalseKeyword) {
       instructions.push(['push', n.kind === ts.SyntaxKind.TrueKeyword])
+    } else if (computedHeap(n) !== null) {
+      emitComputedTarget(instructions,computedHeap(n),n.argumentExpression,depth)
+      instructions.push(['heapComputedRead'])
+      computingHeapKey = false
     } else if (heapMember(n) !== null) {
       instructions.push(['heapRead',heapMember(n)])
     } else if (settledAwait && ts.isPropertyAccessExpression(n) && ts.isElementAccessExpression(n.expression) &&
@@ -290,6 +318,13 @@ export function lowerPause(source, { functionPort = false, sync = false, settled
       const lhsObject = heapReference(n.left), rhsObject = heapReference(n.right)
       if (op === '===' && lhsObject !== null && rhsObject !== null) {
         instructions.push(['heapSame',[lhsObject,rhsObject]])
+        return
+      }
+      if (op === '=' && computedHeap(n.left) !== null) {
+        emitComputedTarget(instructions,computedHeap(n.left),n.left.argumentExpression,depth)
+        emit(instructions,n.right,depth+1)
+        instructions.push(['heapComputedWrite'])
+        computingHeapKey = false
         return
       }
       if (op === '=' && heapMember(n.left) !== null) {
@@ -726,6 +761,9 @@ function validatePlan(plan, functionPort = false, settledAwait = false) {
       } else if (op === 'setCell') {
         need(row.length === 1 && (functionPort || plan.initial !== null) && depth >= 1)
         next(depth)
+      } else if (op.startsWith('heapComputed')) {
+        need(functionPort && settledAwait && (op === 'heapComputedWrite' || op === 'heapComputedSelect' ? depth >= 1 : true))
+        next(depth + (op === 'heapComputedSelect' ? -1 : op === 'heapComputedRead' ? 1 : 0))
       } else if (op === 'heapForward') {
         need(functionPort && settledAwait && row.length === 1 && depth === 0)
         next(0)
