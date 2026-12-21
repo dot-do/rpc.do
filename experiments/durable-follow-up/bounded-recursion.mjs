@@ -79,18 +79,25 @@ export function normalizeOrdinaryBody(b) {
 export function isBoundedExpressionBody(b) {
   if (!Array.isArray(b) || b.length !== 2 || b[0] !== 'bounded-ordinary-expression') return false
   let count = 0, writes = 0
-  const check = (node, depth, locals = new Map()) => {
+  const check = (node, depth, locals = new Map(), tdz = null, caught = false) => {
     if (!Array.isArray(node) || depth > 6 || ++count > 24) return null
     const [op, a, c, d] = node
-    const child = n => check(n, depth + 1, locals)
+    const child = n => check(n, depth + 1, locals, tdz, caught)
     if (op === 'argument' && node.length === 1 || op === 'number' && node.length === 2 && closureNumber(a)) return 'number'
-    if (op === 'local' && node.length === 2 && typeof a === 'string' && locals.has(a)) return 'number'
+    if (op === 'local' && node.length === 2 && typeof a === 'string' && locals.has(a) && a !== tdz) return 'number'
     if (['let', 'let-mutable'].includes(op) && node.length === 4 && closureArgumentName(a) && !locals.has(a) && child(c) === 'number')
-      return check(d, depth + 1, new Map([...locals, [a, op === 'let-mutable']]))
-    if (op === 'let-shadow' && node.length === 4 && locals.has(a) && child(c) === 'number' && !containsLocalRead(c, a))
-      return check(d, depth + 1, new Map([...locals, [a, false]]))
+      return check(d, depth + 1, new Map([...locals, [a, op === 'let-mutable']]), tdz, caught)
+    if (op === 'tdz-local' && node.length === 2 && caught && tdz !== null && a === tdz) return 'number'
+    if (op === 'let-shadow' && node.length === 4 && locals.has(a) &&
+        check(c, depth + 1, locals, a, caught) === 'number' && !containsLocalRead(c, a))
+      return check(d, depth + 1, new Map([...locals, [a, false]]), tdz, caught)
+    if (op === 'observe-value' && node.length === 2 && caught && child(a) === 'number') return 'number'
+    if (op === 'catch-tdz' && node.length === 3 && !caught &&
+        check(a, depth + 1, locals, null, true) === 'number' && containsTdzRead(a) &&
+        check(c, depth + 1, locals, null, true) === 'number') return 'number'
+
     if (op === 'block' && node.length === 3 && child(a) === 'number') return child(c)
-    if (op === 'set' && node.length === 4 && ++writes === 1 && locals.get(a) === true &&
+    if (op === 'set' && node.length === 4 && ++writes === 1 && a !== tdz && locals.get(a) === true &&
         child(c) === 'number' && !containsLocalRead(c, a)) return child(d)
     if (node.length === 3 && op === 'call' && typeof a === 'string' && a.length > 0 && a.length <= 64 && child(c) === 'number') return 'number'
     if (node.length === 3 && ['add', 'less'].includes(op) && child(a) === 'number' && child(c) === 'number') return op === 'less' ? 'boolean' : 'number'
@@ -103,6 +110,8 @@ export function isBoundedExpressionBody(b) {
 function containsLocalRead(node, name) {
   return Array.isArray(node) && (node[0] === 'local' && node[1] === name || node.slice(1).some(n => containsLocalRead(n, name)))
 }
+const containsTdzRead = node => hasLocalOp(node, 'tdz-local')
+export const usesOrdinaryTdzCatch = body => isBoundedExpressionBody(body) && hasLocalOp(body[1], 'catch-tdz')
 export const usesOrdinaryShadow = body => isBoundedExpressionBody(body) && hasLocalOp(body[1], 'let-shadow')
 export const usesOrdinaryLocalWrite = body => isBoundedExpressionBody(body) && hasLocalOp(body[1], 'set')
 export const usesOrdinaryLocalBinding = body => isBoundedExpressionBody(body) && (hasLocalOp(body[1], 'let') || hasLocalOp(body[1], 'let-mutable'))
@@ -120,7 +129,8 @@ function ordinarySummary(tree, callWeight, choice) {
   if (['let', 'let-mutable', 'let-shadow', 'set'].includes(op)) return ordinarySummary(b, callWeight, choice) + ordinarySummary(c, callWeight, choice)
   if (op === 'choose') return ordinarySummary(a, callWeight, choice) +
     choice(ordinarySummary(b, callWeight, choice), ordinarySummary(c, callWeight, choice))
-  if (['add', 'less', 'sequence', 'block'].includes(op)) return ordinarySummary(a, callWeight, choice) + ordinarySummary(b, callWeight, choice)
+  if (op === 'observe-value') return ordinarySummary(a, callWeight, choice)
+  if (['add', 'less', 'sequence', 'block', 'catch-tdz'].includes(op)) return ordinarySummary(a, callWeight, choice) + ordinarySummary(b, callWeight, choice)
   return 0
 }
 export function ordinaryCallees(body) {
@@ -146,7 +156,7 @@ export function ordinaryCallBudget(body, earlierBudgets = []) {
 export function runBoundedOrdinaryCall(id, body, resolveEarlier, argument, derivedBudget) {
   if (!boundedRecursiveArgument(argument) || !Number.isInteger(derivedBudget) || derivedBudget < 1 || derivedBudget > 15)
     throw Error('Invalid bounded ordinary call')
-  const events = [], active = new Set()
+  const events = [], active = new Set(), tdzAbrupt = Object.freeze({ kind: 'ReferenceError' })
   let fuel = derivedBudget
   function invoke(id, body, argument) {
     const tree = normalizeOrdinaryBody(body)
@@ -158,7 +168,7 @@ export function runBoundedOrdinaryCall(id, body, resolveEarlier, argument, deriv
       switch (op) {
         case 'argument': return argument
         case 'local':
-          if (!locals.has(a)) throw Error('Uninitialized bounded local')
+          if (!locals.has(a) || locals.get(a).uninitialized) throw Error('Uninitialized bounded local')
           return locals.get(a).value
         case 'set': {
           const cell = locals.get(a)
@@ -169,6 +179,21 @@ export function runBoundedOrdinaryCall(id, body, resolveEarlier, argument, deriv
           events.push(['set-local', id, a, before, after])
           return evaluate(c)
         }
+        case 'tdz-local':
+          if (locals.get(a)?.uninitialized !== true) throw Error('Invalid bounded TDZ cell')
+          events.push(['throw-reference-error', id, a])
+          throw tdzAbrupt
+        case 'catch-tdz':
+          try { return evaluate(a) } catch (error) {
+            if (error !== tdzAbrupt) throw error
+            events.push(['catch-reference-error', id])
+            return evaluate(b)
+          }
+        case 'observe-value': {
+          const value = evaluate(a)
+          events.push(['observe', id, value])
+          return value
+        }
         case 'block': evaluate(a); return evaluate(b)
         case 'let':
         case 'let-mutable':
@@ -176,10 +201,13 @@ export function runBoundedOrdinaryCall(id, body, resolveEarlier, argument, deriv
           const previous = locals.get(a)
           if (Boolean(previous) !== (op === 'let-shadow')) throw Error('Invalid scoped bounded local')
 
-          const value = evaluate(b)
-          locals.set(a, { mutable: op === 'let-mutable', value })
-          events.push(['initialize-local', id, a, value])
-          try { return evaluate(c) } finally {
+          if (op === 'let-shadow') locals.set(a, { uninitialized: true })
+          try {
+            const value = evaluate(b)
+            locals.set(a, { mutable: op === 'let-mutable', value })
+            events.push(['initialize-local', id, a, value])
+            return evaluate(c)
+          } finally {
             if (previous) locals.set(a, previous)
             else locals.delete(a)
           }
@@ -206,10 +234,11 @@ export function runBoundedOrdinaryCall(id, body, resolveEarlier, argument, deriv
         default: throw Error('Invalid bounded expression instruction')
       }
     }
-    const result = evaluate(tree)
-    events.push(['return', id, result])
-    active.delete(id)
-    return result
+    try {
+      const result = evaluate(tree)
+      events.push(['return', id, result])
+      return result
+    } finally { active.delete(id) }
   }
   return { result: invoke(id, body, argument), events }
 }

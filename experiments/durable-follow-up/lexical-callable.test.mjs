@@ -1647,3 +1647,27 @@ test('lexical shadow uses a distinct block cell and restores the outer cell afte
   tree[3][1][2] = ['local', 'value']
   assert.throws(() => createLinkedModuleStepper(forged, options), /linked defining callable declaration/)
 })
+
+test('a caught lexical TDZ aborts before callee entry while preserving prior observations and outer binding', () => {
+  const files = new URL('./lexical-callable-fixtures/caught-tdz/', import.meta.url), entry = './entry.mjs'
+  const sources = Object.fromEntries(['entry', 'side'].map(name => ['./' + name + '.mjs',
+    readFileSync(new URL(name + '.mjs', files), 'utf8')]))
+  const paired = compileNamespaceSourceMapping(sources, entry), { envelope } = paired
+  assert.match(verifyNamespaceSourceMapping(sources, entry, paired).capability, /\+bounded-caught-tdz\+bounded-lexical-shadow\+/)
+  const options = { exportRead: { module: entry, export: 'latest', type: 'number', cell: entry + ':latest' } }
+  const machine = createLinkedModuleStepper(envelope, options), records = []
+  for (let r; (r = machine.step());) records.push(r)
+  const result = machine.result()
+  const native = JSON.parse(execFileSync('node', ['--max-old-space-size=32', fileURLToPath(new URL('native.mjs', files))],
+    { timeout: 2000, maxBuffer: 8192, env: { PATH: process.env.PATH } }))
+  assert.deepEqual({ latest: result.output.value, trace: result.trace.map(([, value]) => value) }, native)
+  assert.deepEqual(native.trace, [9, 2, 70, 7, 16, 3, 70, 8, 17, 1, 70, 6])
+  const [call] = records.flatMap(r => r.signals.filter(s => s.kind === 'bounded-ordinary-call'))
+  assert.deepEqual(call.events.filter(([kind]) => kind === 'argument' || kind.includes('reference-error')),
+    [['argument', entry + ':g', 2], ['throw-reference-error', entry + ':f', 'value'],
+      ['catch-reference-error', entry + ':f'], ['argument', entry + ':h', 7]])
+  const forged = structuredClone(envelope)
+  const tree = forged.modules.find(({ url }) => url === entry).steps.find(op => op[1] === entry + ':f')[2][1]
+  tree[3][1][1][2][2][1][1] = 'absent'
+  assert.throws(() => createLinkedModuleStepper(forged, options), /linked defining callable declaration/)
+})
