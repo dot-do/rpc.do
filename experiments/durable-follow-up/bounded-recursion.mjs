@@ -101,6 +101,10 @@ export function isBoundedExpressionBody(b) {
     if (op === 'catch-const-write' && node.length === 3 && !caught && Array.isArray(a) &&
         a[0] === 'const-write-error' && check(a, depth + 1, locals, null, 'type') === 'number' &&
         check(c, depth + 1, locals, null, 'type') === 'number') return 'number'
+    if (op === 'throw-number' && node.length === 2 && caught === 'number' && child(a) === 'number') return 'number'
+    if (op === 'catch-number' && node.length === 4 && !caught && closureArgumentName(a) && !locals.has(a) &&
+        Array.isArray(c) && c[0] === 'throw-number' && check(c, depth + 1, locals, null, 'number') === 'number' &&
+        check(d, depth + 1, new Map([...locals, [a, false]])) === 'number') return 'number'
     if (op === 'block' && node.length === 3 && child(a) === 'number') return child(c)
     if (op === 'set' && node.length === 4 && ++writes === 1 && a !== tdz && locals.get(a) === true &&
         child(c) === 'number' && !containsLocalRead(c, a)) return child(d)
@@ -116,6 +120,7 @@ function containsLocalRead(node, name) {
   return Array.isArray(node) && (node[0] === 'local' && node[1] === name || node.slice(1).some(n => containsLocalRead(n, name)))
 }
 const containsTdzRead = node => hasLocalOp(node, 'tdz-local')
+export const usesOrdinaryNumberCatch = body => isBoundedExpressionBody(body) && hasLocalOp(body[1], 'catch-number')
 export const usesOrdinaryConstCatch = body => isBoundedExpressionBody(body) && hasLocalOp(body[1], 'catch-const-write')
 export const usesOrdinaryTdzCatch = body => isBoundedExpressionBody(body) && hasLocalOp(body[1], 'catch-tdz')
 export const usesOrdinaryShadow = body => isBoundedExpressionBody(body) && hasLocalOp(body[1], 'let-shadow')
@@ -132,10 +137,10 @@ function ordinarySummary(tree, callWeight, choice) {
     const weight = callWeight(a)
     return ordinarySummary(b, callWeight, choice) + weight
   }
-  if (['let', 'let-mutable', 'let-shadow', 'set'].includes(op)) return ordinarySummary(b, callWeight, choice) + ordinarySummary(c, callWeight, choice)
+  if (['let', 'let-mutable', 'let-shadow', 'set', 'catch-number'].includes(op)) return ordinarySummary(b, callWeight, choice) + ordinarySummary(c, callWeight, choice)
   if (op === 'choose') return ordinarySummary(a, callWeight, choice) +
     choice(ordinarySummary(b, callWeight, choice), ordinarySummary(c, callWeight, choice))
-  if (op === 'observe-value') return ordinarySummary(a, callWeight, choice)
+  if (op === 'observe-value' || op === 'throw-number') return ordinarySummary(a, callWeight, choice)
   if (op === 'const-write-error') return ordinarySummary(b, callWeight, choice)
   if (['add', 'less', 'sequence', 'block', 'catch-tdz', 'catch-const-write'].includes(op)) return ordinarySummary(a, callWeight, choice) + ordinarySummary(b, callWeight, choice)
   return 0
@@ -163,8 +168,14 @@ export function ordinaryCallBudget(body, earlierBudgets = []) {
 export function runBoundedOrdinaryCall(id, body, resolveEarlier, argument, derivedBudget) {
   if (!boundedRecursiveArgument(argument) || !Number.isInteger(derivedBudget) || derivedBudget < 1 || derivedBudget > 15)
     throw Error('Invalid bounded ordinary call')
-  const events = [], active = new Set(), tdzAbrupt = Object.freeze({ kind: 'ReferenceError' })
-  const typeAbrupt = Object.freeze({ kind: 'TypeError' })
+  const events = [], active = new Set(), completions = new WeakSet()
+  function abrupt(reason, value) {
+    const completion = Object.freeze({ kind: 'throw', reason, value })
+    completions.add(completion)
+    return completion
+  }
+  const matches = (value, reason) => value !== null && typeof value === 'object' &&
+    completions.has(value) && value.kind === 'throw' && value.reason === reason
   let fuel = derivedBudget
   function invoke(id, body, argument) {
     const tree = normalizeOrdinaryBody(body)
@@ -190,21 +201,34 @@ export function runBoundedOrdinaryCall(id, body, resolveEarlier, argument, deriv
         case 'tdz-local':
           if (locals.get(a)?.uninitialized !== true) throw Error('Invalid bounded TDZ cell')
           events.push(['throw-reference-error', id, a])
-          throw tdzAbrupt
+          throw abrupt('reference')
         case 'const-write-error': {
           const cell = locals.get(a)
           if (!cell || cell.mutable || cell.uninitialized) throw Error('Invalid bounded immutable cell')
           const value = evaluate(b)
           events.push(['throw-type-error', id, a, value])
-          throw typeAbrupt
+          throw abrupt('type')
         }
         case 'catch-const-write':
         case 'catch-tdz':
           try { return evaluate(a) } catch (error) {
             const isTdz = op === 'catch-tdz'
-            if (error !== (isTdz ? tdzAbrupt : typeAbrupt)) throw error
+            if (!matches(error, isTdz ? 'reference' : 'type')) throw error
             events.push([isTdz ? 'catch-reference-error' : 'catch-type-error', id])
             return evaluate(b)
+          }
+        case 'throw-number': {
+          const value = evaluate(a)
+          events.push(['throw-number', id, value])
+          throw abrupt('number', value)
+        }
+        case 'catch-number':
+          try { return evaluate(b) } catch (completion) {
+            if (!matches(completion, 'number')) throw completion
+            if (locals.has(a)) throw Error('Invalid caught binding')
+            locals.set(a, { mutable: false, value: completion.value })
+            events.push(['catch-number', id, a, completion.value])
+            try { return evaluate(c) } finally { locals.delete(a) }
           }
         case 'observe-value': {
           const value = evaluate(a)

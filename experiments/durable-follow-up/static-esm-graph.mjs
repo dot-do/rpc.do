@@ -418,9 +418,9 @@ function boundedCallTree(node, parameter, enclosing, depth = 0, localNames = new
 }
 function lowerOrdinaryTree([op, a, b, c], map) {
   if (op === 'call') return [op, map(a), lowerOrdinaryTree(b, map)]
-  if (['let', 'let-mutable', 'let-shadow', 'set'].includes(op)) return [op, a, lowerOrdinaryTree(b, map), lowerOrdinaryTree(c, map)]
+  if (['let', 'let-mutable', 'let-shadow', 'set', 'catch-number'].includes(op)) return [op, a, lowerOrdinaryTree(b, map), lowerOrdinaryTree(c, map)]
   if (op === 'choose') return [op, lowerOrdinaryTree(a, map), lowerOrdinaryTree(b, map), lowerOrdinaryTree(c, map)]
-  if (op === 'observe-value') return [op, lowerOrdinaryTree(a, map)]
+  if (op === 'observe-value' || op === 'throw-number') return [op, lowerOrdinaryTree(a, map)]
   if (op === 'const-write-error') return [op, a, lowerOrdinaryTree(b, map)]
   if (op === 'add' || op === 'less' || op === 'block' || op === 'catch-tdz' || op === 'catch-const-write') return [op, lowerOrdinaryTree(a, map), lowerOrdinaryTree(b, map)]
   return op === 'argument' ? [op] : [op, a]
@@ -857,9 +857,28 @@ export function compileStaticGraph(sources, entry, { asyncDag = false, reexports
                   if (op === 'let') live.add(name)
                 }
                 const ret = statements[statements.length - 1]
-                check(ts.isReturnStatement(ret) && ret.expression, 'Expected final bounded local return')
+                let terminal
+                if (ts.isTryStatement(ret)) {
+                  const handler = ret.catchClause, binding = handler?.variableDeclaration
+                  const [throwStmt] = ret.tryBlock.statements
+                  const [returnStmt] = handler?.block.statements ?? []
+                  check(!ret.finallyBlock && ret.tryBlock.statements.length === 1 && throwStmt && ts.isThrowStatement(throwStmt) &&
+                    throwStmt.expression && binding && ts.isIdentifier(binding.name) && !binding.type && !binding.initializer &&
+                    closureArgumentName(binding.name.text) && !names.has(binding.name.text) &&
+                    binding.name.text !== parameter.name.text && binding.name.text !== n &&
+                    handler.block.statements.length === 1 && returnStmt && ts.isReturnStatement(returnStmt) && returnStmt.expression,
+                  'Expected bounded numeric throw and scoped catch return')
+                  const thrown = lower(throwStmt.expression)
+                  const caught = binding.name.text
+                  names.set(caught, false)
+                  live.add(caught)
+                  terminal = ['catch-number', caught, ['throw-number', thrown], lower(returnStmt.expression)]
+                } else {
+                  check(ts.isReturnStatement(ret) && ret.expression, 'Expected final bounded local return')
+                  terminal = lower(ret.expression)
+                }
                 const descriptor = ['bounded-ordinary-expression', lowered.reduceRight((body, [op, name, init]) =>
-                  op === 'block' ? [op, init, body] : [op, name, init, body], lower(ret.expression))]
+                  op === 'block' ? [op, init, body] : [op, name, init, body], terminal)]
                 check(isBoundedExpressionBody(descriptor), 'Expected typed bounded local expression')
                 bindings.push([n, false, modifiers.length !== 0])
                 emit(['eval-default-callable', descriptor, n])

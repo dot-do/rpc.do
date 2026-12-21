@@ -1696,3 +1696,29 @@ test('a caught const assignment evaluates the RHS call before TypeError, then re
   assert.throws(() => compileNamespaceSourceMapping({ ...sources, [entry]: sources[entry].replace('const value', 'let value') }, entry),
     /initialized const/)
 })
+
+test('bounded source throw carries the exact evaluated number into a separately scoped catch return', () => {
+  const files = new URL('./lexical-callable-fixtures/caught-number/', import.meta.url), entry = './entry.mjs'
+  const sources = Object.fromEntries(['entry', 'side'].map(name => ['./' + name + '.mjs',
+    readFileSync(new URL(name + '.mjs', files), 'utf8')]))
+  const paired = compileNamespaceSourceMapping(sources, entry), { envelope } = paired
+  assert.match(verifyNamespaceSourceMapping(sources, entry, paired).capability, /\+bounded-caught-number\+bounded-lexical-binding\+/)
+  const options = { exportRead: { module: entry, export: 'latest', type: 'number', cell: entry + ':latest' } }
+  const machine = createLinkedModuleStepper(envelope, options), records = []
+  for (let r; (r = machine.step());) records.push(r)
+  const result = machine.result()
+  const native = JSON.parse(execFileSync('node', ['--max-old-space-size=32', fileURLToPath(new URL('native.mjs', files))],
+    { timeout: 2000, maxBuffer: 8192, env: { PATH: process.env.PATH } }))
+  assert.deepEqual({ latest: result.output.value, trace: result.trace.map(([, value]) => value) }, native)
+  assert.deepEqual(native.trace, [9, 2, 9, 19, 24, 3, 10, 20, 25, 1, 8, 18])
+  const [call] = records.flatMap(r => r.signals.filter(s => s.kind === 'bounded-ordinary-call'))
+  assert.deepEqual(call.events.filter(([kind]) => ['observe', 'throw-number', 'catch-number'].includes(kind)),
+    [['observe', entry + ':g', 2], ['observe', entry + ':h', 9], ['throw-number', entry + ':f', 18],
+      ['catch-number', entry + ':f', 'reason', 18], ['observe', entry + ':g', 19]])
+  const forged = structuredClone(envelope)
+  const tree = forged.modules.find(({ url }) => url === entry).steps.find(op => op[1] === entry + ':f')[2][1]
+  tree[3][2][1] = ['local', 'reason']
+  assert.throws(() => createLinkedModuleStepper(forged, options), /linked defining callable declaration/)
+  assert.throws(() => compileNamespaceSourceMapping({ ...sources, [entry]: sources[entry].replace('catch (reason)', 'catch (value)') }, entry),
+    /numeric throw and scoped catch return/)
+})
