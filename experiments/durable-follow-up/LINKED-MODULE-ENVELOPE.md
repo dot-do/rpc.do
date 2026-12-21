@@ -518,3 +518,11 @@ Even both rejected inputs yield normal continuation; no branch can release
 parents before the module's own settlement. The expression statement
 discards the records; this does not enable array/object construction or
 inspection in module source, generic iterables, thenables, or host Promises.
+
+`portable-linked-module-intrinsic-any-scc/1` uses the same two bounded
+indexed settled input reactions. The first fulfillment schedules a scalar
+await resumption; if both reject, the second schedules an ordered data-only
+`{name:'AggregateError',errors:[integer,integer]}` rejection. This is a
+closed completion record, not a native Error instance or reflection
+surface. The runtime/inspection boundary detaches reasons; the export
+read port remains gated on successful module settlement.
