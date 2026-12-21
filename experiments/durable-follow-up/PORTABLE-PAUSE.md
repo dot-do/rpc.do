@@ -483,3 +483,10 @@ Its first queued input records the winner immediately; the owned
 loser job still drains but cannot resettle it. With both inputs already
 settled, both jobs were enqueued before await resumes. This is not a
 race over delays, external pauses, arbitrary iterables, or live promises.
+
+The fixed `Promise.allSettled` form exposes only a literal projection
+`(await Promise.allSettled([...]))[i].status/value/reason`. Both owned
+input jobs finish even when both reject; await always fulfills with the
+selected scalar. The selected input's statically known settlement must
+have the requested field. Absent fields, escaped objects or arrays,
+identity, and dynamic index/property access are outside the profile.

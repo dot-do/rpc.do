@@ -178,7 +178,7 @@ export function lowerPause(source, { functionPort = false, sync = false, settled
     ts.isIdentifier(node.expression.expression) && node.expression.expression.text === 'Promise' &&
     names.includes(node.expression.name.text) && node.arguments.length === 1
 
-  function emitAggregate(instructions, call, depth, index = null) {
+  function emitAggregate(instructions, call, depth, index = null, field = null) {
     const [array] = call.arguments
     need(ts.isArrayLiteralExpression(array) && array.elements.length === 2)
     const kinds = []
@@ -187,10 +187,10 @@ export function lowerPause(source, { functionPort = false, sync = false, settled
       const start = instructions.length
       emit(instructions, input.arguments[0], depth + 1)
       need(!instructions.slice(start).some(([op]) => op === 'await' || op === 'callHelper' ||
-        op === 'awaitAllIndex' || op === 'awaitRace' || isSettledAwait(op)))
+        op === 'awaitAllIndex' || op === 'awaitAllSettledField' || op === 'awaitRace' || isSettledAwait(op)))
       kinds.push(input.expression.name.text)
     }
-    instructions.push(index === null ? ['awaitRace', kinds] : ['awaitAllIndex', kinds, index])
+    instructions.push(index === null ? ['awaitRace', kinds] : field === null ? ['awaitAllIndex', kinds, index] : ['awaitAllSettledField', kinds, index, field])
   }
 
   function emit(instructions, n, depth) {
@@ -201,6 +201,14 @@ export function lowerPause(source, { functionPort = false, sync = false, settled
       instructions.push(['push', Number(n.text)])
     } else if (n.kind === ts.SyntaxKind.TrueKeyword || n.kind === ts.SyntaxKind.FalseKeyword) {
       instructions.push(['push', n.kind === ts.SyntaxKind.TrueKeyword])
+    } else if (settledAwait && ts.isPropertyAccessExpression(n) && ts.isElementAccessExpression(n.expression) &&
+        ts.isParenthesizedExpression(n.expression.expression) && ts.isAwaitExpression(n.expression.expression.expression)) {
+      const item = n.expression
+      const call = item.expression.expression.expression
+      need(!n.questionDotToken && !item.questionDotToken && ts.isNumericLiteral(item.argumentExpression) &&
+        /^[01]$/.test(item.argumentExpression.getText()) && settledIntrinsic(call, ['allSettled']) &&
+        ['status','value','reason'].includes(n.name.text))
+      emitAggregate(instructions, call, depth, Number(item.argumentExpression.text), n.name.text)
     } else if (settledAwait && ts.isElementAccessExpression(n) &&
         ts.isParenthesizedExpression(n.expression) && ts.isAwaitExpression(n.expression.expression)) {
       const call = n.expression.expression.expression
@@ -539,7 +547,7 @@ function validatePlan(plan, functionPort = false, settledAwait = false) {
     }
     for (const [i, row] of rows.entries()) {
       if (i < prefix) continue
-      need(depths.has(i) && Array.isArray(row) && (row.length === 1 || row.length === 2 || row.length === 3 && ['loopFalse', 'loopBreak', 'loopContinue', 'callHelper', 'awaitThenSettled', 'awaitSettledChain', 'awaitAllIndex'].includes(row[0]) || row[0] === 'loopProtect' && (row.length === 4 || row.length === 5) || row[0] === 'callHelper' && (row.length === 4 || row.length === 5) || row[0] === 'awaitThenSettled' && row.length === 4))
+      need(depths.has(i) && Array.isArray(row) && (row.length === 1 || row.length === 2 || row.length === 3 && ['loopFalse', 'loopBreak', 'loopContinue', 'callHelper', 'awaitThenSettled', 'awaitSettledChain', 'awaitAllIndex'].includes(row[0]) || row[0] === 'loopProtect' && (row.length === 4 || row.length === 5) || row[0] === 'callHelper' && (row.length === 4 || row.length === 5) || ['awaitThenSettled','awaitAllSettledField'].includes(row[0]) && row.length === 4))
       const depth = depths.get(i)
       const [op, arg] = row
       const next = (d) => edge(i + 1, d)
@@ -591,7 +599,7 @@ function validatePlan(plan, functionPort = false, settledAwait = false) {
       } else if (op === 'setCell') {
         need(row.length === 1 && (functionPort || plan.initial !== null) && depth >= 1)
         next(depth)
-      } else if ((op === 'awaitAllIndex' || op === 'awaitRace')) {
+      } else if (['awaitAllIndex','awaitRace','awaitAllSettledField'].includes(op)) {
         need(functionPort && settledAwait && depth >= 2)
         admitAggregate(row, need)
         next(depth - 1)

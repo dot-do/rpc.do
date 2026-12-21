@@ -1568,3 +1568,36 @@ test('fixed Promise.race records winner before the loser job and retains it', as
     if(left==='resolve') assert.notDeepEqual(expected,await all)
   }
 })
+
+test('allSettled projects only present fields and fulfills even after two rejections', async () => {
+  const {resumeSteppedPauseFunction}=await import('./portable-step-state.mjs')
+  const options={functionPort:true,settledAwait:true}
+  for(const [left,right] of [['reject','reject'],['resolve','reject'],['reject','resolve']])
+    for(const index of [0,1]) {
+      const native = await Promise.allSettled([Promise[left](null),Promise[right](6)])
+      const item=native[index]
+      const chain='(await Promise.allSettled([Promise.'+left+'(null),Promise.'+right+'(6)]))['+index+']'
+      const source=(access)=>"export async function run(cell){try{return "+access+";}finally{observe(await pause('cleanup'));}}"
+      for(const field of ['status',item.status==='fulfilled'?'value':'reason']){
+        const plan=clone(lowerPause(source(chain+'.'+field),options))
+        let state=startExplicitState(plan,0)
+        const jobs=[]
+        let edge
+        for(let i=0;i<40;i++){
+          if(state.frame.reaction){
+            jobs.push(state.frame.reaction)
+            assert.throws(()=>stepExplicitState(plan,clone(state),{kind:'resolve',value:0,step:0}),/Outside/)
+          }
+          const next=stepExplicitState(plan,clone(state))
+          if(next.kind==='pause'){edge=next;break}
+          state=next.state
+        }
+        assert.deepEqual(jobs.map(({kind,phase})=>[kind,phase]),[['all-settled-input',0],['all-settled-input',1],['resume-await',2]])
+        assert.deepEqual(jobs[2].settled,{kind:'resolve',value:item[field]})
+        assert.deepEqual(resumeSteppedPauseFunction(plan,clone(edge.state),{kind:'resolve',value:8,step:edge.step}),
+          {result:{kind:'return',value:item[field]},observations:[8]})
+      }
+      for(const access of [chain,chain+'.unknown',chain+(item.status==='fulfilled'?'.reason':'.value')])
+        assert.throws(()=>lowerPause(source(access),options),/Outside/)
+    }
+})

@@ -100,27 +100,39 @@ function runRecipe({ pc, settled, callback, onRejected }, need) {
 
 
 export function admitAggregate(row, need) {
-  const [, kinds, index] = row
+  const [op, kinds, index, field] = row
   need(Array.isArray(kinds) && kinds.length === 2 &&
     ['resolve','reject'].includes(kinds[0]) && ['resolve','reject'].includes(kinds[1]))
-  need(row[0] === 'awaitRace' ? row.length === 2 : row.length === 3 && (index === 0 || index === 1))
+  if (op === 'awaitRace') need(row.length === 2)
+  else {
+    need(index === 0 || index === 1)
+    if (op === 'awaitAllSettledField') need(row.length === 4 &&
+      (field === 'status' || field === 'value' && kinds[index] === 'resolve' || field === 'reason' && kinds[index] === 'reject'))
+    else need(row.length === 3)
+  }
 }
 
-export function makeAggregateReaction([op, kinds, index = null], pc, values, site, sequence, need) {
+export function makeAggregateReaction([op, kinds, index = null, field = null], pc, values, site, sequence, need) {
   need(values.every((v) => v === null || typeof v === 'boolean' || integer(v)))
-  return {kind:op === 'awaitRace' ? 'race-input' : 'all-input', pc, site, sequence, phase:0, id:`${site}:${sequence}:0`, index,
-    inputs:values.map((value,i) => ({kind:kinds[i],value})), ...(op === 'awaitRace' ? {winner:null} : {rejected:null})}
+  return {kind:op === 'awaitRace' ? 'race-input' : field === null ? 'all-input' : 'all-settled-input', pc, site, sequence, phase:0, id:`${site}:${sequence}:0`, index,
+    ...(field === null ? {} : {field}), inputs:values.map((value,i) => ({kind:kinds[i],value})), ...(op === 'awaitRace' ? {winner:null} : {rejected:null})}
 }
 
 export function runAggregateReaction(job) {
   const {pc, phase, site, sequence, index, inputs} = job
   const current = inputs[phase]
+  const id = `${site}:${sequence}:${phase+1}`
+  if (job.kind === 'all-settled-input') {
+    if (phase === 0) return {...job, phase:1,id,first:current}
+    const selected = index === 0 ? job.first : current
+    const value = job.field === 'status' ? selected.kind === 'resolve' ? 'fulfilled' : 'rejected' : selected.value
+    return {kind:'resume-await',pc,site,sequence,phase:2,id,settled:{kind:'resolve',value}}
+  }
   if (job.kind === 'race-input') {
     if (phase === 0) return {...job, phase:1, id:`${site}:${sequence}:1`, winner:current}
     return {kind:'resume-await',pc,site,sequence,phase:2,id:`${site}:${sequence}:2`,settled:job.winner}
   }
   const rejected = job.rejected ?? (current.kind === 'reject' ? current : null)
-  const id = `${site}:${sequence}:${phase+1}`
   if (phase === 0) return {...job, phase:1,id,rejected}
   return {kind:'resume-await',pc,site,sequence,phase:2,id,settled:rejected ?? inputs[index]}
 }
