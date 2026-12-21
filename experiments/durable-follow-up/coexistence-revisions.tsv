@@ -1047,3 +1047,17 @@ rpc	c8c5b40f750dddd324bfc59279402fa9584b676a	experiments/durable-follow-up/lexic
 rpc	bf2c094dbd585cfb317a0f5f4be5079c7cac5245	experiments/durable-follow-up/portable-regexp.mjs	regexp-wire/portable-regexp.mjs
 rpc	d93572955147e99af01abb81a89466e1aa7c3262	experiments/durable-follow-up/portable-ts.mjs	regexp-wire/portable-ts.mjs
 rpc	d93572955147e99af01abb81a89466e1aa7c3262	experiments/durable-follow-up/portable-esm.mjs	regexp-wire/portable-esm.mjs
+rpc	890bdd55bf5d9159124ac277de174114b7b35f1c	experiments/durable-follow-up/import-meta.mjs	suspended-factory/import-meta.mjs
+rpc	890bdd55bf5d9159124ac277de174114b7b35f1c	experiments/durable-follow-up/json-import.mjs	suspended-factory/json-import.mjs
+rpc	890bdd55bf5d9159124ac277de174114b7b35f1c	experiments/durable-follow-up/static-esm-graph.mjs	suspended-factory/static-esm-graph.mjs
+rpc	890bdd55bf5d9159124ac277de174114b7b35f1c	experiments/durable-follow-up/linked-module-envelope.mjs	suspended-factory/linked-module-envelope.mjs
+rpc	890bdd55bf5d9159124ac277de174114b7b35f1c	experiments/durable-follow-up/linked-source-manifest.mjs	suspended-factory/linked-source-manifest.mjs
+rpc	890bdd55bf5d9159124ac277de174114b7b35f1c	experiments/durable-follow-up/module-scalar.mjs	suspended-factory/module-scalar.mjs
+rpc	890bdd55bf5d9159124ac277de174114b7b35f1c	experiments/durable-follow-up/promise-reaction.mjs	suspended-factory/promise-reaction.mjs
+rpc	890bdd55bf5d9159124ac277de174114b7b35f1c	experiments/durable-follow-up/settled-aggregate.mjs	suspended-factory/settled-aggregate.mjs
+rpc	890bdd55bf5d9159124ac277de174114b7b35f1c	experiments/durable-follow-up/reference-scc.mjs	suspended-factory/reference-scc.mjs
+rpc	890bdd55bf5d9159124ac277de174114b7b35f1c	experiments/durable-follow-up/lexical-callable-fixtures/suspended/barrel.mjs	suspended-factory/lexical-callable-fixtures/suspended/barrel.mjs
+rpc	890bdd55bf5d9159124ac277de174114b7b35f1c	experiments/durable-follow-up/lexical-callable-fixtures/suspended/entry.mjs	suspended-factory/lexical-callable-fixtures/suspended/entry.mjs
+rpc	890bdd55bf5d9159124ac277de174114b7b35f1c	experiments/durable-follow-up/lexical-callable-fixtures/suspended/native.mjs	suspended-factory/lexical-callable-fixtures/suspended/native.mjs
+rpc	890bdd55bf5d9159124ac277de174114b7b35f1c	experiments/durable-follow-up/lexical-callable-fixtures/suspended/producer.mjs	suspended-factory/lexical-callable-fixtures/suspended/producer.mjs
+rpc	890bdd55bf5d9159124ac277de174114b7b35f1c	experiments/durable-follow-up/lexical-callable-fixtures/suspended/side.mjs	suspended-factory/lexical-callable-fixtures/suspended/side.mjs

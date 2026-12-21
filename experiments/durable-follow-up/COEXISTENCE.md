@@ -980,3 +980,12 @@ grammar, not an arbitrary regex engine or callback interface. Unsupported
 grammar and invalid binding fail before execution, and another valid
 artifact or caller override cannot replace the registration. Only
 Boolean and numeric observations cross the wire.
+
+Exact `890bdd55` retains two owned mutable activations across the module
+await. Diagnostic projections show two distinct allocations with values
+[10,7], then [16,10] after successful resume. Rejection keeps [10,7]
+and never publishes a typed export, while lifecycle status remains
+visible. Native suspension and final traces agree. The earlier mutable
+factory runs in the same wire batch. Only allocation counts and scalar
+values are inspected; no closure identity handle, caller snapshot, or
+cross-owner receipt can resume the invocation.

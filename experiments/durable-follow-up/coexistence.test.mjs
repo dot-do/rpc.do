@@ -6811,3 +6811,86 @@ test('registered RegExp runs preserve alias state and allocate fresh cases witho
     assert.deepEqual(calls,readers.map(([owner])=>owner))
   }finally{globalThis.fetch=saved}
 })
+
+test('owned closure activations persist through module await without exposing a handle or early port',async()=>{
+  const {execFileSync}=await import('node:child_process')
+  const {compileNamespaceSourceMapping:compile}=await load('suspended-factory/linked-source-manifest.mjs')
+  const {createLinkedModuleStepper:stepper,requiredLinkedEnvelopeCapability:required}=await load('suspended-factory/linked-module-envelope.mjs')
+  const oldCompiler=await load('mutable-factory/linked-source-manifest.mjs'),oldReader=await load('mutable-factory/linked-module-envelope.mjs')
+  const dir='suspended-factory/lexical-callable-fixtures/suspended',entry='./entry.mjs'
+  const fixture=(path,names)=>Object.fromEntries(names.map((n)=>['./'+n+'.mjs',readFileSync(resolve(root,path,n+'.mjs'),'utf8')]))
+  const source=fixture(dir,['entry','producer','barrel','side'])
+  const good=compile(source,entry).envelope
+  const fail=compile({...source,'./producer.mjs':source['./producer.mjs'].replace('pause(1)','pause(0)')},entry).envelope
+  const profile=required(good)
+  assert.match(profile,/\+mutable-parameter-factory\+capture-checkpoint$/)
+  const earlier=oldCompiler.compileNamespaceSourceMapping(fixture('mutable-factory/lexical-callable-fixtures/mutable',['entry','maker','bridge']),entry)
+  const port={module:entry,export:'latest',type:'number',cell:entry+':latest'}
+  const priorPort={module:entry,export:'answer',type:'number',cell:entry+':answer'}
+  const registered=new Map([['resolve',good],['reject',fail]]),live=new Map(),published=[]
+  let requests=0
+  class Endpoint extends RpcTarget{
+    open(owner,reader,artifact){
+      assert(reader===profile&&registered.has(owner)&&!live.has(owner),'wrong capture owner or reader')
+      const plan=registered.get(owner)
+      assert.deepEqual(artifact,plan,'incorrect registered capture artifact')
+      live.set(owner,{machine:stepper(plan,{exportRead:port}),cursor:0})
+      return {owner,cursor:0}
+    }
+    advance(owner,receipt,...extras){
+      assert.equal(extras.length,0,'caller snapshot cannot resume closure')
+      const state=live.get(owner)
+      assert(state,'wrong capture owner')
+      assert.deepEqual(receipt,{owner,cursor:state.cursor},'wrong capture receipt')
+      const transition=state.machine.step()
+      assert(transition,'no owned capture step')
+      const captures=transition.after.capturedParameters
+      assert.deepEqual(captures.map(({closure})=>closure),['./producer.mjs:work','./producer.mjs:peer'])
+      return {receipt:{owner,cursor:++state.cursor},
+        allocations:{distinct:new Set(captures.map(({closure})=>closure)).size,values:captures.map(({value})=>value)},
+        entry:transition.after.modules.find(({url})=>url===entry).status,
+        exportState:transition.after.cells.find(({id})=>id===port.cell).contents.kind,
+        observations:transition.signals.filter(({kind})=>kind==='observe').map(({value})=>value.value)}
+    }
+    read(owner){
+      const result=live.get(owner).machine.result()
+      if(result.output)published.push([owner,result.output.value])
+      return result
+    }
+    previous(){return oldReader.runLinkedModuleEnvelope(earlier.envelope,{exportRead:priorPort})}
+  }
+  const saved=globalThis.fetch,endpoint=new Endpoint()
+  globalThis.fetch=(url,init)=>{requests++;return newHttpBatchRpcResponse(new Request(url,init),endpoint)}
+  try{
+    const rpc=RPC(http('https://fixture.invalid/owned-suspended-capture'))
+    await assert.rejects(async()=>rpc.open('resolve',profile,fail),/incorrect registered capture artifact/)
+    await assert.rejects(async()=>rpc.open('resolve',oldReader.requiredLinkedEnvelopeCapability(earlier.envelope),good),/wrong capture owner or reader/)
+    const before=requests
+    const [a,b,old]=await Promise.all([rpc.open('resolve',profile,good),rpc.open('reject',profile,fail),rpc.previous()])
+    assert.equal(requests-before,1)
+    assert.deepEqual(old.trace.map(([,v])=>v),[10,10,13])
+    const start=await Promise.all([a,b].map((ticket)=>rpc.advance(ticket.owner,ticket)))
+    for(const update of start){
+      assert.deepEqual(update.allocations,{distinct:2,values:[10,7]})
+      assert.equal(update.entry,'waiting')
+      assert.equal(update.exportState,'uninitialized')
+      await assert.rejects(async()=>rpc.read(update.receipt.owner),/queued jobs/)
+    }
+    await assert.rejects(async()=>rpc.advance('resolve',start[1].receipt),/wrong capture receipt/)
+    await assert.rejects(async()=>rpc.advance('resolve',start[0].receipt,start[1]),/caller snapshot cannot resume/)
+    assert.deepEqual(published,[])
+    const after=await Promise.all(start.map(({receipt})=>rpc.advance(receipt.owner,receipt)))
+    assert.deepEqual(after.map(({allocations})=>allocations),[{distinct:2,values:[16,10]},{distinct:2,values:[10,7]}])
+    assert.equal(after[1].entry,'FixtureRejection')
+    assert.equal(after[1].exportState,'uninitialized')
+    const results=await Promise.all([rpc.read('resolve'),rpc.read('reject')])
+    for(const [i,result] of results.entries()){
+      const native=JSON.parse(execFileSync('node',['--max-old-space-size=32',resolve(root,dir,'native.mjs'),i?'reject':'resolve'],
+        {timeout:2000,maxBuffer:8192,env:{PATH:process.env.PATH}}))
+      assert.deepEqual({pending:start[i].observations,trace:result.trace.map(([,v])=>v),
+        ...(i?{reason:'fixture'}:{latest:result.output.value})},native)
+    }
+    assert.deepEqual(published,[['resolve',results[0].output.value]])
+    assert(!Object.hasOwn(results[1],'output'))
+  }finally{globalThis.fetch=saved}
+})
