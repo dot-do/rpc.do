@@ -2631,3 +2631,18 @@ export. The actual socketless registered batch includes the unchanged v5
 byte vector, rejects cross-owner vectors and external receipts, and exposes
 only public effects and outcome. Neither checkpoint restoration nor live
 cursor persistence is tested here.
+
+### Live private cursor across one intrinsic suspension
+
+Pin primitives `d7d4862e6f65883303b53478d4c10717fa030cde` and RPC
+`7cc070f0bc386bd0c75dd470ae2f0bd702090758`. In a local setup where those
+objects live in separate clones, pass their local paths as
+`CURSOR_PRIMITIVES_REPO` and `CURSOR_RPC_REPO` when staging the manifest.
+The same authored strict TS 5.9.3 fixture bytes drive both independent
+and linked runners. Their private cursor retains its array identity
+across the await, then sees the appended 9 or 0; rejection leaves cursor
+index and array length at 1 with no export. The one registered socketless
+Cap’n Web batch also admits the prior v6 vector unchanged and refuses
+cross-owner substitutes or external receipts. Wire results withhold
+private cursor and queue details; this is not durable restoration or
+general iterator conformance.

@@ -6027,3 +6027,5 @@ rpc	f90e067b3979d99e6bfde7bf9108c325d1542d9d	experiments/durable-follow-up/lexic
 rpc	f90e067b3979d99e6bfde7bf9108c325d1542d9d	experiments/durable-follow-up/lexical-callable-fixtures/owned-record/class-array-multi-resume/second-reject/typed/entry.mts	owned-resume83-wire/fixtures/second-reject/typed/entry.mts
 rpc	f90e067b3979d99e6bfde7bf9108c325d1542d9d	experiments/durable-follow-up/lexical-callable-fixtures/owned-record/class-array-multi-resume/success/emitted/entry.mjs	owned-resume83-wire/fixtures/success/emitted/entry.mjs
 rpc	f90e067b3979d99e6bfde7bf9108c325d1542d9d	experiments/durable-follow-up/lexical-callable-fixtures/owned-record/class-array-multi-resume/success/typed/entry.mts	owned-resume83-wire/fixtures/success/typed/entry.mts
+cursor-rpc	7cc070f0bc386bd0c75dd470ae2f0bd702090758	experiments/durable-follow-up/cursor-resume-program-cut-adapter.mjs	owned-resume83-wire/cursor-resume-program-cut-adapter.mjs
+cursor-primitives	d7d4862e6f65883303b53478d4c10717fa030cde	experiments/inline-program/cursor-resume-program-cut.mjs	owned-resume83-wire/cursor-resume-program-cut.mjs
