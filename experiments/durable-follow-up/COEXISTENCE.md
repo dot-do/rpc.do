@@ -542,3 +542,7 @@ The mixed heap cohort also checks the scoped Module intrinsic binding
 profile. Scalar await initializes or writes its defining cell only on a
 successful owned resume. Rejection retains TDZ or prior value; the parent
 stays pending until settlement and output matches the native fixture.
+
+A two-node cycle crosses the pause as an ordinary JSON checkpoint with
+numeric references. Native identity observations and the scoped mutation
+match; forged cycle links and an escaped object result are refused.

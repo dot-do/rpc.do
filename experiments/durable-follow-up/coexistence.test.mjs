@@ -3455,10 +3455,13 @@ test('pending race preserves arrival ownership across distinct Module and Functi
   }finally{globalThis.fetch=saved}
 })
 
-for(const reference of [false,true]) test(`bounded heap identity survives wire pause: ${reference?'own reference':'direct alias'}`,async()=>{
+for(const mode of ['alias','reference','cycle']) test(`bounded heap identity survives wire pause: ${mode}`,async()=>{
+  const cycle=mode==='cycle',reference=mode==='reference'
   const {lowerPause}=await load('stepped-function/portable-pause.mjs')
   const {startSteppedPauseFunction:start,stepExplicitState:step}=await load('stepped-function/portable-step-state.mjs')
-  const source=reference
+  const source=cycle
+    ? "export async function run(cell){try{const a={score:cell}, b={score:cell,link:a}, c=b; a.link=b; observe(a.link.link===a); observe(c.link.link===c); a.link.link.score = await pause('delta'); return a.score + c.score;}finally{observe(cell);}}"
+    : reference
     ? "export async function run(cell){try{const a={score:cell}, b={score:cell,link:a}, c=b; observe(a.score === b.score); observe(a === b); observe(c===b); observe(c.link===a); c.link.score = a.score + await pause('delta'); return a.score + b.score;}finally{observe(cell);}}"
     : "export async function run(cell){try{const a={score:cell}, b=a; observe(a === b); b.score = b.score + await pause('delta'); return a.score;}finally{observe(cell);}}"
   const options={functionPort:true,settledAwait:true}
@@ -3476,7 +3479,7 @@ for(const reference of [false,true]) test(`bounded heap identity survives wire p
   const port={module:'./c.js',export:'latest',cell:'./m1.js:val',type:'number'}
   const published=[]
   for(const unsupported of [source.replace('score:cell','get score(){return cell;}'),
-    reference?source.replace('link:a','link:b'):source.replace('return a.score','return a')])assert.throws(()=>lowerPause(unsupported,options),/Outside/)
+    cycle?source.replace('return a.score + c.score','return a'):reference?source.replace('link:a','link:b'):source.replace('return a.score','return a')])assert.throws(()=>lowerPause(unsupported,options),/Outside/)
   let owner
   class Endpoint extends RpcTarget{
     capabilities(){return [cap,bindCap]}
@@ -3514,14 +3517,14 @@ for(const reference of [false,true]) test(`bounded heap identity survives wire p
     await assert.rejects(async()=>rpc.start(cap,{score:4}),/Outside/)
     const edge=await rpc.start(cap,4)
     assert.equal(edge.label,'delta')
-    const heap=(value)=>reference ? {bindings:[0,1,1],objects:[
-      {id:0,field:'score',value},{id:1,field:'score',value:4,reference:{field:'link',target:0}},
+    const heap=(value)=>reference||cycle ? {bindings:[0,1,1],objects:[
+      {id:0,field:'score',value,...(cycle?{reference:{field:'link',target:1}}:{})},{id:1,field:'score',value:4,reference:{field:'link',target:0}},
     ]} : {bindings:[0,0],objects:[{id:0,field:'score',value}]}
     assert.deepEqual(edge.checkpoint.heap,heap(4))
-    assert.deepEqual(edge.checkpoint.frame.operands,[4])
-    assert.deepEqual(edge.checkpoint.tape,reference?[true,false,true,true]:[true])
-    const reply={kind:'resolve',value:reference?3:7,step:edge.step}
-    const mutations=reference?[(h)=>{h.objects[1].reference.target=1},(h)=>{h.bindings[2]=0}]:
+    assert.deepEqual(edge.checkpoint.frame.operands,cycle?[]:[4])
+    assert.deepEqual(edge.checkpoint.tape,cycle?[true,true]:reference?[true,false,true,true]:[true])
+    const reply={kind:'resolve',value:cycle?9:reference?3:7,step:edge.step}
+    const mutations=cycle?[(h)=>{h.objects[0].reference.target=0},(h)=>{h.objects[0].reference.target=2}]:reference?[(h)=>{h.objects[1].reference.target=1},(h)=>{h.bindings[2]=0}]:
       [(h)=>{h.bindings[1]=1},(h)=>{h.objects[0].id=1},(h)=>{h.objects[0].value=99}]
     for(const mutate of mutations){
       const forged=copy(edge.checkpoint)
@@ -3531,6 +3534,13 @@ for(const reference of [false,true]) test(`bounded heap identity survives wire p
     }
     const observations=[]
     const native=async(cell)=>{
+      if(cycle){
+        try{const a={score:cell},b={score:cell,link:a},c=b;a.link=b
+          observations.push(a.link.link===a,c.link.link===c)
+          a.link.link.score=await Promise.resolve(9)
+          return a.score+c.score
+        }finally{observations.push(cell)}
+      }
       if(reference) {
         try{const a={score:cell},b={score:cell,link:a},c=b
           observations.push(a.score===b.score,a===b,c===b,c.link===a)
@@ -3545,7 +3555,7 @@ for(const reference of [false,true]) test(`bounded heap identity survives wire p
     if(reference)await assert.rejects(async()=>rpc.module({...plans[0],format:oldCap}),/Invalid linked intrinsic awaited binding/)
     assert.deepEqual(published,[])
     const [heapResult,...bindings]=await Promise.all([rpc.resume(cap,copy(edge.checkpoint),reply),...plans.map((m)=>rpc.module(m))])
-    assert.deepEqual(heapResult,{heap:heap(reference?7:11),outcome:expected})
+    assert.deepEqual(heapResult,{heap:heap(cycle?9:reference?7:11),outcome:expected})
     for(const [i,{jobs,result}] of bindings.entries()){
       const before=i<2?{kind:'uninitialized'}:{kind:'number',value:1}
       const read=(j)=>j.after.cells.find(({id})=>id===port.cell).contents
