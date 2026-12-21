@@ -90,8 +90,10 @@ function admitEvent(event){
   const value=Object.fromEntries(Object.entries(descriptors).map(([k,d])=>[k,d.value]))
   need(value.format===eventFormat)
   if(value.kind==='tick')need(exact(value,'format,kind'))
-  else if(value.kind==='next')need(exact(value,'format,id,kind,value')&&Number.isInteger(value.id)&&integer(value.value))
-  else need(exact(value,'format,kind,step,value')&&value.kind==='fixture-resolve'&&value.step===0&&integer(value.value))
+  else if(value.kind==='next'||value.kind==='return')need(exact(value,'format,id,kind,value')&&Number.isInteger(value.id)&&integer(value.value))
+  else need(exact(value,'format,kind,step,value')&&value.step===0&&
+    (value.kind==='fixture-resolve'&&integer(value.value)||value.kind==='fixture-reject'&&
+      (integer(value.value)||typeof value.value==='string'&&value.value.length<=80)))
   return Object.freeze(value)
 }
 
@@ -102,15 +104,15 @@ export function startAsyncGenerator(plan,input){
 function transition(plan,state,event){
   const frame=state.frame
   const current=()=>state.queue[0]
-  const schedule=()=>{if(current())state.jobs.push({kind:'run-next',id:current().id})}
-  if(event.kind==='next'){
+  const schedule=()=>{if(current())state.jobs.push({kind:current().kind==='return'?'run-return':'run-next',id:current().id})}
+  if(event.kind==='next'||event.kind==='return'){
     need(event.id===state.nextId&&state.nextId<5&&state.queue.length<2)
     state.nextId++
-    state.queue.push({id:event.id,value:event.value})
+    state.queue.push({id:event.id,value:event.value,...(event.kind==='return'?{kind:'return'}:{})})
     if(state.queue.length===1)schedule()
-  } else if(event.kind==='fixture-resolve'){
+  } else if(event.kind==='fixture-resolve'||event.kind==='fixture-reject'){
     need(frame.status==='await'&&state.jobs.length===0&&current())
-    state.jobs.push({kind:'resume-fixture',id:current().id,value:event.value})
+    state.jobs.push({kind:'resume-fixture',id:current().id,value:event.value,...(event.kind==='fixture-reject'?{abrupt:true}:{})})
     frame.status='await-received'
   } else {
     need(state.jobs.length===1&&current())
@@ -142,17 +144,25 @@ function transition(plan,state,event){
         if(plan.code[frame.pc][2])frame.cell=current().value
         frame.pc++;advance()
       }
+    } else if(job.kind==='run-return'){
+      need(['start','yield','done'].includes(frame.status))
+      if(frame.status==='yield')state.observations.push(frame.cell)
+      frame.status='done'
+      state.jobs.push({kind:'settle-next',id:job.id,done:true,value:current().value})
     } else if(job.kind==='resume-fixture'){
       need(frame.status==='await-received')
-      frame.cell=job.value
-      frame.pc++;advance()
+      if(job.abrupt){
+        state.observations.push(frame.cell)
+        frame.status='done'
+        state.jobs.push({kind:'settle-next',id:job.id,done:true,throw:job.value})
+      } else {frame.cell=job.value;frame.pc++;advance()}
     } else if(job.kind==='yield-reaction'){
       need(frame.status==='yield-pending')
       frame.status='yield'
       state.jobs.push({kind:'settle-next',id:job.id,done:false,value:job.value})
     } else {
       need(job.kind==='settle-next')
-      state.results.push({id:job.id,done:job.done,value:job.value})
+      state.results.push({id:job.id,done:job.done,...(Object.hasOwn(job,'throw')?{throw:job.throw}:{value:job.value})})
       state.queue.shift()
       schedule()
     }

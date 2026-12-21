@@ -46,3 +46,56 @@ test('async generator queues competing next requests without stealing fixture or
   for(const excluded of [source.replace("pause('load')",'Promise.resolve(cell)'),source.replace('yield cell','yield* cell')])
     assert.throws(()=>lowerAsyncGenerator(excluded),/Outside/)
 })
+
+test('fixture rejection settles the first request and never poisons the queued next',async()=>{
+  const plan=clone(lowerAsyncGenerator(source))
+  const tape=[]
+  let reject
+  const awaited=new Promise((_,r)=>{reject=r})
+  async function* native(cell){try{cell=await awaited;yield cell;return cell}finally{tape.push(cell)}}
+  const reference=native(4)
+  const actual=[]
+  const requests=[
+    reference.next(0).then(r=>actual.push({id:0,...r}),error=>actual.push({id:0,done:true,throw:error})),
+    reference.next(9).then(r=>actual.push({id:1,...r,value:r.value===undefined?{kind:'undefined'}:r.value})),
+  ]
+  let state=startAsyncGenerator(plan,4)
+  const step=(kind,fields)=>{const next=stepAsyncGenerator(plan,clone(state),event(kind,fields));state=next.state;return next}
+  step('next',{id:0,value:0});step('tick');step('next',{id:1,value:9})
+  step('fixture-reject',{step:0,value:'fail'})
+  const forged=clone(state);delete forged.jobs[0].abrupt
+  assert.throws(()=>stepAsyncGenerator(plan,forged,event('tick')),/Outside/)
+  step('tick');assert.deepEqual(state.results,[])
+  step('tick');assert.deepEqual(state.results,[{id:0,done:true,throw:'fail'}])
+  while(state.jobs.length)step('tick')
+  reject('fail');await Promise.all(requests)
+  assert.deepEqual(state.results,actual)
+  assert.deepEqual(state.observations,tape)
+})
+
+test('queued return follows the active next and only then executes finally',async()=>{
+  const plan=clone(lowerAsyncGenerator(source))
+  const tape=[]
+  let resolve
+  const wait=new Promise(r=>{resolve=r})
+  async function* native(cell){try{cell=await wait;yield cell;return cell}finally{tape.push(cell)}}
+  const reference=native(4),results=[]
+  const first=reference.next(0).then(r=>results.push({id:0,...r}))
+  const second=reference.return(19).then(r=>results.push({id:1,...r}))
+  let state=startAsyncGenerator(plan,4)
+  const step=(kind,fields)=>{const next=stepAsyncGenerator(plan,clone(state),event(kind,fields));state=next.state;return next}
+  step('next',{id:0,value:0});step('tick');step('return',{id:1,value:19})
+  step('fixture-resolve',{step:0,value:8})
+  step('tick');step('tick');step('tick')
+  assert.deepEqual(state.results,[{id:0,done:false,value:8}])
+  assert.deepEqual(state.observations,[])
+  step('tick');assert.deepEqual(state.observations,[8]);assert.equal(state.results.length,1)
+  step('tick')
+  resolve(8);await Promise.all([first,second])
+  assert.deepEqual(state.results,results)
+  assert.deepEqual(state.observations,tape)
+  let unstarted=startAsyncGenerator(plan,4)
+  unstarted=stepAsyncGenerator(plan,unstarted,event('return',{id:0,value:1})).state
+  while(unstarted.jobs.length)unstarted=stepAsyncGenerator(plan,unstarted,event('tick')).state
+  assert.deepEqual(unstarted.observations,[])
+})

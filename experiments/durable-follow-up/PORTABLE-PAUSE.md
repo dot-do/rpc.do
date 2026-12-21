@@ -838,5 +838,9 @@ and scheduler ticks; up to two requests can be outstanding. A
 competing next cannot settle before the active request. Internal
 resume, yield reaction, and next settlement are distinct replayable
 jobs. This is a clockless fixture scheduler, not general Promise
-microtasks; async delegation, injected throw/return, rejection, and
-arbitrary await expressions are not included.
+microtasks. Fixture rejection runs finally and settles the active
+request abruptly; a later next sees the completed generator. A
+numeric return request can queue behind an active next and closes a
+yielding generator only after the earlier settlement. Unstarted
+return skips cleanup. Async delegation, injected throw, source catch,
+and arbitrary await expressions are not included.
