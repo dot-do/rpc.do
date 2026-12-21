@@ -20761,3 +20761,107 @@ test('linked intrinsic sibling /2 keeps first root failure and distinct leaf fai
     assert.deepEqual(published,['v1'])
   }finally{globalThis.fetch=saved}
 })
+
+test('linked dependency DAG schedules shared and dependent intrinsic owners through actual mixed wire',async()=>{
+  const {compileStaticGraph:compile}=await load('intrinsic-diamond-wire/static-esm-graph.mjs')
+  const reader=await load('intrinsic-diamond-wire/linked-module-envelope.mjs')
+  const dir='intrinsic-diamond-wire/lexical-callable-fixtures/intrinsic-diamond'
+  const sibDir='linked-intrinsic-siblings-wire/lexical-callable-fixtures/intrinsic-interleave'
+  const entry='./entry.mjs',shared='./shared.mjs',left='./left.mjs',right='./right.mjs'
+  const read=(path,names)=>Object.fromEntries(names.map(name=>[name,readFileSync(resolve(root,path,name),'utf8')]))
+  const profile={asyncDag:'intrinsic-dependency-dag',namespaces:true}
+  const port={exportRead:{module:entry,export:'latest',cell:entry+':latest',type:'number'}}
+  const make=(source,opts=profile)=>reader.lowerLinkedModuleEnvelope(compile(source,entry,opts))
+  const rows=[
+    ['success',read(dir+'/success',[entry,left,right,shared]),[1,11,2,3,22,99],undefined],
+    ['sharedreject',read(dir+'/sharedreject',[entry,left,right,shared]),[1],[shared,61]],
+    ['leftreject',read(dir+'/leftreject',[entry,left,right,shared]),[1,11,2,3],[left,62]],
+    ['sibling',read(sibDir,[entry,left,right]),[1,2,22,11,99],undefined],
+  ]
+  const {execFileSync}=await import('node:child_process')
+  const native=(path,file,mode)=>JSON.parse(execFileSync('node',['--max-old-space-size=32',resolve(root,path,file),mode],
+    {timeout:2000,maxBuffer:8192,env:{PATH:process.env.PATH}}))
+  const lanes=new Map(rows.map(([name,source,trace,failure])=>{
+    const envelope=make(source),descriptor=reader.describeLinkedModuleCapability(envelope)
+    assert.equal(descriptor.capability,reader.linkedIntrinsicDependencyDagFormat)
+    assert.deepEqual(descriptor.intrinsicReadiness,{owners:name==='sibling'?[left,right]:[shared,left],
+      initiallyReady:name==='sibling'?[left,right]:[shared],terminalRejections:failure?1:0})
+    const machine=reader.createLinkedModuleStepper(envelope,port),records=[]
+    for(let step;(step=machine.step());)records.push(step)
+    const outcome=machine.result(),initial=records[0].after
+    assert.deepEqual(initial.queue.map(({url,kind})=>[url,kind]),descriptor.intrinsicReadiness.initiallyReady.map(url=>[url,'then']))
+    if(name!=='sibling'){
+      assert.deepEqual(initial.records.find(record=>record.id===shared).parents,[left,right])
+      assert.deepEqual([left,right].map(id=>initial.records.find(record=>record.id===id).pending),[1,1])
+      const settle=records.findIndex(record=>record.job.url===shared&&record.job.kind==='settle')
+      const next=records.findIndex(record=>record.job.url===left&&record.job.kind==='then')
+      assert(settle>=0)
+      assert(failure?.[0]===shared?next===-1:next>settle)
+      const sourceObservations=records.flatMap(record=>record.signals.filter(signal=>signal.kind==='observe'&&signal.module===shared))
+      assert.deepEqual(sourceObservations.map(signal=>signal.value.value),failure?.[0]===shared?[1]:[1,11])
+      const before=records.slice(0,settle).flatMap(record=>record.signals.filter(signal=>signal.kind==='observe'))
+      assert(before.every(signal=>signal.module===shared))
+      assert.equal(records[settle-1].after.cells.find(cell=>cell.id===port.exportRead.cell).contents.kind,'uninitialized')
+    }
+    const expected=native(name==='sibling'?sibDir:dir,name==='sibling'?'native-wire.mjs':'native.mjs',name==='sibling'?'success':name)
+    assert.deepEqual(expected.observed,trace)
+    assert.deepEqual([outcome.rejectionOrigin,outcome.rejection],failure??[undefined,undefined])
+    assert.equal(outcome.output?.value,failure?undefined:100)
+    assert.equal(records.at(-1).after.cells.find(cell=>cell.id===port.exportRead.cell).contents.kind,failure?'uninitialized':'number')
+    assert.deepEqual({status:outcome.status,observed:outcome.trace.map(([,value])=>value),
+      ...(outcome.output?{latest:outcome.output.value}:{rejection:outcome.rejection})},expected)
+    assert.throws(()=>reader.createLinkedModuleStepper(envelope,{fixtureReplies:[]}),/does not admit fixture replies/)
+    const replay={format:reader.linkedReplayWitnessFormat,envelope,prefix:copy(records)}
+    assert.deepEqual(reader.replayLinkedModulePrefix(envelope,replay,port).result,outcome)
+    return [name,{request:{envelope,descriptor},outcome,replay}]
+  }))
+  const old=await load('linked-intrinsic-siblings-wire/static-esm-graph.mjs')
+  const oldReader=await load('linked-intrinsic-siblings-wire/linked-module-envelope.mjs')
+  const oldSource=rows.at(-1)[1],oldOpts={...profile,asyncDag:'intrinsic-siblings-dag'}
+  const legacy=oldReader.lowerLinkedModuleEnvelope(old.compileStaticGraph(oldSource,entry,oldOpts))
+  const legacyNow=make(oldSource,oldOpts)
+  assert.equal(JSON.stringify(legacyNow),JSON.stringify(legacy))
+  lanes.set('legacy',{request:{envelope:legacy,descriptor:reader.describeLinkedModuleCapability(legacy)},
+    outcome:oldReader.runLinkedModuleEnvelope(legacy,port)})
+  const published=[],ran=[],attested=[]
+  const find=request=>{
+    const registered=[...lanes].find(([,lane])=>JSON.stringify(lane.request.envelope)===JSON.stringify(request.envelope))
+    assert(registered,'not a registered dependency artifact')
+    return registered
+  }
+  class Endpoint extends RpcTarget{
+    run(request,options){
+      const [name]=find(request)
+      assert.deepEqual(options,port,'no caller host or alternate export rights')
+      const result=reader.runLinkedModuleDispatch(request,options)
+      ran.push(name)
+      if(result.output)published.push(name)
+      return result
+    }
+    inspect(request,witness){
+      const [name,lane]=find(request)
+      const replay=reader.replayLinkedModulePrefix(lane.request.envelope,witness,port)
+      attested.push(name)
+      return replay.result
+    }
+  }
+  const saved=globalThis.fetch,endpoint=new Endpoint();let requests=0
+  globalThis.fetch=(url,init)=>{requests++;return newHttpBatchRpcResponse(new Request(url,init),endpoint)}
+  try{
+    const rpc=RPC(http('https://fixture.invalid/intrinsic-dependency'))
+    const diamond=lanes.get('success'),sibling=lanes.get('sibling'),stale=copy(diamond.replay)
+    stale.prefix[0].after.queue[0].url=left
+    const jobs=[...lanes.values()].map(({request})=>rpc.run(request,port))
+    const rejected=[
+      assert.rejects(async()=>rpc.run({...diamond.request,descriptor:sibling.request.descriptor},port),/descriptor mismatch/),
+      assert.rejects(async()=>rpc.run(diamond.request,{...port,fixtureReplies:[]}),/no caller host/),
+      assert.rejects(async()=>rpc.inspect(diamond.request,stale),/prefix mismatch/),
+      assert.rejects(async()=>rpc.inspect(sibling.request,diamond.replay),/envelope mismatch/)]
+    const [results]=await Promise.all([Promise.all(jobs),Promise.all(rejected)])
+    assert.equal(requests,1)
+    assert.deepEqual(copy(results),[...lanes.values()].map(lane=>lane.outcome))
+    assert.deepEqual(ran,[...lanes.keys()])
+    assert.deepEqual(attested,[])
+    assert.deepEqual(published,['success','sibling','legacy'])
+  }finally{globalThis.fetch=saved}
+})

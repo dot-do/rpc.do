@@ -2330,3 +2330,7 @@ Exact `24d0b2bd66075a6718b10281f91c289797d3a0c4` is the successor to the earlier
 ### Competing sibling failures in the linked /2 profile
 
 Exact `d6c8b0a473b33b6a6c05051b7f40008cfe67c29a` adds two competing failing owners without changing transport commands. Native and wire agree across four fixtures: shallower failure wins regardless of import order; reversing equal-depth import order reverses the winner. Each leaf keeps its own reason while the root's first propagated failure remains stable across the second leaf settlement. No /2 fixture initializes or publishes the root export. Forged origin/cross-artifact replay, wrong descriptor, and caller queue inputs fail without advancing any recorded inspection. The exact /1 artifact and descriptor coexist in the same batch and still return success.
+
+### Bounded intrinsic dependency DAG readiness
+
+Exact `a1df2c8a205ab3d23fb657f4c7b3ed44d10b1679` uses the same dispatch for an ordinary sibling graph and a diamond. One shared module starts once, both dependents wait for it, and the delayed owner's first job occurs only after shared settlement. Native and wire match success [1,11,2,3,22,99]/100, shared rejection [1]/61, and delayed rejection [1,11,2,3]/62. Neither failed parent initializes its export. The readiness descriptor and replay evidence cannot add runtime authority: changed descriptor, stale queue evidence, different artifact, and host replies all fail. The original /1 sibling artifact runs unchanged in the same batch.
