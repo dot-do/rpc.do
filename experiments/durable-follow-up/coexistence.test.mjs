@@ -16597,3 +16597,93 @@ test('strict default arguments preserve raw supplied slots and independent initi
     assert.deepEqual(published,['tuple','renamed','older-tuple','older-forward','older-unary'])
   }finally{globalThis.fetch=saved}
 })
+
+test('named early return admits only the chosen typed branch and retains local scope',async()=>{
+  const {execFileSync}=await import('node:child_process')
+  const {compileNamespaceSourceMapping:compile}=await load('strict-early-return-wire/linked-source-manifest.mjs')
+  const reader=await load('strict-early-return-wire/linked-module-envelope.mjs')
+  const entry='./entry.mjs'
+  const outputRead=type=>({module:entry,export:'latest',type,cell:entry+':latest'})
+  const exportRead=outputRead('number')
+  const dir='strict-early-return-wire/lexical-callable-fixtures/strict-early-return'
+  const olderPath='strict-default-args-wire/lexical-callable-fixtures/strict-default-arguments'
+  const unaryPath='expression-call-wire/lexical-callable-fixtures/expression-call'
+  const read=path=>Object.fromEntries(['entry','side'].map(name=>['./'+name+'.mjs',
+    readFileSync(resolve(root,path,name+'.mjs'),'utf8')]))
+  const source=read(dir),lanes=new Map()
+  const add=(key,compiled)=>{
+    const {envelope:artifact,manifest}=compiled,profile=reader.requiredLinkedEnvelopeCapability(artifact)
+    assert.equal(manifest.capability,profile)
+    lanes.set(key,{artifact,profile})
+  }
+  add('tuple',compile(source,entry))
+  add('renamed',compile({...source,[entry]:source[entry].replaceAll(/\bresult\b/g,'held')},entry))
+  const lane=lanes.get('tuple')
+  assert.match(lane.profile,/\+bounded-strict-default-arguments\+/)
+  assert.notDeepEqual(lane.artifact,lanes.get('renamed').artifact)
+  const forged=structuredClone(lane.artifact)
+  forged.modules.find(({url})=>url===entry).steps.find(op=>op[1]===entry+':inspect')[2][1][3]=['local','result']
+  assert.throws(()=>reader.createLinkedModuleStepper(forged,{exportRead}),/linked defining callable declaration/)
+  assert.throws(()=>compile({...source,[entry]:source[entry].replace('h(b + 2)','result')},entry),/bounded expression tree/)
+  for(const [owner,prefix,path] of [['older-tuple','strict-default-args-wire',olderPath],['older-forward','rest-spread-wire','rest-spread-wire/lexical-callable-fixtures/rest-spread'],['older-unary','expression-call-wire',unaryPath]]){
+    const {compileNamespaceSourceMapping:olderCompile}=await load(prefix+'/linked-source-manifest.mjs')
+    const sources=read(path),prior=olderCompile(sources,entry),current=compile(sources,entry)
+    assert.equal(JSON.stringify(current.envelope),JSON.stringify(prior.envelope))
+    assert.equal(JSON.stringify(current.manifest),JSON.stringify(prior.manifest))
+    add(owner,prior)
+  }
+  const completed=[],published=[]
+  class Endpoint extends RpcTarget{
+    run(owner,profile,artifact,...extra){
+      assert.equal(extra.length,0,'no caller arguments or closure')
+      const registration=lanes.get(owner)
+      assert(registration&&registration.profile===profile,'wrong tuple reader')
+      assert.deepEqual(artifact,registration.artifact,'wrong registered tuple artifact')
+      const currentRead=exportRead
+      const machine=reader.createLinkedModuleStepper(registration.artifact,{exportRead:currentRead}),signals=[],records=[]
+      for(let step;(step=machine.step());){records.push(step);signals.push(...step.signals)}
+      const out=machine.result(),trace=out.trace.map(([,value])=>value)
+      assert(trace.every(value=>typeof value==='boolean'||Number.isInteger(value)&&value>=0))
+      completed.push(owner)
+      if(owner==='tuple'||owner==='renamed'){
+        const calls=signals.filter(signal=>signal.kind==='bounded-ordinary-call')
+        const local=owner==='tuple'?'result':'held'
+        assert.deepEqual(calls.map(call=>call.events.find(([op])=>op==='branch')[2]),[true,true,false,true])
+        assert.deepEqual(calls.map(call=>call.events.filter(([op,,name])=>op==='initialize-local'&&name===local).length),[1,1,0,1])
+        assert.deepEqual(calls.map(call=>call.events.filter(([op])=>op==='observe').map(([,id,value])=>[id,value])),
+          [[['./entry.mjs:g',3]],[['./entry.mjs:g',3]],[['./entry.mjs:h',2]],[['./entry.mjs:g',2]]])
+        const witness={format:reader.linkedReplayWitnessFormat,envelope:registration.artifact,prefix:copy(records)}
+        assert.deepEqual(reader.replayLinkedModulePrefix(registration.artifact,witness,{exportRead:currentRead}).result,out)
+      }else if(owner==='older-forward'){
+        assert.deepEqual(signals.filter(signal=>signal.kind==='bounded-ordinary-call')
+          .map(signal=>signal.events.find(([kind])=>kind==='argument-spread-rest')[2]),[
+            [8],[8,{kind:'undefined'}],[8,{kind:'undefined'},9],[7,{kind:'undefined'},8],
+          ])
+      }
+      if(out.output){published.push(owner);return {trace,latest:out.output.value}}
+      assert.equal(out.status,'SourceThrow')
+      return {trace,error:signals.find(signal=>signal.kind==='uncaught-synchronous-throw').completion.value}
+    }
+  }
+  const opts={timeout:2000,maxBuffer:8192,env:{PATH:process.env.PATH}}
+  const native=path=>JSON.parse(execFileSync('node',['--max-old-space-size=32',resolve(root,path,'native.mjs')],opts))
+  const original=native(dir)
+  assert.deepEqual(original,{trace:[9,3,13,3,13,2,11,2],latest:11})
+  const saved=globalThis.fetch,endpoint=new Endpoint();let requests=0
+  globalThis.fetch=(url,init)=>{requests++;return newHttpBatchRpcResponse(new Request(url,init),endpoint)}
+  try{
+    const rpc=RPC(http('https://fixture.invalid/strict-early-return-projection'))
+    await assert.rejects(async()=>rpc.run('tuple',lane.profile,forged),/wrong registered tuple artifact/)
+    await assert.rejects(async()=>rpc.run('tuple',lane.profile,lanes.get('renamed').artifact),/wrong registered tuple artifact/)
+    await assert.rejects(async()=>rpc.run('tuple',lanes.get('older-unary').profile,lane.artifact),/wrong tuple reader/)
+    await assert.rejects(async()=>rpc.run('tuple',lane.profile,lane.artifact,[13,8]),/no caller arguments or closure/)
+    await assert.rejects(async()=>rpc.run('tuple',lane.profile,lane.artifact,{format:reader.linkedReplayWitnessFormat,prefix:[]}),/no caller arguments or closure/)
+    assert.deepEqual(completed,[])
+    const before=requests
+    const outcomes=copy(await Promise.all([...lanes].map(([owner,{artifact,profile}])=>rpc.run(owner,profile,artifact))))
+    assert.equal(requests-before,1)
+    assert.deepEqual(outcomes,[original,original,native(olderPath),native('rest-spread-wire/lexical-callable-fixtures/rest-spread'),native(unaryPath)])
+    assert.deepEqual(completed,[...lanes.keys()])
+    assert.deepEqual(published,['tuple','renamed','older-tuple','older-forward','older-unary'])
+  }finally{globalThis.fetch=saved}
+})

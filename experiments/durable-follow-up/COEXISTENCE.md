@@ -2065,3 +2065,13 @@ Supplied zero skips the default. The native trace identifies all three,
 and local receiver-only frame snapshots and replay agree. Prior strict
 arguments and rest forwarding preserve exact bytes and behavior in the
 same batch. No caller arguments, closures, or witness confer authority.
+
+### Named early return lowers to a scoped typed branch
+
+Pin `b3931eac4b074ece7c473d80d86c7c4ce67c5be8`. Native outputs
+and effects match both early return and fall-through. Receiver records
+show that only the chosen call runs and the branch-local binding is
+initialized only on early paths. A source or forged plan cannot read
+that local from the other branch. Renaming it preserves behavior but
+requires its own registration. Earlier strict default arguments and
+rest forwarding stay byte-identical in the same local batch.
