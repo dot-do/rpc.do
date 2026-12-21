@@ -2,7 +2,7 @@ import { controlCompletion, normalCompletion, throwCompletion } from './language
 
 // Body blocks share the completion vocabulary of ordinary call control flow.
 // No body operation can synthesize or replace the owned cursor.
-export function runOwnedForOf({ cursor, pushIteration, observe, evaluate, set, asAbrupt, limit }, body) {
+export function runOwnedForOfBody({ observe, evaluate, set }, body, value) {
   function block(statements, bound) {
     for (const [tag, a, b, c, d] of statements) {
       const get = value => value[0] === 'iteration-value' ? bound : evaluate(value)
@@ -17,6 +17,9 @@ export function runOwnedForOf({ cursor, pushIteration, observe, evaluate, set, a
     }
     return normalCompletion()
   }
+  return block(body, value)
+}
+export function runOwnedForOf({ cursor, pushIteration, observe, evaluate, set, asAbrupt, limit }, body) {
   for (let index = 0; index <= limit; index++) {
     const next = cursor.next()
     if (next.kind === 'throw') return next
@@ -24,7 +27,7 @@ export function runOwnedForOf({ cursor, pushIteration, observe, evaluate, set, a
     if (index === limit) throw Error('Owned iteration budget exhausted')
     pushIteration(index, next.value)
     let done
-    try { done = block(body, next.value) } catch (error) {
+    try { done = runOwnedForOfBody({observe,evaluate,set},body,next.value) } catch (error) {
       done = asAbrupt?.(error)
       if (!done) throw error
     }

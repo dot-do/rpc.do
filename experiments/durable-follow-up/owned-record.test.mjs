@@ -1630,3 +1630,46 @@ test('linked direct generator requests store real undefined, null and zero and p
     assert.deepEqual(await RPC(http('https://fixture.invalid/owned-record')).run({descriptor,envelope},port),actual)
   } finally { globalThis.fetch=saved }
 })
+
+test('linked intrinsic async generator closes across actual FIFO yield, consumer and return reactions', async () => {
+  const base = new URL('./lexical-callable-fixtures/owned-record/', import.meta.url), entry = './entry.mjs'
+  const port = { exportRead: { module: entry, export: 'latest', type: 'number', cell: entry + ':latest' } }
+  const compile = source => lowerLinkedModuleEnvelope(compileStaticGraph({ [entry]: source }, entry, { ownedRecords: 'owned-async-generator' }))
+  class Endpoint extends RpcTarget { run(request, options) { return runLinkedModuleDispatch(request, options) } }
+  const saved=globalThis.fetch
+  globalThis.fetch=(url,init)=>{
+    assert.equal(String(url),'https://fixture.invalid/owned-record')
+    return newHttpBatchRpcResponse(new Request(url,init),new Endpoint())
+  }
+  try {
+    for (const fixture of ['break','throw']) {
+      const source=readFileSync(new URL('async-generator/'+fixture+'.mjs',base),'utf8')
+      const envelope=compile(source), descriptor=describeLinkedModuleCapability(envelope)
+      assert.equal(descriptor.capability,'portable-linked-module-owned-record/29')
+      const work=createLinkedModuleStepper(envelope,port), records=[]
+      for(let step;(step=work.step());)records.push(step)
+      const actual=work.result(), signals=records.flatMap(r=>r.signals)
+      const native=JSON.parse(execFileSync('node',['--max-old-space-size=32',
+        fileURLToPath(new URL('native/async-generator.mjs',base)),fixture],
+        {timeout:2000,maxBuffer:8192,env:{PATH:process.env.PATH}}))
+      assert.deepEqual(native,fixture==='break'?
+        {trace:[1,10,11,12,4,13,4,14,50,15],latest:7}:
+        {trace:[1,10,11,12,4,13,4,14,15],reason:42})
+      assert.throws(()=>createLinkedModuleStepper(envelope,{...port,fixtureReply:{module:entry,fulfilled:true}}),
+        /Invalid export read descriptor/)
+      const completion=signals.find(s=>s.kind==='owned-async-generator-body-throw')?.completion
+      assert.deepEqual({trace:actual.trace.map(([,v])=>v),...(completion?{reason:completion.value}:{latest:actual.output.value})},native)
+      assert.deepEqual(records.filter(r=>r.job.kind==='owned-async-generator-turn').map(r=>r.job.reaction),
+        ['intrinsic','yield','consumer','return-await','consumer'])
+      assert.equal(records[0].after.queue[0].kind,'owned-async-pulse')
+      assert.equal(records[0].after.queue[1].kind,'owned-async-generator-turn')
+      assert.deepEqual(replayLinkedModulePrefix(envelope,{format:linkedReplayWitnessFormat,envelope,
+        prefix:JSON.parse(JSON.stringify(records))},port).result,actual)
+      assert.deepEqual(await RPC(http('https://fixture.invalid/owned-record')).run({descriptor,envelope},port),actual)
+      assert.throws(()=>compile(source.replace('Promise.resolve(4)','pause(4)')), /Unsupported owned intrinsic async-generator source/)
+      const forged=structuredClone(envelope)
+      forged.modules[0].steps.find(s=>s[0]==='owned-async-generator-def')[2].code[0]=['await','external']
+      assert.throws(()=>createLinkedModuleStepper(forged,port), /Invalid linked intrinsic async generator declaration/)
+    }
+  } finally {globalThis.fetch=saved}
+})

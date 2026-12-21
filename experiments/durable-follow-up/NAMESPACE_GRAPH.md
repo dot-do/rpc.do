@@ -1269,3 +1269,30 @@ their expressions to that local or numeric literals. Unsupported coercion,
 arbitrary dynamic dispatch, throw controls at the source boundary,
 yielding finally, and public generator handles remain outside scope.
 No change to transport commands or effect authority.
+
+The opt-in `ownedRecords:'owned-async-generator'` profile (`/29`)
+bridges a real source `async function*` and one module-level
+`for await (const value of values(9))` to the linked job queue. The
+admitted generator first assigns a pristine `await Promise.resolve(N)`,
+has two bounded yields and non-yielding `finally { observe(parameter) }`.
+The consumer observes the first delivered value and exits with an
+explicit break or numeric throw. It cannot request a second value in this
+profile. One optional bounded source chain of intrinsic Promise reactions
+observes independent queue turns, without host Promise execution.
+
+The Values kernel from `41000d5` retains its fixture reader unchanged in
+behavior. Its new internal-only `portable-async-generator/2` / state v2
+derives the intrinsic await payload solely from its admitted source plan;
+it cannot accept fixture replies. The linked FIFO owns pristine await,
+yield reaction, consumer continuation, awaited return, and close
+continuation. Bookkeeping ticks that settle the generator's request
+promise are collapsed into their settling turn rather than counted as an
+extra microtask. Native pulse controls discriminate those boundaries:
+on break, observations occur in order `1,10,11,12,4,13,4,14,50,15`;
+a pending body throw still runs final cleanup and prevents publishing 50
+or the export. The internal scalar next/return placeholders are not
+visible to this source grammar. This is not a model of general
+async-generator queues, exhaustion, external promises, multiple modules
+or importers, thenables, arbitrary callbacks, or new wire authority.
+See [AsyncGeneratorUnwrapYieldResumption](https://tc39.es/ecma262/2026/multipage/control-abstraction-objects.html#sec-asyncgeneratorunwrapyieldresumption)
+and [AsyncIteratorClose](https://tc39.es/ecma262/2026/multipage/abstract-operations.html#sec-asynciteratorclose).
