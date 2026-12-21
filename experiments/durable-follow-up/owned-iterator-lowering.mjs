@@ -5,14 +5,14 @@ const check = (test, why = 'Unsupported owned IteratorRecord source') => { if (!
 const named = (n,text) => n && ts.isIdentifier(n) && n.text === text
 const prop = (n,text) => n && !n.questionDotToken && ts.isPropertyAccessExpression(n) && named(n.name,text)
 const num = n => n && ts.isNumericLiteral(n) && /^(0|[1-9][0-9]{0,2})$/.test(n.getText())
-const method = n => n && ts.isMethodDeclaration(n) && !n.modifiers?.length && !n.asteriskToken &&
+const method = (n,asynchronous=false) => n && ts.isMethodDeclaration(n) && (asynchronous ? n.modifiers?.length===1&&n.modifiers[0].kind===ts.SyntaxKind.AsyncKeyword : !n.modifiers?.length) && !n.asteriskToken &&
   !n.questionToken && !n.typeParameters && !n.type && n.parameters.length === 0 && n.body
-const tag = n => n && ts.isComputedPropertyName(n) && prop(n.expression,'iterator') && named(n.expression.expression,'Symbol')
+const tag = (n,asynchronous=false) => n && ts.isComputedPropertyName(n) && prop(n.expression,asynchronous?'asyncIterator':'iterator') && named(n.expression.expression,'Symbol')
 
-export function lowerOwnedIterator(node, validBinding) {
-  if (!node || !ts.isObjectLiteralExpression(node) || !node.properties.some(m=>tag(m.name))) return null
+export function lowerOwnedIterator(node, validBinding, asynchronous=false) {
+  if (!node || !ts.isObjectLiteralExpression(node) || !node.properties.some(m=>tag(m.name,asynchronous))) return null
   const [factory] = node.properties
-  check(node.properties.length === 1 && method(factory) && tag(factory.name) && factory.body.statements.length === 2)
+  check(node.properties.length === 1 && method(factory) && tag(factory.name,asynchronous) && factory.body.statements.length === 2)
   const [declare, ret] = factory.body.statements
   check(ts.isVariableStatement(declare) && !declare.modifiers?.length &&
     (declare.declarationList.flags & ts.NodeFlags.BlockScoped) === ts.NodeFlags.Let && declare.declarationList.declarations.length === 1 &&
@@ -20,8 +20,9 @@ export function lowerOwnedIterator(node, validBinding) {
   const [local] = declare.declarationList.declarations
   check(ts.isIdentifier(local.name) && validBinding(local.name.text) && !local.type && !local.exclamationToken && num(local.initializer))
   const counter = local.name.text, methods = ret.expression.properties
+  if(asynchronous)check(!['Promise','observe','Symbol','undefined'].includes(counter))
   const next = methods.find(m=>named(m.name,'next')), finish = methods.find(m=>named(m.name,'return'))
-  check(methods.length === 2 && method(next) && method(finish))
+  check(methods.length === 2 && method(next,asynchronous) && method(finish,asynchronous))
   const value = n => {
     if (num(n)) return ['number', Number(n.text)]
     if (named(n,counter)) return ['counter']
@@ -56,6 +57,13 @@ export function lowerOwnedIterator(node, validBinding) {
       }
       check(ts.isExpressionStatement(s))
       const e = s.expression
+      if(asynchronous&&ts.isAwaitExpression(e)){
+        const c=e.expression
+        check(!depth&&ts.isCallExpression(c)&&!c.questionDotToken&&!c.typeArguments?.length&&
+          ts.isPropertyAccessExpression(c.expression)&&!c.expression.questionDotToken&&named(c.expression.expression,'Promise')&&
+          ['resolve','reject'].includes(c.expression.name.text)&&c.arguments.length===1&&num(c.arguments[0]))
+        return ['intrinsic-await',c.expression.name.text==='resolve',Number(c.arguments[0].text)]
+      }
       if (ts.isCallExpression(e) && !e.questionDotToken && !e.typeArguments?.length && named(e.expression,'observe') && e.arguments.length === 1)
         return ['observe',value(e.arguments[0])]
       check(ts.isBinaryExpression(e) && e.operatorToken.kind === ts.SyntaxKind.EqualsToken && named(e.left,counter))
@@ -63,6 +71,6 @@ export function lowerOwnedIterator(node, validBinding) {
     })
   }
   const plan = [Number(local.initializer.text),block(next.body,'next'),block(finish.body,'return')]
-  check(validOwnedIterator(plan))
+  check(validOwnedIterator(plan,asynchronous))
   return plan
 }

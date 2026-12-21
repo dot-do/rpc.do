@@ -1817,3 +1817,15 @@ is the typed scalar assigned inside resumed source. A TS-friendly literal
 return object may carry a numeric value that IteratorClose never reads.
 No externally supplied iterator, object handles, arbitrary Promise, or new
 RPC method is admitted.
+
+### Authored custom async iterator
+
+A separate negotiated reader covers a closed numeric `Symbol.asyncIterator`
+with one bounded intrinsic await in each of its authored async `next`
+and `return` methods. The shared private iterator machine handles the
+method bodies and counter; the existing linked async consumer FIFO schedules
+the method continuation and a distinct for-await result reaction. The
+async close consumer retains typed break/throw completion until the return
+promise settles. A rejecting return replaces break, not a pending body
+throw; next rejection and exhaustion do not close. No external thenables,
+iterator handles, host schedules, or new wire commands are admitted.

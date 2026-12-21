@@ -2857,3 +2857,77 @@ test('a private custom IteratorRecord closes after the owned body awaits with na
     }
   }finally{globalThis.fetch=saved}
 })
+
+test('authored async IteratorRecord splits private method and consumer reactions and awaits early close',async()=>{
+  const base=new URL('./lexical-callable-fixtures/owned-record/custom-async-iterator/',import.meta.url),entry='./entry.mjs'
+  const compile=code=>lowerLinkedModuleEnvelope(compileStaticGraph({[entry]:code},entry,{ownedRecords:'owned-async-iterator'}))
+  class Endpoint extends RpcTarget {run(request,options){return runLinkedModuleDispatch(request,options)}}
+  const saved=globalThis.fetch
+  globalThis.fetch=(url,init)=>{
+    assert.equal(String(url),'https://fixture.invalid/owned-custom-async-iterator')
+    return newHttpBatchRpcResponse(new Request(url,init),new Endpoint())
+  }
+  try{
+    const prior=[10,80,20,81,1,11,82,21,83,2]
+    for(const [fixture,timeline,methods,reason,origin] of [
+      ['break',[...prior,90,84,91,85,2],['open','next','next','return'],undefined,undefined],
+      ['break-reject',[...prior,90,84,85],['open','next','next','return'],99,'return'],
+      ['body-throw',[...prior,90,84,85],['open','next','next','return'],42,'owned-for-of'],
+      ['next-reject',[10,80,81,82,83,84,85],['open','next'],88,'next'],
+      ['exhaust',[...prior,12,84,22,85,3,13,23,3],['open','next','next','next','next'],undefined,undefined],
+    ]){
+      const code=readFileSync(new URL(fixture+'/emitted/entry.mjs',base),'utf8')
+      const options={strict:true,types:[],lib:['lib.es2022.d.ts'],libReplacement:false,target:ts.ScriptTarget.ES2022,
+        module:ts.ModuleKind.ESNext,moduleResolution:ts.ModuleResolutionKind.Bundler,verbatimModuleSyntax:true,erasableSyntaxOnly:true,
+        isolatedModules:true,sourceMap:true,inlineSources:true,noEmitOnError:true}
+      const program=ts.createProgram([fileURLToPath(new URL(fixture+'/typed/entry.mts',base))],options)
+      assert.equal(ts.version,'5.9.3')
+      assert.deepEqual(ts.getPreEmitDiagnostics(program),[])
+      let js
+      assert.equal(program.emit(undefined,(file,data)=>{if(file.endsWith('.mjs'))js=data}).emitSkipped,false)
+      assert.equal(js,code)
+      const envelope=compile(code),descriptor=describeLinkedModuleCapability(envelope),shape=descriptor.ownedComposition
+      assert.equal(descriptor.capability,'portable-linked-module-owned-async-iterator/1')
+      assert.equal(descriptor.reactions,'split')
+      assert.equal(descriptor.awaits,2)
+      const native=JSON.parse(execFileSync('node',['--max-old-space-size=32',fileURLToPath(new URL('native.mjs',base)),fixture],
+        {timeout:2000,maxBuffer:8192,env:{PATH:process.env.PATH}}))
+      assert.deepEqual(native.trace,timeline)
+      assert.deepEqual(native.methods,methods)
+      const port={exportRead:{module:entry,export:'latest',cell:entry+':latest',type:'number'}}
+      const machine=createLinkedModuleStepper(envelope,port),steps=[]
+      for(let step;(step=machine.step());){
+        steps.push(step)
+        if(step.after.asyncIterator)assert.throws(()=>machine.result(),/still has queued/)
+      }
+      const result=machine.result(),all=steps.flatMap(s=>s.signals)
+      assert.deepEqual(all.filter(s=>s.kind==='owned-async-iterator-call').map(s=>s.method),methods)
+      assert.deepEqual(all.filter(s=>s.kind==='owned-async-iterator-turn').map(s=>[s.requestId,s.method,s.phase]),
+        methods.slice(1).flatMap((method,i)=>[[i+1,method,'method-await'],[i+1,method,'consumer']]))
+      assert.deepEqual(result.trace.map(([,v])=>v),native.trace)
+      assert.equal(result.output?.value,native.output)
+      assert.equal(result.rejection,reason)
+      assert.equal(result.rejection,native.reason)
+      assert.equal(steps.at(-1).after.cells.find(c=>c.id===shape.output).contents.value,native.latest)
+      if(origin){
+        const error=all.find(s=>s.kind==='owned-async-iterator-throw')?.completion
+        assert.deepEqual([error.origin.phase??error.origin.kind,error.value],[origin,reason])
+      }
+      if(methods.includes('return')){
+        const held=steps.find(s=>s.after.asyncIterator?.method==='return'&&s.after.asyncIterator.phase==='method-await')
+        assert.equal(held.after.asyncIterator.pending.kind,fixture==='body-throw'?'throw':'break')
+        assert.ok(all.findIndex(s=>s.kind==='owned-async-iterator-close')>
+          all.findIndex(s=>s.kind==='owned-async-iterator-turn'&&s.method==='return'&&s.phase==='consumer'))
+      }
+      assert.deepEqual(await RPC(http('https://fixture.invalid/owned-custom-async-iterator')).run({descriptor,envelope},port),result)
+      const replay={format:linkedReplayWitnessFormat,envelope,prefix:JSON.parse(JSON.stringify(steps))}
+      assert.deepEqual(replayLinkedModulePrefix(envelope,replay,port).result,result)
+      replay.prefix[0].after.asyncIterator.requestId++
+      assert.throws(()=>replayLinkedModulePrefix(envelope,replay,port),/mismatch/i)
+      const forged=structuredClone(envelope)
+      const iterator=forged.modules[0].steps.find(s=>s[0]==='owned-async-iterator-def')[2]
+      iterator[1]=iterator[1].filter(([op])=>op!=='intrinsic-await')
+      assert.throws(()=>createLinkedModuleStepper(forged),/Invalid linked bounded owned async iterator/)
+    }
+  }finally{globalThis.fetch=saved}
+})

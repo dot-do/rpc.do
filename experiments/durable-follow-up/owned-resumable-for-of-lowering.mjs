@@ -1,3 +1,5 @@
+import { asyncIteratorGraphFormat } from './owned-async-iterator.mjs'
+import { lowerOwnedAsyncPulse } from './owned-async-generator-lowering.mjs'
 import { lowerOwnedIterator } from './owned-iterator-lowering.mjs'
 import { ownedRecordName } from './owned-record.mjs'
 import { resumableIteratorGraphFormat } from './owned-resumable-custom-iterator.mjs'
@@ -11,6 +13,7 @@ const ungroup=n=>ts.isParenthesizedExpression(n)?ungroup(n.expression):n
 const observe=e=>ts.isCallExpression(e)&&!e.questionDotToken&&!e.typeArguments&&ident(e.expression,'observe')&&e.arguments.length===1
 
 export function compileOwnedResumableForOf(sources,entry,boundIntrinsic,custom=false){
+  const asyncIterator=custom==='async'
   const source=sources[entry]
   check(Object.keys(sources).length===1&&typeof source==='string'&&source.length<=3072)
   const file=ts.createSourceFile(entry,source,ts.ScriptTarget.ESNext,true,ts.ScriptKind.JS)
@@ -30,12 +33,12 @@ export function compileOwnedResumableForOf(sources,entry,boundIntrinsic,custom=f
       const {name:id,initializer:n}=decl.declarations[0], cell=name(id)
       check(n)
       if(custom){
-        const plan=lowerOwnedIterator(n,ownedRecordName)
+        const plan=lowerOwnedIterator(n,ownedRecordName,asyncIterator)
         if(plan){
           check(isConst(decl)&&!stmt.modifiers)
           bindings.push([cell,false,false])
           arrays.set(cell,4)
-          steps.push(['owned-iterator-def',cell,plan])
+          steps.push([asyncIterator?'owned-async-iterator-def':'owned-iterator-def',cell,plan])
         }else{
           check(!output&&!isConst(decl)&&stmt.modifiers)
           output=cell
@@ -50,7 +53,7 @@ export function compileOwnedResumableForOf(sources,entry,boundIntrinsic,custom=f
         steps.push(['owned-array-def',cell,n.elements.map(v=>['number',number(v)])])
       }else steps.push(['owned-loop-array-read',cell,...member(n)])
     }else if(ts.isForOfStatement(stmt)){
-      check(!stmt.awaitModifier&&isConst(stmt.initializer)&&!stmt.initializer.declarations[0].initializer&&ts.isBlock(stmt.statement))
+      check(!!stmt.awaitModifier===asyncIterator&&isConst(stmt.initializer)&&!stmt.initializer.declarations[0].initializer&&ts.isBlock(stmt.statement))
       const local=name(stmt.initializer.declarations[0].name), array=name(stmt.expression)
       check(arrays.has(array)&&local!==array&&!['Promise','observe'].includes(local))
       const operand=(n,catchName)=>catchName&&ident(n,catchName)?['catch-value']:ident(n,local)?['iteration-value']:['number',number(n)]
@@ -69,7 +72,7 @@ export function compileOwnedResumableForOf(sources,entry,boundIntrinsic,custom=f
           }
           if(ts.isBreakStatement(st)||ts.isContinueStatement(st)){check(!st.label);return [ts.isBreakStatement(st)?'break':'continue']}
           if(ts.isThrowStatement(st)){
-            check(catchName&&!depth)
+            check(asyncIterator||catchName&&!depth)
             const expr=ungroup(st.expression)
             if(ts.isBinaryExpression(expr)&&expr.operatorToken.kind===ts.SyntaxKind.PlusToken&&ident(expr.left,catchName))
               return ['throw',['catch-add',number(expr.right)]]
@@ -79,6 +82,7 @@ export function compileOwnedResumableForOf(sources,entry,boundIntrinsic,custom=f
           const expr=st.expression
           if(observe(expr))return ['observe',operand(expr.arguments[0],catchName)]
           if(ts.isAwaitExpression(expr)){
+            check(!asyncIterator)
             const arg=ungroup(expr.expression)
             if(!ts.isConditionalExpression(arg))return ['await',boundIntrinsic(arg)]
             const [a,b]=comparison(arg.condition,catchName)
@@ -120,12 +124,16 @@ export function compileOwnedResumableForOf(sources,entry,boundIntrinsic,custom=f
             arrays.get(array)*(awaitInner?3:2),innerBody])
         }else steps.push(['owned-array-for-await-body',array,block(protectedBody),arrays.get(array),finalBody,
           ...(awaitCleanup?[arrays.get(array)*2]:[])])
-      }else steps.push([custom?'owned-iterator-for-await-body':'owned-array-for-await-body',array,block(list),arrays.get(array)])
+      }else if(asyncIterator)steps.push(['owned-async-iterator-loop',array,block(list)])
+      else steps.push([custom?'owned-iterator-for-await-body':'owned-array-for-await-body',array,block(list),arrays.get(array)])
     }else{
-      check(ts.isExpressionStatement(stmt)&&observe(stmt.expression))
+      check(ts.isExpressionStatement(stmt))
+      const pulse=asyncIterator&&lowerOwnedAsyncPulse(stmt.expression)
+      if(pulse){steps.push(['owned-async-pulse',pulse]);continue}
+      check(observe(stmt.expression))
       const arg=stmt.expression.arguments[0]
       steps.push(['observe',ident(arg)?['binding',name(arg)]:['number',number(arg)]])
     }
   }
-  return {format:custom?resumableIteratorGraphFormat:awaitCatch?loopAwaitCatchFinallyGraphFormat:hasCatch?loopCatchFinallyGraphFormat:awaitInner?loopDoubleAwaitFinallyGraphFormat:nestedCleanup?loopNestedFinallyGraphFormat:awaitCleanup?loopAwaitFinallyGraphFormat:cleanup?loopFinallyGraphFormat:loopGraphFormat,entry,modules:[{url:entry,imports:[],bindings,steps,exports:[],requests:[],namespaceImports:[],effectImports:[]}]}
+  return {format:asyncIterator?asyncIteratorGraphFormat:custom?resumableIteratorGraphFormat:awaitCatch?loopAwaitCatchFinallyGraphFormat:hasCatch?loopCatchFinallyGraphFormat:awaitInner?loopDoubleAwaitFinallyGraphFormat:nestedCleanup?loopNestedFinallyGraphFormat:awaitCleanup?loopAwaitFinallyGraphFormat:cleanup?loopFinallyGraphFormat:loopGraphFormat,entry,modules:[{url:entry,imports:[],bindings,steps,exports:[],requests:[],namespaceImports:[],effectImports:[]}]}
 }
