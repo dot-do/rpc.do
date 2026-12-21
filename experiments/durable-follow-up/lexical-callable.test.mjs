@@ -140,3 +140,50 @@ test('retains owned mutable activation over module suspension and does not publi
     for (const item of cases) assert.deepEqual(await rpc.run(item.envelope, options), item.expected)
   } finally { globalThis.fetch = saved }
 })
+
+test('bounded async closure resumes its own body before its module caller can publish', async () => {
+  const files = new URL('./lexical-callable-fixtures/async-body/', import.meta.url)
+  const base = Object.fromEntries(['entry', 'producer', 'barrel', 'side'].map(name => ['./' + name + '.mjs',
+    readFileSync(new URL(name + '.mjs', files), 'utf8')]))
+  const entry = './entry.mjs', owner = './producer.mjs', cases = []
+  const options = { exportRead: { module: entry, export: 'latest', type: 'number', cell: entry + ':latest' } }
+  for (const fulfilled of [true, false]) {
+    const sources = { ...base, [owner]: base[owner].replace('pause(1)', fulfilled ? 'pause(1)' : 'pause(0)') }
+    const paired = compileNamespaceSourceMapping(sources, entry), { envelope } = paired
+    const capability = requiredLinkedEnvelopeCapability(envelope)
+    assert.match(capability, /\+async-closure$/)
+    assert.deepEqual(verifyNamespaceSourceMapping(sources, entry, paired), paired.manifest)
+    const machine = createLinkedModuleStepper(envelope, options)
+    const start = machine.step(), body = machine.step()
+    assert.equal(start.after.asyncClosureFrames[0].phase, 'waiting-body')
+    assert.equal(start.after.capturedParameters[0].value, 7)
+    assert.equal(body.job.kind, 'resume-async-closure')
+    assert.equal(body.after.asyncClosureFrames[0].phase, fulfilled ? 'fulfilled' : 'rejected')
+    assert.equal(body.after.capturedParameters[0].value, fulfilled ? 10 : 7)
+    assert.equal(body.after.cells.find(({ id }) => id === owner + ':sequence').contents.value, 4)
+    assert.equal(body.after.cells.find(({ id }) => id === options.exportRead.cell).contents.kind, 'uninitialized')
+    const caller = machine.step(), result = machine.result()
+    assert.equal(caller.job.kind, 'resume-async-closure-caller')
+    assert.deepEqual(caller.after.asyncClosureFrames, [])
+    assert.deepEqual(replayLinkedModulePrefix(envelope, { format: linkedReplayWitnessFormat, envelope, prefix: [start, body] }, options).next, caller)
+    const native = JSON.parse(execFileSync('node', ['--max-old-space-size=32',
+      fileURLToPath(new URL('native.mjs', files)), fulfilled ? 'resolve' : 'reject'],
+    { timeout: 2000, maxBuffer: 8192, env: { PATH: process.env.PATH } }))
+    const pending = start.signals.filter(({ kind }) => kind === 'observe').map(({ value }) => value.value)
+    assert.deepEqual({ pending, trace: result.trace.map(([, value]) => value),
+      ...(result.output ? { latest: result.output.value } : { reason: result.status === 'FixtureRejection' ? 'fixture' : result.status }) }, native)
+    cases.push({ envelope, result, capability })
+  }
+  assert.throws(() => compileNamespaceSourceMapping({ ...base, [owner]: base[owner].replace('await work()', 'work()') }, entry), /local declaration/)
+  assert.throws(() => compileNamespaceSourceMapping({ ...base, [owner]: base[owner].replace('pause(1)', 'outside(1)') }, entry), /bounded lexical factory/)
+  class Endpoint extends RpcTarget { run(plan, opts) { return runLinkedModuleEnvelope(plan, opts) } }
+  const saved = globalThis.fetch, endpoint = new Endpoint()
+  globalThis.fetch = (url, init) => {
+    assert.equal(String(url), 'https://fixture.invalid/async-closure')
+    return newHttpBatchRpcResponse(new Request(url, init), endpoint)
+  }
+  try {
+    const rpc = RPC(http('https://fixture.invalid/async-closure'))
+    for (const item of cases) assert.deepEqual(await rpc.run(item.envelope, options), item.result)
+  } finally { globalThis.fetch = saved }
+})

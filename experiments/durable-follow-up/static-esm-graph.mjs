@@ -347,7 +347,7 @@ export function compileStaticGraph(sources, entry, { asyncDag = false, reexports
       const emit = (op) => {
         if (sourceSites) {
           const operand = op[0] === 'observe' ? op[1] : op[2]
-          const kind = op[0] === 'pause' ? 'await' : operand?.[0] === 'json-count' ? 'json-read' :
+          const kind = op[0] === 'async-closure-write' ? 'async-closure-call' : op[0] === 'pause' ? 'await' : operand?.[0] === 'json-count' ? 'json-read' :
             op[0] === 'write-default-callable' ? 'callable-write' :
             op[0] === 'eval-default-callable' && Array.isArray(op[1]) ?
               ({ capture: 'callable-capture', 'factory-create': 'factory-create', 'factory-call': 'factory-call' })[op[1][0]] :
@@ -515,20 +515,31 @@ export function compileStaticGraph(sources, entry, { asyncDag = false, reexports
           } else {
             if (namespaceGraph && lexical === ts.NodeFlags.Const && ts.isArrowFunction(initializer)) {
               const inner = initializer.body, parameter = initializer.parameters[0]
-              const addition = ts.isArrowFunction(inner) && ts.isBinaryExpression(inner.body) &&
-                inner.body.operatorToken.kind === ts.SyntaxKind.PlusEqualsToken &&
-                ts.isIdentifier(inner.body.left) && inner.body.left.text === parameter?.name.text &&
-                ts.isNumericLiteral(inner.body.right)
+              const asyncBody = ts.isArrowFunction(inner) && inner.modifiers?.length === 1 &&
+                inner.modifiers[0].kind === ts.SyntaxKind.AsyncKeyword && ts.isBlock(inner.body) &&
+                inner.body.statements.length === 2
+              const [awaitStatement, returnStatement] = asyncBody ? inner.body.statements : []
+              const pause = awaitStatement && ts.isExpressionStatement(awaitStatement) &&
+                ts.isAwaitExpression(awaitStatement.expression) && awaitStatement.expression.expression
+              const outcome = pause && ts.isCallExpression(pause) && !pause.questionDotToken && !pause.typeArguments &&
+                ts.isIdentifier(pause.expression) && pause.expression.text === 'pause' && pause.arguments.length === 1 &&
+                ts.isNumericLiteral(pause.arguments[0]) && [0, 1].includes(Number(pause.arguments[0].text)) ?
+                Number(pause.arguments[0].text) : null
+              const result = asyncBody ? ts.isReturnStatement(returnStatement) && returnStatement.expression : inner?.body
+              const addition = result && ts.isBinaryExpression(result) &&
+                result.operatorToken.kind === ts.SyntaxKind.PlusEqualsToken &&
+                ts.isIdentifier(result.left) && result.left.text === parameter?.name.text && ts.isNumericLiteral(result.right)
               const plain = (arrow) => !arrow.modifiers?.length && !arrow.type && !arrow.typeParameters
               check(plain(initializer) && !modifiers.length && initializer.parameters.length === 1 &&
                 !parameter.dotDotDotToken && !parameter.type && !parameter.questionToken && !parameter.initializer &&
                 !parameter.modifiers?.length && ts.isIdentifier(parameter.name) && ts.isArrowFunction(inner) &&
-                plain(inner) && inner.parameters.length === 0 &&
-                (addition || ts.isIdentifier(inner.body) && inner.body.text === parameter.name.text), 'Expected bounded lexical factory')
+                inner.parameters.length === 0 && (asyncBody ? outcome !== null && addition && !inner.type && !inner.typeParameters :
+                  plain(inner) && (addition || ts.isIdentifier(inner.body) && inner.body.text === parameter.name.text)), 'Expected bounded lexical factory')
               factories.add(n)
               bindings.push([n, false, false])
               emit(['eval-default-callable', addition ?
-                ['factory-create', id(parameter.name), value(inner.body.right)[1]] : ['factory-create', id(parameter.name)], n])
+                ['factory-create', id(parameter.name), value(result.right)[1], ...(asyncBody ? [outcome] : [])] :
+                ['factory-create', id(parameter.name)], n])
               continue
             }
             if (namespaceGraph && lexical === ts.NodeFlags.Const && ts.isCallExpression(initializer) &&
@@ -664,7 +675,12 @@ export function compileStaticGraph(sources, entry, { asyncDag = false, reexports
           check(operand[0] === 'number' && (operand[1] === 0 || operand[1] === 1), 'Invalid pause outcome')
           emit(['pause', operand[1]])
         } else if (ts.isBinaryExpression(e) && kind(e.operatorToken, 'EqualsToken')) {
-          if (defaultCallable && ts.isArrowFunction(e.right)) {
+          if (namespaceGraph && ts.isAwaitExpression(e.right)) {
+            const call = e.right.expression
+            check(ts.isCallExpression(call) && !call.questionDotToken && !call.typeArguments && !call.arguments.length &&
+              ts.isIdentifier(call.expression), 'Expected owned bounded awaited closure call')
+            emit(['async-closure-write', id(e.left), id(call.expression)])
+          } else if (defaultCallable && ts.isArrowFunction(e.right)) {
             const arrow = e.right
             check(!arrow.modifiers?.length && !arrow.type && !arrow.typeParameters && arrow.parameters.length === 0 &&
               kind(arrow.body, 'NumericLiteral'), 'Expected bounded assigned arrow callable')
@@ -758,7 +774,7 @@ function link(plan) {
       const named = step[0] === 'hoist-default-callable' && tuple(step, 3) && name(step[2])
       const capture = namespaceGraph && step[0] === 'eval-default-callable' && tuple(step[1], 2) && step[1][0] === 'capture' && name(step[1][1])
       const factory = namespaceGraph && step[0] === 'eval-default-callable' && tuple(step, 3) && name(target) &&
-        ((tuple(step[1], 2) || tuple(step[1], 3) && number(step[1][2])) && step[1][0] === 'factory-create' && name(step[1][1]) ||
+        ((tuple(step[1], 2) || (tuple(step[1], 3) || tuple(step[1], 4) && [0, 1].includes(step[1][3])) && number(step[1][2])) && step[1][0] === 'factory-create' && name(step[1][1]) ||
          tuple(step[1], 3) && step[1][0] === 'factory-call' && name(step[1][1]) && number(step[1][2]))
       check((factory || (named || tuple(step, 2)) && (number(step[1]) || capture)) && def && !def.callable &&
         (factory ? !def.mutable && (step[1][0] !== 'factory-create' || !def.exported) : named ? !def.exported && bounded(m.exports) && m.exports.some((item) =>
@@ -766,6 +782,8 @@ function link(plan) {
         'Invalid defining callable declaration')
       def.callable = step[0]
       def.factory = factory ? step[1][0] : null
+      def.asyncClosure = factory && step[1][0] === 'factory-call' && m.steps.some(([tag, descriptor, name]) =>
+        tag === 'eval-default-callable' && name === step[1][1] && descriptor?.[0] === 'factory-create' && descriptor.length === 4)
     }
   }
   check(graph.has(plan.entry), 'Missing entry')
@@ -936,10 +954,10 @@ function link(plan) {
       if (namespaceGraph && ['call-default', 'call-namespace-default'].includes(v?.[0])) {
         check(tuple(v, 2), 'Invalid bounded callable operation')
         if (v[0] === 'call-namespace-default') {
-          check(Array.isArray(v[1]) && v[1].length >= 2 && resolvePath(v[1], owner).callable && resolvePath(v[1], owner).factory !== 'factory-create', 'Expected bounded callable through namespace')
+          check(Array.isArray(v[1]) && v[1].length >= 2 && resolvePath(v[1], owner).callable && resolvePath(v[1], owner).factory !== 'factory-create' && !resolvePath(v[1], owner).asyncClosure, 'Expected bounded callable through namespace')
         } else {
           const binding = local.get(v[1])
-          check(name(v[1]) && binding?.cell.callable && (!binding.own || binding.cell.callable === 'hoist-default-callable' || binding.cell.factory === 'factory-call') && binding.cell.factory !== 'factory-create',
+          check(name(v[1]) && binding?.cell.callable && (!binding.own || binding.cell.callable === 'hoist-default-callable' || binding.cell.factory === 'factory-call') && binding.cell.factory !== 'factory-create' && !binding.cell.asyncClosure,
             'Expected a local declaration or imported default callable')
         }
         return
@@ -999,6 +1017,10 @@ function link(plan) {
           'Expected own immutable scalar capture')
         }
         init.add(target)
+      } else if (op[0] === 'async-closure-write') {
+        const dest = local.get(op[1]), fn = local.get(op[2])
+        check(namespaceGraph && tuple(op, 3) && dest?.own && dest.cell.mutable && !dest.cell.callable &&
+          fn?.own && fn.cell.asyncClosure && init.has(op[1]) && init.has(op[2]), 'Invalid owned awaited closure assignment')
       } else if (op[0] === 'write-default-callable') {
         const binding = local.get(op[1])
         check(isDefaultCallableFormat(plan.format) && tuple(op, 3) && name(op[1]) && number(op[2]) &&
@@ -1435,6 +1457,7 @@ export function describeLinkedModuleOverlap(plan, { syncOpen = false } = {}) {
       }
       if (tag === 'hoist-default-callable' || tag === 'eval-default-callable') return [tag, ids.get(local.get(b ?? 'default').cell), a?.[0] === 'capture' ? ['capture', ids.get(local.get(a[1]).cell)] :
         a?.[0] === 'factory-call' ? ['factory-call', ids.get(local.get(a[1]).cell), a[2]] : a]
+      if (tag === 'async-closure-write') return [tag, ids.get(local.get(a).cell), ids.get(local.get(b).cell)]
       if (tag === 'write-default-callable') return [tag, ids.get(local.get(a).cell), b]
       if (tag === 'observe') return [tag, lowerValue(a)]
       if (tag === 'pause') return [tag, a]

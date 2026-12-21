@@ -90,3 +90,13 @@ suspension, resumes and mutates it again, then reads and calls via a
 transitive namespace route. Rejection leaves both private cells at
 their suspended values and prevents publication. This does not add
 general async functions or suspended call frames.
+
+The derived `+async-closure` capability admits a single owned source
+invocation in a module: `slot = await localClosure()` when the lexical
+factory returns `async () => { await pause(0-or-1); return x += literal }`.
+The body owns the existing captured parameter. Its resumed job mutates
+only after the fixture fulfills; a separate caller continuation writes
+the linked destination and releases its dependents. On rejection neither
+the capture nor output changes. The inspection exposes frame provenance
+and phase only. This models the fixture's single suspension path, not
+arbitrary AsyncFunction, general Promise reactions, or external I/O.

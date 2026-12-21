@@ -202,7 +202,7 @@ function admit(envelope) {
       if (op?.[0] !== 'hoist-default-callable' && op?.[0] !== 'eval-default-callable') continue
       const cell = cells.get(op[1])
       const factory = namespaceGraph && op[0] === 'eval-default-callable' &&
-        ((tuple(op[2], 2) || tuple(op[2], 3) && Number.isInteger(op[2][2]) && op[2][2] >= 0 && op[2][2] <= 9999) &&
+        ((tuple(op[2], 2) || (tuple(op[2], 3) || tuple(op[2], 4) && [0, 1].includes(op[2][3])) && Number.isInteger(op[2][2]) && op[2][2] >= 0 && op[2][2] <= 9999) &&
           op[2][0] === 'factory-create' && name(op[2][1]) ||
          tuple(op[2], 3) && op[2][0] === 'factory-call' && own.has(op[2][1]) &&
          Number.isInteger(op[2][2]) && op[2][2] >= 0 && op[2][2] <= 9999)
@@ -217,6 +217,8 @@ function admit(envelope) {
       cell.callable = op[0]
       cell.literal = op[2]
       cell.factory = factory ? op[2][0] : null
+      cell.asyncClosure = factory && op[2][0] === 'factory-call' && m.steps.some(([tag, cell, descriptor]) =>
+        tag === 'eval-default-callable' && cell === op[2][1] && descriptor?.[0] === 'factory-create' && descriptor.length === 4)
     }
     assert(ordered(m.cells, ([id]) => id), 'Noncanonical cells')
   }
@@ -450,7 +452,7 @@ function admit(envelope) {
           id = namespaceRoute(url, id)
         }
         const cell = cells.get(id)
-        assert(cell?.callable && cell.factory !== 'factory-create' && (path || visible.has(id) &&
+        assert(cell?.callable && !cell.asyncClosure && cell.factory !== 'factory-create' && (path || visible.has(id) &&
           (own.has(id) ? id !== url + ':default' && (cell.callable === 'hoist-default-callable' || cell.factory === 'factory-call') :
             m.aliases.some(([, target]) => target === id))), 'Expected linked bounded callable')
         callableRoutes.push({ module: url, instruction, cell: id, result: 'number' })
@@ -570,6 +572,11 @@ function admit(envelope) {
         assert(intrinsicPromise && tuple(op, 3) && typeof dest === 'boolean' &&
           Number.isInteger(src) && src >= 0 && src <= 9999 && ++pauses === 1, 'Invalid linked intrinsic promise await')
         pausedModules.add(url)
+      } else if (tag === 'async-closure-write') {
+        assert(namespaceGraph && tuple(op, 3) && own.has(dest) && own.has(src) && initialization.has(dest) &&
+          initialization.has(src) && cells.get(dest).mutable && !cells.get(dest).callable && cells.get(src).asyncClosure &&
+          ++pauses === 1, 'Invalid owned linked awaited closure assignment')
+        pausedModules.add(url)
       } else if (tag === 'pause') {
         assert(!intrinsicPromise && !intrinsicBind && !intrinsicBindChain && !intrinsicBindAdoption && !intrinsicBindProjection && !intrinsicThen && !intrinsicBranch && !intrinsicChain && !boundedChain && !adopting && !intrinsicFinally && !intrinsicAll && !intrinsicRace && !intrinsicAllSettled && !intrinsicAny && !pendingRace && !pendingAny && !pendingAll && !pendingAllSettled && !pendingBounded && !pendingSequence && !pendingGroups && tuple(op, 2) && (dest === 0 || dest === 1) && ++pauses <= 8, 'Linked v1 supports at most eight fixture awaits')
         pausedModules.add(url)
@@ -627,6 +634,9 @@ function admit(envelope) {
   else if (asyncOpen) assert(pauses === 1 && imports === 0 && pausedModules.has(openAwaitOwner),
     'Async open SCC requires one await owned by the final DFS member')
   if (namespaceCallable) assert(namespaceCalls > 0, 'Expected actual linked namespace callable composition')
+  if ([...modules.values()].some(({ m }) => m.steps.some(([tag]) => tag === 'async-closure-write'))) {
+    assert(pauses === 1, 'Only one owned suspension is admitted for async closure invocation')
+  }
   let namespaceConsumers, namespaceAwaitOwners, namespaceAwaitDependency
   if (namespaceAsync) {
     // This descriptor is evidence of a linked read route, not authority or
@@ -636,8 +646,8 @@ function admit(envelope) {
       const producer = cell.split(':')[0]
       if (!rootScope.has(consumer) || consumer === producer || !pausedModules.has(producer) || !cells.get(cell).mutable) continue
       const steps = modules.get(producer).m.steps
-      const pause = steps.findIndex(([tag]) => tag === 'pause')
-      if (!steps.slice(pause + 1).some(([tag, target]) => (tag === 'write' || namespaceGraph && tag === 'write-default-callable') && target === cell)) continue
+      const pause = steps.findIndex(([tag]) => tag === 'pause' || tag === 'async-closure-write')
+      if (!(steps[pause]?.[0] === 'async-closure-write' && steps[pause][1] === cell) && !steps.slice(pause + 1).some(([tag, target]) => (tag === 'write' || namespaceGraph && tag === 'write-default-callable') && target === cell)) continue
       consumers.set(consumer + ':' + cell, { consumer, producer, cell })
     }
     namespaceConsumers = [...consumers].sort(([a], [b]) => a < b ? -1 : a > b ? 1 : 0).map(([, edge]) => edge)
@@ -747,7 +757,8 @@ function admit(envelope) {
     }
   }
   return { modules, cells, scope: lineage(envelope.entry), callableRoutes,
-    namespaceMutableFactoryUsed: namespaceGraph && [...cells.values()].some((cell) => cell.factory === 'factory-create' && cell.literal.length === 3),
+    namespaceAsyncClosureUsed: namespaceGraph && [...cells.values()].some((cell) => cell.factory === 'factory-create' && cell.literal.length === 4),
+    namespaceMutableFactoryUsed: namespaceGraph && [...cells.values()].some((cell) => cell.factory === 'factory-create' && cell.literal.length >= 3),
     namespaceFactoryUsed: namespaceGraph && [...cells.values()].some((cell) => cell.factory),
     namespaceCaptureUsed: namespaceGraph && [...cells.values()].some((cell) => cell.literal?.[0] === 'capture'), namespaceCallableUsed: namespaceGraph && [...cells.values()].some((cell) => cell.callable), namespaceConsumers, namespaceAwaitOwners, namespaceAwaitDependency, namespaceKeysUsed, namespaceRoute, joinTarget, jsonHost, namespaceJson, imports, pauses, scheduled, chordTopology, awaitPlan, pendingPlan, pendingSites, pendingCount, pendingOwner: pendingGroups || pendingSequence || pendingBounded || pendingAllSettled || pendingAll || pendingAny || pendingRace ? [...pausedModules][0] : null, sccSize: ring.size, cycleRoot: new Map([...modules.keys()].map((url) => [url, ring.has(url) ? root : url])) }
 }
@@ -757,9 +768,9 @@ export function requiredLinkedEnvelopeCapability(envelope) {
   return capabilityFor(envelope.format, admission)
 }
 
-function capabilityFor(format, { imports, pauses, sccSize, namespaceJson, namespaceCallableUsed, namespaceCaptureUsed, namespaceFactoryUsed, namespaceMutableFactoryUsed }) {
+function capabilityFor(format, { imports, pauses, sccSize, namespaceJson, namespaceCallableUsed, namespaceCaptureUsed, namespaceFactoryUsed, namespaceMutableFactoryUsed, namespaceAsyncClosureUsed }) {
   if (format === linkedNamespaceGraphFormat && (namespaceJson || namespaceCallableUsed)) {
-    return format + (namespaceJson ? '+closed-json' : '') + (namespaceMutableFactoryUsed ? '+mutable-parameter-factory' + (pauses ? '+capture-checkpoint' : '') : namespaceFactoryUsed ? '+parameter-factory' : namespaceCaptureUsed ? '+lexical-callable' : namespaceCallableUsed ? '+literal-callable' : '')
+    return format + (namespaceJson ? '+closed-json' : '') + (namespaceMutableFactoryUsed ? '+mutable-parameter-factory' + (pauses ? '+capture-checkpoint' : '') + (namespaceAsyncClosureUsed ? '+async-closure' : '') : namespaceFactoryUsed ? '+parameter-factory' : namespaceCaptureUsed ? '+lexical-callable' : namespaceCallableUsed ? '+literal-callable' : '')
   }
   if (format === linkedNamespaceGraphFormat || format === linkedNamespaceAsyncFormat || format === linkedNamespaceCallableFormat || format === linkedUnicodeNamespaceExportsFormat || format === linkedQuotedNamespaceExportsFormat || format === linkedNamespaceExportsFormat || format === linkedDefaultCallableFormat || format === linkedDynamicBlockedFormat || format === linkedJsonHostFormat || format === linkedImportMetaFormat || format === linkedDynamicBranchFormat || format === linkedDynamicJoinFormat || format === linkedDynamicCatchFormat || format === linkedSyncOpenFormat || Object.hasOwn(chordModes, format)) return format
   if (sccSize >= 4) return linkedEnvelopeBoundedRingCapability
@@ -771,7 +782,7 @@ function capabilityFor(format, { imports, pauses, sccSize, namespaceJson, namesp
 
 export function createLinkedModuleStepper(envelope, options = undefined) {
   if (Object.hasOwn(chordModes, envelope?.format)) return createChordStepper(envelope, options)
-  const { modules, cells, scope, scheduled, cycleRoot, namespaceRoute, joinTarget, jsonHost, namespaceJson, namespaceAwaitOwners, namespaceAwaitDependency, namespaceMutableFactoryUsed, pauses } = admit(envelope)
+  const { modules, cells, scope, scheduled, cycleRoot, namespaceRoute, joinTarget, jsonHost, namespaceJson, namespaceAwaitOwners, namespaceAwaitDependency, namespaceMutableFactoryUsed, namespaceAsyncClosureUsed, pauses } = admit(envelope)
   const entry = envelope.entry
   // Do not retain arrays owned by the caller across step boundaries. Only
   // admitted, bounded module records are copied into machine-owned state.
@@ -817,21 +828,21 @@ export function createLinkedModuleStepper(envelope, options = undefined) {
   function literalCallable(operand, origin) {
     const callable = Object.freeze({})
     let body
-    if (operand?.[0] === 'factory-create') body = { parameter: operand[1], delta: operand[2] }
+    if (operand?.[0] === 'factory-create') body = { parameter: operand[1], delta: operand[2], awaitedOutcome: operand[3] }
     else if (operand?.[0] === 'factory-call') {
       const factory = callableBodies.get(read(operand[1]))
       assert(factory?.parameter, 'Invalid modeled factory identity')
       const activation = { name: factory.parameter, value: operand[2] }
       body = factory.delta === undefined ? { activation: Object.freeze(activation) } :
-        { activation, delta: factory.delta, origin, factory: operand[1] }
+        { activation, delta: factory.delta, origin, factory: operand[1], awaitedOutcome: factory.awaitedOutcome }
       if (factory.delta !== undefined && activationInspections) activationInspections.set(origin, body)
     } else body = operand?.[0] === 'capture' ? { capture: operand[1] } : { literal: operand }
     callableBodies.set(callable, body)
     return callable
   }
-  function invokeCallable(callable, caller) {
+  function invokeCallable(callable, caller, resuming = false) {
     const body = callableBodies.get(callable)
-    assert(body, 'Invalid modeled callable identity')
+    assert(body && (body.awaitedOutcome === undefined || resuming), 'Invalid modeled callable identity')
     if (body.delta !== undefined) {
       const before = body.activation.value
       const after = before + body.delta
@@ -854,6 +865,7 @@ export function createLinkedModuleStepper(envelope, options = undefined) {
       }
     }
   }
+  const asyncFrames = new Map()
   const trace = [], signals = [], namespaces = new Map(), namespaceTargets = new Map(),
     states = new Map(), pending = [{ kind: 'start', url: entry }], waits = new Map()
   for (const url of modules.keys()) states.set(url, { phase: 'unstarted', pc: 0, dfsIndex: null })
@@ -950,6 +962,14 @@ export function createLinkedModuleStepper(envelope, options = undefined) {
           cells.get(dest).value = literalCallable(src)
           signals.push({ kind: 'write-default-callable', module: url, cell: dest })
           continue
+        }
+        if (tag === 'async-closure-write') {
+          const callable = read(src), body = callableBodies.get(callable)
+          assert(body?.awaitedOutcome !== undefined && !asyncFrames.has(url), 'Invalid async closure frame owner')
+          asyncFrames.set(url, { callable, cell: src, dest, phase: 'waiting-body' })
+          phase(url, 'paused')
+          enqueue({ kind: 'resume-async-closure', url, fulfilled: body.awaitedOutcome === 1 })
+          return
         }
         if (tag === 'pause') {
           phase(url, 'paused')
@@ -1082,6 +1102,8 @@ export function createLinkedModuleStepper(envelope, options = undefined) {
       ...(envelope.format === linkedDynamicCatchFormat ? {
         caughtImports: [...caughtTargets].map(([alias, record]) => ({ alias, ...record })),
       } : {}),
+      ...(namespaceAsyncClosureUsed ? { asyncClosureFrames: [...asyncFrames].map(([module, frame]) =>
+        ({ module, closure: frame.cell, output: frame.dest, phase: frame.phase })) } : {}),
       ...(activationInspections ? { capturedParameters: [...activationInspections].map(([closure, state]) => ({
         closure, factory: state.factory, parameter: state.activation.name, value: state.activation.value,
       })) } : {}),
@@ -1122,6 +1144,22 @@ export function createLinkedModuleStepper(envelope, options = undefined) {
     } else if (job.kind === 'import-join-complete') {
       assert(join?.requests.every(({ state }) => state === 'settled'), 'Joined imports not settled')
       evaluate(url)
+    } else if (job.kind === 'resume-async-closure') {
+      const frame = asyncFrames.get(url)
+      assert(frame?.phase === 'waiting-body' && states.get(url).phase === 'paused', 'Inactive async closure frame')
+      if (job.fulfilled) frame.value = invokeCallable(frame.callable, url, true)
+      frame.phase = job.fulfilled ? 'fulfilled' : 'rejected'
+      enqueue({ kind: 'resume-async-closure-caller', url })
+    } else if (job.kind === 'resume-async-closure-caller') {
+      const frame = asyncFrames.get(url)
+      assert(frame && ['fulfilled', 'rejected'].includes(frame.phase), 'Unsettled async closure caller')
+      asyncFrames.delete(url)
+      if (frame.phase === 'fulfilled') {
+        read(frame.dest)
+        cells.get(frame.dest).value = frame.value
+        signals.push({ kind: 'write-async-closure-result', module: url, cell: frame.dest, closure: frame.cell })
+        evaluate(url)
+      } else phase(url, 'FixtureRejection')
     } else if (job.kind === 'pause') {
       if (job.fulfilled) evaluate(url)
       else phase(url, 'FixtureRejection')
@@ -1468,7 +1506,7 @@ export function runLinkedChordDispatch(request, options = undefined) {
 export const linkedModuleDispatchFormat = 'portable-linked-module-dispatch/1'
 export function describeLinkedModuleCapability(envelope) {
   const admission = admit(envelope)
-  const { imports, pauses, sccSize, chordTopology, awaitPlan, pendingPlan, pendingSites, namespaceConsumers, namespaceAwaitOwners, namespaceAwaitDependency, namespaceKeysUsed, callableRoutes, namespaceCallableUsed, namespaceCaptureUsed, namespaceFactoryUsed, namespaceMutableFactoryUsed, namespaceJson } = admission
+  const { imports, pauses, sccSize, chordTopology, awaitPlan, pendingPlan, pendingSites, namespaceConsumers, namespaceAwaitOwners, namespaceAwaitDependency, namespaceKeysUsed, callableRoutes, namespaceCallableUsed, namespaceCaptureUsed, namespaceFactoryUsed, namespaceMutableFactoryUsed, namespaceAsyncClosureUsed, namespaceJson } = admission
   const capability = capabilityFor(envelope.format, admission)
   const mode = Object.hasOwn(chordModes, capability) ? chordModes[capability] : null
   if (mode) assert((mode.awaits === null || pauses === mode.awaits) && (mode.topology === null || chordTopology === mode.topology), 'Chord matrix admission mismatch')
@@ -1489,7 +1527,7 @@ export function describeLinkedModuleCapability(envelope) {
       suspension: namespaceAwaitDependency ? 'owned-dependent-awaits' : namespaceAwaitOwners ? 'owned-parallel-awaits' : pauses === 0 ? 'none' : 'owned-single-await',
       ...(namespaceAwaitOwners ? { owners: namespaceAwaitOwners } : {}),
       ...(namespaceAwaitDependency ? { dependency: namespaceAwaitDependency } : {}),
-      ...(namespaceCallableUsed ? { callables: namespaceMutableFactoryUsed ? 'owned-mutable-numeric-parameter-factory' : namespaceFactoryUsed ? 'owned-numeric-parameter-factory' : namespaceCaptureUsed ? 'lexical-nullary-scalar' : 'literal-nullary', callableRoutes } : {}),
+      ...(namespaceCallableUsed ? { callables: namespaceAsyncClosureUsed ? 'owned-bounded-async-parameter-closure' : namespaceMutableFactoryUsed ? 'owned-mutable-numeric-parameter-factory' : namespaceFactoryUsed ? 'owned-numeric-parameter-factory' : namespaceCaptureUsed ? 'lexical-nullary-scalar' : 'literal-nullary', callableRoutes } : {}),
     } } : {}),
     ...(awaitPlan ? { awaitPlan } : {}),
     ...(pendingPlan ? { pendingPlan } : {}),
