@@ -958,3 +958,20 @@ success/early-this/base-throw fixtures. No super property/method calls,
 multiple inheritance levels or super invocations, constructor
 substitution/object returns, eager derivation, ambient classes/host
 objects, or wire command change.
+
+The /14 profile gives bounded derived methods a private HomeObject.
+A literal `super.name(args)` plan names an admitted base data method,
+verified against the selected base's signature at source and linked
+admission. The same MemberCall reduction starts GetValue at the
+prototype of HomeObject, snapshots that base method, evaluates admitted
+numeric operands and calls the target with the original receiver.
+Neither looking up an override on the receiver nor substituting the
+base prototype as the receiver is allowed. Extracting a derived method
+retains HomeObject on the callable but not its receiver: a base
+method not using this still runs; a receiver read reports TypeError.
+Live ordinary frame events preserve derived enter, super Reference,
+fresh base enter and return ordering without changing legacy journals.
+This admits one base layer, literal owned data-method targets and
+one/two bounded numeric actuals; no generic super property access,
+super writes, dynamic keys, host objects, static/private methods or
+wire command change.

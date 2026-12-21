@@ -1,8 +1,9 @@
 import ts from 'typescript'
-import { ownedExpressionValue } from './owned-member-call.mjs'
+import { ownedExpressionValue, reduceOwnedMemberCall } from './owned-member-call.mjs'
 import { addOrdinaryNumbers, isBoundedExpressionBody, runBoundedOrdinaryCall } from './bounded-recursion.mjs'
 
 export const ownedRecordGraphFormat = 'portable-esm-owned-record/1'
+export const ownedRecordSuperGraphFormat = 'portable-esm-owned-record/14'
 export const ownedRecordDerivedGraphFormat = 'portable-esm-owned-record/13'
 export const ownedRecordClassGraphFormat = 'portable-esm-owned-record/12'
 export const ownedRecordUpdateGraphFormat = 'portable-esm-owned-record/11'
@@ -30,20 +31,23 @@ export function addOwnedNumbers(left, right) {
 }
 export const validOwnedActuals = args => Array.isArray(args) && args.length >= 1 && args.length <= 2 &&
   Array.from(args).every(validNumber)
-export function validOwnedOrdinary(body, method = false) {
+export function validOwnedOrdinary(body, method = false, superTarget = null) {
   if (!Array.isArray(body) || !(body.length === 2 || body.length === 3 && body[2] === 2)) return false
   let count = 0
-  function permitted(node, depth = 0) {
+  function permitted(node, depth = 0, inSuperActual = false) {
     if (!Array.isArray(node) || depth > 6 || ++count > 24) return false
     const [tag, a, b, c] = node
     if (tag === 'argument') return node.length === 1
     if (tag === 'parameter' || tag === 'number') return node.length === 2 && validNumber(a)
     if (tag === 'owned-read' || method && tag === 'receiver-read') return node.length === 2 && ownedRecordKey(a)
-    if (tag === 'add' || tag === 'less') return node.length === 3 && permitted(a, depth + 1) && permitted(b, depth + 1)
-    if (tag === 'choose') return node.length === 4 && [a, b, c].every(child => permitted(child, depth + 1))
+    if (tag === 'super-call') return !inSuperActual && tuple(node, 3) && ownedRecordKey(a) &&
+      Array.isArray(b) && b.length >= 1 && b.length <= 2 && superTarget?.(a, b.length) &&
+      Array.from(b).every(child => permitted(child, depth + 1, true))
+    if (tag === 'add' || tag === 'less') return node.length === 3 && permitted(a, depth + 1, inSuperActual) && permitted(b, depth + 1, inSuperActual)
+    if (tag === 'choose') return node.length === 4 && [a, b, c].every(child => permitted(child, depth + 1, inSuperActual))
     return false
   }
-  return permitted(body[1]) && isBoundedExpressionBody(body, (key, op) => (op === 'owned-read' || method) && ownedRecordKey(key))
+  return permitted(body[1]) && isBoundedExpressionBody(body, (key, op) => (op === 'owned-read' || method) && ownedRecordKey(key), false, superTarget)
 }
 export function validOwnedGetter(body) {
   if (!tuple(body, 2) || body[0] !== 'bounded-ordinary-expression') return false
@@ -98,10 +102,10 @@ export const ownedClassPrototypeKey = id => id + '#owned-class-prototype'
 export function validOwnedClass(constructor, methods) {
   return validOwnedSetter(constructor) && validOwnedClassMethods(methods)
 }
-function validOwnedClassMethods(methods) {
+function validOwnedClassMethods(methods, superTarget = null) {
   return Array.isArray(methods) && methods.length >= 1 && methods.length <= 3 &&
     Array.from(methods).every(row => tuple(row, 2) && ownedRecordKey(row[0]) && row[0] !== 'constructor' &&
-      validOwnedOrdinary(row[1], true)) && new Set(methods.map(([name]) => name)).size === methods.length
+      validOwnedOrdinary(row[1], true, superTarget)) && new Set(methods.map(([name]) => name)).size === methods.length
 }
 function validOwnedSuperArgument(body) {
   if (!tuple(body, 2) || !isBoundedExpressionBody(body)) return false
@@ -115,11 +119,11 @@ function validOwnedSuperArgument(body) {
   }
   return check(body[1])
 }
-export function validOwnedDerived(constructor, methods) {
+export function validOwnedDerived(constructor, methods, superTarget = null) {
   return Array.isArray(constructor) && constructor.length >= 1 && constructor.length <= 2 &&
     Array.from(constructor).every(op => tuple(op, 2) && (op[0] === 'super' ? validOwnedSuperArgument(op[1]) :
       op[0] === 'write' && validOwnedSetter(op[1]))) && constructor.filter(op => op[0] === 'super').length === 1 &&
-    validOwnedClassMethods(methods)
+    validOwnedClassMethods(methods, superTarget)
 }
 export function runOwnedSuperArgument(body, id, actual) {
   if (!validOwnedSuperArgument(body) || !validNumber(actual)) throw Error('Invalid bounded super argument')
@@ -436,7 +440,7 @@ function lowerOwnedReceiverWriter(declaration, stmts, name, property, lowerOrdin
   return descriptor
 }
 
-function lowerOwnedClass(node, name, lowerOrdinary, derived = false) {
+function lowerOwnedClass(node, name, lowerOrdinary, derived = false, superTarget = null) {
   check((derived || !node.heritageClauses?.length) && !node.typeParameters && node.members.length >= 2 && node.members.length <= 4,
     'Only bounded base class declarations are admitted')
   let constructor
@@ -467,16 +471,27 @@ function lowerOwnedClass(node, name, lowerOrdinary, derived = false) {
         'Expected bounded class prototype method')
       const params = member.parameters.map(param => identifier(param.name))
       check(new Set(params).size === params.length, 'Invalid class method parameters')
+      const property = (expr, recurse) => {
+        if (superTarget && plainCall(expr) &&
+            (ts.isPropertyAccessExpression(expr.expression) || ts.isElementAccessExpression(expr.expression)) &&
+            expr.expression.expression.kind === ts.SyntaxKind.SuperKeyword) {
+          const call = expr.expression, key = ts.isPropertyAccessExpression(call) ? call.name.text : literal(call.argumentExpression)?.[1]
+          check(!call.questionDotToken && ownedRecordKey(key) && superTarget(key, expr.arguments.length),
+            'Invalid bounded super method target')
+          return ['super-call', key, expr.arguments.map(recurse)]
+        }
+        return ownedReceiverProperty(expr)
+      }
       methods.push([member.name.text, ['bounded-ordinary-expression',
-        lowerOrdinary(stmts[0].expression, params, name, ownedReceiverProperty), ...(params.length === 2 ? [2] : [])]])
+        lowerOrdinary(stmts[0].expression, params, name, property), ...(params.length === 2 ? [2] : [])]])
     }
   }
-  check((derived ? validOwnedDerived(constructor, methods) : validOwnedClass(constructor, methods)), 'Invalid bounded class descriptor')
+  check((derived ? validOwnedDerived(constructor, methods, superTarget) : validOwnedClass(constructor, methods)), 'Invalid bounded class descriptor')
   return [constructor, methods]
 }
 
 export function compileOwnedRecordGraph(sources, entry, mode = false, lowerOrdinary = null) {
-  const derivedClasses = mode === 'derived-class', classes = derivedClasses || mode === 'class', updates = mode === 'compound', setters = classes || updates || mode === 'setter', accessors = setters || mode === 'accessor', prototypes = accessors || mode === 'prototype', argumentTree = prototypes || mode === 'reference-arguments', method = argumentTree || mode === 'method', ordinary = method || mode === 'ordinary', callable = ordinary || mode === 'callable', nested = callable || mode === 'nested', aliases = nested || mode === 'aliases'
+  const superMethods = mode === 'super-method', derivedClasses = superMethods || mode === 'derived-class', classes = derivedClasses || mode === 'class', updates = mode === 'compound', setters = classes || updates || mode === 'setter', accessors = setters || mode === 'accessor', prototypes = accessors || mode === 'prototype', argumentTree = prototypes || mode === 'reference-arguments', method = argumentTree || mode === 'method', ordinary = method || mode === 'ordinary', callable = ordinary || mode === 'callable', nested = callable || mode === 'nested', aliases = nested || mode === 'aliases'
   const entries = Object.entries(sources)
   check(path(entry) && entries.length > 0 && entries.length <= 8, 'Invalid owned record modules')
   const modules = entries.map(([url, source]) => {
@@ -512,7 +527,9 @@ export function compileOwnedRecordGraph(sources, entry, mode = false, lowerOrdin
           parent = identifier(heritage[0].types[0].expression)
           check(classesByName.has(parent) && !classesByName.get(parent).parent, 'Expected earlier local base class')
         }
-        const [constructor, entries] = lowerOwnedClass(stmt, name, lowerOrdinary, parent !== undefined)
+        const superTarget = superMethods && parent ? (key, arity) =>
+          methods.arity(ownedClassPrototypeKey(parent), key) === arity : null
+        const [constructor, entries] = lowerOwnedClass(stmt, name, lowerOrdinary, parent !== undefined, superTarget)
         classesByName.set(name, { entries, parent })
         const proto = ownedClassPrototypeKey(name)
         if (parent) check(methods.prototype(proto, ownedClassPrototypeKey(parent)), 'Invalid private derived prototype')
@@ -653,7 +670,7 @@ export function compileOwnedRecordGraph(sources, entry, mode = false, lowerOrdin
     }
     return { url, imports, bindings, steps, exports, requests, namespaceImports, effectImports }
   })
-  return { format: derivedClasses ? ownedRecordDerivedGraphFormat : classes ? ownedRecordClassGraphFormat : updates ? ownedRecordUpdateGraphFormat : setters ? ownedRecordSetterGraphFormat : accessors ? ownedRecordAccessorGraphFormat : prototypes ? ownedRecordPrototypeGraphFormat : argumentTree ? ownedRecordArgumentGraphFormat : method ? ownedRecordMethodGraphFormat : ordinary ? ownedRecordOrdinaryGraphFormat : callable ? ownedRecordCallableGraphFormat : nested ? ownedRecordNestedGraphFormat : aliases ? ownedRecordAliasGraphFormat : ownedRecordGraphFormat, entry, modules }
+  return { format: superMethods ? ownedRecordSuperGraphFormat : derivedClasses ? ownedRecordDerivedGraphFormat : classes ? ownedRecordClassGraphFormat : updates ? ownedRecordUpdateGraphFormat : setters ? ownedRecordSetterGraphFormat : accessors ? ownedRecordAccessorGraphFormat : prototypes ? ownedRecordPrototypeGraphFormat : argumentTree ? ownedRecordArgumentGraphFormat : method ? ownedRecordMethodGraphFormat : ordinary ? ownedRecordOrdinaryGraphFormat : callable ? ownedRecordCallableGraphFormat : nested ? ownedRecordNestedGraphFormat : aliases ? ownedRecordAliasGraphFormat : ownedRecordGraphFormat, entry, modules }
 }
 
 export function createOwnedRecordHeap(invokeGetter = null, invokeSetter = null) {
@@ -663,23 +680,44 @@ export function createOwnedRecordHeap(invokeGetter = null, invokeSetter = null) 
   const identity = new WeakMap()
   const callTargets = new WeakMap()
   const callableProperties = new Set(['name', 'length', 'prototype', 'arguments', 'caller', 'call', 'apply', 'bind'])
-  const makeCallable = (body = 'numeric-identity', id) => { const ref = make(); callTargets.set(ref, { body, id }); return ref }
-  function call(ref, argument, journal, receiver = undefined, method = false) {
-    const { body, id } = callTargets.get(ref) ?? {}
+  const makeCallable = (body = 'numeric-identity', id, home = undefined) => { const ref = make(); callTargets.set(ref, { body, id, home }); return ref }
+  function call(ref, argument, journal, receiver = undefined, method = false, superJournal = null) {
+    const { body, id, home } = callTargets.get(ref) ?? {}
     if (body === 'numeric-identity' && validNumber(argument)) return argument
-    if (!validOwnedOrdinary(body, method) || !validOwnedActuals(argument) || ownedArity(body) !== argument.length)
+    const validSuper = home && superJournal ? (key, count) => ownedRecordKey(key) && [1, 2].includes(count) : null
+    if (!validOwnedOrdinary(body, method, validSuper) || !validOwnedActuals(argument) || ownedArity(body) !== argument.length)
       throw new TypeError('Invalid owned call target or argument')
     const run = runBoundedOrdinaryCall(id, body, () => { throw Error('External call outside owned ordinary profile') },
       argument.length === 1 ? argument[0] : argument, 1, {
         validActuals: a => Array.isArray(a) ? validOwnedActuals(a) : validNumber(a),
         arity: ownedArity(body), validKey: (key, op) => (op === 'owned-read' || method) && ownedRecordKey(key),
+        validSuper, onEvent: superJournal ? journal : undefined,
+        superCall: (key, operands) => {
+          const outcome = reduceOwnedMemberCall({
+            reference: () => {
+              const start = prototypes.get(home)
+              if (!start) throw Error('Owned super prototype missing')
+              const slot = resolveDescriptor(start, key)
+              if (slot?.kind !== 'data') throw Error('Owned super requires an admitted data method')
+              const target = slot.value
+              superJournal({ key: String(key), home: idOf(home), start: idOf(start),
+                receiver: idOf(receiver) ?? null, target: idOf(target) })
+              return ownedExpressionValue({ receiver, target })
+            },
+            argument: evaluate => ownedExpressionValue(evaluate()),
+            isCallable: target => callTargets.has(target),
+            invoke: (target, args, actualReceiver) => call(target, args, journal, actualReceiver, true, superJournal),
+          }, operands)
+          if (outcome.kind === 'throw') throw new TypeError(outcome.reason)
+          return outcome.value
+        },
         read: (key, op) => {
           if (op === 'receiver-read' && !isHandle(receiver)) throw new TypeError('Missing owned method receiver')
           return read(op === 'receiver-read' ? receiver : ref, key)
         },
       })
     if (!validNumber(run.result)) throw new TypeError('Owned ordinary result outside numeric profile')
-    for (const event of run.events) journal(event)
+    if (!superJournal) for (const event of run.events) journal(event)
     return run.result
   }
   function guardCallableProperty(ref, key) {

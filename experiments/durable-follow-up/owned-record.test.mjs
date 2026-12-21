@@ -818,3 +818,74 @@ test('derived super shares base Construct using original newTarget, then binds p
     assert.throws(() => compile({ [entry]: 'class A { constructor(x){this.raw=x;} m(a){return a;} } class B extends A { constructor(x){this.raw=x;} m(a){return a;} }' }), /Invalid bounded class descriptor/)
   } finally { globalThis.fetch = saved }
 })
+
+test('super method Reference starts at home prototype and keeps original receiver even across override', async () => {
+  const base = new URL('./lexical-callable-fixtures/owned-record/', import.meta.url), entry = './entry.mjs'
+  const port = { exportRead: { module: entry, export: 'latest', type: 'number', cell: entry + ':latest' } }
+  const compile = sources => lowerLinkedModuleEnvelope(compileStaticGraph(sources, entry, { ownedRecords: 'super-method' }))
+  class Endpoint extends RpcTarget {
+    run(request, options) { return runLinkedModuleDispatch(request, options) }
+  }
+  const saved = globalThis.fetch
+  globalThis.fetch = (url, init) => {
+    assert.equal(String(url), 'https://fixture.invalid/owned-record')
+    return newHttpBatchRpcResponse(new Request(url, init), new Endpoint())
+  }
+  try {
+    for (const [fixture, expected] of [
+      ['success', { trace: [18, 26, 4, 5], latest: 27 }],
+      ['detached', { trace: [17], error: 'TypeError' }],
+      ['typed', { trace: [18, 26], latest: 27 }],
+    ]) {
+      const owners = fixture === 'typed' ? [entry, './state.mjs'] : [entry]
+      const sources = Object.fromEntries(owners.map(id => [id, readFileSync(new URL(fixture === 'typed' ?
+        'super-typed/emitted/' + id.slice(2) : 'super-method/' + fixture + '.mjs', base), 'utf8')]))
+      const envelope = compile(sources), descriptor = describeLinkedModuleCapability(envelope)
+      assert.equal(descriptor.capability, 'portable-linked-module-owned-record/14')
+      const stepper = createLinkedModuleStepper(envelope, port), records = []
+      for (let step; (step = stepper.step());) records.push(step)
+      const actual = stepper.result(), signals = records.flatMap(r => r.signals)
+      const native = JSON.parse(execFileSync('node', ['--max-old-space-size=32',
+        fileURLToPath(new URL('native/super-method.mjs', base)), fixture],
+        { timeout: 2000, maxBuffer: 8192, env: { PATH: process.env.PATH } }))
+      assert.deepEqual(native, expected)
+      assert.deepEqual({ trace: actual.trace.map(([, v]) => v), ...(actual.output ? { latest: actual.output.value } : {
+        error: signals.find(s => s.kind === 'owned-method-throw')?.error,
+      }) }, native)
+      const refs = signals.filter(s => s.kind === 'owned-member-reference')
+      const supers = signals.filter(s => s.kind === 'owned-super-reference')
+      const defs = signals.filter(s => s.kind === 'owned-class-define')
+      assert.ok(supers.every(s => s.start === defs[0].prototype && s.home === defs[1].prototype))
+      assert.equal(refs[0].receiver, supers[0].receiver)
+      assert.notEqual(refs[0].target, supers[0].target)
+      if (fixture === 'success') {
+        assert.equal(refs[2].target, supers[0].target)
+        assert.equal(refs[0].target, refs[1].target)
+        assert.equal(supers[0].target, supers[1].target)
+        assert.notEqual(supers[0].receiver, supers[1].receiver)
+        const detached = supers.find(s => s.key === 'peek')
+        assert.equal(detached.receiver, null)
+      } else if (fixture === 'detached') {
+        assert.equal(supers[1].target, supers[0].target)
+        assert.equal(supers[1].receiver, null)
+        assert.equal(actual.output, undefined)
+      }
+      const firstRef = signals.indexOf(supers[0])
+      assert.equal(signals[firstRef - 1].event[0], 'enter')
+      assert.equal(signals[firstRef + 1].event[0], 'enter')
+      assert.match(signals[firstRef - 1].event[1], /:Derived#owned-class-prototype:value$/)
+      assert.match(signals[firstRef + 1].event[1], /:Base#owned-class-prototype:value$/)
+      assert.deepEqual(replayLinkedModulePrefix(envelope, { format: linkedReplayWitnessFormat, envelope,
+        prefix: JSON.parse(JSON.stringify(records)) }, port).result, actual)
+      assert.deepEqual(await RPC(http('https://fixture.invalid/owned-record')).run({ descriptor, envelope }, port), actual)
+      const forged = structuredClone(envelope), def = forged.modules.find(m => m.url === (owners[1] ?? entry)).steps.find(s => s[0] === 'owned-derived-class-def')
+      const body = def[4][0][1]
+      body[1][1][1] = 'missing'
+      assert.throws(() => createLinkedModuleStepper(forged, port), /Invalid linked owned derived class descriptor/)
+    }
+    assert.throws(() => compile({ [entry]: 'class Base{constructor(n){this.raw=n;} x(n){return n;}} class Child extends Base{constructor(n){super(n);} x(n){return super.missing(n);}}' }),
+      /Invalid bounded super method target/)
+    assert.throws(() => compile({ [entry]: 'class Base{constructor(n){this.raw=n;} x(n){return n;}} class Child extends Base{constructor(n){super(n);} x(n){return super.x(n,n);}}' }),
+      /Invalid bounded super method target/)
+  } finally { globalThis.fetch = saved }
+})

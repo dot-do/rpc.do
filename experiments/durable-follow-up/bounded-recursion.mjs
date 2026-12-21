@@ -93,7 +93,7 @@ function isCountedLoopBody(node, guards = 0) {
   return Array.isArray(node) && (node[0] === 'set' || guards < 2 && node[0] === 'choose' &&
     Array.isArray(node[2]) && node[2][0] === 'loop-control' && isCountedLoopBody(node[3], guards + 1))
 }
-export function isBoundedExpressionBody(b, ownedCondition = null, ownedAccessor = false) {
+export function isBoundedExpressionBody(b, ownedCondition = null, ownedAccessor = false, ownedSuper = null) {
   if (!Array.isArray(b) || b[0] !== 'bounded-ordinary-expression') return false
   const strictTuple = b[2] === 'strict-arguments-tuple', strictArguments = b[2] === 'strict-arguments-number' || strictTuple, rest = restResultHeader(b)
   const nullable = b[2] === 'nullable-second', resultType = expressionResultType(b)
@@ -119,6 +119,8 @@ export function isBoundedExpressionBody(b, ownedCondition = null, ownedAccessor 
         new Set([a, ...c]).size === 3 && typeof d === 'string' && typeof e === 'string') return 'number'
     if (op === 'argument' && node.length === 1 && arity === 1 || op === 'number' && node.length === 2 && closureNumber(a)) return 'number'
     if (['owned-read', 'receiver-read'].includes(op) && node.length === 2 && ownedCondition?.(a, op)) return 'number'
+    if (op === 'super-call' && node.length === 3 && Array.isArray(c) && ownedSuper?.(a, c.length) &&
+        c.length >= 1 && c.length <= 2 && Array.from(c).every(arg => child(arg) === 'number')) return 'number'
     if (op === 'receiver-set' && ownedAccessor && node.length === 3 && ownedCondition?.(a, op) && child(c) === 'number') return 'number'
     if (op === 'arguments-length' && node.length === 1 && strictArguments) return 'number'
     if (strictArguments && node.length === 2 && [0, 1, 2].includes(a)) {
@@ -438,6 +440,7 @@ export function runBoundedOrdinaryCall(id, body, resolveEarlier, argument, deriv
   const omittedActual = Symbol('omitted numeric actual'), explicitUndefined = Symbol('explicit undefined actual')
   const publicActual = argument => Array.isArray(argument) ? Object.freeze(argument.map(v => v === omittedActual ? null : v === explicitUndefined ? { kind: 'undefined' } : v)) : argument
   const events = [], frames = [], active = new Set(), completions = new WeakSet()
+  const record = event => { events.push(event); owned?.onEvent?.(event) }
   function abrupt(reason, value, origin) {
     const completion = Object.freeze(throwCompletion({ reason, ...(value === undefined ? {} : { value }), ...(origin ? { origin } : {}) }))
     completions.add(completion)
@@ -447,7 +450,7 @@ export function runBoundedOrdinaryCall(id, body, resolveEarlier, argument, deriv
     completions.has(value) && value.kind === 'throw' && value.reason === reason
   let fuel = derivedBudget
   function invoke(id, body, argument, capture) {
-    const tree = owned && isBoundedExpressionBody(body, owned.validKey, owned.accessor === true || owned.arity === 0) ? body[1] : normalizeOrdinaryBody(body)
+    const tree = owned && isBoundedExpressionBody(body, owned.validKey, owned.accessor === true || owned.arity === 0, owned.validSuper) ? body[1] : normalizeOrdinaryBody(body)
     const { arity, nullable, rawRest, strictTuple, firstDefault, secondDefault } = owned ? { arity: owned.arity } : ordinaryParameterProfile(body)
     const validArgs = arity === 0 ? Array.isArray(argument) && argument.length === 0 : rawRest ? Array.isArray(argument) && argument.length >= 1 && argument.length <= 3 &&
       Number.isSafeInteger(argument[0]) && argument.slice(1).every(v => v === explicitUndefined || Number.isSafeInteger(v)) : arity === 1 ?
@@ -458,7 +461,7 @@ export function runBoundedOrdinaryCall(id, body, resolveEarlier, argument, deriv
       (Number.isSafeInteger(argument[0]) || (argument.length === 0 || argument[0] === omittedActual) && firstDefault)
     if (!fuel-- || active.has(id) || frames.length >= 4 || !tree || !validArgs) throw Error('Invalid bounded ordinary call graph')
     active.add(id)
-    events.push(['enter', id, capture?.cell.uninitialized ? { kind: 'uninitialized-capture', binding: capture.name } : publicActual(argument)])
+    record(['enter', id, capture?.cell.uninitialized ? { kind: 'uninitialized-capture', binding: capture.name } : publicActual(argument)])
     const raw = Array.isArray(argument) ? argument : Object.freeze([argument])
     const frame = { id, raw, formals: arity === 2 ? [...raw] : [raw[0]],
       actualCount: raw.length, locals: new Map(), initializingParameters: firstDefault }
@@ -471,7 +474,7 @@ export function runBoundedOrdinaryCall(id, body, resolveEarlier, argument, deriv
       const before = cell.value
       const after = evaluate(rhs)
       cell.value = after
-      events.push(['set-local', id, name, before, after])
+      record(['set-local', id, name, before, after])
     }
     const loopTargets = []
     function runCountedLoop({ mode, counter, limit, cap, body, target, ancestor, visit }) {
@@ -486,7 +489,7 @@ export function runBoundedOrdinaryCall(id, body, resolveEarlier, argument, deriv
         if (budget-- <= 0) throw Error('Ordinary loop budget exhausted')
         const current = ascending ? index : cell.value
         if (ascending) locals.set(counter, { mutable: false, value: current })
-        events.push([mode + '-iteration', id, counter, current, budget])
+        record([mode + '-iteration', id, counter, current, budget])
         let completion
         if (target !== undefined) loopTargets.push(target)
         try { completion = visit ? visit(current, locals.get(counter)) : evaluate(body) } finally {
@@ -498,14 +501,14 @@ export function runBoundedOrdinaryCall(id, body, resolveEarlier, argument, deriv
             if (ancestor !== undefined && completion.target === ancestor) return completion
             throw Error('Invalid bounded loop target')
           }
-          if (target !== undefined) events.push(['consume-loop-target', id, target, current, completion.kind])
-          events.push(['for-loop-control', id, counter, current, completion.kind])
+          if (target !== undefined) record(['consume-loop-target', id, target, current, completion.kind])
+          record(['for-loop-control', id, counter, current, completion.kind])
           if (completion.kind === 'break') break
         }
         if (ascending) index++
         else {
           cell.value--
-          events.push([mode + '-decrement', id, counter, current, cell.value])
+          record([mode + '-decrement', id, counter, current, cell.value])
         }
       }
       return 0
@@ -515,7 +518,7 @@ export function runBoundedOrdinaryCall(id, body, resolveEarlier, argument, deriv
         case 'argument':
           if (!capture) return frame.formals[0]
           if (capture.cell.uninitialized) {
-            events.push(['throw-captured-reference-error', id, capture.name])
+            record(['throw-captured-reference-error', id, capture.name])
             throw abrupt('reference', undefined, { kind: 'captured-lexical-binding', binding: capture.name })
           }
           return capture.cell.value
@@ -528,7 +531,7 @@ export function runBoundedOrdinaryCall(id, body, resolveEarlier, argument, deriv
         case 'parameter-set': {
           const before = frame.formals[0]
           frame.formals[0] = evaluate(a)
-          events.push(['set-parameter', id, 0, before, frame.formals[0]])
+          record(['set-parameter', id, 0, before, frame.formals[0]])
           return evaluate(b)
         }
         case 'rest-length': return frame.actualCount - 1
@@ -537,12 +540,15 @@ export function runBoundedOrdinaryCall(id, body, resolveEarlier, argument, deriv
           const value = frame.raw[a + 1]
           return value === explicitUndefined ? undefined : value
         }
+        case 'super-call':
+          if (!owned?.validSuper?.(a, b.length) || !owned.superCall) throw Error('Invalid owned super method call')
+          return owned.superCall(a, b.map(operand => () => evaluate(operand)))
         case 'receiver-set': {
           if (!owned?.validKey(a, op) || !owned.write) throw Error('Invalid ordinary owned write')
           const value = evaluate(b)
           if (!closureNumber(value)) throw new TypeError('Ordinary owned write is not numeric')
           owned.write(a, value)
-          events.push(['receiver-set', id, a, value])
+          record(['receiver-set', id, a, value])
           return value
         }
         case 'receiver-read':
@@ -550,12 +556,12 @@ export function runBoundedOrdinaryCall(id, body, resolveEarlier, argument, deriv
           if (!owned?.validKey(a, op)) throw Error('Invalid ordinary owned read')
           const value = owned.read(a, op)
           if (!closureNumber(value)) throw new TypeError('Ordinary owned property is not a bounded number')
-          events.push([op, id, a, value])
+          record([op, id, a, value])
           return value
         }
         case 'parameter':
           if (frame.initializingParameters && a === 1) {
-            events.push(['throw-parameter-reference-error', id, a])
+            record(['throw-parameter-reference-error', id, a])
             throw abrupt('reference', undefined, { kind: 'parameter', index: a })
           }
           if (!(nullable && a === 1 ? nullableScalar(frame.formals[a]) : Number.isSafeInteger(frame.formals[a]))) throw Error('Uninitialized bounded parameter')
@@ -565,14 +571,14 @@ export function runBoundedOrdinaryCall(id, body, resolveEarlier, argument, deriv
             if (!Number.isSafeInteger(frame.formals[0])) {
               const value = evaluate(c)
               frame.formals[0] = value
-              events.push(['default-parameter', id, 0, value])
+              record(['default-parameter', id, 0, value])
             }
             frame.initializingParameters = false
           }
           if (frame.formals.length === 1 || frame.formals[1] === explicitUndefined) {
             const value = evaluate(a)
             frame.formals[1] = value
-            events.push(['default-parameter', id, 1, value])
+            record(['default-parameter', id, 1, value])
           }
           return evaluate(b)
         case 'local':
@@ -585,7 +591,7 @@ export function runBoundedOrdinaryCall(id, body, resolveEarlier, argument, deriv
           const cell = locals.get(a)
           if (!cell?.caseScope) throw Error('Invalid bounded case lexical reference')
           if (cell.uninitialized) {
-            events.push(['throw-case-reference-error', id, a])
+            record(['throw-case-reference-error', id, a])
             throw abrupt('reference', undefined, { kind: 'switch-case', binding: a })
           }
           return cell.value
@@ -611,20 +617,20 @@ export function runBoundedOrdinaryCall(id, body, resolveEarlier, argument, deriv
               const [label] = c[index]
               if (label === null) { fallback = index; continue }
               const candidate = tested ? evaluate(label) : label
-              if (tested) events.push(['switch-test', id, index, candidate])
+              if (tested) record(['switch-test', id, index, candidate])
               if (candidate === value) { start = index; break }
             }
             if (start < 0) start = fallback
             if (start < 0) throw Error('Missing bounded switch default')
             const identify = index => tested ? index : c[index][0]
-            events.push(['switch-select', id, value, identify(start)])
+            record(['switch-select', id, value, identify(start)])
             for (let index = start; index < c.length; index++) {
               const [, rhs, breaks, initializer] = c[index], key = identify(index)
-              events.push(['switch-case', id, key])
+              record(['switch-case', id, key])
               if (scoped && initializer) {
                 const initial = evaluate(initializer)
                 locals.set(d, { caseScope: true, uninitialized: false, value: initial })
-                events.push(['initialize-case-local', id, d, initial])
+                record(['initialize-case-local', id, d, initial])
               }
               writeLocal(a, rhs)
               const target = Array.isArray(breaks) ? breaks[1] : typeof breaks === 'string' ? breaks : undefined
@@ -634,11 +640,11 @@ export function runBoundedOrdinaryCall(id, body, resolveEarlier, argument, deriv
               if (completion.target !== undefined) {
                 if (op === 'switch-loop' || op === 'switch-loop-targets') return completion
                 if (op !== 'switch-label' || completion.target !== d[0]) throw Error('Invalid bounded control target')
-                events.push(['consume-label-break', id, completion.target])
+                record(['consume-label-break', id, completion.target])
                 return 0
               }
               if (completion.kind === 'break') {
-                events.push(['switch-break', id, key])
+                record(['switch-break', id, key])
                 break
               }
             }
@@ -653,19 +659,19 @@ export function runBoundedOrdinaryCall(id, body, resolveEarlier, argument, deriv
         }
         case 'tdz-local':
           if (locals.get(a)?.uninitialized !== true) throw Error('Invalid bounded TDZ cell')
-          events.push(['throw-reference-error', id, a])
+          record(['throw-reference-error', id, a])
           throw abrupt('reference')
         case 'const-write-error': {
           const cell = locals.get(a)
           if (!cell || cell.mutable || cell.uninitialized) throw Error('Invalid bounded immutable cell')
           const value = evaluate(b)
-          events.push(['throw-type-error', id, a, value])
+          record(['throw-type-error', id, a, value])
           throw abrupt('type')
         }
         case 'catch-parameter-reference':
           try { return evaluate(a) } catch (completion) {
             if (!matches(completion, 'reference') || completion.origin?.kind !== 'parameter') throw completion
-            events.push(['catch-parameter-reference-error', id, completion.origin.index])
+            record(['catch-parameter-reference-error', id, completion.origin.index])
             return evaluate(b)
           }
         case 'catch-const-write':
@@ -673,7 +679,7 @@ export function runBoundedOrdinaryCall(id, body, resolveEarlier, argument, deriv
           try { return evaluate(a) } catch (error) {
             const isTdz = op === 'catch-tdz'
             if (!matches(error, isTdz ? 'reference' : 'type')) throw error
-            events.push([isTdz ? 'catch-reference-error' : 'catch-type-error', id])
+            record([isTdz ? 'catch-reference-error' : 'catch-type-error', id])
             return evaluate(b)
           }
         case 'throw-number-at':
@@ -681,7 +687,7 @@ export function runBoundedOrdinaryCall(id, body, resolveEarlier, argument, deriv
           const located = op === 'throw-number-at'
           const value = evaluate(located ? b : a)
           const origin = located ? { kind: 'source', site: a } : undefined
-          events.push(['throw-number', id, value, ...(origin ? [origin] : [])])
+          record(['throw-number', id, value, ...(origin ? [origin] : [])])
           throw abrupt('number', value, origin)
         }
         case 'catch-number':
@@ -690,7 +696,7 @@ export function runBoundedOrdinaryCall(id, body, resolveEarlier, argument, deriv
             if (!incoming) throw completion
             if (locals.has(a)) throw Error('Invalid caught binding')
             locals.set(a, { mutable: false, value: incoming.value })
-            events.push(['catch-number', id, a, incoming.value])
+            record(['catch-number', id, a, incoming.value])
             try { return evaluate(c) } finally { locals.delete(a) }
           }
         case 'finally-normal':
@@ -700,11 +706,11 @@ export function runBoundedOrdinaryCall(id, body, resolveEarlier, argument, deriv
             if (!matches(completion, 'number') && !matches(completion, 'reference')) throw completion
             pending = completion
           }
-          events.push(['enter-finally', id, pending])
+          record(['enter-finally', id, pending])
           try {
             const value = evaluate(b)
             cleanup = op === 'finally-return' ? returnCompletion(value) : normalCompletion()
-            events.push(op === 'finally-return' ? ['return-finally', id, value] : ['normal-finally', id])
+            record(op === 'finally-return' ? ['return-finally', id, value] : ['normal-finally', id])
           } catch (completion) {
             if (!matches(completion, 'number') && !matches(completion, 'reference')) throw completion
             cleanup = completion
@@ -715,7 +721,7 @@ export function runBoundedOrdinaryCall(id, body, resolveEarlier, argument, deriv
         }
         case 'observe-value': {
           const value = evaluate(a)
-          events.push(['observe', id, value])
+          record(['observe', id, value])
           owned?.onObserve?.(value)
           return value
         }
@@ -728,7 +734,7 @@ export function runBoundedOrdinaryCall(id, body, resolveEarlier, argument, deriv
           locals.set(a, { callable })
           locals.set(b, cell)
           try {
-            events.push(['instantiate-local-function', id, a])
+            record(['instantiate-local-function', id, a])
             const run = () => {
               const closure = locals.get(a).callable
               return invoke(id + '#' + a, closure.body, closure.capture.value ?? 0, { name: b, cell: closure.capture })
@@ -739,13 +745,13 @@ export function runBoundedOrdinaryCall(id, body, resolveEarlier, argument, deriv
               first = 0
               try { first = run() } catch (completion) {
                 if (!matches(completion, 'reference')) throw completion
-                events.push(['catch-captured-reference-error', id, b])
-                events.push(['observe', id, frame.formals[0]])
+                record(['catch-captured-reference-error', id, b])
+                record(['observe', id, frame.formals[0]])
               }
             }
             cell.value = frame.formals[0]
             cell.uninitialized = false
-            events.push(['initialize-local', id, b, cell.value])
+            record(['initialize-local', id, b, cell.value])
             if (op !== 'local-function-capture-recovery') first = run()
             writeLocal(b, ['add', ['argument'], ['number', c]])
             const sum = first + run()
@@ -761,10 +767,10 @@ export function runBoundedOrdinaryCall(id, body, resolveEarlier, argument, deriv
           locals.set(b, { callable: cell, uninitialized: a === 'const' })
           try {
             if (!cell) {
-              events.push(['throw-local-call-reference-error', id, b])
+              record(['throw-local-call-reference-error', id, b])
               throw abrupt('reference', undefined, { kind: 'local-function-declaration', binding: b })
             }
-            events.push(['instantiate-local-function', id, b])
+            record(['instantiate-local-function', id, b])
             // The internal call uses the existing bounded ordinary dispatcher;
             // the argument comes only from the captured, initialized frame.
             return invoke(id + '#' + b, cell.body, cell.activation.formals[0])
@@ -777,13 +783,13 @@ export function runBoundedOrdinaryCall(id, body, resolveEarlier, argument, deriv
           locals.set(b, cell)
           try {
             if (cell.uninitialized) {
-              events.push(['throw-declaration-reference-error', id, b])
+              record(['throw-declaration-reference-error', id, b])
               throw abrupt('reference', undefined, { kind: 'block-declaration', binding: b })
             }
-            events.push(['read-hoisted-undefined', id, b])
+            record(['read-hoisted-undefined', id, b])
             const preview = cell.value === undefined ? evaluate(c) : 0
             cell.value = evaluate(d)
-            events.push(['set-hoisted-cell', id, b, { kind: 'undefined' }, cell.value])
+            record(['set-hoisted-cell', id, b, { kind: 'undefined' }, cell.value])
             const value = preview + cell.value
             if (!Number.isSafeInteger(value)) throw Error('Bounded declaration result overflow')
             return value
@@ -795,12 +801,12 @@ export function runBoundedOrdinaryCall(id, body, resolveEarlier, argument, deriv
           const retained = new Map()
           runCountedLoop({ mode: 'for', counter: a, limit: 2, cap: 2, visit(index, cell) {
             retained.set(b[index], { cell })
-            events.push(['capture-iteration-cell', id, b[index], index])
+            record(['capture-iteration-cell', id, b[index], index])
           } })
           const read = (slot, callee) => {
             const value = retained.get(slot)?.cell.value
             if (!Number.isSafeInteger(value)) throw Error('Invalid bounded captured loop cell')
-            events.push(['read-iteration-cell', id, slot, value])
+            record(['read-iteration-cell', id, slot, value])
             return evaluate(['call', callee, ['number', value]])
           }
           const left = read(b[0], c), right = read(b[1], d), value = left + right
@@ -830,7 +836,7 @@ export function runBoundedOrdinaryCall(id, body, resolveEarlier, argument, deriv
           try {
             const value = evaluate(b)
             locals.set(a, { mutable: op === 'let-mutable', value })
-            events.push(['initialize-local', id, a, value])
+            record(['initialize-local', id, a, value])
             return evaluate(c)
           } finally {
             if (previous) locals.set(a, previous)
@@ -843,14 +849,14 @@ export function runBoundedOrdinaryCall(id, body, resolveEarlier, argument, deriv
         case 'scalar':
         case 'string':
         case 'number': return a
-        case 'literal': events.push(['literal', id, a]); return a
-        case 'sequence': events.push(['observe', id, evaluate(a)]); return evaluate(b)
+        case 'literal': record(['literal', id, a]); return a
+        case 'sequence': record(['observe', id, evaluate(a)]); return evaluate(b)
         case 'add': return addOrdinaryNumbers(evaluate(a), evaluate(b))
         case 'less': return evaluate(a) < evaluate(b)
         case 'strict-scalar-equal': return evaluate(a) === evaluate(b)
         case 'choose': {
           const selected = evaluate(a)
-          events.push(['branch', id, selected])
+          record(['branch', id, selected])
           return evaluate(selected ? b : c)
         }
         case 'call-spread-rest': {
@@ -860,29 +866,29 @@ export function runBoundedOrdinaryCall(id, body, resolveEarlier, argument, deriv
           // The raw owned vector is dense. A tagged explicit undefined is
           // copied as a present actual; missing tail slots are not created.
           const actual = Object.freeze([first, ...frame.raw.slice(1)])
-          events.push(['argument-spread-rest', a, publicActual(actual)])
+          record(['argument-spread-rest', a, publicActual(actual)])
           return invoke(a, resolveEarlier(a), actual)
         }
         case 'call-rest': {
           const actual = Object.freeze(b.map(node => explicitUndefinedArg(node) ? explicitUndefined : evaluate(node)))
-          events.push(['argument-rest', a, publicActual(actual)])
+          record(['argument-rest', a, publicActual(actual)])
           return invoke(a, resolveEarlier(a), actual)
         }
         case 'call-tuple': {
           const actual = Object.freeze(b.map(node => omittedParameter(node) ? omittedActual : explicitUndefinedArg(node) ? explicitUndefined : evaluate(node)))
-          events.push(['argument-tuple', a, publicActual(actual)])
+          record(['argument-tuple', a, publicActual(actual)])
           return invoke(a, resolveEarlier(a), actual)
         }
         case 'typed-call': {
           const actual = evaluate(c)
-          events.push(['argument', a, actual])
+          record(['argument', a, actual])
           const result = invoke(a, resolveEarlier(a), actual)
           if (!(b === 'null' ? result === null : b === 'string' ? boundedScalarString(result) : b === 'undefined' ? result === undefined : b === 'bigint' ? typeof result === 'bigint' : typeof result === 'boolean')) throw Error('Invalid admitted scalar call result')
           return result
         }
         case 'call': {
           const actual = evaluate(b)
-          events.push(['argument', a, actual])
+          record(['argument', a, actual])
           return invoke(a, resolveEarlier(a), actual)
         }
         default: throw Error('Invalid bounded expression instruction')
@@ -893,10 +899,10 @@ export function runBoundedOrdinaryCall(id, body, resolveEarlier, argument, deriv
       const expected = ordinaryResultType(body)
       if (!(expected === 'null' ? result === null : expected === 'boolean' ? typeof result === 'boolean' : expected === 'string' ? boundedScalarString(result) : expected === 'undefined' ? result === undefined : expected === 'bigint' ? typeof result === 'bigint' && boundedBigIntDecimal(String(result)) : Number.isSafeInteger(result)))
         throw Error('Invalid typed ordinary result')
-      events.push(['return', id, result === undefined ? { kind: 'undefined' } : typeof result === 'bigint' ? { kind: 'bigint', value: String(result) } : result])
+      record(['return', id, result === undefined ? { kind: 'undefined' } : typeof result === 'bigint' ? { kind: 'bigint', value: String(result) } : result])
       return result
     } catch (completion) {
-      if (matches(completion, 'number')) events.push(['unwind-call-frame', id, completion.value])
+      if (matches(completion, 'number')) record(['unwind-call-frame', id, completion.value])
       throw completion
     } finally {
       if (frames.pop() !== frame) throw Error('Invalid bounded call unwind')
