@@ -4476,3 +4476,61 @@ test('scoped namespace enumeration and rejected mutation coexist with the legacy
     assert.equal(requestsByOwner.length,3)
   }finally{globalThis.fetch=saved}
 })
+
+test('owned JSON bytes and import metadata negotiate separate readers in one local batch',async()=>{
+  const {execFileSync}=await import('node:child_process')
+  const {compileJsonImportBundle:compileJson,runJsonImportBundle:runJson,jsonImportFormat:json}=await load('bundle-policy/json-import.mjs')
+  const {compileStaticGraph:compile,runStaticGraph:run,namespaceGraphFormat:plain}=await load('bundle-policy/static-esm-graph.mjs')
+  const {linkedImportMetaFormat:meta,lowerLinkedModuleEnvelope:lower,runLinkedModuleEnvelope:runMeta}=await load('bundle-policy/linked-module-envelope.mjs')
+  const fixture=(dir,names)=>Object.fromEntries(names.map((n)=>['./'+n,readFileSync(resolve(root,'bundle-policy',dir,n),'utf8')]))
+  const jsonDir='json-import-fixtures',metaDir='import-meta-fixtures'
+  const js=fixture(jsonDir,['entry.mjs','data.json','other.json'])
+  const metadata=lower(compile(fixture(metaDir,['entry.mjs','dep.mjs']),'./entry.mjs',{importMeta:true}))
+  const data=compileJson(js,'./entry.mjs')
+  const prior=compile({'./entry.mjs':"import * as n from './src.mjs'; observe(n.count);",
+    './src.mjs':'export const count = 2;'},'./entry.mjs',{namespaces:true})
+  const policies=new Map([[json,runJson],[meta,runMeta],[plain,run]])
+  const published=[]
+  let requests=0
+  class Endpoint extends RpcTarget{
+    check(reader,program,...extras){
+      assert.equal(extras.length,0,'no caller bundle owner')
+      assert(policies.has(reader)&&reader===program.format,'wrong bundle reader')
+      const result=policies.get(reader)(program)
+      published.push(reader)
+      return result
+    }
+  }
+  const native=(dir,...args)=>JSON.parse(execFileSync('node',['--max-old-space-size=32',
+    resolve(root,'bundle-policy',dir,'native.mjs'),...args],{timeout:2000,maxBuffer:8192,env:{PATH:process.env.PATH}}))
+  for(const [mode,code] of [['missing','ERR_IMPORT_ATTRIBUTE_MISSING'],['invalid','ERR_IMPORT_ATTRIBUTE_UNSUPPORTED']]){
+    assert.deepEqual(native(jsonDir,mode),{status:code,trace:[]})
+    assert.throws(()=>compileJson({...js,'./entry.mjs':
+      fixture(jsonDir,[mode+'.mjs'])['./'+mode+'.mjs']},'./entry.mjs'),/requires exactly/)
+  }
+  const saved=globalThis.fetch,endpoint=new Endpoint()
+  globalThis.fetch=(url,init)=>{requests++;return newHttpBatchRpcResponse(new Request(url,init),endpoint)}
+  try{
+    const rpc=RPC(http('https://fixture.invalid/bundle-policy'))
+    const attr=copy(data);attr.imports[1][1]='javascript'
+    const outside=copy(data);outside.imports[1][0]='../data.json'
+    const forgedMeta=copy(metadata);forgedMeta.modules[0].steps[0][1].push('file:///outside.mjs')
+    await assert.rejects(async()=>rpc.check(json,attr),/JSON import\/attribute/)
+    await assert.rejects(async()=>rpc.check(json,outside))
+    await assert.rejects(async()=>rpc.check(meta,forgedMeta),/Invalid linked import.meta/)
+    await assert.rejects(async()=>rpc.check(json,data,'./other.json'),/no caller bundle owner/)
+    await assert.rejects(async()=>rpc.check(plain,data),/wrong bundle reader/)
+    await assert.rejects(async()=>rpc.check(json,{...metadata,format:json}))
+    assert.deepEqual(published,[])
+    const before=requests
+    const [d,m,p]=await Promise.all([rpc.check(json,data),rpc.check(meta,metadata),rpc.check(plain,prior)])
+    assert.equal(requests-before,1)
+    assert.deepEqual(d,{status:'ok',trace:[8,true,true,true,false,false].map((v)=>['./entry.mjs',v])})
+    assert.deepEqual({status:d.status,trace:d.trace.map(([,v])=>v)},native(jsonDir,'valid'))
+    assert.deepEqual(m,{status:'ok',trace:[['./dep.mjs','bundle:/dep.mjs'],['./dep.mjs',true],['./entry.mjs','bundle:/entry.mjs'],
+      ['./entry.mjs',true],['./entry.mjs','bundle:/entry.mjs']]})
+    assert.deepEqual(m.trace.map(([,v])=>v),native(metaDir))
+    assert.deepEqual(p,{status:'ok',trace:[['./entry.mjs',2]]})
+    assert.deepEqual(published.sort(),[json,meta,plain].sort())
+  }finally{globalThis.fetch=saved}
+})

@@ -674,3 +674,11 @@ confirms strict assignments fail without changing the live value, and that
 enumerating a namespace whose export is in its TDZ yields ReferenceError
 without a trace. No namespace object or generic reflection authority is
 sent to the caller.
+
+Separately pinned JSON bundle and import.meta readers coexist with the
+previous namespace reader in one batch. JSON's exact type attribute and
+bundle member name are checked before publication; observable identity
+comparisons match native control without exporting the JSON object.
+Metadata exports only logical bundle URL strings and identity comparisons,
+not a resolver, ambient path, or metadata object. The caller cannot supply
+extra bundle authority. These are distinct bounded profiles.
