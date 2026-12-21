@@ -7,7 +7,7 @@ import { RpcTarget, newHttpBatchRpcResponse } from 'capnweb'
 import { RPC } from '../../src/index.ts'
 import { http } from '../../src/transports.ts'
 import { compileStaticGraph, runAsyncGraph } from './static-esm-graph.mjs'
-import { linkedEnvelopeFormat, linkedEnvelopeRingCapability, linkedEnvelopeBoundedRingCapability, linkedChordFormat, linkedChordTwoAwaitFormat, linkedChordParallelFormat, linkedTwoChordFormat, linkedFigureEightFormat, linkedStructuralSccFormat, linkedStructuralTwoAwaitFormat, linkedStructuralSequentialAwaitFormat, linkedStructuralTwoAwaitUnifiedFormat, linkedIntrinsicPromiseFormat, linkedIntrinsicBindFormat, linkedIntrinsicBindChainFormat, linkedIntrinsicBindAdoptionFormat, linkedIntrinsicThenFormat, linkedIntrinsicBranchFormat, linkedIntrinsicChainFormat, linkedBoundedChainFormat, linkedAdoptingChainFormat, linkedAdoptingOutcomeFormat, linkedIntrinsicFinallyFormat, linkedIntrinsicAllFormat, linkedIntrinsicRaceFormat, linkedIntrinsicAllSettledFormat, linkedIntrinsicAnyFormat, linkedPendingRaceFormat, linkedPendingAnyFormat, linkedPendingAllFormat, linkedPendingAllSettledFormat, linkedPendingBoundedFormat, linkedPendingSequenceFormat, linkedPendingGroupsFormat, linkedPendingOverlapRejectionFormat, describeLinkedModuleCapability, runLinkedModuleDispatch, lowerLinkedModuleEnvelope,
+import { linkedEnvelopeFormat, linkedEnvelopeRingCapability, linkedEnvelopeBoundedRingCapability, linkedChordFormat, linkedChordTwoAwaitFormat, linkedChordParallelFormat, linkedTwoChordFormat, linkedFigureEightFormat, linkedStructuralSccFormat, linkedStructuralTwoAwaitFormat, linkedStructuralSequentialAwaitFormat, linkedStructuralTwoAwaitUnifiedFormat, linkedIntrinsicPromiseFormat, linkedIntrinsicBindFormat, linkedIntrinsicBindChainFormat, linkedIntrinsicBindAdoptionFormat, linkedIntrinsicBindProjectionFormat, linkedIntrinsicThenFormat, linkedIntrinsicBranchFormat, linkedIntrinsicChainFormat, linkedBoundedChainFormat, linkedAdoptingChainFormat, linkedAdoptingOutcomeFormat, linkedIntrinsicFinallyFormat, linkedIntrinsicAllFormat, linkedIntrinsicRaceFormat, linkedIntrinsicAllSettledFormat, linkedIntrinsicAnyFormat, linkedPendingRaceFormat, linkedPendingAnyFormat, linkedPendingAllFormat, linkedPendingAllSettledFormat, linkedPendingBoundedFormat, linkedPendingSequenceFormat, linkedPendingGroupsFormat, linkedPendingOverlapRejectionFormat, describeLinkedModuleCapability, runLinkedModuleDispatch, lowerLinkedModuleEnvelope,
   requiredLinkedEnvelopeCapability, runLinkedModuleEnvelope, createLinkedModuleStepper,
   replayLinkedModulePrefix, linkedReplayWitnessFormat } from './linked-module-envelope.mjs'
 
@@ -1571,5 +1571,48 @@ test('adopted intrinsic chains hold live binding through forwarding and late rec
     assert.throws(() => createLinkedModuleStepper({ ...plan, format: linkedIntrinsicBindChainFormat }), /Invalid linked intrinsic awaited binding/)
     if (later) assert.throws(() => compile({ ...sources, './m1.js': sources['./m1.js'].replace(
       'Promise.reject(x + 2)', 'Promise.reject(Promise.resolve(x + 2))') }))
+  }
+})
+
+test('literal Promise.all projection initializes or writes only at actual aggregate resume', () => {
+  for (const [fixture, value] of [['bind-all-first', 42], ['bind-all-second', 7], ['bind-all-reject', null]]) {
+    const sources = Object.fromEntries(['c', 'watch', 'sibling', 'm0', 'm1', 'm2', 'm3'].map((m) => [
+      './' + m + '.js', readFileSync(new URL('./ring-esm-fixtures/' + fixture + '/' + m + '.js', import.meta.url), 'utf8'),
+    ]))
+    const compile = (src) => lowerLinkedModuleEnvelope(compileStaticGraph(src, './c.js',
+      { asyncDag: 'intrinsic-bind-projection-scc', namespaces: true }))
+    const plan = compile(sources)
+    assert.equal(requiredLinkedEnvelopeCapability(plan), linkedIntrinsicBindProjectionFormat)
+    const port = { module: './c.js', export: 'latest', cell: './m1.js:val', type: 'number' }
+    const options = { exportRead: port }, prefix = [], machine = createLinkedModuleStepper(plan, options)
+    for (const key of ['start', 'aggregate-input', 'aggregate-input', 'resume', 'settle']) {
+      const step = machine.step()
+      assert.equal(step.job.kind, key)
+      assert.deepEqual(replayLinkedModulePrefix(plan, { format: linkedReplayWitnessFormat, envelope: plan, prefix }, options).next, step)
+      prefix.push(step)
+    }
+    assert.deepEqual(prefix.slice(1,3).map(({ job }) => job.inputIndex), [0, 1])
+    const target = (step) => step.after.cells.find(({ id }) => id === port.cell).contents
+    const before = fixture === 'bind-all-first' ? { kind: 'uninitialized' } : { kind: 'number', value: 1 }
+    for (const step of prefix.slice(0,3)) assert.deepEqual(target(step), before)
+    assert.deepEqual(target(prefix[3]), value === null ? before : { kind: 'number', value })
+    assert.deepEqual(prefix[3].job.payload, value === null ? undefined : [42, 7])
+    assert.equal(prefix[3].after.records.find(({ id }) => id === './m0.js').pending, 1)
+    const native = JSON.parse(execFileSync('node', ['--max-old-space-size=32',
+      fileURLToPath(new URL('./ring-esm-fixtures/native-await-binding.mjs', import.meta.url)), fixture],
+    { timeout: 2000, maxBuffer: 8192, env: { PATH: process.env.PATH } }))
+    const { trace, output, ...result } = machine.result()
+    assert.deepEqual({ ...result, observed: trace.map(([, n]) => n), ...(output ? { latest: output.value } : {}) }, native)
+    assert.deepEqual(machine.result(), runLinkedModuleEnvelope(plan, options))
+    assert.throws(() => createLinkedModuleStepper({ ...plan, format: linkedIntrinsicBindFormat }), /Invalid linked intrinsic awaited binding/)
+    if (fixture === 'bind-all-first') {
+      for (const index of ['2', 'val', '"0"']) {
+        assert.throws(() => compile({ ...sources, './m1.js': sources['./m1.js'].replace('[0]', '[' + index + ']') }),
+          /Expected literal index/)
+      }
+      const bad = structuredClone(plan)
+      bad.modules.find(({ url }) => url === './m1.js').steps.find(([tag]) => tag === 'promise-bind-projection-await')[4] = 2
+      assert.throws(() => createLinkedModuleStepper(bad), /Invalid linked intrinsic awaited binding/)
+    }
   }
 })

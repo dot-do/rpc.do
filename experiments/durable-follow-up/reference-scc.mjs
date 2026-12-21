@@ -69,6 +69,12 @@ export function createSccTransitionStepper(entry, records, execute, splitReactio
         awaits++
         continue
       }
+      if (Array.isArray(op) && op[0] === 'promise-bind-projection-await' && op.length === 3 &&
+        execute && splitReactions && !manualReplies && isTwoSettledScalarInputs(op[1]) &&
+        Number.isInteger(op[2]) && op[2] >= 0 && op[2] < body.length) {
+        awaits++
+        continue
+      }
       if (groups.length && splitReactions && !manualReplies && (op[0] === 'pending-group-open' || op[0] === 'pending-group-await')) {
         if (op[0] === 'pending-group-await') awaits++
         continue
@@ -81,7 +87,7 @@ export function createSccTransitionStepper(entry, records, execute, splitReactio
       if (op[0] === 'await' && typeof op[1] === 'boolean') awaits++
       else if (!(execute && op[0] === 'step' && Number.isSafeInteger(op[1])) && !(op[0] === 'observe' && Number.isSafeInteger(op[1]))) throw Error('Invalid reference operation')
     }
-    map.set(id, { id, requests: [...requests], body: structuredClone(body), hasTla: body.some(([op]) => op === 'promise-bind-chain-await' || op === 'promise-bind-await' || op === 'pending-group-await' || op === 'promise-pending-bounded-await' || op === 'await' || op === 'promise-await' || op === 'promise-then-await' || op === 'promise-branch-await' || op === 'promise-chain-await' || op === 'promise-finally-await' || op === 'promise-all-await' || op === 'promise-race-await' || op === 'promise-all-settled-await' || op === 'promise-any-await' || op === 'promise-pending-race-await' || op === 'promise-pending-any-await' || op === 'promise-pending-all-await' || op === 'promise-pending-all-settled-await'),
+    map.set(id, { id, requests: [...requests], body: structuredClone(body), hasTla: body.some(([op]) => op === 'promise-bind-projection-await' || op === 'promise-bind-chain-await' || op === 'promise-bind-await' || op === 'pending-group-await' || op === 'promise-pending-bounded-await' || op === 'await' || op === 'promise-await' || op === 'promise-then-await' || op === 'promise-branch-await' || op === 'promise-chain-await' || op === 'promise-finally-await' || op === 'promise-all-await' || op === 'promise-race-await' || op === 'promise-all-settled-await' || op === 'promise-any-await' || op === 'promise-pending-race-await' || op === 'promise-pending-any-await' || op === 'promise-pending-all-await' || op === 'promise-pending-all-settled-await'),
       phase: 'new', occurrences: 0,
       ...((groups.length || body.filter(pendingAggregateSpec).length === 2) ? { pendingSequence: [] } : {}), index: null, low: null, root: null, pending: 0, parents: [], order: null, pc: 0 })
   }
@@ -117,8 +123,9 @@ export function createSccTransitionStepper(entry, records, execute, splitReactio
           m.pendingSequence.push(pending)
         } else m.pendingRace = pending
         return
-      } else if (settledAggregateMode(op)) {
-        m.aggregateDescriptor = { mode: settledAggregateMode(op), inputs: value }
+      } else if (settledAggregateMode(op) || op === 'promise-bind-projection-await') {
+        if (op === 'promise-bind-projection-await') m.aggregateBinding = scalar
+        m.aggregateDescriptor = { mode: settledAggregateMode(op) ?? 'all', inputs: value }
         m.aggregate = reduceSettledAggregate(m.aggregateDescriptor, 0).state
         for (const [inputIndex, [fulfilled, input]] of value.entries()) {
           jobs.push([m, fulfilled, 'aggregate-input', undefined, input, inputIndex])
@@ -315,7 +322,9 @@ export function createSccTransitionStepper(entry, records, execute, splitReactio
         }
         const { state, completion } = reduceSettledAggregate(m.aggregateDescriptor, consumed + 1)
         m.aggregate = state
-        if (completion) downstream(completion.fulfilled, completion.payload)
+        if (completion && m.aggregateBinding !== undefined) {
+          jobs.push([m, completion.fulfilled, 'resume', ++m.occurrences, completion.payload, m.aggregateBinding])
+        } else if (completion) downstream(completion.fulfilled, completion.payload)
       } else if (job.kind === 'finally') {
         const [action, value] = increment
         if (action === 'throw') downstream(false, value)

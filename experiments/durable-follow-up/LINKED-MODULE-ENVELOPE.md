@@ -635,3 +635,11 @@ if that fulfillment came from recovery from an adopted rejection. Native
 controls distinguish two additional microtask turns from an equivalent
 direct throw and show identical recovered live output. Retagging under
 the earlier pure scalar chain profile rejects.
+
+The awaited projection profile accepts one grouped expression of shape
+(await Promise.all([settledIntegerA, settledIntegerB]))[0 or 1] as an
+exported let initializer or an assignment to an initialized defining
+mutable cell. The two indexed input jobs construct the owned array payload,
+not a general array cell. The literal index is validated when admitted
+and applied only by the successful owned binding resume. Native tests
+distinguish both source indexes and reject-before-write behavior.

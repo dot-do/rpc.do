@@ -1,4 +1,7 @@
 const cases = {
+  'bind-all-reject': () => import('./bind-all-reject/c.js'),
+  'bind-all-second': () => import('./bind-all-second/c.js'),
+  'bind-all-first': () => import('./bind-all-first/c.js'),
   'bind-chain-throw': () => import('./bind-chain-throw/c.js'),
   'bind-chain-recover': () => import('./bind-chain-recover/c.js'),
   'bind-chain-init': () => import('./bind-chain-init/c.js'),
