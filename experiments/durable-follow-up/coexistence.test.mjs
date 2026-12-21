@@ -23114,3 +23114,82 @@ test('owned /17 exact property keys preserve the saved call across mixed local w
     assert.deepEqual(ran,['current','prior']);assert.deepEqual(checked,['current'])
   }finally{globalThis.fetch=saved}
 })
+
+test('owned /18 own-key ordering preserves native index and creation partitions across mixed local wire',async()=>{
+  const runtime=await load('owned-key18-wire/linked-module-envelope.mjs')
+  const {compileStaticGraph:compile}=await load('owned-key18-wire/static-esm-graph.mjs')
+  const {compileStaticGraph:oldCompile}=await load('owned-key17-wire/static-esm-graph.mjs')
+  const oldRuntime=await load('owned-key17-wire/linked-module-envelope.mjs')
+  const entry='./entry.mjs',base='owned-key18-wire/lexical-callable-fixtures/owned-record'
+  const source=readFileSync(resolve(root,base,'own-keys/entry.mjs'),'utf8')
+  const prior=readFileSync(resolve(root,'owned-key17-wire/lexical-callable-fixtures/owned-record/property-key/entry.mjs'),'utf8')
+  const port={exportRead:{module:entry,export:'latest',cell:entry+':latest',type:'boolean'}}
+  const priorPort={exportRead:{...port.exportRead,type:'number'}}
+  const make=(text,ownedRecords='own-keys')=>runtime.lowerLinkedModuleEnvelope(compile({[entry]:text},entry,{ownedRecords}))
+  const capture=(reader,envelope,selected=port)=>{
+    const machine=reader.createLinkedModuleStepper(envelope,selected),prefix=[]
+    for(let step;(step=machine.step());)prefix.push(step)
+    return {plan:{descriptor:reader.describeLinkedModuleCapability(envelope),envelope},result:machine.result(),selected,
+      witness:{format:reader.linkedReplayWitnessFormat,envelope,prefix:copy(prefix)}}
+  }
+  const current=capture(runtime,make(source)),old=capture(oldRuntime,
+    oldRuntime.lowerLinkedModuleEnvelope(oldCompile({[entry]:prior},entry,{ownedRecords:'property-key'})),priorPort)
+  const compatibility=capture(runtime,make(prior,'property-key'),priorPort)
+  assert.equal(current.plan.descriptor.capability,'portable-linked-module-owned-record/18')
+  assert.equal(JSON.stringify(old),JSON.stringify(compatibility))
+  const {execFileSync}=await import('node:child_process')
+  const native=JSON.parse(execFileSync('node',['--max-old-space-size=32',resolve(root,base,'native/own-keys.mjs')],
+    {timeout:2000,maxBuffer:8192,env:{PATH:process.env.PATH}}))
+  assert.deepEqual(native,{trace:[99,true,true,true,true,true,true,true,true,true,false,true,true,true],latest:true})
+  assert.deepEqual({trace:current.result.trace.map(([,value])=>value),latest:current.result.output.value},native)
+  assert.doesNotMatch(JSON.stringify(current.result),/owned-symbol-key|description|4294967295|inherited/)
+  const signals=current.witness.prefix.flatMap(step=>step.signals)
+  const queries=signals.filter(signal=>signal.kind==='owned-key-query')
+  assert.deepEqual(queries.map(signal=>signal.matches),[...native.trace.slice(1),native.latest])
+  assert(queries.every(signal=>!Object.hasOwn(signal,'key')))
+  assert.deepEqual(signals.filter(signal=>signal.kind==='owned-data-delete').map(signal=>signal.present),[true,true])
+  const fields=current.witness.prefix.at(-1).after.cells.find(cell=>cell.id===entry+':data').contents.fields
+  assert.deepEqual(fields.filter(([key])=>key==='2').map(([,value])=>value.value),[99])
+  assert(!fields.some(([key])=>key==='inherited'))
+  const bad=copy(current.plan)
+  bad.envelope.modules[0].steps.find(step=>step[0]==='observe'&&step[1][0]==='owned-key-at-is')[1][2]=29
+  assert.throws(()=>runtime.createLinkedModuleStepper(bad.envelope,port),/Invalid linked owned scalar key query/)
+  const altered=copy(current.witness)
+  altered.prefix.flatMap(step=>step.signals).find(signal=>signal.kind==='owned-key-query').matches=false
+  const lanes=new Map([['current',current],['prior',compatibility]]),ran=[],checked=[]
+  function bind(name,plan){
+    const lane=lanes.get(name)
+    assert(lane,'unknown registered key lane')
+    assert.deepEqual(plan,lane.plan,'wrong registered key artifact')
+    return lane
+  }
+  class Endpoint extends RpcTarget{
+    run(name,plan,options){
+      const lane=bind(name,plan);assert.deepEqual(options,lane.selected,'no raw key output')
+      const result=runtime.runLinkedModuleDispatch(plan,lane.selected)
+      ran.push(name);return result
+    }
+    inspect(name,plan,witness){
+      const lane=bind(name,plan)
+      const result=runtime.replayLinkedModulePrefix(plan.envelope,witness,lane.selected).result
+      assert.deepEqual(result,lane.result)
+      checked.push(name);return result.status
+    }
+  }
+  const saved=globalThis.fetch,endpoint=new Endpoint();let requests=0
+  globalThis.fetch=(url,init)=>{requests++;return newHttpBatchRpcResponse(new Request(url,init),endpoint)}
+  try{
+    const rpc=RPC(http('https://fixture.invalid/owned-own-keys'))
+    const [value,priorValue,status]=await Promise.all([
+      rpc.run('current',current.plan,port),rpc.run('prior',compatibility.plan,priorPort),
+      rpc.inspect('current',current.plan,current.witness),
+      assert.rejects(async()=>rpc.run('current',bad,port),/wrong registered key artifact/),
+      assert.rejects(async()=>rpc.run('current',current.plan,{exportRead:{module:entry,export:'first',cell:entry+':first',type:'number'}}),/no raw key output/),
+      assert.rejects(async()=>rpc.inspect('current',current.plan,altered),/prefix mismatch/),
+      assert.rejects(async()=>rpc.inspect('prior',compatibility.plan,current.witness),/envelope mismatch/),
+    ])
+    assert.equal(requests,1)
+    assert.deepEqual(copy([value,priorValue,status]),[current.result,compatibility.result,current.result.status])
+    assert.deepEqual(ran,['current','prior']);assert.deepEqual(checked,['current'])
+  }finally{globalThis.fetch=saved}
+})
