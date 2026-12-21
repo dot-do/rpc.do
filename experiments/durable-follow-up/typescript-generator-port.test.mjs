@@ -2773,3 +2773,46 @@ test('typed lexical destructuring reports a forward reference before portable lo
     assert.throws(() => lowerBindingDefaults(javascript[entry]), /Outside/)
   }, 'portable-array-spread.mjs', ['portable-array-cursor.mjs', 'portable-helper-location.mjs', 'portable-completion.mjs'])
 })
+
+test('typed standalone lexical destructuring reaches the pinned evaluator unchanged', async () => {
+  await withGenerator('a54b328d18435e44c5311a7ec72bb68e3863cb00', ({
+    lowerBindingDefaults, runBindingDefaults,
+  }) => {
+    const typed = (literal, initializer, observed) => `
+      import type { Pair } from "./types.js";
+      declare function observe(label: "a" | "b"): void;
+      export function run(): Pair {
+        let [a = ${observed ? `(observe("a"), ${literal})` : literal},
+          b = ${observed ? `(observe("b"), ${initializer})` : initializer}]: Pair = [,];
+        return [a, b];
+      }`
+    // Optional tuple elements describe the sparse source; defaulted
+    // bindings themselves infer numbers after assignment.
+    const emit = source => emitTypeScriptModuleArtifact({
+      './state.ts': 'export {};', './types.ts': 'export type Pair = [number?, number?];',
+      './entry.ts': source,
+    }).moduleArtifact
+    for (const [first, observed] of [[3, false], [5, true]]) {
+      const { entry, javascript } = clone(emit(typed(first, 'a + 4', observed)))
+      assert.deepEqual(Object.keys(javascript), ['./entry.js'])
+      assert.match(javascript[entry], /let \[a = [^\n]+a \+ 4/)
+      assert.doesNotMatch(javascript[entry], /import|declare|Pair/)
+      const plan = clone(lowerBindingDefaults(javascript[entry]))
+      assert.equal(plan.format, 'portable-array-binding-defaults/2')
+      const trace = []
+      const observe = label => trace.push(label)
+      const reference = observed ? (() => {
+        let [a = (observe('a'), first), b = (observe('b'), a + 4)] = [,]
+        return [a, b]
+      })() : (() => {
+        let [a = first, b = a + 4] = [,]
+        return [a, b]
+      })()
+      assert.deepEqual(runBindingDefaults(plan), { result: reference, trace })
+      assert.deepEqual(reference, [first, first + 4])
+      assert.deepEqual(trace, observed ? ['a', 'b'] : [])
+    }
+    const invalid = typed(3, 'a + 4', true).replace('observe("a"), 3', 'observe("a"), b')
+    assert.throws(() => emit(invalid), error => error.phase === 'typecheck' && error.codes.includes(2448))
+  }, 'portable-array-spread.mjs', ['portable-array-cursor.mjs', 'portable-helper-location.mjs', 'portable-completion.mjs'])
+})
