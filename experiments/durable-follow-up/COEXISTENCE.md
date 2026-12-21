@@ -2430,3 +2430,6 @@ Exact `8a4cad855050a73362c2af98c6468540d232aa87` coexists with byte-identical /2
 
 ### Owned /25: live array for-of
 Exact `4012ac94ca985fe421862662c6cbd5994d2f0ce1` runs alongside byte-identical /24 over one socketless Cap’n Web batch. Native observations and explicit ordered cursor records distinguish alias writes, truncation, break without another read, continued sparse iteration, subsequent growth and empty exhaustion. The bounded lane rejects lexical head shadowing before execution rather than modeling native runtime TDZ; a fixed native control verifies the ReferenceError separately. Wrong scoped operand, modified cursor, foreign replay and raw cursor output are refused. No generic iterator support is implied.
+
+### Owned /26: bounded custom IteratorClose
+Exact `8556095ed9a90172d5374cee7b1fdeecc766af89` runs in one socketless Cap’n Web batch alongside byte-identical /25. Native and modeled cases distinguish close on break from natural exhaustion, preserving a pending body or Set throw through a throwing close, replacing a pending break with the close throw, and not calling return after a failing next. Only the normal lane publishes its scalar. Internal call-order/completion observations are checked through separate replay, not exported as iterator handles; altered or foreign witnesses, malformed definitions and raw iterator ports are refused.

@@ -23812,3 +23812,88 @@ test('owned /25 live for-of observes alias writes and avoids reads after break o
     assert.deepEqual(ran,['loop','prior']);assert.deepEqual(verified,['loop'])
   }finally{globalThis.fetch=saved}
 })
+
+test('owned /26 IteratorClose completion precedence survives actual mixed wire',async()=>{
+  const reader=await load('owned-iterator26-wire/linked-module-envelope.mjs')
+  const {compileStaticGraph:compile}=await load('owned-iterator26-wire/static-esm-graph.mjs')
+  const oldReader=await load('owned-forof25-wire/linked-module-envelope.mjs')
+  const {compileStaticGraph:compileOld}=await load('owned-forof25-wire/static-esm-graph.mjs')
+  const entry='./entry.mjs',dir='owned-iterator26-wire/lexical-callable-fixtures/owned-record'
+  const port={exportRead:{module:entry,export:'latest',cell:entry+':latest',type:'number'}}
+  const priorSource=readFileSync(resolve(root,'owned-forof25-wire/lexical-callable-fixtures/owned-record/array-for-of/entry.mjs'),'utf8')
+  const make=(text,ownedRecords='owned-iterator')=>reader.lowerLinkedModuleEnvelope(compile({[entry]:text},entry,{ownedRecords}))
+  const capture=(runtime,envelope)=>{
+    const machine=runtime.createLinkedModuleStepper(envelope,port),prefix=[]
+    for(let step;(step=machine.step());)prefix.push(step)
+    return {plan:{descriptor:runtime.describeLinkedModuleCapability(envelope),envelope},result:machine.result(),
+      witness:{format:runtime.linkedReplayWitnessFormat,envelope,prefix:copy(prefix)}}
+  }
+  const prior=capture(reader,make(priorSource,'array-for-of'))
+  const old=capture(oldReader,oldReader.lowerLinkedModuleEnvelope(compileOld({[entry]:priorSource},entry,{ownedRecords:'array-for-of'})))
+  assert.equal(JSON.stringify(prior),JSON.stringify(old))
+  const {execFileSync}=await import('node:child_process')
+  const lanes=new Map()
+  const signals=witness=>witness.prefix.flatMap(step=>step.signals)
+  const calls=witness=>signals(witness).filter(signal=>signal.kind==='owned-iterator-call')
+  for(const [name,path,expected,methods] of [
+    ['normal','normal',{trace:[0,1,20,0,1,2,2],latest:13},['open','next','return','open','next','next','next']],
+    ['pending','pending-throw',{trace:[0,1,20],reason:42},['open','next','return']],
+    ['break','break-throw',{trace:[0,1,20],reason:77},['open','next','return']],
+    ['set','set-throw',{trace:[0,1,20],reason:'TypeError'},['open','next','return']],
+    ['next','next-throw',{trace:[0,1,1],reason:31},['open','next','next']],
+  ]){
+    const source=readFileSync(resolve(root,dir,'iterator-close',path+'.mjs'),'utf8')
+    const lane=capture(reader,make(source))
+    assert.equal(lane.plan.descriptor.capability,'portable-linked-module-owned-record/26')
+    const native=JSON.parse(execFileSync('node',['--max-old-space-size=32',resolve(root,dir,'native/iterator-close.mjs'),name],
+      {timeout:2000,maxBuffer:8192,env:{PATH:process.env.PATH}}))
+    assert.deepEqual(native,expected)
+    assert.deepEqual(calls(lane.witness).map(signal=>signal.method),methods)
+    const terminal=signals(lane.witness).find(signal=>signal.kind==='uncaught-synchronous-throw')?.completion
+    assert.deepEqual({trace:lane.result.trace.map(([,value])=>value),...(terminal?
+      {reason:terminal.value??terminal.reason}:{latest:lane.result.output.value})},native)
+    if(name==='pending')assert.equal(terminal.origin.kind,'owned-for-of')
+    if(name==='set')assert.equal(terminal.origin.kind,'owned-array-set')
+    if(name==='break'||name==='next')assert.equal(terminal.origin.phase,name==='break'?'return':'next')
+    assert.equal(Boolean(lane.result.output),!terminal)
+    assert.doesNotMatch(JSON.stringify(lane.result),/owned-iterator-call|IteratorRecord/)
+    lanes.set(name,lane)
+  }
+  lanes.set('prior',prior)
+  const normal=lanes.get('normal'),pending=lanes.get('pending'),broken=lanes.get('break')
+  const malformed=copy(normal.plan)
+  malformed.envelope.modules[0].steps.find(step=>step[0]==='owned-iterator-def')[2][1].push(['set-counter',['number',2]])
+  assert.throws(()=>reader.createLinkedModuleStepper(malformed.envelope,port),/Invalid linked owned IteratorRecord declaration/)
+  const falseClose=copy(pending.witness);calls(falseClose).at(-1).method='next'
+  const ran=[],verified=[]
+  function bind(name,plan){
+    const lane=lanes.get(name);assert(lane)
+    assert.deepEqual(plan,lane.plan,'wrong registered iterator artifact');return lane
+  }
+  class Endpoint extends RpcTarget{
+    run(name,plan,options){
+      bind(name,plan);assert.deepEqual(options,port,'no raw iterator port')
+      const value=reader.runLinkedModuleDispatch(plan,options);ran.push(name);return value
+    }
+    inspect(name,plan,witness){
+      const lane=bind(name,plan),value=reader.replayLinkedModulePrefix(plan.envelope,witness,port).result
+      assert.deepEqual(value,lane.result);verified.push(name);return value.status
+    }
+  }
+  const saved=globalThis.fetch,endpoint=new Endpoint();let requests=0
+  globalThis.fetch=(url,init)=>{requests++;return newHttpBatchRpcResponse(new Request(url,init),endpoint)}
+  try{
+    const rpc=RPC(http('https://fixture.invalid/owned-iterator-close'))
+    const [results,status]=await Promise.all([
+      Promise.all([...lanes].map(([name,lane])=>rpc.run(name,lane.plan,port))),
+      rpc.inspect('pending',pending.plan,pending.witness),
+      assert.rejects(async()=>rpc.inspect('pending',pending.plan,falseClose),/prefix mismatch/),
+      assert.rejects(async()=>rpc.inspect('break',broken.plan,pending.witness),/envelope mismatch/),
+      assert.rejects(async()=>rpc.run('normal',malformed,port),/wrong registered iterator artifact/),
+      assert.rejects(async()=>rpc.run('normal',normal.plan,{exportRead:{...port.exportRead,type:'iterator'}}),/no raw iterator port/),
+    ])
+    assert.equal(requests,1)
+    assert.deepEqual(copy(results),[...lanes.values()].map(lane=>lane.result));assert.equal(status,pending.result.status)
+    assert.deepEqual(ran,[...lanes.keys()]);assert.deepEqual(verified,['pending'])
+  }finally{globalThis.fetch=saved}
+})
