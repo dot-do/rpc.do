@@ -2173,3 +2173,47 @@ test('unchanged typed Map iterator observes its live insertion queue after an ow
     assert.throws(() => lowerMapIterator(escaped), /Outside/)
   }, 'portable-map.mjs')
 })
+
+test('typed byte views share one bounded ArrayBuffer after unchanged emit', async () => {
+  await withGenerator('dec3e4f3ea35f6206e546818db1ed4c0317536a1', ({ lowerByteView, runByteView }) => {
+    const typed = value => `
+      import type { Reading } from "./types.js";
+      export function run(): Reading[] {
+        const buffer: ArrayBuffer = new ArrayBuffer(4),
+          whole: Uint8Array<ArrayBuffer> = new Uint8Array(buffer),
+          sub: Uint8Array<ArrayBuffer> = new Uint8Array(buffer, 1, 2);
+        whole[1] = ${value};
+        sub[1] = -1;
+        sub[2] = 13;
+        return [whole[1], whole[2], whole[3], sub[0], sub[1], sub[2], sub.byteOffset, sub.length];
+      }`
+    const emit = source => {
+      const { entry, javascript } = clone(emitTypeScriptModuleArtifact({
+        './state.ts': 'export {};', './types.ts': 'export type Reading = number | undefined;',
+        './entry.ts': source,
+      }).moduleArtifact)
+      assert.deepEqual(Object.keys(javascript), ['./entry.js'])
+      assert.match(javascript[entry], /const buffer = new ArrayBuffer\(4\), whole = new Uint8Array\(buffer\), sub = new Uint8Array\(buffer, \d+, 2\)/)
+      assert.doesNotMatch(javascript[entry], /import|Reading|Uint8Array</)
+      return javascript[entry]
+    }
+    for (const value of [257, -257]) {
+      const buffer = new ArrayBuffer(4), whole = new Uint8Array(buffer), sub = new Uint8Array(buffer, 1, 2)
+      whole[1] = value; sub[1] = -1; sub[2] = 13
+      const first = value > 0 ? 1 : 255
+      const plan = clone(lowerByteView(emit(typed(value))))
+      const actual = runByteView(plan)
+      assert.deepEqual(actual, { bytes: Array.from(whole), result: [whole[1], whole[2], whole[3],
+        sub[0], sub[1], sub[2] === undefined ? { kind: 'undefined' } : sub[2], sub.byteOffset, sub.length] })
+      assert.deepEqual(actual, {
+        bytes: [0, first, 255, 0], result: [first, 255, 0, first, 255, { kind: 'undefined' }, 1, 2],
+      })
+      const bad = clone(plan)
+      bad.writes[0][0] = -1
+      assert.throws(() => runByteView(bad), /Outside/)
+    }
+    assert.throws(() => emit(typed(257).replace('sub[1] = -1;', 'sub[1] = "bad";')),
+      error => error.phase === 'typecheck' && error.codes.includes(2322))
+    assert.throws(() => lowerByteView(emit(typed(257).replace('buffer, 1, 2', 'buffer, 3, 2'))), /Outside/)
+  }, 'portable-byte-view.mjs')
+})
