@@ -1440,7 +1440,7 @@ test('an ordinary source call graph uses ordered operands and returns through th
     ['return', g, 10], ['literal', entry + ':h', 9], ['return', entry + ':h', 19]])
   const forged = structuredClone(envelope)
   forged.modules.find(({ url }) => url === entry).steps.find(op => op[2]?.[0] === 'bounded-ordinary-caller')[2][1] = f
-  assert.throws(() => createLinkedModuleStepper(forged, options), /initialized linked ordinary leaf/)
+  assert.throws(() => createLinkedModuleStepper(forged, options), /initialized linked ordinary callee/)
 })
 
 test('ordinary calls interleave scalar observations in native argument and operand order', () => {
@@ -1464,4 +1464,30 @@ test('ordinary calls interleave scalar observations in native argument and opera
   assert.throws(() => createLinkedModuleStepper(forged, options), /linked defining callable declaration/)
   assert.throws(() => compileNamespaceSourceMapping({ ...sources,
     [entry]: sources[entry].replace('observe(50)', 'other(50)') }, entry), /scalar observation sequence/)
+})
+
+test('ordinary modules execute a validated shared-leaf call DAG with at most four frames', () => {
+  const files = new URL('./lexical-callable-fixtures/call-dag/', import.meta.url), entry = './entry.mjs'
+  const sources = Object.fromEntries(['entry', 'side'].map(name => ['./' + name + '.mjs',
+    readFileSync(new URL(name + '.mjs', files), 'utf8')]))
+  const paired = compileNamespaceSourceMapping(sources, entry), { envelope } = paired
+  const manifest = verifyNamespaceSourceMapping(sources, entry, paired)
+  assert.match(manifest.capability, /\+bounded-ordinary-dag\+call-observations\+bounded-ordinary-call\+/)
+  const options = { exportRead: { module: entry, export: 'latest', type: 'number', cell: entry + ':latest' } }
+  const machine = createLinkedModuleStepper(envelope, options), records = []
+  for (let r; (r = machine.step());) records.push(r)
+  const result = machine.result(), native = JSON.parse(execFileSync('node', ['--max-old-space-size=32',
+    fileURLToPath(new URL('native.mjs', files))],
+  { timeout: 2000, maxBuffer: 8192, env: { PATH: process.env.PATH } }))
+  assert.deepEqual({ latest: result.output.value, trace: result.trace.map(([, value]) => value) }, native)
+  assert.deepEqual(native.trace, [9, 80, 40, 50, 60, 7, 70, 90, 27, 60, 3, 70, 17, 40, 50, 60, 7, 70])
+  const calls = records.flatMap(r => r.signals.filter(s => s.kind === 'bounded-ordinary-call'))
+  assert.deepEqual(calls[0].events.filter(([kind]) => kind === 'enter').map(([, id]) => id),
+    ['top', 'f', 'g', 'leaf'].map(n => entry + ':' + n))
+  assert.throws(() => compileNamespaceSourceMapping({ ...sources, [entry]: sources[entry].replace('observe(top(1))',
+    'const extra = (n) => 3 + top(n + 1)\nobserve(extra(1))') }, entry), /callee within depth 4/)
+  const forged = structuredClone(envelope)
+  const steps = forged.modules.find(({ url }) => url === entry).steps
+  steps.find(op => op[1] === entry + ':g')[2][1] = entry + ':top'
+  assert.throws(() => createLinkedModuleStepper(forged, options), /linked ordinary callee within depth 4/)
 })

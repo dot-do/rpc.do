@@ -1,4 +1,4 @@
-import { isBoundedRecursiveBody, boundedRecursiveArgument, isBoundedOrdinaryLeaf, isBoundedOrdinaryCaller, boundedNumericCallable } from './bounded-recursion.mjs'
+import { isBoundedRecursiveBody, boundedRecursiveArgument, isBoundedOrdinaryLeaf, isBoundedOrdinaryCaller, boundedNumericCallable, ordinaryCallDepth } from './bounded-recursion.mjs'
 import { isClosureDelta, closureArgumentName, closureNumber, closureStageBindings } from './closure-transition.mjs'
 import { jsonModuleId, hasExactJsonAttribute, linkedJsonNamespacePolicy, prepareNamespaceJsonHost } from './json-import.mjs'
 import { createImportMetaRegistry } from './import-meta.mjs'
@@ -1405,7 +1405,11 @@ function link(plan) {
           check(local.get(op[1][1])?.own && local.get(op[1][1]).cell.factory === 'factory-create' && init.has(op[1][1]), 'Expected previously initialized owned factory')
         } else if (op[1]?.[0] === 'bounded-ordinary-caller') {
           const callee = local.get(op[1][1])
-          check(callee?.own && init.has(op[1][1]) && callee.cell.factory === 'bounded-ordinary-leaf', 'Expected previously initialized ordinary leaf')
+          const depth = ordinaryCallDepth(op[1], callee?.cell.ordinaryDepth)
+          check(callee?.own && init.has(op[1][1]) && depth, 'Expected previously initialized ordinary callee within depth 4')
+          local.get(target).cell.ordinaryDepth = depth
+        } else if (isBoundedOrdinaryLeaf(op[1])) {
+          local.get(target).cell.ordinaryDepth = ordinaryCallDepth(op[1])
         } else if (op[1]?.[0] === 'closure-choice') {
           const [_, selector, , ...arms] = op[1]
           check(local.get(selector)?.own && !local.get(selector).cell.mutable && init.has(selector) &&

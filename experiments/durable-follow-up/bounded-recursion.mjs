@@ -44,33 +44,40 @@ export const isBoundedOrdinaryCaller = b => Array.isArray(b) && (b.length === 5 
   typeof b[1] === 'string' && closureNumber(b[2]) && closureNumber(b[3]) && ['before', 'after'].includes(b[4])
 export const boundedNumericCallable = kind => kind === 'bounded-recursion' || kind === 'bounded-ordinary-leaf' || kind === 'bounded-ordinary-caller'
 
-export function runBoundedOrdinaryCall(id, body, target, argument) {
+export const ordinaryCallDepth = (body, earlierDepth) => isBoundedOrdinaryLeaf(body) ? 1 :
+  isBoundedOrdinaryCaller(body) && Number.isInteger(earlierDepth) && earlierDepth > 0 && earlierDepth < 4 ? earlierDepth + 1 : null
+
+export function runBoundedOrdinaryCall(id, body, resolveEarlier, argument) {
   if (!boundedRecursiveArgument(argument)) throw Error('Invalid bounded ordinary call')
-  const stack = callStack(), events = [['enter', id, argument]]
-  if (isBoundedOrdinaryLeaf(body)) {
-    if (body[2] === true) events.push(['observe', id, argument])
-    const result = argument + body[1]
-    events.push(['return', id, result])
-    return { result, events }
-  }
-  if (!isBoundedOrdinaryCaller(body) || !isBoundedOrdinaryLeaf(target)) throw Error('Invalid bounded ordinary body')
-  const [, callee, adjustment, literal, order, operandEffect, argumentEffect] = body
-  function evaluateLiteral() {
+  const stack = callStack(), events = [], visited = new Set()
+  const evaluateLiteral = ({ id, literal, operandEffect }) => {
     if (operandEffect !== undefined) events.push(['observe', id, operandEffect])
     events.push(['literal', id, literal])
+    return literal
   }
-  if (order === 'before') evaluateLiteral()
-  if (argumentEffect !== undefined) events.push(['observe', id, argumentEffect])
-  const actual = argument + adjustment
-  events.push(['argument', callee, actual])
-  stack.push({ id, left: order === 'before' ? literal : undefined })
-  events.push(['enter', callee, actual])
-  if (target[2] === true) events.push(['observe', callee, actual])
-  const child = actual + target[1]
-  events.push(['return', callee, child])
-  const caller = stack.pop()
-  if (order === 'after') evaluateLiteral()
-  const result = caller.left === undefined ? child + literal : caller.left + child
-  events.push(['return', caller.id, result])
+  while (true) {
+    if (visited.has(id)) throw Error('Ordinary call graph cycle')
+    visited.add(id)
+    events.push(['enter', id, argument])
+    if (isBoundedOrdinaryLeaf(body)) break
+    if (!isBoundedOrdinaryCaller(body)) throw Error('Invalid bounded ordinary body')
+    const [, callee, adjustment, literal, order, operandEffect, argumentEffect] = body
+    const frame = { id, literal, operandEffect }
+    if (order === 'before') frame.left = evaluateLiteral(frame)
+    if (argumentEffect !== undefined) events.push(['observe', id, argumentEffect])
+    argument += adjustment
+    events.push(['argument', callee, argument])
+    stack.push(frame)
+    id = callee
+    body = resolveEarlier(callee)
+  }
+  if (body[2] === true) events.push(['observe', id, argument])
+  let result = argument + body[1]
+  events.push(['return', id, result])
+  while (stack.length) {
+    const frame = stack.pop()
+    result = frame.left === undefined ? result + evaluateLiteral(frame) : frame.left + result
+    events.push(['return', frame.id, result])
+  }
   return { result, events }
 }
