@@ -30375,3 +30375,173 @@ test('registered mixed errors and opaque identities preserve ledger bindings wit
     }
   }finally{globalThis.fetch=saved}
 })
+
+test('registered custom iterator protocols preserve exact ownership and pending-close semantics', async () => {
+  const entry='./entry.mjs', cases=[]
+  const {fileURLToPath}=await import('node:url')
+  const {execFileSync}=await import('node:child_process')
+  const {default:ts}=await import('typescript')
+  function emitted(mode, fixtures) {
+    const code = readFileSync(new URL(mode + '/emitted/entry.mjs', fixtures), 'utf8')
+    const options = { strict: true, types: [], lib: ['lib.es2022.d.ts'], libReplacement: false, target: ts.ScriptTarget.ES2022,
+      module: ts.ModuleKind.ESNext, moduleResolution: ts.ModuleResolutionKind.Bundler, verbatimModuleSyntax: true, erasableSyntaxOnly: true,
+      isolatedModules: true, sourceMap: true, inlineSources: true, noEmitOnError: true }
+    const program = ts.createProgram([fileURLToPath(new URL(mode + '/typed/entry.mts', fixtures))], options)
+    assert.equal(ts.version, '5.9.3')
+    assert.deepEqual(ts.getPreEmitDiagnostics(program), [])
+    let js
+    assert.equal(program.emit(undefined, (file, data) => { if (file.endsWith('.mjs')) js = data }).emitSkipped, false)
+    assert.equal(js, code)
+    return code
+  }
+
+  async function profile(pin) {
+    const {compileStaticGraph:compile}=await load(pin+'/static-esm-graph.mjs')
+    const {lowerLinkedModuleEnvelope:lower}=await load(pin+'/linked-module-envelope.mjs')
+    const {readLoopResumeProgramCut,encodeLoopResumeProgramCut,runLoopResumeProgramReference}=await load(pin+'/cursor-resume-program-cut.mjs')
+    const {inspectLoopResumeProgramCutAdapter}=await load(pin+'/cursor-resume-program-cut-adapter.mjs')
+    return {readLoopResumeProgramCut,runLoopResumeProgramReference,
+      compile:(code,ownedRecords='array-for-of-resume')=>encodeLoopResumeProgramCut(lower(compile({[entry]:code},entry,{ownedRecords}))),
+      run:raw=>inspectLoopResumeProgramCutAdapter(raw,{readLoopResumeProgramCut})}
+  }
+
+  const sync=await profile('mixed-custom-sync')
+  const append=(owner,bytes,outcome,read,run)=>cases.push({owner,bytes,outcome,format:read(bytes).format,run})
+  {
+    const fixtures=pathToFileURL(resolve(root,'mixed-custom-sync','fixtures')+'/')
+    const {runLoopResumeProgramReference}=sync
+  for(const [mode,reason,origin,count,closes,writes] of [
+    ['break',undefined,undefined,2,true,[1,2]],['break-throw',99,'return',2,true,[1,2]],
+    ['pending-throw',42,'body',2,true,[1]],['exhaust',undefined,undefined,3,false,[1,2,3]],
+    ['next-throw',88,'next',1,false,[1]],
+  ]) {
+    const code=emitted(mode,fixtures)
+    const bytes=sync.compile(code,'owned-iterator-resume')
+    const {steps,outcome}=sync.run(bytes)
+    assert.deepEqual({steps,outcome},runLoopResumeProgramReference(bytes))
+    const native=JSON.parse(execFileSync('node',['--max-old-space-size=32',fileURLToPath(new URL('native.mjs',fixtures)),mode],
+      {timeout:2000,maxBuffer:8192,env:{PATH:process.env.PATH}}))
+    const bun=JSON.parse(execFileSync('bun',[fileURLToPath(new URL('native.mjs',fixtures)),mode],
+      {timeout:2000,maxBuffer:8192,env:{PATH:process.env.PATH}}))
+    assert.deepEqual(bun,native)
+    assert.deepEqual(outcome.effects.map(e=>e[2]),native.trace.filter(v=>typeof v==='number'))
+    assert.equal(outcome.rejection,native.reason)
+    assert.equal(outcome.rejection,reason)
+    assert.equal(outcome.result,native.output)
+    assert.deepEqual(steps.at(-1).after.latest,['number',native.latest])
+    assert.deepEqual(steps.slice(0,count).map(s=>s.after.suspended),
+      Array.from({length:count},(_,i)=>[entry,2,i+1,1,'body','body']))
+    assert.deepEqual(steps.slice(0,count).map(s=>s.after.loop[1]),Array.from({length:count},(_,i)=>i+1))
+    const events=steps.flatMap(s=>s.events)
+    assert.deepEqual(events.filter(e=>e[0]==='latest-write').map(e=>e[2]),writes)
+    assert.deepEqual(events.filter(e=>e[0]==='iterator').map(e=>e[2]),['open',
+      ...Array(count+(closes?0:1)).fill('next'),...(closes?['return']:[])])
+    const close=events.find(e=>e[0]==='iterator-close')
+    assert.deepEqual(close,closes?['iterator-close',entry+':rows',mode==='pending-throw'?'throw':'break',
+      reason===undefined?'break':'throw',...(reason===undefined?[]:[reason])]:undefined)
+    if(close) assert.ok(events.indexOf(close)>events.findLastIndex(e=>e[0]==='resume'))
+    assert.deepEqual(events.filter(e=>e[0]==='propagate').map(e=>[e[1].region??e[1].phase,e[2]]),
+      origin?[[origin,reason]]:[])
+    assert.equal(steps.filter(s=>s.after.publishable).length,reason===undefined?1:0)
+    const forged=JSON.parse(new TextDecoder().decode(bytes))
+    forged.program.modules[0].steps[2][3]--
+    assert.throws(()=>runLoopResumeProgramReference(new TextEncoder().encode(JSON.stringify(forged))),/Invalid cursor resume Program/)
+    append('sync-'+mode,bytes,outcome,sync.readLoopResumeProgramCut,raw=>sync.run(raw).outcome)
+  }
+  }
+  const pin='mixed-custom-async'
+  const {compileStaticGraph:compileAsync}=await load(pin+'/static-esm-graph.mjs')
+  const {lowerLinkedModuleEnvelope:lowerAsync}=await load(pin+'/linked-module-envelope.mjs')
+  const {readAsyncIteratorProgramCut,encodeAsyncIteratorProgramCut,runAsyncIteratorProgramReference}
+    =await load(pin+'/async-iterator-program-cut.mjs')
+  const {inspectAsyncIteratorProgramCutAdapter}=await load(pin+'/async-iterator-program-cut-adapter.mjs')
+  const runAsync=raw=>inspectAsyncIteratorProgramCutAdapter(raw,{readAsyncIteratorProgramCut})
+for(const [folder,profile,firstPhase,controls] of [
+  ['custom-async-iterator','owned-async-iterator','method-await',[
+    ['break',undefined,undefined],['break-reject',99,'return'],['body-throw',42,'owned-for-of'],
+    ['next-reject',88,'next'],['exhaust',undefined,undefined]]],
+  ['custom-async-from-sync','owned-async-from-sync','unwrap',[
+    ['break',undefined,undefined],['value-reject',42,'next-value'],['return-reject',77,'return-value'],
+    ['body-throw',43,'owned-for-of'],['exhaust',undefined,undefined]]],
+]) {
+    const fixtures=pathToFileURL(resolve(root,folder==='custom-async-iterator'?pin:'mixed-custom-bridge','fixtures')+'/')
+    for(const [mode,reason,origin] of controls){
+      const code=emitted(mode,fixtures)
+      const program=lowerAsync(compileAsync({[entry]:code},entry,{ownedRecords:profile}))
+      const bytes=encodeAsyncIteratorProgramCut(program)
+      const {steps,outcome}=runAsync(bytes)
+      assert.deepEqual({steps,outcome},runAsyncIteratorProgramReference(bytes))
+      const probe=[fileURLToPath(new URL('native.mjs',fixtures)),mode],opts={timeout:2000,maxBuffer:8192,env:{PATH:process.env.PATH}}
+      const native=JSON.parse(execFileSync('node',['--max-old-space-size=32',...probe],opts))
+      assert.deepEqual(JSON.parse(execFileSync('bun',probe,opts)),native)
+      assert.deepEqual(outcome.effects.map(e=>e[2]),native.trace)
+      assert.equal(outcome.result,native.output)
+      assert.equal(outcome.rejection,native.reason)
+      assert.equal(outcome.rejection,reason)
+      assert.equal(steps.at(-1).after.latest,native.latest)
+      const events=steps.flatMap(s=>s.events)
+      assert.deepEqual(events.filter(e=>e[0]==='iterator').map(e=>e[1]),native.methods)
+      const consumed=mode==='value-reject'?['next','next']:native.methods.slice(1)
+      assert.deepEqual(events.filter(e=>e[0]==='turn').map(e=>e.slice(1)),
+        consumed.flatMap((method,i)=>[[i+1,method,firstPhase],[i+1,method,'consumer']]))
+      assert.deepEqual(events.filter(e=>e[0]==='throw').map(e=>[e[1].origin.phase??e[1].origin.kind,e[1].value]),
+        origin?[[origin,reason]]:[])
+      const closes=native.methods.includes('return')&&mode!=='value-reject'
+      const pending=steps.filter(s=>s.after.active?.method==='return').map(s=>s.after.active.pending.kind)
+      assert.equal(pending.length>0,closes)
+      if(closes){
+        assert.ok(pending.every(k=>k===(mode==='body-throw'?'throw':'break')))
+        assert.ok(events.findIndex(e=>e[0]==='close')>events.findIndex(e=>e[0]==='turn'&&e[2]==='return'&&e[3]==='consumer'))
+      }
+      assert.deepEqual(events.filter(e=>e[0]==='value-close').map(e=>e[1]),mode==='value-reject'?[42]:[])
+      const forged=JSON.parse(new TextDecoder().decode(bytes))
+      forged.program.modules[0].steps[0][2][2][1][0]='unsupported'
+      assert.throws(()=>runAsyncIteratorProgramReference(new TextEncoder().encode(JSON.stringify(forged))),/Invalid async iterator Program/)
+      append(folder+'-'+mode,bytes,outcome,readAsyncIteratorProgramCut,raw=>runAsync(raw).outcome)
+    }
+  }
+  const prior=await profile('mixed-record-domain')
+  const later=await profile('mixed-custom-async')
+  const oldCode=readFileSync(resolve(root,'mixed-record-domain','fixtures','first','emitted','entry.mjs'),'utf8')
+  const oldBytes=prior.compile(oldCode,'owned-record-catch')
+  for(const lane of [sync,later]){
+    assert.deepEqual(lane.compile(oldCode,'owned-record-catch'),oldBytes)
+    assert.deepEqual(lane.run(oldBytes),prior.run(oldBytes))
+  }
+  append('prior-identity',oldBytes,prior.run(oldBytes).outcome,prior.readLoopResumeProgramCut,raw=>prior.run(raw).outcome)
+  const ran=[],seen=[],pack=(format,bytes)=>({format,bytes})
+  const registry=createRegisteredArtifacts(cases.map(({owner,format,bytes,run})=>({
+    owner,profile:format,artifact:pack(format,bytes),run(artifact){
+      assert.deepEqual(artifact.bytes,bytes);ran.push(owner);return run(artifact.bytes)
+    },
+  })))
+  class Endpoint extends RpcTarget {
+    run(owner,format,bytes,...extra){
+      assert.equal(extra.length,0,'no external iterator pending state')
+      assert(bytes instanceof Uint8Array);seen.push([owner,bytes])
+      return registry.run(owner,format,pack(format,bytes))
+    }
+  }
+  const saved=globalThis.fetch,endpoint=new Endpoint();let requests=0
+  globalThis.fetch=(url,init)=>{requests++;return newHttpBatchRpcResponse(new Request(url,init),endpoint)}
+  try{
+    const rpc=RPC(http('https://fixture.invalid/registered-iterator-protocols'))
+    const [pending,asyncBreak,bridgeBreak,old]=['sync-pending-throw','custom-async-iterator-break','custom-async-from-sync-break','prior-identity']
+      .map(owner=>cases.find(record=>record.owner===owner))
+    const [results]=await Promise.all([
+      Promise.all(cases.map(({owner,format,bytes})=>rpc.run(owner,format,bytes))),
+      assert.rejects(async()=>rpc.run(asyncBreak.owner,asyncBreak.format,bridgeBreak.bytes),/artifact differs from receiver registration/),
+      assert.rejects(async()=>rpc.run(old.owner,old.format,pending.bytes),/artifact differs from receiver registration/),
+      assert.rejects(async()=>rpc.run('foreign',pending.format,pending.bytes),/registration|registered/i),
+      assert.rejects(async()=>rpc.run(pending.owner,pending.format,pending.bytes,{kind:'throw',value:42}),/no external iterator pending state/),
+    ])
+    assert.equal(requests,1);assert.deepEqual(copy(results),cases.map(record=>record.outcome))
+    assert.deepEqual(ran,cases.map(record=>record.owner))
+    assert.deepEqual(seen,cases.map(({owner,bytes})=>[owner,bytes])
+      .concat([[asyncBreak.owner,bridgeBreak.bytes],[old.owner,pending.bytes],['foreign',pending.bytes]]))
+    for(const outcome of results){
+      assert(['steps','loop','pending','cursor','active','phase','queue','origin','identity'].every(key=>!Object.hasOwn(outcome,key)))
+      if(outcome.rejection && typeof outcome.rejection==='object') assert(!Object.hasOwn(outcome.rejection,'identity'))
+    }
+  }finally{globalThis.fetch=saved}
+})
