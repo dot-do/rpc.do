@@ -4428,3 +4428,51 @@ test('caught bundle evaluation preserves failure and namespace identity in a mix
     assert.deepEqual(published.sort(),['branchA','branchB','catchA','catchB','joinA','joinB','plain'])
   }finally{globalThis.fetch=saved}
 })
+
+test('scoped namespace enumeration and rejected mutation coexist with the legacy reader over wire',async()=>{
+  const {execFileSync}=await import('node:child_process')
+  const {compileStaticGraph:compile,runStaticGraph:run,namespaceGraphFormat:plain,
+    namespaceReflectionGraphFormat:reflection}=await load('reflection/static-esm-graph.mjs')
+  const fixture=(dir,names)=>Object.fromEntries(names.map((n)=>['./'+n+'.mjs',
+    readFileSync(resolve(root,'reflection/namespace-esm-fixtures',dir,n+'.mjs'),'utf8')]))
+  const reflect=compile(fixture('reflection',['source','other','barrel','entry']),'./entry.mjs',{namespaceReflection:true})
+  const tdz=compile(fixture('reflection-tdz',['entry','reader']),'./entry.mjs',{namespaceReflection:true})
+  const prior=compile({'./entry.mjs':"import * as n from './source.mjs'; observe(n.value);",
+    './source.mjs':'export const value = 71;'},'./entry.mjs',{namespaces:true})
+  const forged=copy(reflect)
+  forged.modules.find(({url})=>url==='./entry.mjs').steps.find(([tag])=>tag==='namespace-write-catch')[1]='zebra'
+  const relabeled=copy(reflect);relabeled.format=plain
+  const requestsByOwner=[]
+  let requests=0
+  class Endpoint extends RpcTarget{
+    capabilities(){return [plain,reflection]}
+    check(reader,program){
+      assert([plain,reflection].includes(reader)&&reader===program.format,'wrong namespace reader')
+      const result=run(program)
+      requestsByOwner.push(result)
+      return result
+    }
+  }
+  const invokeNative=(...args)=>JSON.parse(execFileSync('node',['--max-old-space-size=32',
+    resolve(root,'reflection/namespace-esm-fixtures/native-reflection.mjs'),...args],
+    {timeout:2000,maxBuffer:8192,env:{PATH:process.env.PATH}}))
+  const saved=globalThis.fetch,endpoint=new Endpoint()
+  globalThis.fetch=(url,init)=>{requests++;return newHttpBatchRpcResponse(new Request(url,init),endpoint)}
+  try{
+    const rpc=RPC(http('https://fixture.invalid/namespace-reflection'))
+    assert.deepEqual(await rpc.capabilities(),[plain,reflection])
+    await assert.rejects(async()=>rpc.check(plain,reflect),/wrong namespace reader/)
+    await assert.rejects(async()=>rpc.check(plain,relabeled))
+    await assert.rejects(async()=>rpc.check(reflection,forged),/Invalid caught namespace assignment/)
+    assert.deepEqual(requestsByOwner,[])
+    const before=requests
+    const [good,t,p]=await Promise.all([rpc.check(reflection,reflect),rpc.check(reflection,tdz),rpc.check(plain,prior)])
+    assert.equal(requests-before,1)
+    assert.deepEqual(good,{status:'ok',trace:[['./source.mjs',2],
+      ...['alpha,beta,default,zebra',8,true,true,8,'alpha,beta,default,zebra'].map((v)=>['./entry.mjs',v])]})
+    assert.deepEqual(good.trace.map(([,v])=>v),invokeNative())
+    assert.deepEqual(t,invokeNative('tdz'))
+    assert.deepEqual(p,{status:'ok',trace:[['./entry.mjs',71]]})
+    assert.equal(requestsByOwner.length,3)
+  }finally{globalThis.fetch=saved}
+})

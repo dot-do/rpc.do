@@ -665,3 +665,12 @@ fulfilled and rejected operations coexist with the caught, joined, and
 prior linked readers. After only the first caller settles, the other
 binding is still uninitialized and the entry is waiting. Swapped importer
 registrations fail exact replay; the wire will not accept them as authority.
+
+The exact `93d3261d` namespace reflection profile is negotiated separately
+from the earlier namespace reader but shares its local Cap’n Web batch.
+Only resolved enumerable own names are modeled here. Invalid namespace
+owners and reader relabeling do not publish results. The native fixture
+confirms strict assignments fail without changing the live value, and that
+enumerating a namespace whose export is in its TDZ yields ReferenceError
+without a trace. No namespace object or generic reflection authority is
+sent to the caller.

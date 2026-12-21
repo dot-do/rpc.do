@@ -743,3 +743,13 @@ rpc	f4574ff32044cf3fbeaa56065f24c7d05a93dc5b	experiments/durable-follow-up/dynam
 rpc	f4574ff32044cf3fbeaa56065f24c7d05a93dc5b	experiments/durable-follow-up/dynamic-esm-fixtures/two-importers/left.mjs	open-linked/dynamic-esm-fixtures/two-importers/left.mjs
 rpc	f4574ff32044cf3fbeaa56065f24c7d05a93dc5b	experiments/durable-follow-up/dynamic-esm-fixtures/two-importers/right.mjs	open-linked/dynamic-esm-fixtures/two-importers/right.mjs
 rpc	f4574ff32044cf3fbeaa56065f24c7d05a93dc5b	experiments/durable-follow-up/dynamic-esm-fixtures/two-importers/target.mjs	open-linked/dynamic-esm-fixtures/two-importers/target.mjs
+rpc	93d3261db3ca5ffbab210a5b249787d1b13d0ddc	experiments/durable-follow-up/static-esm-graph.mjs	reflection/static-esm-graph.mjs
+rpc	93d3261db3ca5ffbab210a5b249787d1b13d0ddc	experiments/durable-follow-up/settled-aggregate.mjs	reflection/settled-aggregate.mjs
+rpc	93d3261db3ca5ffbab210a5b249787d1b13d0ddc	experiments/durable-follow-up/promise-reaction.mjs	reflection/promise-reaction.mjs
+rpc	93d3261db3ca5ffbab210a5b249787d1b13d0ddc	experiments/durable-follow-up/namespace-esm-fixtures/native-reflection.mjs	reflection/namespace-esm-fixtures/native-reflection.mjs
+rpc	93d3261db3ca5ffbab210a5b249787d1b13d0ddc	experiments/durable-follow-up/namespace-esm-fixtures/reflection-tdz/entry.mjs	reflection/namespace-esm-fixtures/reflection-tdz/entry.mjs
+rpc	93d3261db3ca5ffbab210a5b249787d1b13d0ddc	experiments/durable-follow-up/namespace-esm-fixtures/reflection-tdz/reader.mjs	reflection/namespace-esm-fixtures/reflection-tdz/reader.mjs
+rpc	93d3261db3ca5ffbab210a5b249787d1b13d0ddc	experiments/durable-follow-up/namespace-esm-fixtures/reflection/barrel.mjs	reflection/namespace-esm-fixtures/reflection/barrel.mjs
+rpc	93d3261db3ca5ffbab210a5b249787d1b13d0ddc	experiments/durable-follow-up/namespace-esm-fixtures/reflection/entry.mjs	reflection/namespace-esm-fixtures/reflection/entry.mjs
+rpc	93d3261db3ca5ffbab210a5b249787d1b13d0ddc	experiments/durable-follow-up/namespace-esm-fixtures/reflection/other.mjs	reflection/namespace-esm-fixtures/reflection/other.mjs
+rpc	93d3261db3ca5ffbab210a5b249787d1b13d0ddc	experiments/durable-follow-up/namespace-esm-fixtures/reflection/source.mjs	reflection/namespace-esm-fixtures/reflection/source.mjs
