@@ -1198,3 +1198,31 @@ test('finite graph handles two awaited cleanup returns without bypassing the out
     assert.deepEqual(replayLinkedModulePrefix(envelope, witness, options).next, records[5])
   }
 })
+
+test('legacy authored catch routes through the same finite continuation gate as nested cleanup', () => {
+  const files = new URL('./lexical-callable-fixtures/legacy-graph/', import.meta.url)
+  const entry = './entry.mjs', owner = './producer.mjs'
+  const sources = Object.fromEntries(['entry', 'producer', 'barrel', 'side'].map(name => ['./' + name + '.mjs',
+    readFileSync(new URL(name + '.mjs', files), 'utf8')]))
+  const paired = compileNamespaceSourceMapping(sources, entry), { envelope } = paired
+  const delta = envelope.modules.find(({ url }) => url === owner).steps
+    .find(([, , op]) => op?.[0] === 'factory-create')[2][2]
+  assert.deepEqual(closureContinuationGraph(delta), { version: 1, family: 'catch-only', entry: 1, budget: 2,
+    maximumHandlerDepth: 1, sites: [{ id: 1, successors: [2, null] }, { id: 2, successors: [null] }] })
+  const exportRead = { module: entry, export: 'latest', type: 'number', cell: entry + ':latest' }
+  const options = { exportRead, fixtureReplies: [
+    { owner, site: 1, occurrence: 1, fulfilled: false, value: 7 },
+    { owner, site: 2, occurrence: 2, fulfilled: true, value: 2 },
+  ] }
+  const result = runLinkedModuleEnvelope(envelope, options)
+  const native = JSON.parse(execFileSync('node', ['--max-old-space-size=32',
+    fileURLToPath(new URL('native.mjs', files)), 'fixture'],
+  { timeout: 2000, maxBuffer: 8192, env: { PATH: process.env.PATH } }))
+  assert.deepEqual({ trace: result.trace.map(([, value]) => value), latest: result.output.value },
+    { trace: native.trace, latest: native.latest })
+  assert.equal(result.output.value, 10)
+  assert.throws(() => stepClosureContinuation(delta, {
+    site: 2, occurrence: 3, argument: 2, local: 3, fulfilled: true, reply: 2,
+    caught: { kind: 'fixture-rejection', site: 1, value: 7 },
+  }), /graph step/)
+})

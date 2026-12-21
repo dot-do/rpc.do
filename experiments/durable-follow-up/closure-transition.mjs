@@ -432,6 +432,14 @@ export function closureContinuationGraph(delta) {
     version: 1, family: 'loop-handlers', entry: 1, budget: model.loop * 2, maximumHandlerDepth: 1,
     sites: [{ id: 1, successors: [2] }, { id: 2, successors: [1, null] }],
   }
+  if (model?.catcher) return {
+    version: 1, family: model.tail ? 'catch-finally' : 'catch-only', entry: 1, budget: model.tail ? 3 : 2,
+    maximumHandlerDepth: 1, sites: model.tail ? [
+      { id: 1, successors: [2, 3] }, { id: 2, successors: [3] }, { id: 3, successors: [null] },
+    ] : [{ id: 1, successors: [2, null] }, { id: 2, successors: [null] }],
+  }
+  if (model?.cleanup) return { version: 1, family: 'finally-only', entry: 1, budget: 2,
+    maximumHandlerDepth: 1, sites: [{ id: 1, successors: [2] }, { id: 2, successors: [null] }] }
   return null
 }
 export function stepClosureContinuation(delta, input) {
@@ -442,6 +450,16 @@ export function stepClosureContinuation(delta, input) {
   if (graph.family === 'local-control') {
     const effect = stepClosureControl(delta, input)
     return { ...effect, kind: effect.next === null ? 'complete' : 'resume' }
+  }
+  if (['catch-only', 'catch-finally', 'finally-only'].includes(graph.family)) {
+    const request = { ...input, retained: input.local, fulfillment: input.fulfilled }
+    const effect = graph.family === 'catch-only' ? stepClosureCatch(delta, request) :
+      graph.family === 'catch-finally' ? stepClosureCatchFinally(delta, request) :
+        stepClosureCleanup(delta, { ...request, bodyCompletion: input.caught })
+    const local = effect.local ?? input.local
+    if (!node.successors.includes(effect.next) || effect.next !== null && input.occurrence >= graph.budget ||
+        !Number.isSafeInteger(local)) throw Error('Invalid derived owned handler transition')
+    return { ...effect, local, kind: effect.next === null ? 'complete' : 'resume' }
   }
   const canonical = graph.family === 'nested-handlers' ? closureHandlerStack(delta) : loopClosureHandlerStack(delta)
   const { stack, handler } = input

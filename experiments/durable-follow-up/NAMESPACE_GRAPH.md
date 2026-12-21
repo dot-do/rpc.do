@@ -364,3 +364,14 @@ Candidate inductive invariant for the modeled routes (not a proof):
 
 Native differential fixtures check both old handler profiles and a
 new authored nested pair of overriding cleanup returns.
+
+The legacy awaited catch-only, finally-only, and catch/finally forms
+now also enter the common finite continuation boundary. Their typed
+completion operators remain separate small reducers, but the old
+scheduler-side route predictor is no longer independent: receiver
+preflight and the live frame step the same derived graph. The
+bounded staged source families (linear, guarded, loops, handlers,
+and their admitted combinations) all use that boundary. The
+original one-shot nullary/parallel async profiles still use the
+simple direct await path rather than a staged graph. This change
+does not alter source syntax, emitted artifacts, or capabilities.

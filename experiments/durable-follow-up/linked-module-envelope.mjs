@@ -1,4 +1,4 @@
-import { isClosureDelta, closureNumber, stepClosureAddition, normalizeClosureDelta, initializeClosureLocal, closureStageBindings, stepClosureCleanup, stepClosureCatch, stepClosureCatchFinally, closureHandlerStack, loopClosureHandlerStack, closureContinuationGraph, stepClosureContinuation } from './closure-transition.mjs'
+import { isClosureDelta, closureNumber, stepClosureAddition, normalizeClosureDelta, initializeClosureLocal, closureStageBindings, closureHandlerStack, loopClosureHandlerStack, closureContinuationGraph, stepClosureContinuation } from './closure-transition.mjs'
 import { jsonImportFormat, prepareJsonImportHost, linkedJsonNamespacePolicy, prepareNamespaceJsonHost } from './json-import.mjs'
 import { createImportMetaRegistry } from './import-meta.mjs'
 import { moduleScalarType, describeModuleScalar } from './module-scalar.mjs'
@@ -864,9 +864,9 @@ export function createLinkedModuleStepper(envelope, options = undefined) {
     let stageEligible = stagedClosure ? 1 : null
     let liveSite = stagedClosure?.sites ? 1 : null, pending, handler, iteration = 1
     let stack = stagedClosure?.nestedHandlers ? closureHandlerStack(stagedClosure.delta) : stagedClosure?.loopFinally ? loopClosureHandlerStack(stagedClosure.delta) : null
-    let retained = stagedClosure?.joins || stagedClosure?.controlled || stagedClosure?.nestedHandlers || stagedClosure?.loopFinally || stagedClosure?.controlGraph ?
-      initializeClosureLocal(stagedClosure.branch ?? stagedClosure.delta, modules.get(stagedClosure.owner).m.steps
-        .find(([tag]) => tag === 'async-closure-write')[3]) : undefined
+    const stageArgument = stagedClosure && modules.get(stagedClosure.owner).m.steps
+      .find(([tag]) => tag === 'async-closure-write')[3]
+    let retained = stagedClosure?.continuation ? initializeClosureLocal(stagedClosure.delta, stageArgument) : undefined
     namespaceReplies = replies.map((reply) => {
       const expectsScalar = (reply?.fulfilled === true || stagedClosure?.catcher && (reply?.site === 1 || stagedClosure.nestedHandlers && (reply?.site === 2 || stagedClosure.nestedFinally && reply?.site === 3)) && reply.fulfilled === false) &&
         scalarReplyOwners.has(reply.owner)
@@ -877,32 +877,16 @@ export function createLinkedModuleStepper(envelope, options = undefined) {
           reply.occurrence === 1 && eligible.delete(reply.owner)),
       'Invalid owned namespace fixture replies: inactive or stale owner')
       if (stagedClosure) {
-        if (stagedClosure.nestedHandlers || stagedClosure.loopFinally) {
-          const argument = modules.get(stagedClosure.owner).m.steps.find(([tag]) => tag === 'async-closure-write')[3]
-          const effect = stepClosureContinuation(stagedClosure.delta, { site: liveSite, occurrence: stageEligible,
-            argument, local: retained, caught: pending, fulfilled: reply.fulfilled, reply: reply.value, stack, handler, iteration })
-          iteration = effect.iteration ?? iteration
-          liveSite = effect.next
-          retained = effect.local
-          pending = stagedClosure.loopFinally && effect.next === 1 ? undefined : effect.completion
-          handler = effect.handler
-          stack = effect.stack
-          stageEligible = liveSite === null ? null : stageEligible + 1
-        } else if (stagedClosure.catcher) {
-          const catches = liveSite === 1 && (!reply.fulfilled || stagedClosure.delta[4][1][0] === 'throw')
-          liveSite = catches ? 2 : stagedClosure.handledFinally && liveSite !== 3 ? 3 : null
-          stageEligible = liveSite === null ? null : stageEligible + 1
-        } else if (stagedClosure.cleanup) {
-          stageEligible = stageEligible === 1 ? 2 : null
-          liveSite = stageEligible
-        } else if (stagedClosure.controlGraph) {
-          const argument = modules.get(stagedClosure.owner).m.steps.find(([tag]) => tag === 'async-closure-write')[3]
-          const step = stepClosureContinuation(stagedClosure.delta, { site: liveSite ?? stageEligible,
-            occurrence: stageEligible, argument, local: retained, fulfilled: reply.fulfilled, reply: reply.value })
-          liveSite = step.next
-          retained = step.local
-          stageEligible = liveSite === null ? null : stageEligible + 1
-        } else throw Error('No admitted closure continuation')
+        const effect = stepClosureContinuation(stagedClosure.delta, { site: liveSite ?? stageEligible,
+          occurrence: stageEligible, argument: stageArgument, local: retained, caught: pending,
+          fulfilled: reply.fulfilled, reply: reply.value, stack, handler, iteration })
+        iteration = effect.iteration ?? iteration
+        liveSite = effect.next
+        retained = effect.local
+        pending = stagedClosure.loopFinally && effect.next === 1 ? undefined : effect.completion
+        handler = effect.handler
+        stack = effect.stack
+        stageEligible = liveSite === null ? null : stageEligible + 1
         eligible.delete(reply.owner)
       }
       if (reply.owner === namespaceAwaitDependency?.after && reply.fulfilled) eligible.add(namespaceAwaitDependency.owner)
@@ -1306,50 +1290,34 @@ export function createLinkedModuleStepper(envelope, options = undefined) {
           signals.push({ kind: 'exit-loop-finally', module: url, closure: frame.cell, completion: effect.completion })
           enqueue({ kind: 'resume-async-closure-caller', url, closure: frame.cell, occurrence: frame.occurrence, site: frame.site })
         }
-      } else if (stagedClosure?.catcher) {
-        const effect = stagedClosure.nestedHandlers ? stepClosureContinuation(stagedClosure.delta, {
-          site: frame.site, occurrence: frame.occurrence, argument: frame.argument, local: frame.retained,
-          caught: frame.bodyCompletion, fulfilled: job.fulfilled, reply: job.value, stack: frame.handlers, handler: frame.handler,
-        }) : (stagedClosure.handledFinally ? stepClosureCatchFinally : stepClosureCatch)(stagedClosure.delta, {
-          site: frame.site, argument: frame.argument, retained: frame.retained, caught: frame.bodyCompletion,
-          fulfillment: job.fulfilled, reply: job.value,
-        })
-        if (effect.local !== undefined) frame.retained = effect.local
+      } else if (stagedClosure?.catcher || stagedClosure?.cleanup) {
+        const effect = stepClosureContinuation(stagedClosure.delta, { site: frame.site, occurrence: frame.occurrence,
+          argument: frame.argument, local: frame.retained, caught: frame.bodyCompletion, fulfilled: job.fulfilled,
+          reply: job.value, stack: frame.handlers, handler: frame.handler })
+        frame.retained = effect.local
         if (stagedClosure.nestedHandlers) { frame.handlers = effect.stack; frame.handler = effect.handler }
         if (effect.next) {
           frame.bodyCompletion = effect.completion
           frame.site = effect.next
           frame.occurrence++
           suspendedNamespace.set(url, frame.occurrence)
-          if (stagedClosure.nestedHandlers ? effect.handler.kind === 'catch' : effect.next === 2) signals.push({ kind: 'enter-closure-catch', module: url, closure: frame.cell,
+          const catches = stagedClosure.catcher &&
+            (stagedClosure.nestedHandlers ? effect.handler.kind === 'catch' : effect.next === 2)
+          if (catches) signals.push({ kind: 'enter-closure-catch', module: url, closure: frame.cell,
             occurrence: frame.occurrence, site: frame.site, caught: effect.completion })
           else signals.push({ kind: 'enter-closure-finally', module: url, closure: frame.cell,
             occurrence: frame.occurrence, site: frame.site, pending: effect.completion })
         } else {
           cleanupCompletion = effect.completion
-          frame.phase = effect.completion.kind === 'return' ? 'fulfilled' : 'rejected'
-          if (frame.phase === 'fulfilled') frame.value = effect.completion.value
-          signals.push({ kind: stagedClosure.handledFinally && (!stagedClosure.nestedHandlers || stagedClosure.nestedFinally) ? 'finish-closure-finally' : 'finish-closure-catch', module: url, closure: frame.cell, completion: effect.completion })
-          enqueue({ kind: 'resume-async-closure-caller', url, closure: frame.cell, occurrence: frame.occurrence, site: frame.site })
-        }
-      } else if (stagedClosure?.cleanup) {
-        const effect = stepClosureCleanup(stagedClosure.delta, { site: frame.site, argument: frame.argument,
-          retained: frame.retained, bodyCompletion: frame.bodyCompletion, fulfillment: job.fulfilled, reply: job.value })
-        frame.retained = effect.local
-        if (effect.next) {
-          frame.bodyCompletion = effect.completion
-          frame.site = effect.next
-          frame.occurrence++
-          suspendedNamespace.set(url, frame.occurrence)
-          signals.push({ kind: 'enter-closure-finally', module: url, closure: frame.cell,
-            occurrence: frame.occurrence, site: frame.site, pending: effect.completion })
-        } else {
-          cleanupCompletion = effect.completion
           const fulfilled = effect.completion.kind === 'normal' || effect.completion.kind === 'return'
-          frame.value = effect.completion.kind === 'return' ? effect.completion.value :
+          if (effect.completion.kind === 'return') frame.value = effect.completion.value
+          else if (stagedClosure.cleanup) frame.value =
             invokeCallable(frame.callable, url, true, frame.argument, fulfilled, fulfilled ? job.value : undefined, frame, true)
           frame.phase = fulfilled ? 'fulfilled' : 'rejected'
-          signals.push({ kind: 'finish-closure-finally', module: url, closure: frame.cell, completion: effect.completion })
+          const endsFinally = stagedClosure.cleanup || stagedClosure.handledFinally &&
+            (!stagedClosure.nestedHandlers || stagedClosure.nestedFinally)
+          signals.push({ kind: endsFinally ? 'finish-closure-finally' : 'finish-closure-catch',
+            module: url, closure: frame.cell, completion: effect.completion })
           enqueue({ kind: 'resume-async-closure-caller', url, closure: frame.cell, occurrence: frame.occurrence, site: frame.site })
         }
       } else {
