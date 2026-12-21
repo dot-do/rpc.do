@@ -2475,3 +2475,6 @@ Exact `791cec645010d60ae95691753fcfdae4d37e8725` coexists with byte-identical ea
 
 ### Owned then-property lookup
 Exact `3826423837d54624a987f5eaf81513d7adfefa87` coexists with byte-identical thenable v1 in one socketless Cap’n Web batch. Native and modeled Read/Get occurs synchronously once; a successful getter queues only its saved method, throwing lookup rejects without any then invocation or output, and noncallable then yields only the admitted scalar projection. v1 and v2 can both yield 7 despite different traces; v1 history substituted under the registered v2 envelope fails replay. The raw object projection, wrong reader and foreign evidence are refused.
+
+### Nested owned thenable: two separate FIFO jobs
+Exact `fad46cdd9bfb3879f352880cea15bacf381ec4c8` coexists with byte-identical then-property v2 in one socketless Cap’n Web batch. Native and modeled chronology separates synchronous inner Get from the later inner invocation, and late outer reject/throw does not replace nested resolution. Inner callback rejection and inner getter throw leave different traces and job counts; a controlled same-reason variant still cannot substitute its replay. Malformed resolver, foreign prefix and raw object output are refused, leaving no resolver or object authority outside the fixture.

@@ -25138,3 +25138,98 @@ test('owned then property gets once synchronously before queued method or privat
     assert.deepEqual(ran,[...lanes.keys()])
   }finally{globalThis.fetch=saved}
 })
+
+test('nested owned thenable owns the second FIFO invocation independent of the outer resolver over mixed wire',async()=>{
+  const reader=await load('intrinsic-nested41-wire/linked-module-envelope.mjs')
+  const {compileStaticGraph:compile}=await load('intrinsic-nested41-wire/static-esm-graph.mjs')
+  const oldReader=await load('intrinsic-property40-wire/linked-module-envelope.mjs')
+  const {compileStaticGraph:compileOld}=await load('intrinsic-property40-wire/static-esm-graph.mjs')
+  const entry='./entry.mjs',target='./entry.mjs',dir='intrinsic-nested41-wire/lexical-callable-fixtures/owned-nested-thenable'
+  const op=id=>({exportRead:{module:id,export:'latest',cell:id+':latest',type:'number'}})
+  const read=(path,names)=>Object.fromEntries(names.map(name=>['./'+name+'.mjs',readFileSync(resolve(root,path,name+'.mjs'),'utf8')]))
+  const options={asyncDag:'owned-nested-thenable-dag'}
+  const capture=(runtime,compiler,source,entry,options,port)=>{
+    const envelope=runtime.lowerLinkedModuleEnvelope(compiler(source,entry,options))
+    const machine=runtime.createLinkedModuleStepper(envelope,port),prefix=[]
+    for(let step;(step=machine.step());)prefix.push(step)
+    return {plan:{descriptor:runtime.describeLinkedModuleCapability(envelope),envelope},result:machine.result(),port,
+      witness:{format:runtime.linkedReplayWitnessFormat,envelope,prefix:copy(prefix)}}
+  }
+  const priorSource=read('intrinsic-property40-wire/lexical-callable-fixtures/owned-then-property/resolved',['entry','owner','sibling'])
+  const priorOptions={asyncDag:'owned-then-property-dag'}
+  const prior=capture(reader,compile,priorSource,target,priorOptions,op(target))
+  assert.equal(JSON.stringify(prior),JSON.stringify(capture(oldReader,compileOld,priorSource,target,priorOptions,op(target))))
+  const {execFileSync}=await import('node:child_process')
+  const lanes=new Map()
+  const fixtures=new Map()
+  for(const [mode,value] of [['resolved',7],['innerreject',33],['getterthrow',34]]){
+    const source=read(dir+'/'+mode,['entry','owner','sibling'])
+    fixtures.set(mode,source)
+    const lane=capture(reader,compile,source,entry,options,op(entry))
+    assert.equal(lane.plan.descriptor.capability,'portable-linked-module-owned-thenable-dag/3')
+    const invocations=lane.witness.prefix.filter(step=>step.job.kind==='resolve-owned-thenable')
+    assert.equal(invocations.length,mode==='getterthrow'?1:2)
+    const outer=invocations[0]
+    assert.deepEqual(outer.signals.map(signal=>signal.value.value),[5,10,9])
+    assert(outer.transitions.some(row=>row[0]==='get-owned-nested-then'))
+    assert.equal(outer.after.cells.find(cell=>cell.id==='./owner.mjs:result').contents.kind,'uninitialized')
+    if(mode!=='getterthrow'){
+      assert.deepEqual(outer.after.queue.map(job=>job.kind),['then','resolve-owned-thenable'])
+      assert.equal(invocations[1].job.occurrence,2)
+      assert.deepEqual(invocations[1].signals.map(signal=>signal.value.value),[7])
+      assert(!outer.transitions.some(row=>row[0]==='settle-owned-thenable'))
+    }
+    const native=JSON.parse(execFileSync('node',['--max-old-space-size=32',resolve(root,dir,'native.mjs'),mode],
+      {timeout:2000,maxBuffer:8192,env:{PATH:process.env.PATH}}))
+    assert.deepEqual({trace:lane.result.trace.map(([,v])=>v),...(lane.result.output?
+      {latest:lane.result.output.value}:{reason:lane.result.rejection})},native)
+    assert.equal(lane.result.output?.value??lane.result.rejection,value)
+    if(mode!=='resolved'){assert.equal(lane.result.rejectionOrigin,'./owner.mjs');assert.equal(lane.result.output,undefined)}
+    lanes.set(mode,lane)
+  }
+  const get=fixtures.get('getterthrow')
+  const modified=get['./owner.mjs'].replace('throw 34','throw 33')
+  assert.notEqual(modified,get['./owner.mjs'])
+  const equal=capture(reader,compile,{...get,'./owner.mjs':modified},entry,options,op(entry))
+  assert.equal(equal.result.rejection,lanes.get('innerreject').result.rejection)
+  assert.notDeepEqual(equal.result.trace,lanes.get('innerreject').result.trace)
+  lanes.set('equal-reason',equal)
+  lanes.set('prior',prior)
+  const success=lanes.get('resolved'),failed=lanes.get('innerreject')
+  const wrong=copy(success.plan)
+  wrong.envelope.modules.find(module=>module.url==='./owner.mjs').steps.find(step=>step[0]==='promise-owned-thenable-await')[2][1].push(['resolve-nested',[11,[['resolve',11]]]])
+  assert.throws(()=>reader.createLinkedModuleStepper(wrong.envelope),/Invalid linked owned thenable binding/)
+  const changed=copy(failed.witness);changed.prefix=copy(equal.witness.prefix)
+  const host={exportRead:{module:'./owner.mjs',export:'result',cell:'./owner.mjs:result',type:'object'}}
+  const ran=[]
+  function bind(name,plan){
+    const lane=lanes.get(name);assert(lane)
+    assert.deepEqual(plan,lane.plan,'wrong registered nested thenable artifact');return lane
+  }
+  class Endpoint extends RpcTarget{
+    run(name,plan,port){
+      const lane=bind(name,plan);assert.deepEqual(port,lane.port,'no raw thenable port')
+      const value=reader.runLinkedModuleDispatch(plan,port);ran.push(name);return value
+    }
+    inspect(name,plan,witness){
+      const lane=bind(name,plan),accepted=reader.replayLinkedModulePrefix(plan.envelope,witness,lane.port)
+      return accepted.snapshot.queue.length
+    }
+  }
+  const saved=globalThis.fetch,endpoint=new Endpoint();let requests=0
+  globalThis.fetch=(url,init)=>{requests++;return newHttpBatchRpcResponse(new Request(url,init),endpoint)}
+  try{
+    const rpc=RPC(http('https://fixture.invalid/owned-nested-thenable-mixed'))
+    const [results,remaining]=await Promise.all([
+      Promise.all([...lanes].map(([name,lane])=>rpc.run(name,lane.plan,lane.port))),
+      rpc.inspect('resolved',success.plan,success.witness),
+      assert.rejects(async()=>rpc.inspect('resolved',success.plan,failed.witness),/envelope mismatch/),
+      assert.rejects(async()=>rpc.inspect('innerreject',failed.plan,changed),/prefix mismatch/),
+      assert.rejects(async()=>rpc.run('resolved',wrong,success.port),/wrong registered nested thenable artifact/),
+      assert.rejects(async()=>rpc.run('equal-reason',equal.plan,host),/no raw thenable port/),
+    ])
+    assert.equal(requests,1);assert.deepEqual(copy(results),[...lanes.values()].map(lane=>lane.result))
+    assert.equal(remaining,success.witness.prefix.at(-1).after.queue.length)
+    assert.deepEqual(ran,[...lanes.keys()])
+  }finally{globalThis.fetch=saved}
+})
