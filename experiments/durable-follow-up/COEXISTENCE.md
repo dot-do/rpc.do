@@ -2107,3 +2107,13 @@ fuel across 0/3/3/2 iterations; neither a larger forged cap nor a
 caller fuel grant can alter it. Prior async loop, ordinary lexical
 write and unary readers coexist with byte-identical artifacts/maps.
 Native outcomes and replay observations are not authority.
+
+### Synchronous counted loop break and continue
+
+Pin `27c09e15c04bc01e23bfd32e93d2fc5f65d41592`. Native ground
+traces match receiver records: continue advances the counter without
+running the body update, and break prevents both update and later
+iterations. Zero/early-break/completion share one source and finite
+budget. Earlier async control and synchronous counted readers retain
+byte-identical envelopes/maps in the same local batch. A labeled
+control request, forged return and caller fuel are outside the profile.
