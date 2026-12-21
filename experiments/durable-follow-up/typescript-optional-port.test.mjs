@@ -250,3 +250,59 @@ test('typed awaited loop cleanup replaces a pending return or throw across a rep
     }
   })
 })
+
+test('typed emitted closure factory preserves aliases and separate captures across pauses', async () => {
+  await withBackend('f796adcd2fbbb5619bfda7651669348b8e3f9c9b', async ({
+    lowerPause, startSteppedPauseFunction, resumeSteppedPauseFunction,
+  }) => {
+    const typed = `
+      import type { Count } from "./types.js";
+      declare function observe(value: Count | boolean): void;
+      declare function pause(label: "delta"): Promise<Count>;
+      export async function run(cell: Count): Promise<Count> {
+        try {
+          const make = (x: Count) => async (v: Count): Promise<Count> => {
+            x = x + v + await pause("delta");
+            return x;
+          }, a = make(cell), b = make(cell), c = a;
+          observe(a === c);
+          observe(a === b);
+          observe(await a(1));
+          observe(await c(2));
+          return await b(3);
+        } finally { observe(cell); }
+      }`;
+    const sources = (source) => ({
+      ...fixture, './types.ts': 'export type Count = number;', './entry.ts': source,
+    })
+    const result = emitTypeScriptModuleArtifact(sources(typed))
+    const { entry, javascript } = clone(result.moduleArtifact)
+    assert.deepEqual(Object.keys(javascript), ['./entry.js'])
+    assert.ok(result.checkerGraph.semanticInputs.virtualSources.includes('./types.ts'))
+    assert.match(javascript[entry], /make = \(x\) => async \(v\) =>/)
+    assert.doesNotMatch(javascript[entry], /Count|import|declare/)
+    const plan = clone(lowerPause(javascript[entry], { functionPort: true, settledAwait: true }))
+    let edge = startSteppedPauseFunction(plan, 4)
+    const steps = new Set()
+    for (const [i, value] of [5, 6, 7].entries()) {
+      assert.equal(edge.label, 'delta')
+      steps.add(edge.step)
+      assert.deepEqual(edge.checkpoint.closures.bindings, [0, 1, 0])
+      assert.deepEqual(edge.checkpoint.closures.cells.map(({ value }) => value), [[4, 4], [10, 4], [18, 4]][i])
+      const bad = clone(edge.checkpoint)
+      bad.frame.closureCall.cell = 1 - bad.frame.closureCall.cell
+      const reply = { kind: 'resolve', value, step: edge.step }
+      assert.throws(() => resumeSteppedPauseFunction(plan, bad, reply), /Outside/)
+      edge = resumeSteppedPauseFunction(plan, clone(edge.checkpoint), reply)
+    }
+    assert.equal(steps.size, 3)
+    assert.deepEqual(edge, { result: { kind: 'return', value: 14 }, observations: [true, false, 10, 18, 4] })
+    for (const [source, code] of [
+      [typed.replace('b(3)', 'b("bad")'), 2345],
+      [typed.replace('b(3)', 'b(x)'), 2304],
+    ]) {
+      assert.throws(() => emitTypeScriptModuleArtifact(sources(source)),
+        error => error.phase === 'typecheck' && error.codes.includes(code))
+    }
+  })
+})
