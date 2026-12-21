@@ -7311,16 +7311,40 @@ test('registered computed compound writes retain one converted property referenc
     assert.deepEqual(diagnostic[0].trace,['string','get','rhs','string','set'])
     assert.deepEqual(diagnostic.slice(1),native.slice(1))
   }
+  const model=await load('compound-diagnostic/coercion-cut.mjs')
+  const encode=plan=>new TextEncoder().encode(JSON.stringify(plan))
+  const authored=readFileSync(resolve(root,'compound-diagnostic/compound.mts'),'utf8')
+  assert.deepEqual(encode(lower(emit(authored))),encode(plan))
+  const scoped=entry=>{
+    const bytes=encode(entry.plan),start=model.beginCompoundKeyReference(bytes,entry.fail)
+    const final=entry.fail?start:model.finishCompoundKeyReference(bytes,start.frame,entry.reply)
+    return {start:start.frame,final:final.frame,timeline:final.timeline.map(step=>({...step}))}
+  }
+  const claim=scoped(lanes.get('write')),samePublic={...plan,reason:13}
+  const foil=scoped({...lanes.get('write'),plan:samePublic})
+  assert.notDeepEqual(encode(plan),encode(samePublic))
+  assert.deepEqual(project(foil.final),project(claim.final))
+  const wrong=structuredClone(claim)
+  wrong.start.reference={receiver:0,key:'v'}
+  assert.deepEqual(project(wrong.final),project(claim.final))
   const saved=globalThis.fetch,endpoint=new Endpoint()
   globalThis.fetch=(url,init)=>{requests++;return newHttpBatchRpcResponse(new Request(url,init),endpoint)}
   try{
     const rpc=RPC(http('https://fixture.invalid/computed-compound-reference'))
+    let submits=0
+    const checked=(owner,artifact,witness)=>{
+      assert.deepEqual(witness,scoped({...lanes.get(owner),plan:artifact}),'saved property witness differs')
+      submits++;return rpc.open(owner,artifact.format,artifact)
+    }
+    assert.throws(()=>checked('write',plan,wrong),/saved property witness differs/)
+    assert.equal(submits,0);assert.equal(requests,0)
+    await assert.rejects(async()=>checked('write',samePublic,foil),/wrong registered property artifact/)
     await assert.rejects(async()=>rpc.open('write',prior.format,plan),/wrong property reader/)
     await assert.rejects(async()=>rpc.open('write',plan.format,other),/wrong registered property artifact/)
     await assert.rejects(async()=>rpc.open('write',plan.format,plan,{key:'v'}),/no caller property reference/)
     assert.equal(waiting.size,0)
     const before=requests
-    const [a,b,c,d,e]=await Promise.all([...lanes].map(([owner,{plan}])=>rpc.open(owner,plan.format,plan)))
+    const [a,b,c,d,e]=await Promise.all([...lanes].map(([owner,lane])=>owner==='write'?checked(owner,lane.plan,claim):rpc.open(owner,lane.plan.format,lane.plan)))
     assert.equal(requests-before,1)
     for(const outcome of [a,b]){
       assert.deepEqual(outcome.trace,['string','get','rhs'])
