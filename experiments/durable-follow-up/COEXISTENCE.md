@@ -649,3 +649,12 @@ the Boolean comparisons and observable evaluation order. On the wire, only
 the job class and terminal scalar trace are returned, not an Error object
 or a token the caller could use as a settlement. This fixture does not
 grant ambient import or establish production owner authentication.
+
+The joined import reader at exact `14bc4ffc` runs one fulfilled and one
+rejected invocation beside the caught and prior linked readers in one
+batch. Both callers share one evaluation within an invocation but have
+separate completion jobs. Fixture traces show no downstream observation
+after just the first catch job or even the second; downstream starts in
+the join job. Native controls confirm both success and rejection identity.
+Wrong reader, target, invocation, and transition are refused. Fixture
+delivery stays scoped and server-owned; no host authority is inferred.

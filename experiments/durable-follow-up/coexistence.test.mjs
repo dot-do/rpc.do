@@ -4290,18 +4290,25 @@ test('caught bundle evaluation preserves failure and namespace identity in a mix
   const plan=lower(compile(sources,'./entry.mjs',{dynamic:'caught'}))
   const ordinary=lower(compile({'./entry.mjs':'observe(40);'},'./entry.mjs',{dynamic:true}))
   const plain=required(ordinary)
-  const entries={catchA:{plan,profile:caught},catchB:{plan,profile:caught},plain:{plan:ordinary,profile:plain}}
+  const joinedSource=Object.fromEntries(['entry','target'].map((n)=>['./'+n+'.mjs',
+    readFileSync(resolve(root,'open-linked/dynamic-esm-fixtures/joined',n+'.mjs'),'utf8')]))
+  const joinedPlan=lower(compile(joinedSource,'./entry.mjs',{dynamic:'joined'}))
+  const joined='portable-linked-module-joined-import/1'
+  const options=(fulfilled)=>({fixtureReply:{module:'./target.mjs',fulfilled}})
+  const entries={catchA:{plan,profile:caught},catchB:{plan,profile:caught},plain:{plan:ordinary,profile:plain},
+    joinA:{plan:joinedPlan,profile:joined,options:options(true)},joinB:{plan:joinedPlan,profile:joined,options:options(false)}}
   const running=new Map(),published=[]
   let requests=0
   class Endpoint extends RpcTarget{
-    capabilities(){return [plain,caught]}
-    start(owner,reader,submitted){
+    capabilities(){return [plain,caught,joined]}
+    start(owner,reader,submitted,...extras){
+      assert.equal(extras.length,0,'no caller fixture target')
       const assigned=entries[owner]
       assert(assigned&&!running.has(owner),'invalid owner')
       assert.equal(reader,assigned.profile,'wrong reader')
       assert.equal(required(submitted),reader)
       assert.deepEqual(submitted,assigned.plan,'unassigned operation')
-      running.set(owner,{machine:stepper(submitted),cursor:0})
+      running.set(owner,{machine:stepper(submitted,assigned.options),cursor:0})
       return {owner,cursor:0}
     }
     advance(owner,ticket,...extras){
@@ -4312,7 +4319,10 @@ test('caught bundle evaluation preserves failure and namespace identity in a mix
       const transition=scoped.machine.step()
       if(transition){
         // Inspection returns only public job class; neither receiver nor Error objects cross the wire.
-        return {ticket:{owner,cursor:++scoped.cursor},kind:transition.job.kind}
+        return {ticket:{owner,cursor:++scoped.cursor},kind:transition.job.kind,
+          ...(entries[owner].profile===joined?{states:transition.after.joinedImports.requests.map(({state})=>state),
+            count:transition.after.observationCount,
+            ...(transition.job.kind==='start'?{pending:transition.signals.filter(({kind})=>kind==='observe').map(({value})=>value.value)}:{})}:{})}
       }
       scoped.closed=true
       const result=scoped.machine.result()
@@ -4327,7 +4337,7 @@ test('caught bundle evaluation preserves failure and namespace identity in a mix
   globalThis.fetch=(url,init)=>{requests++;return newHttpBatchRpcResponse(new Request(url,init),endpoint)}
   try{
     const rpc=RPC(http('https://fixture.invalid/caught-import'))
-    assert.deepEqual(await rpc.capabilities(),[plain,caught])
+    assert.deepEqual(await rpc.capabilities(),[plain,caught,joined])
     await assert.rejects(async()=>rpc.start('catchA',plain,plan),/wrong reader/)
     await assert.rejects(async()=>rpc.start('catchA',caught,ordinary))
     const forged=copy(plan)
@@ -4336,20 +4346,28 @@ test('caught bundle evaluation preserves failure and namespace identity in a mix
     assert.throws(()=>compile({...sources,'./entry.mjs':sources['./entry.mjs'].replace('./bad.mjs','node:fs')},
       './entry.mjs',{dynamic:'caught'}))
     assert.deepEqual(published,[])
+    const wrongTarget={fixtureReply:{module:'./entry.mjs',fulfilled:true}}
+    assert.throws(()=>stepper(joinedPlan,wrongTarget),/target-scoped/)
+    await assert.rejects(async()=>rpc.start('joinA',joined,joinedPlan,wrongTarget),/no caller fixture target/)
+    await assert.rejects(async()=>rpc.start('joinA',caught,joinedPlan),/wrong reader/)
     const before=requests
-    const [a,b,p]=await Promise.all([rpc.start('catchA',caught,plan),rpc.start('catchB',caught,plan),rpc.start('plain',plain,ordinary)])
+    const [a,b,p,j,k]=await Promise.all([rpc.start('catchA',caught,plan),rpc.start('catchB',caught,plan),rpc.start('plain',plain,ordinary),
+      rpc.start('joinA',joined,joinedPlan),rpc.start('joinB',joined,joinedPlan)])
     assert.equal(requests-before,1)
     await assert.rejects(async()=>rpc.advance('catchA',b),/wrong operation ticket/)
     await assert.rejects(async()=>rpc.advance('catchA',a,{kind:'ReferenceError',id:1}),/no external outcome token/)
     await assert.rejects(async()=>rpc.advance('unknown',a),/invalid owner/)
     assert.deepEqual(published,[])
-    const states=[a,b,p].map((ticket)=>({ticket,jobs:[]}))
+    await assert.rejects(async()=>rpc.advance('joinA',k),/wrong operation ticket/)
+    await assert.rejects(async()=>rpc.advance('joinA',{owner:'joinA',cursor:5}),/wrong operation ticket/)
+    assert.deepEqual(published,[])
+    const states=[a,b,p,j,k].map((ticket)=>({ticket,jobs:[],edges:[]}))
     for(let tick=0;tick<32&&states.some((x)=>!x.result);tick++){
       const active=states.filter((x)=>!x.result)
       const replies=await Promise.all(active.map(({ticket})=>rpc.advance(ticket.owner,ticket)))
       for(const [i,reply] of replies.entries()){
         if(reply.result)active[i].result=reply.result
-        else {active[i].ticket=reply.ticket;active[i].jobs.push(reply.kind)}
+        else {active[i].ticket=reply.ticket;active[i].jobs.push(reply.kind);active[i].edges.push(reply)}
       }
     }
     const expected={status:'ok',trace:[['./bad.mjs',2],['./other.mjs',5],['./entry.mjs',true],['./entry.mjs',false],
@@ -4360,6 +4378,20 @@ test('caught bundle evaluation preserves failure and namespace identity in a mix
       assert.equal(state.jobs.filter((kind)=>kind==='import-catch').length,5)
     }
     assert.deepEqual(states[2].result,{status:'ok',trace:[['./entry.mjs',40]]})
-    assert.deepEqual(published.sort(),['catchA','catchB','plain'])
+    for(const [i,state] of states.slice(3).entries()){
+      assert.deepEqual(state.jobs,['start','fixture-delivery','pause','import-complete','import-complete',
+        'import-catch','import-catch','import-join-complete'])
+      assert.deepEqual(state.edges[0].states,['pending','pending'])
+      assert.deepEqual(state.edges[5].states,['settled','queued'])
+      assert.deepEqual(state.edges[6].states,['settled','settled'])
+      assert.equal(state.edges[5].count,i===0?3:2)
+      assert.equal(state.edges[6].count,state.edges[5].count)
+      assert(state.edges[7].count>state.edges[6].count,'downstream starts only at the join job')
+      const expected=JSON.parse(execFileSync('node',['--max-old-space-size=32',
+        resolve(root,'open-linked/dynamic-esm-fixtures/native-joined.mjs'),i===0?'resolve':'reject'],
+        {timeout:2000,maxBuffer:8192,env:{PATH:process.env.PATH}}))
+      assert.deepEqual({pending:state.edges[0].pending,trace:state.result.trace.map(([,value])=>value)},expected)
+    }
+    assert.deepEqual(published.sort(),['catchA','catchB','joinA','joinB','plain'])
   }finally{globalThis.fetch=saved}
 })
