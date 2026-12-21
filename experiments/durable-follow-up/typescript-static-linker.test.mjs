@@ -958,3 +958,100 @@ test('ordinary TypeScript enums execute unchanged on the owned lexical record ES
     rmSync(scratch, { recursive: true, force: true })
   }
 })
+
+test('checked class and spread/default module profiles do not yet share source admission', async () => {
+  const revision = 'f2f97329a50f38c0e2e01e835eaa673a09443bcc'
+  const scratch = mkdtempSync(join(repository, '.typed-owned-composition-'))
+  const saved = globalThis.fetch
+  try {
+    const pinned = name => execFileSync('git', ['--no-replace-objects', 'show',
+      revision + ':experiments/durable-follow-up/' + name], { cwd: repository, timeout: 2000, maxBuffer: 2097152 })
+    for (const name of [
+      'bounded-recursion', 'closure-transition', 'import-meta', 'intrinsic-import-topology',
+      'intrinsic-module-evaluation', 'json-import', 'language-completion', 'linked-module-envelope',
+      'module-scalar', 'owned-array-length', 'owned-async-generator', 'owned-async-generator-lowering',
+      'owned-data-descriptor', 'owned-for-of', 'owned-generator-iterator', 'owned-generator-lowering',
+      'owned-iterator', 'owned-iterator-lowering', 'owned-member-call', 'owned-ordinary-get',
+      'owned-promise-phases', 'owned-property-key', 'owned-record', 'owned-thenable',
+      'portable-array-cursor', 'portable-async-generator', 'portable-generator', 'portable-operators',
+      'promise-reaction', 'reference-scc', 'settled-aggregate', 'static-esm-graph',
+      'undefined-default',
+    ]) writeFileSync(join(scratch, name + '.mjs'), pinned(name + '.mjs'), { flag: 'wx' })
+    const { compileStaticGraph } = await import(pathToFileURL(join(scratch, 'static-esm-graph.mjs')))
+    const { describeLinkedModuleCapability, lowerLinkedModuleEnvelope, runLinkedModuleDispatch } =
+      await import(pathToFileURL(join(scratch, 'linked-module-envelope.mjs')))
+    const root = 'lexical-callable-fixtures/owned-record/'
+    const read = (profile, stage, name, ext) =>
+      pinned(root + profile + '/' + stage + '/' + name + ext).toString('utf8')
+    const sources = profile => Object.fromEntries(['entry', 'state'].map(name =>
+      ['./' + name + '.mts', read(profile, 'typed', name, '.mts')]))
+    const emit = input => emitTypeScriptModuleArtifact(input).moduleArtifact
+    const classSource = sources('class-typed')
+    const spreadSource = sources('array-spread-defaults')
+    const mixed = emit({
+      './entry.mts': spreadSource['./entry.mts'].replace("import './state.mjs'", 'import { total } from "./state.mjs";\ndeclare function observe(x: number): void;\nobserve(total);'),
+      './state.mts': classSource['./state.mts'],
+    })
+    const withAwait = emit({
+      ...spreadSource,
+      './entry.mts': spreadSource['./entry.mts'].replace('export const latest = pair(...zero)',
+        'await Promise.resolve(0);\nexport const latest = pair(...zero)'),
+    })
+    assert.match(mixed.javascript['./state.mjs'], /class Point/)
+    assert.match(mixed.javascript['./entry.mjs'], /pair\(\.\.\.zero\)/)
+    assert.match(withAwait.javascript['./entry.mjs'], /await Promise\.resolve\(0\)/)
+    assert.throws(() => compileStaticGraph(mixed.javascript, mixed.entry, {
+      ownedRecords: 'array-spread-defaults', asyncDag: 'queued',
+    }), /separate bounded module profile/)
+    for (const [options, diagnostic] of [
+      [{ ownedRecords: 'class' }, /Expected bounded ordinary declaration/],
+      [{ ownedRecords: 'array-spread-defaults' }, /Unsupported owned record module statement/],
+      [{ asyncDag: 'queued', namespaces: true }, /Unsupported syntax/],
+    ]) assert.throws(() => compileStaticGraph(mixed.javascript, mixed.entry, options), diagnostic)
+    assert.throws(() => compileStaticGraph(withAwait.javascript, withAwait.entry, { ownedRecords: 'array-spread-defaults' }),
+      /Unsupported owned record syntax/)
+    assert.throws(() => compileStaticGraph(withAwait.javascript, withAwait.entry, { asyncDag: 'queued', namespaces: true }),
+      /Unsupported syntax/)
+    assert.throws(() => emit({ ...classSource, './state.mts': classSource['./state.mts'].replace('new Point(7)', 'new Point("7")') }),
+      error => error.phase === 'typecheck' && error.codes.includes(2345))
+
+    // Independent, hand-authored native controls, not execution of compiler output.
+    class Point {
+      constructor(initial) { this.raw = initial }
+      add(a, b) { return this.raw + a + b }
+    }
+    const left = new Point(7), right = new Point(11)
+    function pair(a = 4, b = a + 3) { return a + a + b + arguments.length }
+    const run = async (profile, input, mode, outputs, trace) => {
+      const { entry, javascript } = emit(input)
+      for (const name of ['entry', 'state']) {
+        assert.equal(javascript['./' + name + '.mjs'], read(profile, 'emitted', name, '.mjs'))
+      }
+      const envelope = lowerLinkedModuleEnvelope(compileStaticGraph(javascript, entry, { ownedRecords: mode }))
+      const descriptor = describeLinkedModuleCapability(envelope)
+      const url = 'https://fixture.invalid/typed-owned-composition'
+      class Endpoint extends RpcTarget {
+        run(request, options) { return runLinkedModuleDispatch(request, options) }
+      }
+      const endpoint = new Endpoint()
+      globalThis.fetch = (request, init) => {
+        assert.equal(String(request), url)
+        return newHttpBatchRpcResponse(new Request(request, init), endpoint)
+      }
+      for (const [name, expected] of Object.entries(outputs)) {
+        const options = { exportRead: { module: entry, export: name, type: 'number', cell: entry + ':' + name } }
+        const result = runLinkedModuleDispatch({ descriptor, envelope }, options)
+        assert.equal(result.output.value, expected)
+        assert.deepEqual(result.trace.map(([, value]) => value), trace)
+        assert.deepEqual(await RPC(http(url)).run({ descriptor, envelope }, options), result)
+      }
+    }
+    await run('class-typed', classSource, 'class', { latest: right.add(2, 3) }, [left.add(1, 2), right.add(1, 2)])
+    await run('array-spread-defaults', spreadSource, 'array-spread-defaults', {
+      explicitResult: pair(...[undefined, 8]), sparseResult: pair(...[,8]), missingResult: pair(...[]), latest: pair(...[0, 0]),
+    }, [])
+  } finally {
+    globalThis.fetch = saved
+    rmSync(scratch, { recursive: true, force: true })
+  }
+})

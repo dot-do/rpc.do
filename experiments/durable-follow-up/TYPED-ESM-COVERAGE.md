@@ -51,3 +51,29 @@ and exact artifact revision before comparing with the controlled runner.
 Advance a row only when the corresponding phase passed; tests cannot replace a
 translation or behavioral proof. Host package/URL resolution and unbounded
 execution are excluded.
+
+### Composition gate: modules `f2f97329a50f38c0e2e01e835eaa673a09443bcc`
+
+Actual TS 5.9.3 checked whole-program `.mts` emit equals the pinned `.mjs`
+fixtures byte for byte. Two independent graph profiles reach both the linked
+reference dispatch and Cap’n Web batch shim:
+
+- `ownedRecords: 'class'` initializes two separate receivers (observes 10 and
+  14; exports 16); a typed string passed to the numeric constructor fails
+  TS2345 before runtime admission.
+- `ownedRecords: 'array-spread-defaults'` exports 18 for either explicit
+  undefined or a sparse first slot, 15 for no arguments, and 2 for explicit
+  zeroes. Arguments length and dependent default evaluation both matter.
+
+The checked mixed graph imports the class module into the spread/default entry;
+the class profile reports “Expected bounded ordinary declaration,” the array
+profile reports “Unsupported owned record module statement,” and the queued
+async profile reports “Unsupported syntax.” Adding a genuine preserved top-level
+await to the array-only graph likewise fails both available profiles. Selecting
+owned records and async DAG together is explicitly disallowed before linking.
+This fails at **runtime source admission**, not TS syntax, checking, emitter,
+wire encoding, or proof. It does not establish private fields plus arrays plus
+TLA as a composed feature. Prior standalone evidence still holds; the next
+useful seam is shared admission of owned declarations/argument patterns and
+queued module events into one linked plan, before adding more isolated typed
+fixtures. Keep checker-only declarations out of the runtime authority model.
