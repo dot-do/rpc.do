@@ -12,7 +12,8 @@ export function normalizeClosureDelta(value) {
   if (value.length === 3 && value[0] === 'argument-reply') {
     return { tree: ['add', ['read', 'argument'], ['read', 'reply']], argument: true, reply: true }
   }
-  const local = value[0] === 'local-program'
+  const preAwait = value[0] === 'suspended-local-program'
+  const local = preAwait || value[0] === 'local-program'
   if (local ? value.length !== 6 || !closureArgumentName(value[3]) || [value[1], value[2]].includes(value[3]) ||
       !Array.isArray(value[4]) || value[4].length !== 2 : value.length !== 4 || value[0] !== 'numeric-expression') return null
   let nodes = 0, conditional = false
@@ -39,7 +40,7 @@ export function normalizeClosureDelta(value) {
   if (local) {
     const [initial, effect] = value[4]
     if (!Array.isArray(initial) || initial.length !== 2 || initial[0] !== 'let' || walk(initial[1], 0) !== 'number' ||
-        !Array.isArray(effect)) return null
+        !Array.isArray(effect) || preAwait && reads.has('reply')) return null
     if (effect[0] === 'set') {
       if (effect.length !== 2 || walk(effect[1], 0, true) !== 'number') return null
     } else if (effect[0] === 'if-set') {
@@ -49,24 +50,16 @@ export function normalizeClosureDelta(value) {
   }
   const tree = local ? value[5] : value[3]
   return walk(tree, 0, local) === 'number' && reads.size === 2 ?
-    { tree, argument: true, reply: true, ...(local ? { local: value[4] } : {}), ...(conditional ? { conditional: true } : {}) } : null
+    { tree, argument: true, reply: true, ...(local ? { local: value[4], ...(preAwait ? { preAwait: true } : {}) } : {}), ...(conditional ? { conditional: true } : {}) } : null
 }
 export const isClosureDelta = (value) => normalizeClosureDelta(value) !== null
 
-export function stepClosureAddition(delta, captured, argument, completion, reply) {
-  const model = normalizeClosureDelta(delta)
-  if (!model || !Number.isSafeInteger(captured) ||
-      (model.argument ? !closureNumber(argument) : argument !== undefined) ||
-      !['fulfill', 'reject'].includes(completion) ||
-      (completion === 'fulfill' && model.reply ? !closureNumber(reply) : reply !== undefined)) throw Error('Invalid closure transition input')
-  if (completion === 'reject') return { kind: 'reject' }
-  const reads = [], localWrites = []
-  let localValue
-  function evaluate([op, left, right, alternate]) {
+function closureEvaluator(argument, reply, getLocal, reads) {
+  return function evaluate([op, left, right, alternate]) {
     if (op === 'number') return left
     if (op === 'read') {
-      if (model.conditional) reads.push(left)
-      return left === 'argument' ? argument : left === 'reply' ? reply : localValue
+      reads?.push(left)
+      return left === 'argument' ? argument : left === 'reply' ? reply : getLocal()
     }
     if (op === 'choose') return evaluate(evaluate(left) ? right : alternate)
     if (op === 'less') return evaluate(left) < evaluate(right)
@@ -75,10 +68,31 @@ export function stepClosureAddition(delta, captured, argument, completion, reply
     if (!Number.isSafeInteger(value)) throw Error('Invalid modeled scalar addition')
     return value
   }
+}
+export function initializeClosureLocal(delta, argument) {
+  const model = normalizeClosureDelta(delta)
+  if (!model?.preAwait || !closureNumber(argument)) throw Error('Invalid pre-await closure local')
+  return closureEvaluator(argument, undefined, () => undefined, null)(model.local[0][1])
+}
+
+export function stepClosureAddition(delta, captured, argument, completion, reply, retained) {
+  const model = normalizeClosureDelta(delta)
+  if (!model || !Number.isSafeInteger(captured) ||
+      (model.argument ? !closureNumber(argument) : argument !== undefined) ||
+      !['fulfill', 'reject'].includes(completion) ||
+      (model.preAwait ? !Number.isSafeInteger(retained) : retained !== undefined) ||
+      (completion === 'fulfill' && model.reply ? !closureNumber(reply) : reply !== undefined)) throw Error('Invalid closure transition input')
+  if (completion === 'reject') return { kind: 'reject' }
+  const reads = [], localWrites = []
+  let localValue
+  const evaluate = closureEvaluator(argument, reply, () => localValue, model.conditional ? reads : null)
   if (model.local) {
     const [initial, effect] = model.local
-    localValue = evaluate(initial[1])
-    localWrites.push({ kind: 'let', value: localValue })
+    if (model.preAwait) localValue = retained
+    else {
+      localValue = evaluate(initial[1])
+      localWrites.push({ kind: 'let', value: localValue })
+    }
     if (effect[0] === 'set' || evaluate(effect[1])) {
       localValue = evaluate(effect[effect.length - 1])
       localWrites.push({ kind: 'set', value: localValue })
@@ -86,5 +100,5 @@ export function stepClosureAddition(delta, captured, argument, completion, reply
   }
   const value = captured + evaluate(model.tree)
   if (!Number.isSafeInteger(value)) throw Error('Invalid modeled scalar update')
-  return { kind: 'return', value, write: { before: captured, after: value }, ...(model.conditional ? { reads } : {}), ...(model.local ? { localWrites } : {}) }
+  return { kind: 'return', value, write: { before: captured, after: value }, ...(model.conditional ? { reads } : {}), ...(model.local ? { localWrites } : {}), ...(model.preAwait ? { retained: localValue } : {}) }
 }

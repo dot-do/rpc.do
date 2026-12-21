@@ -210,8 +210,8 @@ function closureNumericTree(node, argument, reply, local, depth = 0) {
   }
   return null
 }
-function closureLocalProgram(statements, argument, reply, capture, result) {
-  const [, declaration, control] = statements
+function closureLocalProgram(statements, argument, reply, capture, result, preAwait) {
+  const declaration = statements[preAwait ? 0 : 1], control = statements[2]
   const list = ts.isVariableStatement(declaration) && !declaration.modifiers?.length && declaration.declarationList
   const binding = list && (list.flags & ts.NodeFlags.Let) && list.declarations.length === 1 && list.declarations[0]
   const local = binding && ts.isIdentifier(binding.name) && !binding.type && !binding.exclamationToken && binding.name.text
@@ -226,7 +226,7 @@ function closureLocalProgram(statements, argument, reply, capture, result) {
   const assigned = ts.isIfStatement(control) ? !control.elseStatement && assignment(control.thenStatement) : assignment(control)
   if (!assigned) return null
   const effect = ts.isIfStatement(control) ? ['if-set', tree(control.expression), assigned] : ['set', assigned]
-  return ['local-program', argument, reply, local, [['let', tree(binding.initializer)], effect], tree(result)]
+  return [preAwait ? 'suspended-local-program' : 'local-program', argument, reply, local, [['let', tree(binding.initializer)], effect], tree(result)]
 }
 function namespacePath(node, quoted = false) {
   const reversed = []
@@ -559,7 +559,9 @@ export function compileStaticGraph(sources, entry, { asyncDag = false, reexports
                 [2, 4].includes(inner.body.statements.length)
               const statements = asyncBody ? inner.body.statements : []
               const localBody = statements.length === 4
-              const awaitStatement = statements[0], returnStatement = statements[statements.length - 1]
+              const preAwait = localBody && ts.isVariableStatement(statements[0]) &&
+                Boolean(statements[0].declarationList.flags & ts.NodeFlags.Let)
+              const awaitStatement = statements[preAwait ? 1 : 0], returnStatement = statements[statements.length - 1]
               const decl = awaitStatement && ts.isVariableStatement(awaitStatement) && !awaitStatement.modifiers?.length &&
                 awaitStatement.declarationList.flags & ts.NodeFlags.Const && awaitStatement.declarationList.declarations.length === 1 &&
                 awaitStatement.declarationList.declarations[0]
@@ -584,7 +586,7 @@ export function compileStaticGraph(sources, entry, { asyncDag = false, reexports
                   ts.isIdentifier(result.right.left) && result.right.left.text === formal.name.text &&
                   ts.isIdentifier(result.right.right) && result.right.right.text === replyName)
               const candidate = hasFormal && replyName && replyName !== formal.name.text && replyName !== parameter.name.text &&
-                (localBody ? closureLocalProgram(statements, formal.name.text, replyName, parameter.name.text, result.right) :
+                (localBody ? closureLocalProgram(statements, formal.name.text, replyName, parameter.name.text, result.right, preAwait) :
                   ['numeric-expression', formal.name.text, replyName, closureNumericTree(result.right, formal.name.text, replyName)])
               const expressionDelta = candidate && isClosureDelta(candidate) ? candidate : null
               const argumentDelta = legacyDelta || expressionDelta
@@ -837,7 +839,7 @@ function link(plan) {
       const capture = namespaceGraph && step[0] === 'eval-default-callable' && tuple(step[1], 2) && step[1][0] === 'capture' && name(step[1][1])
       const factory = namespaceGraph && step[0] === 'eval-default-callable' && tuple(step, 3) && name(target) &&
         ((tuple(step[1], 2) || (tuple(step[1], 3) && number(step[1][2]) || tuple(step[1], 4) && !['pause', 'eval', 'arguments'].includes(step[1][1]) &&
-          [0, 1].includes(step[1][3]) && isClosureDelta(step[1][2]) && step[1][2]?.[1] !== step[1][1] && step[1][2]?.[2] !== step[1][1] && (step[1][2]?.[0] !== 'local-program' || step[1][2][3] !== step[1][1]))) && step[1][0] === 'factory-create' && name(step[1][1]) ||
+          [0, 1].includes(step[1][3]) && isClosureDelta(step[1][2]) && step[1][2]?.[1] !== step[1][1] && step[1][2]?.[2] !== step[1][1] && (!['local-program', 'suspended-local-program'].includes(step[1][2]?.[0]) || step[1][2][3] !== step[1][1]))) && step[1][0] === 'factory-create' && name(step[1][1]) ||
          tuple(step[1], 3) && step[1][0] === 'factory-call' && name(step[1][1]) && number(step[1][2]))
       check((factory || (named || tuple(step, 2)) && (number(step[1]) || capture)) && def && !def.callable &&
         (factory ? !def.mutable && (step[1][0] !== 'factory-create' || !def.exported) : named ? !def.exported && bounded(m.exports) && m.exports.some((item) =>

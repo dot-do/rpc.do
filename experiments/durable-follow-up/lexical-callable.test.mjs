@@ -463,3 +463,41 @@ test('nested async lexical let is initialized once; only the taken local stateme
   assert.throws(() => compileNamespaceSourceMapping({ ...sources,
     './right.mjs': sources['./right.mjs'].replace('next + delta', 'outside(delta)') }, entry), /bounded lexical factory/)
 })
+
+test('a scoped numeric local initialized before await survives only in its owned frame', () => {
+  const files = new URL('./lexical-callable-fixtures/retained/', import.meta.url)
+  const sources = Object.fromEntries(['entry', 'left', 'right'].map(name => ['./' + name + '.mjs',
+    readFileSync(new URL(name + '.mjs', files), 'utf8')]))
+  const entry = './entry.mjs', paired = compileNamespaceSourceMapping(sources, entry), { envelope } = paired
+  assert.match(requiredLinkedEnvelopeCapability(envelope), /\+scoped-local-program\+retained-local$/)
+  const manifest = verifyNamespaceSourceMapping(sources, entry, paired)
+  assert.deepEqual(manifest.sites.filter(({ kind }) => kind === 'factory-create').map(({ captureWrite }) => captureWrite.initialized),
+    ['before-await', 'before-await'])
+  for (const reject of [false, true]) {
+    const options = { exportRead: { module: entry, export: 'latest', type: 'number', cell: entry + ':latest' },
+      fixtureReplyBatch: [{ owner: './right.mjs', occurrence: 1, fulfilled: !reject, ...(!reject ? { value: 9 } : {}) },
+        { owner: './left.mjs', occurrence: 1, fulfilled: true, value: 4 }] }
+    const machine = createLinkedModuleStepper(envelope, options), records = []
+    for (let rec; (rec = machine.step());) records.push(rec)
+    const result = machine.result()
+    const native = JSON.parse(execFileSync('node', ['--max-old-space-size=32',
+      fileURLToPath(new URL('native.mjs', files)), reject ? 'reject-right' : 'reverse', 'same-turn'],
+    { timeout: 2000, maxBuffer: 8192, env: { PATH: process.env.PATH } }))
+    assert.deepEqual({ trace: result.trace.map(([, value]) => value),
+      ...(result.output ? { latest: result.output.value } : { reason: 'fixture' }) },
+    { trace: native.trace, ...(native.latest !== undefined ? { latest: native.latest } : { reason: native.reason }) })
+    assert.deepEqual(records[0].after.asyncClosureFrames.map(({ local }) => local.value), [3, 7])
+    assert.deepEqual(records[4].after.asyncClosureFrames.map(({ local }) => local.value), [7, 7])
+    assert.deepEqual(records[4].after.capturedParameters.map(({ value }) => value), reject ? [14, 11] : [14, 18])
+    assert.deepEqual(records[6].after.asyncClosureFrames, [])
+    assert.equal(records.flatMap(({ signals }) => signals.filter(({ kind }) => kind === 'initialize-closure-local')).length, 2)
+    assert.ok(records.flatMap(({ signals }) => signals).every(({ localWrites }) => !localWrites?.some(({ kind }) => kind === 'let')))
+    const witness = { format: linkedReplayWitnessFormat, envelope, prefix: records.slice(0, 1) }
+    assert.deepEqual(replayLinkedModulePrefix(envelope, witness, options).next, records[1])
+    const forged = structuredClone(witness), frames = forged.prefix[0].after.asyncClosureFrames
+    ;[frames[0].local.value, frames[1].local.value] = [frames[1].local.value, frames[0].local.value]
+    assert.throws(() => replayLinkedModulePrefix(envelope, forged, options), /prefix mismatch/)
+  }
+  assert.throws(() => compileNamespaceSourceMapping({ ...sources,
+    './left.mjs': sources['./left.mjs'].replace('let next = delta + 1', 'let next = reply') }, entry), /bounded lexical factory/)
+})

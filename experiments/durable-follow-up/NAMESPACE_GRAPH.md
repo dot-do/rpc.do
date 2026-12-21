@@ -175,3 +175,12 @@ self-read before initialization and requires all referenced slots in
 scope. Local sets appear in checked write evidence only when executed.
 This deliberately excludes scopes across another suspension, loops,
 arbitrary effects and pre-await control.
+
+A limited pre-await local uses the same typed statement/closure IR but
+initializes from the call argument and literals before suspension. The
+receiver excludes reads of the not-yet-bound reply from that initializer.
+The scoped value is retained only in the owned invocation frame, read
+by resumed control and discarded when its caller consumes the result.
+Checked inspection records before/after values but is not accepted as
+restore state; replay from trusted inputs rejects swapping two local
+values. Post-await declarations retain their old behavior.
