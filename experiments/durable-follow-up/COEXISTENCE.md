@@ -521,3 +521,9 @@ B settles while A stays blocked and no resume is queued. A then resumes,
 followed by a distinct B await reaction and one final Module settlement.
 Swapped waiting state and rejection deliveries are refused by this scoped
 fulfillment-only Module profile.
+
+A separate supervised-overlap profile retains B’s rejection until await B.
+The Module does not export or release its parent on rejection; Values passes
+the exact reason through the ordered await to catch and cleanup. Native
+controls supervise the promise separately; host unhandled-rejection
+reporting is outside this fixture guarantee.
