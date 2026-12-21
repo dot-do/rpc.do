@@ -460,3 +460,79 @@ test('effectful module with an erased type-only cycle never evaluates unless a r
     rmSync(scratch, { recursive: true, force: true })
   }
 })
+
+test('unchanged typed ordinary Boolean and null functions publish through the canonical linked path', async () => {
+  const revision = '87775ce8daf9e611b3111abbc247a77c11a609ad'
+  const scratch = mkdtempSync(join(repository, '.typed-scalar-linker-'))
+  try {
+    for (const name of [
+      'linked-source-manifest.mjs', 'static-esm-graph.mjs', 'linked-module-envelope.mjs',
+      'closure-transition.mjs', 'bounded-recursion.mjs', 'json-import.mjs', 'import-meta.mjs',
+      'module-scalar.mjs', 'settled-aggregate.mjs', 'promise-reaction.mjs',
+      'reference-scc.mjs', 'language-completion.mjs',
+    ]) {
+      const bytes = execFileSync('git', ['--no-replace-objects', 'show',
+        revision + ':experiments/durable-follow-up/' + name], { cwd: repository, timeout: 2000, maxBuffer: 1048576 })
+      writeFileSync(join(scratch, name), bytes, { flag: 'wx' })
+    }
+    const { compileNamespaceSourceMapping, verifyNamespaceSourceMapping } =
+      await import(pathToFileURL(join(scratch, 'linked-source-manifest.mjs')))
+    const { createLinkedModuleStepper } = await import(pathToFileURL(join(scratch, 'linked-module-envelope.mjs')))
+    const typed = `
+      import "./state.mjs";
+      import type { Count } from "./types.mjs";
+      declare function observe(value: Count | boolean | null): void;
+      const decide = (n: Count): boolean => n < 2;
+      const absent = (n: Count): null => n < 2 ? null : null;
+      observe(decide(1));
+      observe(decide(2));
+      observe(absent(1));
+      export const latest: null = absent(0);
+      export const eligible: boolean = decide(2);
+    `
+    const emit = source => {
+      const result = emitTypeScriptModuleArtifact({
+        './entry.mts': source, './state.mts': 'declare function observe(value: number): void; observe(9);',
+        './types.mts': 'export type Count = number;',
+      })
+      const { entry, javascript } = result.moduleArtifact
+      assert.deepEqual(Object.keys(javascript).sort(), ['./entry.mjs', './state.mjs'])
+      assert.equal(javascript['./state.mjs'].split('\n')[0], 'observe(9);')
+      assert.doesNotMatch(javascript[entry], /Count|declare|: boolean| as /)
+      return { entry, javascript }
+    }
+    const { entry, javascript } = emit(typed)
+    const paired = compileNamespaceSourceMapping(javascript, entry)
+    const manifest = verifyNamespaceSourceMapping(javascript, entry, paired)
+    assert.match(manifest.capability, /\+bounded-typed-result\+/)
+    assert.deepEqual(manifest.sites.filter(site => site.kind === 'callable-call').map(site => site.result),
+      ['boolean', 'boolean', 'null', 'null', 'boolean'])
+    const decide = n => n < 2
+    const absent = n => n < 2 ? null : null
+    const native = { trace: [9, decide(1), decide(2), absent(1)], latest: absent(0), eligible: decide(2) }
+    assert.deepEqual(native, { trace: [9, true, false, null], latest: null, eligible: false })
+    for (const [key, type] of [['latest', 'null'], ['eligible', 'boolean']]) {
+      const cell = entry + ':' + key
+      const machine = createLinkedModuleStepper(paired.envelope, { exportRead: { module: entry, export: key, type, cell } })
+      let last
+      for (let i = 0; i < 64; i++) {
+        const step = machine.step()
+        if (!step) break
+        last = step
+      }
+      assert.equal(machine.step(), null)
+      const result = machine.result()
+      assert.deepEqual(result.trace.map(([, value]) => value), native.trace)
+      assert.equal(result.output.value, native[key])
+      assert.deepEqual(last.after.cells.find(item => item.id === cell).contents, { kind: type, value: native[key] })
+    }
+    const bad = typed.replace('observe(decide(1));',
+      'const invalid = (n: Count) => { const x = decide(n + 1); return x + 1; }; observe(invalid(0));')
+    assert.throws(() => emit(bad), error => error.phase === 'typecheck' && error.codes.includes(2365))
+    const asserted = emit(bad.replace('const x = decide(n + 1);', 'const x = decide(n + 1) as unknown as number;'))
+    assert.match(asserted.javascript[entry], /const x = decide\(n \+ 1\);/)
+    assert.throws(() => compileNamespaceSourceMapping(asserted.javascript, entry), /ordinary callee within depth 4/)
+  } finally {
+    rmSync(scratch, { recursive: true, force: true })
+  }
+})
