@@ -10193,3 +10193,135 @@ test('registered Map returns SameValueZero tags and ordered keys without a live 
     assert.deepEqual(observed,['map','retained'])
   }finally{globalThis.fetch=saved}
 })
+
+test('owned source throw and equal numeric return retain distinct completion origins on wire',async()=>{
+  const {execFileSync}=await import('node:child_process')
+  const {compileNamespaceSourceMapping:compile}=await load('closure-throw-wire/linked-source-manifest.mjs')
+  const {createLinkedModuleStepper:stepper,requiredLinkedEnvelopeCapability:required}=await load('closure-throw-wire/linked-module-envelope.mjs')
+  const dir='closure-throw-wire/lexical-callable-fixtures/finally-throw'
+  const entry='./entry.mjs',producer='./producer.mjs'
+  const sources=path=>Object.fromEntries([entry,producer,'./barrel.mjs','./side.mjs'].map(name=>[name,readFileSync(resolve(root,path,name),'utf8')]))
+  const original=sources(dir)
+  const profiles=new Map(['return','throw','recover','replace'].map(style=>{
+    const source=style==='throw'?original:{...original,[producer]:readFileSync(resolve(root,dir,'producer-'+style+'.mjs'),'utf8')}
+    const {envelope:artifact,manifest}=compile(source,entry),reader=required(artifact)
+    assert.equal(reader.endsWith('+source-throw'),style!=='return')
+    assert.equal(manifest.sites.find(({kind})=>kind==='factory-create').completion.pending[0], style==='return'?'return':'throw')
+    return [style,{artifact,reader}]
+  }))
+  const modes=['return-ok','throw-ok','recover-ok','replace-ok','throw-cleanup','throw-body','replace-body']
+  const lane=name=>{
+    const [style,mode]=name.split('-')
+    return {style,mode,...profiles.get(style)}
+  }
+  const exportRead={module:entry,export:'latest',type:'number',cell:entry+':latest'}
+  const options=mode=>({exportRead,fixtureReplies:[1,2].map(site=>{
+    const fulfilled=mode!==(site===1?'body':'cleanup')
+    return {owner:producer,site,occurrence:site,fulfilled,...(fulfilled?{value:site===1?4:2}:{})}
+  })})
+  const oldCompiler=await load('closure-return-wire/linked-source-manifest.mjs')
+  const oldReader=await load('closure-return-wire/linked-module-envelope.mjs')
+  const old=oldCompiler.compileNamespaceSourceMapping(sources('closure-return-wire/lexical-callable-fixtures/finally-return'),entry).envelope
+  assert.equal(oldReader.requiredLinkedEnvelopeCapability(old),profiles.get('return').reader)
+  const live=new Map(),published=[]
+  let requests=0
+  class Endpoint extends RpcTarget{
+    open(owner,reader,artifact,...extra){
+      assert.equal(extra.length,0,'no caller cleanup policy')
+      const configured=lane(owner)
+      assert(modes.includes(owner)&&reader===configured.reader&&!live.has(owner),'wrong cleanup reader or owner')
+      assert.deepEqual(artifact,configured.artifact,'wrong cleanup artifact')
+      const receipt={owner,cursor:0,occurrence:0,site:0}
+      live.set(owner,{machine:stepper(configured.artifact,options(configured.mode)),receipt})
+      return receipt
+    }
+    advance(owner,receipt,...extra){
+      assert.equal(extra.length,0,'no caller cleanup state or result')
+      const state=live.get(owner)
+      assert(state?.receipt,'no owned cleanup continuation')
+      assert.deepEqual(receipt,state.receipt,'foreign or stale cleanup permit')
+      const record=state.machine.step()
+      if(!record){state.receipt=null;return {done:true}}
+      const wait=record.after.suspendedAwaits[0],frame=record.after.asyncClosureFrames[0]
+      state.receipt={owner,cursor:receipt.cursor+1,occurrence:wait?.occurrence??0,site:wait?frame?.site??0:0}
+      return {receipt:state.receipt,job:record.job.kind,at:[record.job.occurrence,record.job.site],
+        pending:frame?.bodyCompletion??null,capture:record.after.capturedParameters[0]?.value,
+        port:record.after.cells.find(({id})=>id===exportRead.cell).contents.kind,
+        visible:record.signals.filter(({kind})=>kind==='observe').map(({value})=>value.value)}
+    }
+    result(owner){
+      const out=live.get(owner).machine.result()
+      if(out.output)published.push(owner)
+      return out
+    }
+    earlier(){return oldReader.runLinkedModuleEnvelope(old,{exportRead,
+      fixtureReplies:options('ok').fixtureReplies})}
+  }
+  const saved=globalThis.fetch,endpoint=new Endpoint()
+  globalThis.fetch=(url,init)=>{requests++;return newHttpBatchRpcResponse(new Request(url,init),endpoint)}
+  try{
+    const rpc=RPC(http('https://fixture.invalid/owned-finally-source-throw'))
+    const ret=profiles.get('return'),thrown=profiles.get('throw')
+    await assert.rejects(async()=>rpc.open('return-ok',thrown.reader,ret.artifact),/wrong cleanup reader or owner/)
+    await assert.rejects(async()=>rpc.open('throw-ok',thrown.reader,profiles.get('replace').artifact),/wrong cleanup artifact/)
+    await assert.rejects(async()=>rpc.open('throw-ok',thrown.reader,thrown.artifact,options('cleanup')),/no caller cleanup policy/)
+    const before=requests
+    const opened=await Promise.all(modes.map(owner=>{
+      const {reader,artifact}=lane(owner)
+      return rpc.open(owner,reader,artifact)
+    }).concat(rpc.earlier()))
+    assert.equal(requests-before,1);assert.equal(opened.pop().output.value,7)
+    let edges=opened.map(receipt=>({receipt})),histories=modes.map(()=>[])
+    for(let i=0;i<3;i++){
+      edges=await Promise.all(edges.map(({receipt})=>rpc.advance(receipt.owner,receipt)))
+      edges.forEach((edge,n)=>histories[n].push(edge))
+    }
+    assert.deepEqual(edges.map(edge=>[edge.receipt.site,edge.receipt.occurrence,edge.capture,edge.port]),modes.map(()=>[2,2,7,'uninitialized']))
+    const causes=modes.map(name=>{
+      const {style,mode}=lane(name)
+      return mode==='body'?{kind:'fixture-rejection',site:1}:style==='return'?{kind:'return',value:7}:
+        {kind:'throw',value:7,origin:{kind:'source',site:1}}
+    })
+    assert.deepEqual(edges.map(edge=>copy(edge.pending)),causes)
+    const pending=edges[1]
+    await assert.rejects(async()=>rpc.advance('throw-ok',edges[0].receipt),/foreign or stale cleanup permit/)
+    await assert.rejects(async()=>rpc.advance('throw-ok',histories[1][0].receipt),/foreign or stale cleanup permit/)
+    await assert.rejects(async()=>rpc.advance('throw-ok',pending.receipt,{kind:'return',value:7}),/no caller cleanup state or result/)
+    await assert.rejects(async()=>rpc.result('throw-ok'),/queued jobs/)
+    assert.deepEqual(published,[])
+    for(const [i,edge] of edges.entries()){
+      let next=edge
+      for(let count=0;count<8;count++){
+        next=await rpc.advance(next.receipt.owner,next.receipt)
+        if(next.done)break
+        histories[i].push(next)
+      }
+      assert.equal(next.done,true)
+    }
+    const terminals=await Promise.all(modes.map(owner=>rpc.result(owner)))
+    assert.deepEqual(terminals.map(out=>out.status),['ok','SourceThrow','ok','SourceThrow','FixtureRejection','FixtureRejection','SourceThrow'])
+    assert.deepEqual(terminals.map(out=>out.output?.value),[7,undefined,5,undefined,undefined,undefined,undefined])
+    for(const [i,site,value] of [[1,1,7],[3,2,5],[6,2,5]]){
+      assert.deepEqual(copy(terminals[i].completion),{kind:'throw',value,origin:{kind:'source',site}})
+    }
+    for(const [i,site] of [[4,2],[5,1]]){
+      assert.deepEqual(copy(terminals[i].completion),{kind:'fixture-rejection',site})
+    }
+    assert.deepEqual(published,['return-ok','recover-ok'])
+    for(const [i,mode] of modes.entries()){
+      const sequence=histories[i],trace=[],checkpoints=[]
+      const deliveries=sequence.filter(edge=>edge.job==='deliver-namespace-fixture')
+      assert.deepEqual(deliveries.map(edge=>edge.at),[[1,1],[2,2]])
+      assert.deepEqual(copy(deliveries[1].pending),causes[i])
+      assert.equal(sequence.filter(edge=>edge.job==='resume-async-closure-caller').length,1)
+      for(const edge of sequence){
+        if(edge.job==='deliver-namespace-fixture')checkpoints.push([...trace])
+        trace.push(...edge.visible)
+      }
+      const native=JSON.parse(execFileSync('node',['--max-old-space-size=32',resolve(root,dir,'native.mjs'),lane(mode).mode,lane(mode).style],
+        {timeout:2000,maxBuffer:8192,env:{PATH:process.env.PATH}}))
+      assert.deepEqual({trace,checkpoints,awaits:2,...(terminals[i].output?{latest:terminals[i].output.value}:{reason:terminals[i].completion.kind==='throw'?terminals[i].completion.value:terminals[i].completion.site===1?'body':'cleanup'})},native)
+      assert.equal(sequence.at(-1).capture,7)
+    }
+  }finally{globalThis.fetch=saved}
+})

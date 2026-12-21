@@ -1342,3 +1342,15 @@ are published. Unsupported iterable and object-key source refuse
 before execution; receiver registration rejects altered artifacts,
 invalid tags and state injection. The prior exact BigInt/NaN/−0
 numeric codec still runs in the same batch.
+
+### Source throw versus equal pending return
+
+Exact `ec383c94` keeps return 7 and thrown scalar 7 distinct while
+cleanup is pending. A preserved throw reports source site 1, an authored
+cleanup throw replaces it with scalar 5 from site 2, and an authored
+cleanup return can recover to an export of 5. Fixture rejection
+remains a different completion with its delivery site and no source
+throw origin. Native Node corroborates seven visible traces/reasons.
+Only scalar completion data crosses the wire, not Error handles.
+Caller edits to the completion and cross-reader/receipt attempts
+are rejected; the earlier pending-return reader remains available.
