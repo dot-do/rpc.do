@@ -237,7 +237,7 @@ function privateAst(source){
 }
 const expectedPrivateAst=privateAst(privateFixture)
 
-export function lowerPrivateClass(source){
+function lowerPrivateSkeleton(source,expectedAst,arity){
   need(typeof source==='string'&&source.length<=700)
   const file=privateAst(source),initial=[]
   function compare(expected,actual){
@@ -247,7 +247,7 @@ export function lowerPrivateClass(source){
       initial.push(Number(actual.text))
       return
     }
-    const xs=expected.getChildren(expectedPrivateAst), ys=actual.getChildren(file)
+    const xs=expected.getChildren(expectedAst), ys=actual.getChildren(file)
     need(xs.length===ys.length)
     if(!xs.length){
       if(ts.isIdentifier(expected)||ts.isPrivateIdentifier(expected))need(expected.text===actual.text)
@@ -255,9 +255,14 @@ export function lowerPrivateClass(source){
     }
     for(let i=0;i<xs.length;i++)compare(xs[i],ys[i])
   }
-  compare(expectedPrivateAst,file)
-  need(initial.length===2)
-  return Object.freeze({format:privateFormat,first:initial[0],second:initial[1]})
+  compare(expectedAst,file)
+  need(initial.length===arity)
+  return initial
+}
+
+export function lowerPrivateClass(source){
+  const [first,second]=lowerPrivateSkeleton(source,expectedPrivateAst,2)
+  return Object.freeze({format:privateFormat,first,second})
 }
 
 export function runPrivateClass(artifact){
@@ -278,4 +283,44 @@ export function runPrivateClass(artifact){
   // Portable language completion is checked by the admitted catch; profile
   // validation errors above never enter this catch path.
   return {heap,result:[first.value,second.value,wrong.kind==='throw'&&wrong.name==='TypeError']}
+}
+
+const privateInheritanceFormat='portable-private-inheritance/1'
+const privateInheritanceAst=privateAst(`export function run() {
+  class A { #x=0; constructor(n){this.#x=this.#x+n;} read(){return this.#x;} }
+  class B extends A { #x=0; constructor(n){super(n+0);this.#x=this.#x+n;} read(){return [super.read(),this.#x];} }
+  const o=new B(0);
+  return o.read();
+}`)
+
+export function lowerPrivateInheritance(source){
+  const [base,derived,offset,arg]=lowerPrivateSkeleton(source,privateInheritanceAst,4)
+  return Object.freeze({format:privateInheritanceFormat,base,derived,offset,arg})
+}
+
+export function runPrivateInheritance(artifact){
+  const p=record(artifact,['format','base','derived','offset','arg'])
+  need(p.format===privateInheritanceFormat&&[p.base,p.derived,p.offset,p.arg].every(v=>integer(v)&&v>=0&&v<=999))
+  const receiver={id:0,slots:[]}
+  const trace=[]
+  function initialize(brand,initializer,arg){
+    receiver.slots.push({brand,value:initializer})
+    trace.push(['initialize',brand])
+    const slot=receiver.slots.find(slot=>slot.brand===brand)
+    slot.value+=arg
+    trace.push(['write',brand,slot.value])
+  }
+  function get(brand,receiver){
+    const slot=receiver.slots.find(slot=>slot.brand===brand)
+    need(slot)
+    trace.push(['read',brand])
+    return slot.value
+  }
+  // super initializes the base lexical name on this very receiver.
+  // Returning from super then installs the distinct derived lexical name.
+  initialize(0,p.base,p.arg+p.offset)
+  initialize(1,p.derived,p.arg)
+  const baseRead=(object)=>get(0,object)
+  const derivedRead=(object)=>[baseRead(object),get(1,object)]
+  return {heap:[receiver],result:derivedRead(receiver),trace}
 }

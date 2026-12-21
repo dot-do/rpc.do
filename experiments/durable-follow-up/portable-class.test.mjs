@@ -134,3 +134,31 @@ test('overridden method uses base super lookup but keeps the derived receiver',a
     source.replace('obj.read()','(0,obj.read)()')])assert.throws(()=>lowerDerivedClass(bad),/Outside/)
   assert.throws(()=>finishDerivedClass(plan,{id:0,value:'6'}),/Outside/)
 })
+
+test('base and derived brands coexist on one receiver without sharing private slots',async()=>{
+  const {lowerPrivateInheritance,runPrivateInheritance}=await import('./portable-class.mjs')
+  const source=`export function run() {
+    class A { #x=3; constructor(n){this.#x=this.#x+n;} read(){return this.#x;} }
+    class B extends A { #x=7; constructor(n){super(n+2);this.#x=this.#x+n;} read(){return [super.read(),this.#x];} }
+    const o=new B(4);
+    return o.read();
+  }`
+  const trace=[]
+  class A {
+    #x=(trace.push(['initialize',0]),3)
+    constructor(n){this.#x=this.#x+n;trace.push(['write',0,this.#x])}
+    read(){trace.push(['read',0]);return this.#x}
+  }
+  class B extends A {
+    #x=(trace.push(['initialize',1]),7)
+    constructor(n){super(n+2);this.#x=this.#x+n;trace.push(['write',1,this.#x])}
+    read(){const base=super.read();trace.push(['read',1]);return [base,this.#x]}
+  }
+  const actual=runPrivateInheritance(JSON.parse(JSON.stringify(lowerPrivateInheritance(source))))
+  assert.deepEqual(actual.result,new B(4).read())
+  assert.deepEqual(actual.trace,trace)
+  assert.deepEqual(actual.heap,[{id:0,slots:[{brand:0,value:9},{brand:1,value:11}]}])
+  assert.deepEqual(runPrivateInheritance(lowerPrivateInheritance(source.replace('new B(4)','new B(0)'))).result,new B(0).read())
+  assert.throws(()=>lowerPrivateInheritance(source.replace('super.read()','this.read()')),/Outside/)
+  assert.throws(()=>runPrivateInheritance({...lowerPrivateInheritance(source),brands:[0,0]}),/Outside/)
+})
