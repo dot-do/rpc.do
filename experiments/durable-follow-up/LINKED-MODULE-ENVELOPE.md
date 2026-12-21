@@ -626,3 +626,12 @@ recovery updates the cell. Only the terminal successful resume writes
 the defining slot; selected throws leave TDZ or the prior value intact
 and suppress the live export. This profile excludes Promise adoption,
 host calls, and arbitrary callbacks.
+
+The awaited-binding adoption capability retains one pristine returned
+intrinsic Promise recipe in the bounded chain. The defining instruction
+travels through the actual adoption and forwarding jobs, but neither can
+initialize or update its cell. Only a fulfilled await resume writes, even
+if that fulfillment came from recovery from an adopted rejection. Native
+controls distinguish two additional microtask turns from an equivalent
+direct throw and show identical recovered live output. Retagging under
+the earlier pure scalar chain profile rejects.
