@@ -1437,3 +1437,15 @@ Node agrees, and Uint8 reads outside the full length remain tagged
 undefined. Only copied scalar observations cross the wire: attempted
 source transfer or caller buffer/view/transfer requests are refused.
 The earlier bounded Uint8Array reader shares the opening batch.
+
+### One bounded stack for two finally scopes
+
+Exact `9cade327` unwinds two source-scoped cleanup handlers with
+distinct sites 2 and 3. No output is visible after inner cleanup,
+whether it fulfills or rejects. An inner rejection at site 2 is
+retained if outer cleanup succeeds; outer rejection replaces it at
+site 3; an authored outer return overrides a source throw. Native
+Node checks all five paths. A site-2 permit cannot advance site 3,
+read-only prefix inspection cannot advance either, and a terminal
+permit is refused. The same checkpoint also runs the earlier nested
+finally/catch fixture beside its original reader in the same batch.
