@@ -609,3 +609,12 @@ comparator attaches a no-recovery observer at group construction and runs
 under strict unhandled-rejection rules. That observer is not part of the
 portable source grammar, and host unhandled-rejection reporting is not a
 portable behavior claimed by /2. The /1 reader remains fulfillment-only.
+
+The scalar intrinsic awaited-binding profile admits either an exported
+let initializer or an assignment to a previously initialized defining
+mutable cell, with one pristine integer resolve/reject intrinsic. The
+owned await resume, not the module start or settlement job, performs the
+successful initialization/write at the recorded instruction. A rejected
+initializer leaves the cell in TDZ; a rejected assignment retains its
+old value, without permitting a live export read from the rejected module.
+This profile does not expose arbitrary await operands or imported writes.

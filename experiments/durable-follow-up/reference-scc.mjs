@@ -57,6 +57,12 @@ export function createSccTransitionStepper(entry, records, execute, splitReactio
         awaits++
         continue
       }
+      if (Array.isArray(op) && op[0] === 'promise-bind-await' && op.length === 4 &&
+        execute && splitReactions && !manualReplies && typeof op[1] === 'boolean' && boundedPromiseInteger(op[2]) &&
+        Number.isInteger(op[3]) && op[3] >= 0 && op[3] < body.length) {
+        awaits++
+        continue
+      }
       if (groups.length && splitReactions && !manualReplies && (op[0] === 'pending-group-open' || op[0] === 'pending-group-await')) {
         if (op[0] === 'pending-group-await') awaits++
         continue
@@ -69,7 +75,7 @@ export function createSccTransitionStepper(entry, records, execute, splitReactio
       if (op[0] === 'await' && typeof op[1] === 'boolean') awaits++
       else if (!(execute && op[0] === 'step' && Number.isSafeInteger(op[1])) && !(op[0] === 'observe' && Number.isSafeInteger(op[1]))) throw Error('Invalid reference operation')
     }
-    map.set(id, { id, requests: [...requests], body: structuredClone(body), hasTla: body.some(([op]) => op === 'pending-group-await' || op === 'promise-pending-bounded-await' || op === 'await' || op === 'promise-await' || op === 'promise-then-await' || op === 'promise-branch-await' || op === 'promise-chain-await' || op === 'promise-finally-await' || op === 'promise-all-await' || op === 'promise-race-await' || op === 'promise-all-settled-await' || op === 'promise-any-await' || op === 'promise-pending-race-await' || op === 'promise-pending-any-await' || op === 'promise-pending-all-await' || op === 'promise-pending-all-settled-await'),
+    map.set(id, { id, requests: [...requests], body: structuredClone(body), hasTla: body.some(([op]) => op === 'promise-bind-await' || op === 'pending-group-await' || op === 'promise-pending-bounded-await' || op === 'await' || op === 'promise-await' || op === 'promise-then-await' || op === 'promise-branch-await' || op === 'promise-chain-await' || op === 'promise-finally-await' || op === 'promise-all-await' || op === 'promise-race-await' || op === 'promise-all-settled-await' || op === 'promise-any-await' || op === 'promise-pending-race-await' || op === 'promise-pending-any-await' || op === 'promise-pending-all-await' || op === 'promise-pending-all-settled-await'),
       phase: 'new', occurrences: 0,
       ...((groups.length || body.filter(pendingAggregateSpec).length === 2) ? { pendingSequence: [] } : {}), index: null, low: null, root: null, pending: 0, parents: [], order: null, pc: 0 })
   }
@@ -123,6 +129,9 @@ export function createSccTransitionStepper(entry, records, execute, splitReactio
         return
       } else if (op === 'promise-then-await') {
         jobs.push([m, value, 'then', undefined, scalar, increment])
+        return
+      } else if (op === 'promise-bind-await') {
+        jobs.push([m, value, 'resume', ++m.occurrences, scalar, increment])
         return
       } else if (op === 'promise-await') {
         jobs.push([m, value, 'resume', ++m.occurrences, scalar])
@@ -220,6 +229,7 @@ export function createSccTransitionStepper(entry, records, execute, splitReactio
     kind, url: m.id, outcome, ...(manualReplies && kind === 'resume' ? { occurrence } : {}),
     ...(Array.isArray(scalar) ? { payload: structuredClone(scalar) } : scalar !== undefined ? { scalar: structuredClone(scalar) } : {}),
     ...(['aggregate-input', 'pending-input-reaction'].includes(kind) ? { inputIndex: increment } :
+      kind === 'resume' && increment !== undefined ? { bindingInstruction: increment } :
       increment !== undefined ? { increment: structuredClone(increment) } : {}),
     ...(kind === 'pending-input-reaction' ? { occurrence } : {}),
     ...(handlers ? { handlers: structuredClone(handlers) } : {}),
@@ -327,8 +337,10 @@ export function createSccTransitionStepper(entry, records, execute, splitReactio
       } else if (job.kind === 'forward') {
         downstream(ok, scalar)
       } else if (job.kind === 'resume') {
-        if (ok === true) body(m, true)
-        else jobs.push([m, scalar === undefined ? 'FixtureRejection' : 'PromiseRejection', 'settle', undefined, scalar])
+        if (ok === true) {
+          if (increment !== undefined && execute(m.id, increment, scalar) === 'ReferenceError') jobs.push([m, 'ReferenceError', 'settle'])
+          else body(m, true)
+        } else jobs.push([m, scalar === undefined ? 'FixtureRejection' : 'PromiseRejection', 'settle', undefined, scalar])
       } else if (ok === true) fulfill(m)
       else {
         if (ok === 'PromiseRejection') rejection = scalar
