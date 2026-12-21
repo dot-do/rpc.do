@@ -806,7 +806,7 @@ finally observation. Each `portable-generator-control/1` request
 carries the exact owned step and a scalar `next` or `return` value.
 Calling return after suspension executes finally; returning before
 entry does not. Terminal next returns a tagged undefined result and
-does not advance state. Yield delegation and arbitrary callbacks remain unsupported. A
+does not advance state. Arbitrary callbacks remain unsupported. A
 cleanup may yield once before its observation; the frame retains
 the pending return or throw. A resumed next completes cleanup and
 restores that completion. A new return or throw injected at the
@@ -816,3 +816,13 @@ at a yield it enters the bounded catch if present. The catch can
 yield and resume with its own bound error. An uncaught injection
 runs finally and escapes as a tagged throw result rather than a
 host exception.
+
+A bounded `yield* inner(scalar)` may delegate to one recognized local
+generator declaration. The outer frame explicitly owns the delegate
+state and forwards next/return to it. A normal delegate result becomes
+the yield-star expression result; a forced delegate return that
+finishes also returns from the outer generator. If the delegate's
+finally yields, a forced return can instead suspend, and a subsequent
+next can continue the outer body. Native controls cover each path
+and cleanup order. Delegated throw, foreign iterators, recursive
+delegation, and dynamic method dispatch are unsupported.

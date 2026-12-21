@@ -109,3 +109,34 @@ test('yielding finally retains pending completion unless a new abrupt control re
     }
   }
 })
+
+test('bounded yield-star forwards next and return through a replayed delegate frame',()=>{
+  for(const [yieldCleanup,sequence] of [
+    [false,[['next',0],['next',8],['next',0]]],
+    [false,[['next',0],['return',7],['next',0]]],
+    [true,[['next',0],['return',7],['next',9],['next',0]]],
+    [true,[['next',0],['return',7],['return',9],['next',0]]],
+  ]){
+    const cleanup=yieldCleanup?'cell=yield cell+1;':''
+    const plan=clone(lowerGenerator('export function* run(cell){function* inner(cell){try{cell=yield cell;return cell+2;}finally{'+cleanup+
+      'observe(cell);}}try{cell=yield* inner(cell);return cell+1;}finally{observe(cell);}}'))
+    const tape=[]
+    function* inner(cell){try{cell=yield cell;return cell+2}finally{if(yieldCleanup)cell=yield cell+1;tape.push(cell)}}
+    function* outer(cell){try{cell=yield* inner(cell);return cell+1}finally{tape.push(cell)}}
+    const native=outer(4)
+    let state=startGenerator(plan,4)
+    for(const [kind,value] of sequence){
+      const expected=native[kind](value)
+      if(expected.value===undefined)expected.value={kind:'undefined'}
+      const next=stepGenerator(plan,clone(state),control(kind,value,state))
+      assert.deepEqual(next.result,expected)
+      assert.deepEqual(next.state.observations,tape)
+      if(next.state.frame.delegate){
+        const bad=clone(next.state);bad.frame.delegate.frame.cell++
+        assert.throws(()=>stepGenerator(plan,bad,control('next',0,next.state)),/Outside/)
+        assert.throws(()=>stepGenerator(plan,clone(next.state),control('throw',9,next.state)),/Outside/)
+      }
+      state=next.state
+    }
+  }
+})
