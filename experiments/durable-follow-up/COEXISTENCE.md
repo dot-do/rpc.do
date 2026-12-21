@@ -546,3 +546,8 @@ stays pending until settlement and output matches the native fixture.
 A two-node cycle crosses the pause as an ordinary JSON checkpoint with
 numeric references. Native identity observations and the scoped mutation
 match; forged cycle links and an escaped object result are refused.
+
+The intrinsic chain waits through every reaction before binding its live
+cell. A rejected chain keeps the old value and exposes no output. The
+actual declared successful value 49, not caller input, starts the cyclic
+Values Function and its portable heap mutation matches native behavior.
