@@ -718,3 +718,10 @@ initialization in an acyclic control. The duplicate explicit export is
 a source link failure with no request or effects, and a forged equivalent
 artifact also publishes nothing. Native Node corroborates all four cases;
 the earlier successful top-level dynamic reader shares the same RPC batch.
+
+The canonical linked callable reader at exact `43b7d660` preserves the
+same native timelines while coexisting with the prior callable and dynamic
+readers. Its pre-start snapshot shows a ready default declaration on an
+unstarted exporter, versus uninitialized cells for default expressions.
+A call retargeted to the wrong importer-owned cell fails admission without
+publishing; the wire exposes only cell kinds, not callable objects.

@@ -808,3 +808,11 @@ rpc	0b06a3defac5b8197447e8eb70785041671a14ed	experiments/durable-follow-up/defau
 rpc	0b06a3defac5b8197447e8eb70785041671a14ed	experiments/durable-follow-up/default-callable-fixtures/lexical/consumer.mjs	default-callable/default-callable-fixtures/lexical/consumer.mjs
 rpc	0b06a3defac5b8197447e8eb70785041671a14ed	experiments/durable-follow-up/default-callable-fixtures/lexical/entry.mjs	default-callable/default-callable-fixtures/lexical/entry.mjs
 rpc	0b06a3defac5b8197447e8eb70785041671a14ed	experiments/durable-follow-up/default-callable-fixtures/native.mjs	default-callable/default-callable-fixtures/native.mjs
+rpc	43b7d6600f20540cef134a725ba9fe908efa12e3	experiments/durable-follow-up/import-meta.mjs	linked-callable/import-meta.mjs
+rpc	43b7d6600f20540cef134a725ba9fe908efa12e3	experiments/durable-follow-up/json-import.mjs	linked-callable/json-import.mjs
+rpc	43b7d6600f20540cef134a725ba9fe908efa12e3	experiments/durable-follow-up/static-esm-graph.mjs	linked-callable/static-esm-graph.mjs
+rpc	43b7d6600f20540cef134a725ba9fe908efa12e3	experiments/durable-follow-up/linked-module-envelope.mjs	linked-callable/linked-module-envelope.mjs
+rpc	43b7d6600f20540cef134a725ba9fe908efa12e3	experiments/durable-follow-up/module-scalar.mjs	linked-callable/module-scalar.mjs
+rpc	43b7d6600f20540cef134a725ba9fe908efa12e3	experiments/durable-follow-up/promise-reaction.mjs	linked-callable/promise-reaction.mjs
+rpc	43b7d6600f20540cef134a725ba9fe908efa12e3	experiments/durable-follow-up/settled-aggregate.mjs	linked-callable/settled-aggregate.mjs
+rpc	43b7d6600f20540cef134a725ba9fe908efa12e3	experiments/durable-follow-up/reference-scc.mjs	linked-callable/reference-scc.mjs

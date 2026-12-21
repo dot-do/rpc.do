@@ -4679,7 +4679,12 @@ test('default declarations, default expressions, and link refusal stay distinct 
   const source=(variant)=>Object.fromEntries((variant==='late'?['entry','callable']:['entry','consumer','barrel'])
     .map((name)=>['./'+name+'.mjs',readFileSync(resolve(dir,variant,name+'.mjs'),'utf8')]))
   const build=(src)=>compile(src,'./entry.mjs',{defaultCallable:true})
-  const plans=['hoisted','lexical','late'].map((v)=>build(source(v)))
+  const variants=['hoisted','lexical','late']
+  const plans=variants.map((v)=>build(source(v)))
+  const {compileStaticGraph:compileCanonical}=await load('linked-callable/static-esm-graph.mjs')
+  const {lowerLinkedModuleEnvelope:lowerCanonical,createLinkedModuleStepper:stepCanonical,
+    linkedDefaultCallableFormat:linkedCallable,requiredLinkedEnvelopeCapability:requiredCanonical}=await load('linked-callable/linked-module-envelope.mjs')
+  const linked=variants.map((v)=>lowerCanonical(compileCanonical(source(v),'./entry.mjs',{defaultCallable:true})))
   const expectations=[
     {status:'ok',trace:[['./consumer.mjs',2],['./consumer.mjs',7],['./entry.mjs',3],['./entry.mjs',4]]},
     {status:'ReferenceError',trace:[['./consumer.mjs',2]]},
@@ -4700,6 +4705,20 @@ test('default declarations, default expressions, and link refusal stay distinct 
       published.push(result)
       return result
     }
+    linked(reader,plan){
+      assert.equal(reader,linkedCallable,'wrong canonical callable reader')
+      assert.equal(requiredCanonical(plan),reader)
+      const machine=stepCanonical(plan)
+      const initial=machine.snapshot()
+      const initialCells=initial.cells.filter(({id})=>id.endsWith(':default')).map(({id,contents})=>({
+        id,kind:contents.kind,state:initial.modules.find(({url})=>id===url+':default').status,
+      }))
+      const jobs=[]
+      for(let edge;(edge=machine.step());)jobs.push(edge.job.kind)
+      const result=machine.result()
+      published.push(result)
+      return {initialCells,jobs,result}
+    }
   }
   const saved=globalThis.fetch,endpoint=new Endpoint()
   globalThis.fetch=(url,init)=>{requests++;return newHttpBatchRpcResponse(new Request(url,init),endpoint)}
@@ -4714,8 +4733,15 @@ test('default declarations, default expressions, and link refusal stay distinct 
     await assert.rejects(async()=>rpc.check(callable,forged),/Duplicate explicit export/)
     await assert.rejects(async()=>rpc.check(callable,prior))
     assert.deepEqual(published,[])
+    const wrongAlias=copy(linked[0])
+    const importer=wrongAlias.modules.find(({url})=>url==='./consumer.mjs')
+    importer.steps.find(([tag,operand])=>tag==='observe'&&operand?.[0]==='call-default')[1][1]='./consumer.mjs:default'
+    await assert.rejects(async()=>rpc.linked(linkedCallable,wrongAlias),/Expected linked imported default callable/)
+    await assert.rejects(async()=>rpc.linked(callable,linked[0]),/wrong canonical callable reader/)
+    assert.deepEqual(published,[])
     const before=requests
-    const [hoisted,lexical,late,dynamic]=await Promise.all([...plans.map((plan)=>rpc.check(callable,plan)),rpc.check(priorFormat,prior)])
+    const [hoisted,lexical,late,dynamic,...canonical]=await Promise.all([...plans.map((plan)=>rpc.check(callable,plan)),
+      rpc.check(priorFormat,prior),...linked.map((plan)=>rpc.linked(linkedCallable,plan))])
     assert.equal(requests-before,1)
     assert.deepEqual([hoisted,lexical,late],expectations)
     for(const [i,scenario] of ['hoisted','lexical','late'].entries()){
@@ -4723,6 +4749,13 @@ test('default declarations, default expressions, and link refusal stay distinct 
       assert.deepEqual(native(scenario),{status,observed:trace.map(([,v])=>v)})
     }
     assert.deepEqual(dynamic,{status:'ok',trace:[['./entry.mjs',1],['./target.mjs',12],['./entry.mjs',12]]})
-    assert.equal(published.length,4)
+    assert.equal(published.length,7)
+    for(const [i,{initialCells,jobs,result}] of canonical.entries()){
+      const id=(i===2?'./callable.mjs':'./entry.mjs')+':default'
+      assert.deepEqual(initialCells.find((cell)=>cell.id===id),{id,
+        kind:i===0?'default-callable':'uninitialized',state:'unstarted'})
+      assert.deepEqual(jobs,['start'])
+      assert.deepEqual(result,expectations[i])
+    }
   }finally{globalThis.fetch=saved}
 })
