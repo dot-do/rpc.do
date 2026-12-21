@@ -2445,3 +2445,6 @@ Exact `3305ab8791bf25f563a8d26ca57307a1855ed7f8` runs with byte-identical /28 ar
 
 ### Owned /30: async generator natural return
 Exact `4427483fcf293d4c51bae7e1c3ef4205cdff5c63` coexists with byte-identical /29 artifact, output and replay in a socketless Cap’n Web batch. Native ordinary and explicit continue consumers match the same pulse trace: two yields, terminal expression await, one cleanup observation, done delivery, then post-loop observation. The seven owned reactions include one natural-return turn and no IteratorClose return-await. Stale duplicate consumer evidence, foreign equal-result witness, malformed older generator plan and forged host reply are refused.
+
+### Owned /31: queued direct async-generator controls
+Exact `b9363845e39fa03e7bd33370832f7a6d51e0d700` coexists with byte-identical /30 artifact, output and replay in one socketless Cap’n Web batch. All three native next/return/next requests are admitted before any settlement. First yields 4, close runs cleanup once and returns 23, and last resolves closed with undefined rather than a second yield. Each result reaches its own consumer in a distinct delivery step. Swapped delivery ownership, foreign witness, invalid receiver binding and forged host delivery are refused. No generator or request handle is exported; this is the bounded intrinsic FIFO fixture only.

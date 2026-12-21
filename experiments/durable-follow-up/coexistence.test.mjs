@@ -24227,3 +24227,89 @@ test('owned /30 natural async generator exhaustion awaits terminal return once o
     assert.deepEqual(ran,[...lanes.keys()]);assert.deepEqual(verified,['exhaust'])
   }finally{globalThis.fetch=saved}
 })
+
+test('owned /31 three async generator requests settle and deliver to distinct consumers over mixed wire',async()=>{
+  const reader=await load('owned-generator31-wire/linked-module-envelope.mjs')
+  const {compileStaticGraph:compile}=await load('owned-generator31-wire/static-esm-graph.mjs')
+  const oldReader=await load('owned-generator30-wire/linked-module-envelope.mjs')
+  const {compileStaticGraph:compileOld}=await load('owned-generator30-wire/static-esm-graph.mjs')
+  const entry='./entry.mjs',dir='owned-generator31-wire/lexical-callable-fixtures/owned-record'
+  const port={exportRead:{module:entry,export:'latest',cell:entry+':latest',type:'number'}}
+  const priorSource=readFileSync(resolve(root,'owned-generator30-wire/lexical-callable-fixtures/owned-record/async-generator/exhaust.mjs'),'utf8')
+  const make=(text,ownedRecords='owned-async-generator-direct')=>reader.lowerLinkedModuleEnvelope(compile({[entry]:text},entry,{ownedRecords}))
+  const capture=(runtime,envelope)=>{
+    const machine=runtime.createLinkedModuleStepper(envelope,port),prefix=[]
+    for(let step;(step=machine.step());)prefix.push(step)
+    return {plan:{descriptor:runtime.describeLinkedModuleCapability(envelope),envelope},result:machine.result(),
+      witness:{format:runtime.linkedReplayWitnessFormat,envelope,prefix:copy(prefix)}}
+  }
+  const prior=capture(reader,make(priorSource,'owned-async-generator-completion'))
+  const old=capture(oldReader,oldReader.lowerLinkedModuleEnvelope(compileOld({[entry]:priorSource},entry,{ownedRecords:'owned-async-generator-completion'})))
+  assert.equal(JSON.stringify(prior),JSON.stringify(old))
+  const {execFileSync}=await import('node:child_process')
+  const source=readFileSync(resolve(root,dir,'async-generator-direct/entry.mjs'),'utf8')
+  const current=capture(reader,make(source)),u={kind:'undefined'}
+  assert.equal(current.plan.descriptor.capability,'portable-linked-module-owned-record/31')
+  const native=JSON.parse(execFileSync('node',['--max-old-space-size=32',resolve(root,dir,'native/async-generator-direct.mjs')],
+    {timeout:2000,maxBuffer:8192,env:{PATH:process.env.PATH}}))
+  assert.deepEqual(native,{trace:[1,10,11,12,4,false,4,13,23,true,14,u,true,50,15],latest:23})
+  assert.deepEqual({trace:current.result.trace.map(([,value])=>value),latest:current.result.output.value},native)
+  const prefix=current.witness.prefix
+  const signals=prefix.flatMap(step=>step.signals)
+  assert.deepEqual(prefix[0].signals.filter(signal=>signal.reaction==='queued').map(signal=>[signal.request,signal.depth]),
+    [['next',1],['return',2],['next',3]])
+  assert(!prefix[0].signals.some(signal=>signal.kind==='owned-queued-async-settled'))
+  assert.deepEqual(prefix.filter(step=>step.job.kind==='owned-queued-async-turn').map(step=>step.job.reaction),
+    ['intrinsic','yield','return-await'])
+  const settlements=signals.filter(signal=>signal.kind==='owned-queued-async-settled')
+  const expected=[[entry+':first',false,{kind:'number',value:4}],
+    [entry+':close',true,{kind:'number',value:23}],[entry+':last',true,u]]
+  assert.deepEqual(settlements.map(signal=>[signal.ticket,signal.done,signal.value]),expected)
+  const delivered=signals.filter(signal=>signal.kind==='owned-queued-async-delivered')
+  assert.deepEqual(delivered.map(signal=>signal.ticket),expected.map(([ticket])=>ticket))
+  assert.equal(prefix.filter(step=>step.signals.some(signal=>signal.kind==='owned-queued-async-delivered')).length,3)
+  assert.deepEqual(prefix.find(step=>step.job.reaction==='return-await').signals.filter(signal=>signal.kind==='owned-queued-async-settled').map(signal=>signal.ticket),
+    [entry+':close',entry+':last'])
+  assert.throws(()=>make(source.replace('await first','await close')),/Invalid queued async generator operation/)
+  const host={...port,fixtureReply:{module:entry,fulfilled:true}}
+  assert.throws(()=>reader.createLinkedModuleStepper(current.plan.envelope,host),/Invalid export read descriptor/)
+  const malformed=copy(current.plan)
+  malformed.envelope.modules[0].steps.find(step=>step[0]==='owned-async-request')[2]=entry+':values'
+  assert.throws(()=>reader.createLinkedModuleStepper(malformed.envelope,port),/Invalid linked queued async generator operation/)
+  const changed=copy(current.witness)
+  const replaced=changed.prefix.flatMap(step=>step.signals).filter(signal=>signal.kind==='owned-queued-async-delivered')
+  ;[replaced[0].ticket,replaced[1].ticket]=[replaced[1].ticket,replaced[0].ticket]
+  const lanes=new Map([['queued',current],['prior',prior]])
+  const ran=[],verified=[]
+  function bind(name,plan){
+    const lane=lanes.get(name);assert(lane)
+    assert.deepEqual(plan,lane.plan,'wrong registered generator artifact');return lane
+  }
+  class Endpoint extends RpcTarget{
+    run(name,plan,options){
+      bind(name,plan);assert.deepEqual(options,port,'no raw generator port')
+      const value=reader.runLinkedModuleDispatch(plan,options);ran.push(name);return value
+    }
+    inspect(name,plan,witness){
+      const lane=bind(name,plan),value=reader.replayLinkedModulePrefix(plan.envelope,witness,port).result
+      assert.deepEqual(value,lane.result);verified.push(name);return value.status
+    }
+  }
+  const saved=globalThis.fetch,endpoint=new Endpoint();let requests=0
+  globalThis.fetch=(url,init)=>{requests++;return newHttpBatchRpcResponse(new Request(url,init),endpoint)}
+  try{
+    const rpc=RPC(http('https://fixture.invalid/owned-async-generator-queued'))
+    const [results,status]=await Promise.all([
+      Promise.all([...lanes].map(([name,lane])=>rpc.run(name,lane.plan,port))),
+      rpc.inspect('queued',current.plan,current.witness),
+      assert.rejects(async()=>rpc.inspect('queued',current.plan,changed),/prefix mismatch/),
+      assert.rejects(async()=>rpc.inspect('prior',prior.plan,current.witness),/envelope mismatch/),
+      assert.rejects(async()=>rpc.run('queued',malformed,port),/wrong registered generator artifact/),
+      assert.rejects(async()=>rpc.run('queued',current.plan,host),/no raw generator port/),
+      assert.rejects(async()=>rpc.run('queued',current.plan,{exportRead:{...port.exportRead,type:'generator'}}),/no raw generator port/),
+    ])
+    assert.equal(requests,1)
+    assert.deepEqual(copy(results),[...lanes.values()].map(lane=>lane.result));assert.equal(status,current.result.status)
+    assert.deepEqual(ran,[...lanes.keys()]);assert.deepEqual(verified,['queued'])
+  }finally{globalThis.fetch=saved}
+})
