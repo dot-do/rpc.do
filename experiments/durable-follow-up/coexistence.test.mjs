@@ -22359,3 +22359,133 @@ test('owned /11 compound update retains a single reference and stops at the firs
     assert.deepEqual(reviews,[])
   }finally{globalThis.fetch=saved}
 })
+
+test('owned /12 base classes preserve private instance identity through mixed local wire',async()=>{
+  const {compileStaticGraph:compile}=await load('owned-class-wire/static-esm-graph.mjs')
+  const reader=await load('owned-class-wire/linked-module-envelope.mjs')
+  const {emitTypeScriptModuleArtifact:emit,explicitEmitProfile}=await load('owned-class-wire/portable-ts.mjs')
+  const oldCompiler=await load('owned-compound-wire/static-esm-graph.mjs')
+  const oldReader=await load('owned-compound-wire/linked-module-envelope.mjs')
+  const entry='./entry.mjs',state='./state.mjs',dir='owned-class-wire/lexical-callable-fixtures/owned-record'
+  const earlier='owned-compound-wire/lexical-callable-fixtures/owned-record'
+  const read=(path,names)=>Object.fromEntries(names.map(name=>[name,readFileSync(resolve(root,path,name),'utf8')]))
+  const port={exportRead:{module:entry,export:'latest',cell:entry+':latest',type:'number'}}
+  const make=(source,ownedRecords='class')=>reader.lowerLinkedModuleEnvelope(compile(source,entry,{ownedRecords}))
+  const request=envelope=>({envelope,descriptor:reader.describeLinkedModuleCapability(envelope)})
+  const checked=emit(read(dir+'/class-typed/typed',['./entry.mts','./state.mts']),{emitProfile:explicitEmitProfile})
+  assert.equal(checked.checkerGraph.compiler,'typescript@5.9.3')
+  assert.equal(checked.checkerGraph.emitProfile,'ts-5.9.3-program-emit/1')
+  assert.deepEqual(checked.moduleArtifact.javascript,read(dir+'/class-typed/emitted',[entry,state]))
+  const {execFileSync}=await import('node:child_process')
+  const node=args=>JSON.parse(execFileSync('node',['--max-old-space-size=32',...args],
+    {timeout:2000,maxBuffer:8192,env:{PATH:process.env.PATH}}))
+  const typedControl=()=>{
+    class Point{constructor(initial){this.raw=initial} add(a,b){return this.raw+a+b}}
+    const left=new Point(7),right=new Point(11)
+    return {trace:[left.add(1,2),right.add(1,2)],latest:right.add(2,3)}
+  }
+  const fixtures=[
+    ['success',read(dir+'/class',['./success.mjs'])['./success.mjs'],null,{trace:[10,14,19,11],latest:16}],
+    ['abrupt',read(dir+'/class',['./abrupt.mjs'])['./abrupt.mjs'],null,{trace:[7],error:42}],
+    ['typed',null,checked.moduleArtifact.javascript,{trace:[10,14],latest:16}],
+  ]
+  const collect=(runtime,envelope)=>{
+    const machine=runtime.createLinkedModuleStepper(envelope,port),records=[]
+    for(let step;(step=machine.step());)records.push(step)
+    return {result:machine.result(),witness:{format:runtime.linkedReplayWitnessFormat,envelope,prefix:copy(records)}}
+  }
+  const rows=new Map(fixtures.map(([mode,text,typed,expected])=>{
+    const plan=request(make(typed??{[entry]:text})),{result,witness}=collect(reader,plan.envelope),records=witness.prefix
+    assert.equal(plan.descriptor.capability,'portable-linked-module-owned-record/12')
+    assert.equal(reader.createLinkedModuleStepper(plan.envelope,port).snapshot().cells.find(cell=>cell.id===
+      (mode==='typed'?state:entry)+(mode==='abrupt'?':Boom':':Point')).contents.kind,'uninitialized')
+    const native=mode==='typed'?node(['--input-type=module','-e','console.log(JSON.stringify(('+typedControl.toString()+')()));']):
+      node([resolve(root,dir,'native/class.mjs'),mode])
+    assert.deepEqual(native,expected)
+    const signals=records.flatMap(step=>step.signals),events=signals.filter(signal=>signal.kind.startsWith('owned-constructor-'))
+    assert.deepEqual({trace:result.trace.map(([,value])=>value),...(result.output?{latest:result.output.value}:
+      {error:events.find(signal=>signal.kind==='owned-constructor-throw').completion.value})},native)
+    const enters=events.filter(signal=>signal.kind==='owned-constructor-enter')
+    const binds=events.filter(signal=>signal.kind==='owned-constructor-bind')
+    if(mode==='abrupt'){
+      assert.deepEqual(events.map(signal=>signal.kind),['owned-constructor-enter','owned-constructor-write','owned-constructor-throw'])
+      assert.equal(events[1].value.value,9)
+      assert.equal(binds.length,0)
+      assert.equal(records.at(-1).after.cells.find(cell=>cell.id===entry+':child').contents.kind,'uninitialized')
+      assert.equal(result.output,undefined)
+    }else{
+      assert.deepEqual(enters.map(signal=>signal.receiver),binds.map(signal=>signal.receiver))
+      assert.notEqual(enters[0].receiver,enters[1].receiver)
+      assert.equal(enters[0].prototype,enters[1].prototype)
+      const calls=signals.filter(signal=>signal.kind==='owned-member-reference')
+      assert.equal(calls[0].target,calls[1].target)
+      assert.deepEqual(calls.slice(0,2).map(signal=>signal.receiver),enters.map(signal=>signal.receiver))
+      assert.equal(result.output.type,'number')
+    }
+    assert.deepEqual(reader.replayLinkedModulePrefix(plan.envelope,witness,port).result,result)
+    return [mode,{plan,result,witness}]
+  }))
+  const prior=readFileSync(resolve(root,earlier,'compound/success.mjs'),'utf8')
+  const priorOptions={ownedRecords:'compound'}
+  const old=oldReader.lowerLinkedModuleEnvelope(oldCompiler.compileStaticGraph({[entry]:prior},entry,priorOptions))
+  const current=make({[entry]:prior},'compound')
+  assert.equal(JSON.stringify(current),JSON.stringify(old))
+  const original=collect(oldReader,old),currentRecord=collect(reader,current)
+  assert.equal(JSON.stringify(currentRecord.witness),JSON.stringify(original.witness))
+  assert.deepEqual(currentRecord.result,original.result)
+  rows.set('prior',{plan:request(current),...currentRecord})
+  const success=rows.get('success'),failure=rows.get('abrupt'),typed=rows.get('typed')
+  const forged=copy(typed.plan.envelope),op=forged.modules.find(module=>module.url===state).steps.find(step=>step[0]==='owned-class-construct')
+  op[2]=op[1]
+  assert.throws(()=>reader.createLinkedModuleStepper(forged,port),/Invalid linked owned Construct operand/)
+  assert.throws(()=>make({[entry]:'class Point { constructor(x){this.raw=x;} m(a){return a;} } observe(Point(1));'}),/Invalid owned call operand/)
+  assert.throws(()=>make({[entry]:'class Point { constructor(x){this.raw=x;} m(a){return a;} } const p=new Point(1); observe(p);'}),/Invalid module operand/)
+  const falsified=copy(success.witness)
+  const constructors=falsified.prefix.flatMap(record=>record.signals).filter(signal=>signal.kind==='owned-constructor-enter')
+  constructors[0].prototype=constructors[1].receiver
+  constructors[0].receiver=constructors[1].receiver
+  const ran=[],published=[],inspections=[]
+  function bind(name,plan){
+    const scope=rows.get(name)
+    assert(scope,'unknown owned class')
+    assert.deepEqual(plan,scope.plan,'wrong registered class artifact')
+    return scope
+  }
+  class Endpoint extends RpcTarget{
+    run(name,plan,options,...extra){
+      bind(name,plan)
+      assert.deepEqual(options,port,'no raw instance or constructor port')
+      assert.equal(extra.length,0,'no caller receiver or prototype')
+      const result=reader.runLinkedModuleDispatch(plan,options)
+      ran.push(name)
+      if(result.output)published.push(name)
+      return result
+    }
+    inspect(name,plan,witness){
+      const lane=bind(name,plan)
+      const result=reader.replayLinkedModulePrefix(plan.envelope,witness,port).result
+      assert.deepEqual(result,lane.result)
+      inspections.push(name)
+      return result.status
+    }
+  }
+  const saved=globalThis.fetch,endpoint=new Endpoint();let requests=0
+  globalThis.fetch=(url,init)=>{requests++;return newHttpBatchRpcResponse(new Request(url,init),endpoint)}
+  try{
+    const rpc=RPC(http('https://fixture.invalid/owned-base-class'))
+    const jobs=[...rows].map(([name,lane])=>rpc.run(name,lane.plan,port))
+    const denied=[
+      assert.rejects(async()=>rpc.run('typed',{...typed.plan,envelope:forged},port),/wrong registered class artifact/),
+      assert.rejects(async()=>rpc.run('success',success.plan,{exportRead:{module:entry,export:'left',cell:entry+':left',type:'number'}}),
+        /no raw instance/),
+      assert.rejects(async()=>rpc.run('success',success.plan,port,{receiver:1,prototype:2}),/no caller receiver/),
+      assert.rejects(async()=>rpc.inspect('success',success.plan,falsified),/prefix mismatch/),
+      assert.rejects(async()=>rpc.inspect('abrupt',failure.plan,success.witness),/envelope mismatch/)]
+    const [out]=await Promise.all([Promise.all(jobs),Promise.all(denied)])
+    assert.equal(requests,1)
+    assert.deepEqual(copy(out),[...rows.values()].map(lane=>lane.result))
+    assert.deepEqual(ran,[...rows.keys()])
+    assert.deepEqual(published,['success','typed','prior'])
+    assert.deepEqual(inspections,[])
+  }finally{globalThis.fetch=saved}
+})
