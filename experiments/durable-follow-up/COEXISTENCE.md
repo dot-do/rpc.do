@@ -467,3 +467,9 @@ Cap’n Web, matching controlled native terminal outcomes. The Module drains
 the eventual losing reaction; the Function detaches losing fixture authority.
 Neither behavior implies native cancellation or equivalent lifetimes.
 Wrong owner, stale occurrence, and late Function replies fail before publication.
+
+The optional in-process Function audit lane accepts one detached loser
+after terminal completion, producing only an audit record. It cannot repeat
+Function publication, accept caller snapshots, or resume the Function.
+Wrong owner, winner, and duplicate deliveries are rejected. This is not
+portable custody or process-durable audit state.

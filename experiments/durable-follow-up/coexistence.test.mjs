@@ -2874,7 +2874,7 @@ test('pending race preserves arrival ownership across distinct Module and Functi
   const {linkedPendingRaceFormat:cap,describeLinkedModuleCapability:describe,lowerLinkedModuleEnvelope:lower,
     createLinkedModuleStepper:stepper}=await load('two-chord/linked-module-envelope.mjs')
   const {lowerPause}=await load('stepped-function/portable-pause.mjs')
-  const {startSteppedPauseFunction:start,resumeSteppedPauseFunction:resume,stepExplicitState:step}=
+  const {startSteppedPauseFunction:start,resumeSteppedPauseFunction:resume,stepExplicitState:step,startExplicitState,startDetachedRaceDrain}=
     await load('stepped-function/portable-step-state.mjs')
   const mp=lower(compile(Object.fromEntries(
     ['c','watch','sibling','m0','m1','m2','m3'].map((m)=>['./'+m+'.js',
@@ -2883,9 +2883,19 @@ test('pending race preserves arrival ownership across distinct Module and Functi
   const fp=lowerPause("export async function run(cell){try{return await Promise.race([pause('a'),pause('b')]);}finally{observe(await pause('cleanup'));}}",
     {functionPort:true,settledAwait:true})
   const published=[]
+  let drain, ownerTerminal
+  const owner='fixture-audit-invocation'
+  const runToEdge=(state)=>{
+    for(let i=0;i<64;i++){
+      const next=step(fp,state)
+      if(next.kind!=='continue')return next
+      state=next.state
+    }
+    assert.fail('fixture step budget')
+  }
   const spec=(inputIndex,fulfilled=true)=>({owner:'./m1.js',occurrence:1,inputIndex,fulfilled,value:inputIndex?7:42})
   class Endpoint extends RpcTarget{
-    capabilities(){return [cap,'fixture-function-pending-race/1']}
+    capabilities(){return [cap,'fixture-function-pending-race/1','fixture-terminal-race-audit/1']}
     module(plan,pendingReplies){
       assert.equal(describe(plan).capability,cap)
       const m=stepper(plan,{pendingReplies}),jobs=[]
@@ -2893,6 +2903,25 @@ test('pending race preserves arrival ownership across distinct Module and Functi
       const result=m.result()
       published.push(result)
       return {jobs,result}
+    }
+    startAudit() {
+      assert(!drain)
+      const first=runToEdge(startExplicitState(fp,0,{raceOwner:owner}))
+      const [loser,winner]=first.requests
+      const edge=runToEdge(step(fp,copy(first.state),{kind:'resolve',step:winner.step,value:7}).state)
+      assert.throws(()=>startDetachedRaceDrain(fp,copy(edge.state)),/Outside/)
+      ownerTerminal=runToEdge(step(fp,copy(edge.state),{kind:'resolve',step:edge.step,value:3}).state).state
+      drain=startDetachedRaceDrain(fp,ownerTerminal)
+      published.push(ownerTerminal.outcome)
+      return {winner:winner.step,loser:loser.step,result:ownerTerminal.outcome}
+    }
+    audit(delivery,...extra) {
+      assert.equal(extra.length,0,'no caller custody')
+      assert(drain,'no owned audit lane')
+      const original=copy(ownerTerminal)
+      const record=drain.deliver(delivery)
+      assert.deepEqual(ownerTerminal,original)
+      return record
     }
     fn(plan,index,kind,invalid){
       const first=start(plan,0),req=first.requests[index],other=first.requests[1-index]
@@ -2913,7 +2942,7 @@ test('pending race preserves arrival ownership across distinct Module and Functi
   globalThis.fetch=(url,init)=>newHttpBatchRpcResponse(new Request(url,init),endpoint)
   try{
     const rpc=RPC(http('https://fixture.invalid/pending-race'))
-    assert.deepEqual(await rpc.capabilities(),[cap,'fixture-function-pending-race/1'])
+    assert.deepEqual(await rpc.capabilities(),[cap,'fixture-function-pending-race/1','fixture-terminal-race-audit/1'])
     for(const wrong of [{occurrence:2},{owner:'./watch.js'},{inputIndex:1}])
       await assert.rejects(async()=>rpc.module(mp,[spec(1),{...spec(0),...wrong}]),/Invalid pending input reply sequence/)
     for(const invalid of ['owner','internal','loser'])
@@ -2948,5 +2977,16 @@ test('pending race preserves arrival ownership across distinct Module and Functi
       assert.deepEqual(result,{result:await native,observations:[3]})
     }
     assert.equal(published.length,4)
+    await assert.rejects(async()=>rpc.audit({owner,step:0,kind:'reject',value:'late'}),/no owned audit lane/)
+    const opened=await rpc.startAudit()
+    assert.deepEqual(opened.result,{result:{kind:'return',value:7},observations:[3]})
+    const delivery={owner,step:opened.loser,kind:'reject',value:'late'}
+    await assert.rejects(async()=>rpc.audit(delivery,opened),/no caller custody/)
+    await assert.rejects(async()=>rpc.audit({...delivery,owner:'wrong-owner'}),/Outside/)
+    await assert.rejects(async()=>rpc.audit({...delivery,step:opened.winner}),/Outside/)
+    assert.deepEqual(await rpc.audit(delivery),
+      {kind:'detached-race-delivery',owner,step:opened.loser,settled:{kind:'reject',value:'late'}})
+    await assert.rejects(async()=>rpc.audit(delivery),/Outside/)
+    assert.equal(published.length,5)
   }finally{globalThis.fetch=saved}
 })
