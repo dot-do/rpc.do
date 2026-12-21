@@ -422,3 +422,8 @@ Fulfilled intrinsic adoption adds distinct adopt and forward jobs before
 the downstream reaction. Adopted and scalar Module results agree, but the
 native timing control finds two extra turns. Stale or host input cannot
 advance either adoption phase. Scope is pristine intrinsic fulfillment only.
+
+Rejected intrinsic adoption preserves the rejected scalar through adopt
+and forward before the reject handler recovers. Native controls show two
+extra turns versus a direct throw with the same result. Unknown recipes,
+wrong profile tags, stale jobs, and external settlement are refused.
