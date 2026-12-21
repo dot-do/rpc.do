@@ -568,3 +568,76 @@ test('unchanged typed for-await demands next before each body and awaits close o
     }
   }, 'portable-for-await.mjs')
 })
+
+test('typed for-await preserves close failure precedence without extra operations', async () => {
+  await withGenerator('a7964c29f76e5791d9ab5af28a3b1ed26e17883b', async ({
+    lowerForAwait, replayForAwait,
+  }) => {
+    const { entry, javascript } = clone(emitTypeScriptModuleArtifact({
+      './state.ts': 'export {};', './types.ts': 'export type Count = number;',
+      './entry.ts': `
+        import type { Count } from "./types.js";
+        declare function fixture(): AsyncIterable<Count>;
+        declare function pause(item: Count): Promise<Count>;
+        export async function run(): Promise<Count> {
+          let sum: Count = 0;
+          for await (const item of fixture()) {
+            const reply: Count = await pause(item);
+            if (reply === 0) break;
+            sum = sum + reply;
+          }
+          return sum;
+        }`,
+    }).moduleArtifact)
+    assert.deepEqual(Object.keys(javascript), ['./entry.js'])
+    assert.match(javascript[entry], /for await \(const item of fixture\(\)\)/)
+    assert.doesNotMatch(javascript[entry], /import|declare|Count|AsyncIterable/)
+    const plan = clone(lowerForAwait(javascript[entry]))
+    for (const [values, expected, expectedTrace] of [
+      [[null, 0, null], { result: 0 }, ['next', ['body', 1], 'close']],
+      [[null, 0, 'close error'], { result: null, error: 'close error' }, ['next', ['body', 1], 'close']],
+      [[null, 'body error', 'close error'], { result: null, error: 'body error' }, ['next', ['body', 1], 'close']],
+      [['next error'], { result: null, error: 'next error' }, ['next']],
+    ]) {
+      const trace = []
+      let cursor = 0
+      const reply = () => {
+        assert.ok(cursor < values.length, 'unexpected native operation')
+        const value = values[cursor++]
+        if (typeof value === 'string') throw value
+        return value
+      }
+      const fixture = () => ({
+        [Symbol.asyncIterator]() { return this },
+        async next() { trace.push('next'); reply(); return { done: false, value: 1 } },
+        async return() { trace.push('close'); reply(); return { done: true } },
+      })
+      const pause = async item => { trace.push(['body', item]); return reply() }
+      async function reference() {
+        let sum = 0
+        for await (const item of fixture()) {
+          const value = await pause(item)
+          if (value === 0) break
+          sum += value
+        }
+        return sum
+      }
+      const outcome = await reference().then(result => ({ result }), error => ({ result: null, error }))
+      assert.deepEqual(outcome, expected)
+      assert.deepEqual(trace, expectedTrace)
+      assert.equal(cursor, values.length)
+      const journal = []
+      for (const value of values) {
+        const state = replayForAwait(plan, journal)
+        assert.equal(state.result, null)
+        assert.equal(state.error, undefined)
+        assert.ok(state.request)
+        const { id, kind } = state.request
+        assert.equal(kind, ['next', 'body', 'close'][journal.length])
+        journal.push(typeof value === 'string' ? { id, reject: value } : { id, value })
+      }
+      assert.deepEqual(replayForAwait(plan, journal), { request: null, ...expected, trace })
+      assert.throws(() => replayForAwait(plan, [...journal, { id: journal.length, value: null }]), /Outside/)
+    }
+  }, 'portable-for-await.mjs')
+})
