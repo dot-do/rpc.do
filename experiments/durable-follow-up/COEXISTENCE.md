@@ -567,3 +567,8 @@ Values deletion/recreation as actual declared exports. The field is absent
 while the RHS is paused, becomes present null or 7 only after success, and
 stays absent on rejection. Forged projection indices and early recreation
 snapshots are rejected before publication.
+
+A bounded array begins with an explicit null slot, then deletion creates a
+hole without changing length or alias identity. A paused fill keeps that
+hole until resume. Forged occupancy or length cannot publish. Native
+observations and final array records agree across the wire.

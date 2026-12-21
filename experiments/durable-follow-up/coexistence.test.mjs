@@ -3455,11 +3455,14 @@ test('pending race preserves arrival ownership across distinct Module and Functi
   }finally{globalThis.fetch=saved}
 })
 
-for(const mode of ['alias','reference','cycle','computed','adopt-computed']) test(`bounded heap identity survives wire pause: ${mode}`,async()=>{
+for(const mode of ['alias','reference','cycle','computed','adopt-computed','array']) test(`bounded heap identity survives wire pause: ${mode}`,async()=>{
+  const array=mode==='array'
   const cycle=mode==='cycle',reference=mode==='reference',adopt=mode==='adopt-computed',computed=mode==='computed'||adopt
   const {lowerPause}=await load('stepped-function/portable-pause.mjs')
   const {startSteppedPauseFunction:start,stepExplicitState:step}=await load('stepped-function/portable-step-state.mjs')
-  const source=computed
+  const source=array
+    ? "export async function run(cell){try{const a=[null,cell], b=a; observe(0 in a); observe(delete b[0]); observe(0 in a); b[0]=await pause('fill'); observe(0 in a); observe(a.length); return a[0]+a[1];}finally{observe(cell);}}"
+    : computed
     ? "export async function run(cell){try{const a={score:cell}, b=a; b[(cell = cell + 1) < 10 ? 'score' : 'missing'] = cell + await pause('delta'); return a['score'];}finally{observe(cell);}}"
     : cycle
     ? "export async function run(cell){try{const a={score:cell}, b={score:cell,link:a}, c=b; a.link=b; observe(a.link.link===a); observe(c.link.link===c); a.link.link.score = await pause('delta'); return a.score + c.score;}finally{observe(cell);}}"
@@ -3481,7 +3484,8 @@ for(const mode of ['alias','reference','cycle','computed','adopt-computed']) tes
     './c.js',{asyncDag:adopt?'intrinsic-bind-adoption-scc':cycle?'intrinsic-bind-chain-scc':'intrinsic-bind-scc',namespaces:true}))):[]
   const port={module:'./c.js',export:'latest',cell:'./m1.js:val',type:'number'}
   const published=[]
-  for(const unsupported of [source.replace('score:cell','get score(){return cell;}'),
+  if(array)assert.throws(()=>lowerPause(source.replace('a[0]+a[1]','a'),options),/Outside/)
+  if(!array)for(const unsupported of [source.replace('score:cell','get score(){return cell;}'),
     computed?source.replace("a['score']","a['__proto__']"):cycle?source.replace('return a.score + c.score','return a'):reference?source.replace('link:a','link:b'):source.replace('return a.score','return a')])assert.throws(()=>lowerPause(unsupported,options),/Outside/)
   let owner, declaredInput
   class Endpoint extends RpcTarget{
@@ -3558,15 +3562,16 @@ for(const mode of ['alias','reference','cycle','computed','adopt-computed']) tes
       }
     }
     const prior=chainResults.map(({result})=>result)
-    const input=cycle||adopt?49:4
+    const input=cycle||adopt?49:array?3:4
     const edge=cycle||adopt?await rpc.startDeclared(cap):await rpc.start(cap,input)
-    assert.equal(edge.label,'delta')
-    const heap=(value)=>reference||cycle ? {bindings:[0,1,1],objects:[
+    assert.equal(edge.label,array?'fill':'delta')
+    const heap=(value)=>array ? {bindings:[0,0],objects:[{id:0,kind:'array',length:2,
+      slots:[value===null?{present:false}:{present:true,value},{present:true,value:input}]}]} : reference||cycle ? {bindings:[0,1,1],objects:[
       {id:0,field:'score',value,...(cycle?{reference:{field:'link',target:1}}:{})},{id:1,field:'score',value:input,reference:{field:'link',target:0}},
     ]} : {bindings:[0,0],objects:[{id:0,field:'score',value}]}
-    assert.deepEqual(edge.checkpoint.heap,heap(input))
-    assert.deepEqual(edge.checkpoint.frame.operands,cycle?[]:[computed?input+1:4])
-    assert.deepEqual(edge.checkpoint.tape,computed?[]:cycle?[true,true]:reference?[true,false,true,true]:[true])
+    assert.deepEqual(edge.checkpoint.heap,heap(array?null:input))
+    assert.deepEqual(edge.checkpoint.frame.operands,cycle||array?[]:[computed?input+1:4])
+    assert.deepEqual(edge.checkpoint.tape,array?[true,true,false]:computed?[]:cycle?[true,true]:reference?[true,false,true,true]:[true])
     const reply={kind:'resolve',value:cycle?9:reference?3:7,step:edge.step}
     if(computed){
       assert.deepEqual(edge.checkpoint.frame.heapTarget,{id:0,key:'score'})
@@ -3576,7 +3581,7 @@ for(const mode of ['alias','reference','cycle','computed','adopt-computed']) tes
         await assert.rejects(async()=>rpc.resume(cap,bad,reply),/Outside/)
       }
     }
-    const mutations=cycle?[(h)=>{h.objects[0].reference.target=0},(h)=>{h.objects[0].reference.target=2}]:reference?[(h)=>{h.objects[1].reference.target=1},(h)=>{h.bindings[2]=0}]:
+    const mutations=array?[(h)=>{h.objects[0].length=1},(h)=>{h.objects[0].slots[0]={present:true,value:null}}]:cycle?[(h)=>{h.objects[0].reference.target=0},(h)=>{h.objects[0].reference.target=2}]:reference?[(h)=>{h.objects[1].reference.target=1},(h)=>{h.bindings[2]=0}]:
       [(h)=>{h.bindings[1]=1},(h)=>{h.objects[0].id=1},(h)=>{h.objects[0].value=99}]
     for(const mutate of mutations){
       const forged=copy(edge.checkpoint)
@@ -3586,6 +3591,15 @@ for(const mode of ['alias','reference','cycle','computed','adopt-computed']) tes
     }
     const observations=[]
     const native=async(cell)=>{
+      if(array){
+        try{
+          const a=[null,cell],b=a
+          observations.push(0 in a,delete b[0],0 in a)
+          b[0]=await Promise.resolve(7)
+          observations.push(0 in a,a.length)
+          return a[0]+a[1]
+        }finally{observations.push(cell)}
+      }
       if(computed){
         try{
           const a={score:cell},b=a
@@ -3614,7 +3628,7 @@ for(const mode of ['alias','reference','cycle','computed','adopt-computed']) tes
     if(reference)await assert.rejects(async()=>rpc.module({...plans[0],format:oldCap}),/Invalid linked intrinsic awaited binding/)
     assert.deepEqual(published,prior)
     const [heapResult,...bindings]=await Promise.all([rpc.resume(cap,copy(edge.checkpoint),reply),...(reference?plans:[]).map((m)=>rpc.module(m))])
-    assert.deepEqual(heapResult,{heap:heap(computed?input+8:cycle?9:reference?7:11),outcome:expected})
+    assert.deepEqual(heapResult,{heap:heap(array?7:computed?input+8:cycle?9:reference?7:11),outcome:expected})
     for(const [i,{jobs,result}] of bindings.entries()){
       const before=i<2?{kind:'uninitialized'}:{kind:'number',value:1}
       const read=(j)=>j.after.cells.find(({id})=>id===port.cell).contents
