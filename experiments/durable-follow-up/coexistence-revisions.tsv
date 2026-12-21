@@ -1611,3 +1611,6 @@ rpc	2425f5ce03072c41a113ad98b867ab679f1e7f17	experiments/durable-follow-up/lexic
 rpc	2425f5ce03072c41a113ad98b867ab679f1e7f17	experiments/durable-follow-up/lexical-callable-fixtures/retained-reply/barrel.mjs	retained-callable-wire/lexical-callable-fixtures/retained-reply/barrel.mjs
 rpc	2425f5ce03072c41a113ad98b867ab679f1e7f17	experiments/durable-follow-up/lexical-callable-fixtures/retained-reply/side.mjs	retained-callable-wire/lexical-callable-fixtures/retained-reply/side.mjs
 rpc	2425f5ce03072c41a113ad98b867ab679f1e7f17	experiments/durable-follow-up/lexical-callable-fixtures/retained-reply/native.mjs	retained-callable-wire/lexical-callable-fixtures/retained-reply/native.mjs
+rpc	04ce3e812d4765a1c42b46dbf9e3522131419d3b	experiments/durable-follow-up/portable-accessor.mjs	symbol-spread-wire/portable-accessor.mjs
+rpc	c4e46249bf70de17f84d937ee7c11e9c28378e6a	experiments/durable-follow-up/portable-ts.mjs	symbol-spread-wire/portable-ts.mjs
+rpc	c4e46249bf70de17f84d937ee7c11e9c28378e6a	experiments/durable-follow-up/portable-esm.mjs	symbol-spread-wire/portable-esm.mjs

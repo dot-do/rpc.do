@@ -12660,3 +12660,97 @@ test('owned nested callable stays encapsulated across a second authorized wire a
     assert.deepEqual(published,['fulfill'])
   }finally{globalThis.fetch=saved}
 })
+
+test('registered Symbol spread emits distinct local labels and registered alias data without keys',async()=>{
+  const {lowerSymbolSpread:lower,runSymbolSpread:run}=await load('symbol-spread-wire/portable-accessor.mjs')
+  const {emitTypeScriptModuleArtifact}=await load('symbol-spread-wire/portable-ts.mjs')
+  const object=await load('object-spread-wire/portable-accessor.mjs')
+    const typed = key => `
+      import type { SymbolData } from "./types.js";
+      export function run(): unknown[] {
+        const local: symbol = Symbol("same"), other: symbol = Symbol("same"),
+          reg: symbol = Symbol.for("shared"), alias: symbol = Symbol.for("${key}"), hidden: symbol = Symbol("same");
+        const source: SymbolData = {};
+        Object.defineProperty(source, local, { value: 2, enumerable: true });
+        Object.defineProperty(source, reg, { value: 3, enumerable: true });
+        Object.defineProperty(source, other, { value: 4, enumerable: true });
+        Object.defineProperty(source, hidden, { value: 5 });
+        const copy: SymbolData = { ...source };
+        const d = Object.getOwnPropertyDescriptor(copy, local)!;
+        return [copy[local], copy[other], copy[alias], Object.hasOwn(copy, hidden), Object.keys(copy).length,
+          Reflect.ownKeys(copy).map(k => k === local ? "local" : k === reg ? "reg" : k === other ? "other" : "unknown"),
+          d.writable, d.enumerable, d.configurable];
+      }`
+    const emit = (source, shape = 'export type SymbolData = Record<symbol, number | undefined>;') => {
+      const { entry, javascript } = copy(emitTypeScriptModuleArtifact({
+        './state.ts': 'export {};', './types.ts': shape, './entry.ts': source,
+      }).moduleArtifact)
+      assert.deepEqual(Object.keys(javascript), ['./entry.js'])
+      assert.match(javascript[entry], /const copy = \{ \.\.\.source \};/)
+      assert.doesNotMatch(javascript[entry], /import|SymbolData|: symbol|!/)
+      return javascript[entry]
+    }
+    const native=key=>{
+      const local = Symbol('same'), other = Symbol('same'), reg = Symbol.for('shared')
+      const alias = Symbol.for(key), hidden = Symbol('same'), source = {}
+      Object.defineProperty(source, local, { value: 2, enumerable: true })
+      Object.defineProperty(source, reg, { value: 3, enumerable: true })
+      Object.defineProperty(source, other, { value: 4, enumerable: true })
+      Object.defineProperty(source, hidden, { value: 5 })
+      const copy = { ...source }
+      const d = Object.getOwnPropertyDescriptor(copy, local)
+      return [copy[local], copy[other], copy[alias] ?? { kind: 'undefined' },
+        Object.hasOwn(copy, hidden), Object.keys(copy).length,
+        Reflect.ownKeys(copy).map(k => k === local ? 'local' : k === reg ? 'reg' : k === other ? 'other' : 'unknown'),
+        d.writable, d.enumerable, d.configurable]
+    }
+  const old=object.lowerObjectSpread(`export function run(){
+    const source={z:3,'10':4,get x(){observe('get');return 7;},'2':5};
+    Object.defineProperty(source,'hidden',{value:9});
+    const target={set x(n){observe('set');},first:1,...source,z:8};
+    const d=Object.getOwnPropertyDescriptor(target,'x');
+    return [Object.keys(target),target.z,d.value,d.writable,d.enumerable,d.configurable,Object.hasOwn(target,'hidden')];
+  }`)
+  const variants=['shared','different'].map(key=>({owner:key,artifact:lower(emit(typed(key)))}))
+  const [a,b]=variants,forged={...a.artifact,symbols:['a','b',{},'c','d']}
+  assert.throws(()=>run(forged),/Outside/)
+  assert.throws(()=>lower(emit(typed('shared').replace(/\.map\(k => [^\n]+\),/,','))),/Outside/)
+  const observed=[]
+  const registry=createRegisteredArtifacts([...variants.map(({owner,artifact})=>({owner,artifact,profile:artifact.format,run(p){
+    const out=run(p)
+    assert(out.flat().every(v=>['number','boolean','string'].includes(typeof v)||v?.kind==='undefined'))
+    observed.push(owner)
+    return out
+  }})),{owner:'ordinary',artifact:old,profile:old.format,run:object.runObjectSpread}])
+  let requests=0
+  class Endpoint extends RpcTarget{
+    spread(owner,reader,artifact,...extra){
+      assert.equal(extra.length,0,'no caller Symbol, registry or object')
+      return registry.run(owner,reader,artifact)
+    }
+  }
+  const saved=globalThis.fetch,endpoint=new Endpoint()
+  globalThis.fetch=(url,init)=>{requests++;return newHttpBatchRpcResponse(new Request(url,init),endpoint)}
+  try{
+    const rpc=RPC(http('https://fixture.invalid/owned-symbol-spread'))
+    await assert.rejects(async()=>rpc.spread(a.owner,a.artifact.format,b.artifact),/artifact differs/)
+    await assert.rejects(async()=>rpc.spread(a.owner,a.artifact.format,forged),/artifact differs/)
+    await assert.rejects(async()=>rpc.spread(a.owner,old.format,old),/unregistered artifact owner or profile/)
+    await assert.rejects(async()=>rpc.spread(a.owner,a.artifact.format,a.artifact,{key:'local',registry:'shared'}),/no caller Symbol, registry or object/)
+    assert.deepEqual(observed,[])
+    const before=requests
+    const results=await Promise.all([...variants,{owner:'ordinary',artifact:old}].map(({owner,artifact})=>
+      rpc.spread(owner,artifact.format,artifact)))
+    assert.equal(requests-before,1)
+    assert.deepEqual(copy(results.pop()),{trace:['get'],result:[['2','10','x','first','z'],8,7,true,true,true,false]})
+    const {execFileSync}=await import('node:child_process')
+    const expected=JSON.parse(execFileSync('node',['--max-old-space-size=32','--input-type=module','-e',
+      'console.log(JSON.stringify(["shared","different"].map('+native.toString()+')))'],
+      {timeout:2000,maxBuffer:8192,encoding:'utf8',env:{PATH:process.env.PATH}}))
+    assert.deepEqual(copy(results),expected)
+    assert.deepEqual(copy(results),[3,{kind:'undefined'}].map(alias=>[
+      2,4,alias,false,0,['local','reg','other'],true,true,true,
+    ]))
+    assert.deepEqual(observed,['shared','different'])
+  }finally{globalThis.fetch=saved}
+})

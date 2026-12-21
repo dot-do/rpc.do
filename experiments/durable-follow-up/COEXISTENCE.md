@@ -1606,3 +1606,15 @@ exporting. Native Node trace and delivery checkpoints match.
 Authentic foreign-lane and previous-site permits, wrong site,
 and supplied diagnostic count refuse. The earlier immediate
 nested allocation reader remains available in the batch.
+
+### Symbol-keyed own spread
+
+Exact `04ce3e8` / `c4e4624` preserve two distinct local symbol
+keys with the same description and copy the registered key in
+insertion order. The registered alias reads 3 when its name matches;
+a separately registered different alias reads tagged undefined.
+The hidden symbol is not copied; no string keys appear in Object.keys.
+Flags, scalar values and three safe labels match native Node.
+Raw key projection and caller-supplied symbol or registry state fail
+admission; alternate valid artifact cannot be substituted. The prior
+ordinary object-spread reader remains in the opening batch.
