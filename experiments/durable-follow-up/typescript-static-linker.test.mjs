@@ -398,3 +398,65 @@ function checkModuleSeparation(result, baseline) {
   assert.doesNotMatch(executable, /"typeQueryEdges"|"semanticInputs"|"sourceMaps"|lib\.es2022/)
   return parsed
 }
+
+test('effectful module with an erased type-only cycle never evaluates unless a runtime edge remains', async () => {
+  const revision = '929d8174ded22f919832c1468a6b0929e9b9bdbb'
+  const pinned = execFileSync('git', ['--no-replace-objects', 'show', revision + ':' + linkerPath],
+    { cwd: repository, timeout: 2000, maxBuffer: 65536 })
+  const scratch = mkdtempSync(join(repository, '.static-linker-'))
+  const saved = globalThis.fetch
+  try {
+    globalThis.fetch = () => { throw Error('Unexpected transport before runtime') }
+    const file = join(scratch, 'linker.mjs')
+    writeFileSync(file, pinned, { flag: 'wx' })
+    const { compileStaticGraph, runStaticGraph, explicitRequestsGraphFormat } = await import(pathToFileURL(file))
+    const sources = {
+      './types.ts': 'export type { Remapped } from "./state.js"; export type Count = number; ' +
+        'declare function observe(value: Count): void; observe(91);',
+      './state.ts': 'import type { Count } from "./types.js"; export type Remapped = Count; ' +
+        'declare function observe(value: Count): void; export const count: Count = 7; observe(count);',
+      './entry.ts': 'import { count } from "./state.js"; declare function observe(n: number): void; observe(count);',
+    }
+    const control = { ...sources,
+      './state.ts': sources['./state.ts'].replace('import type { Count }', 'import { type Count }'),
+    }
+    const outputs = [sources, control].map((graph) => emitTypeScriptModuleArtifact(graph))
+    const [erased, preserved] = outputs
+    assert.deepEqual(erased.checkerGraph.sourceEdges.filter((edge) => edge.kind === 'type-declaration')
+      .map(({ from, resolvedSource }) => [from, resolvedSource]), [
+      ['./types.ts', './state.ts'], ['./state.ts', './types.ts'],
+    ])
+    assert.ok(!Object.hasOwn(erased.moduleArtifact.javascript, './types.js'))
+    assert.match(preserved.moduleArtifact.javascript['./state.js'], /import \{\} from "\.\/types\.js"/)
+    assert.match(preserved.moduleArtifact.javascript['./types.js'], /observe\(91\)/)
+    const plans = outputs.map(({ moduleArtifact }) => {
+      const { javascript, entry } = JSON.parse(JSON.stringify(moduleArtifact))
+      return compileStaticGraph(javascript, entry, { sourceRequests: true })
+    })
+    const expected = [
+      { status: 'ok', trace: [['./state.js', 7], ['./entry.js', 7]] },
+      { status: 'ok', trace: [['./types.js', 91], ['./state.js', 7], ['./entry.js', 7]] },
+    ]
+    assert.deepEqual(plans.map(runStaticGraph), expected)
+    class Endpoint extends RpcTarget {
+      run(bytes) {
+        const plan = JSON.parse(bytes)
+        assert.equal(plan.format, explicitRequestsGraphFormat)
+        return runStaticGraph(plan)
+      }
+    }
+    const endpoint = new Endpoint()
+    let batches = 0
+    globalThis.fetch = (url, init) => {
+      assert.equal(String(url), 'https://fixture.invalid/typed-effect-control')
+      batches++
+      return newHttpBatchRpcResponse(new Request(url, init), endpoint)
+    }
+    const rpc = RPC(http('https://fixture.invalid/typed-effect-control'))
+    assert.deepEqual(await Promise.all(plans.map((plan) => rpc.run(JSON.stringify(plan)))), expected)
+    assert.equal(batches, 1)
+  } finally {
+    globalThis.fetch = saved
+    rmSync(scratch, { recursive: true, force: true })
+  }
+})

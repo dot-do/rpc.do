@@ -60,7 +60,10 @@ test('syntax, type, and runtime profile failures stay distinct', () => {
   rejects({ './entry.ts': '// @ts-nocheck\n' + fixture['./entry.ts'] }, 'compiler-input')
   rejects({ './state.ts': fixture['./state.ts'].replace('import type { Count }', 'import { type Count }') }, 'runtime-profile')
   rejects({ './entry.ts': 'import "./types.js"; ' + fixture['./entry.ts'] }, 'runtime-profile')
-  rejects({ './types.ts': 'export type Count = number; export const unintended = 1;' }, 'runtime-profile')
+  const companion = 'export type Count = number; export const notLinked = 1;'
+  const checked = compileTypeScriptFixture({ ...fixture, './types.ts': companion })
+  assert.ok(!Object.hasOwn(checked.javascript, './types.js'))
+  rejects({ './types.ts': companion, './entry.ts': 'import "./types.js"; ' + fixture['./entry.ts'] }, 'runtime-profile')
 })
 
 test('mixed import and export-type-star retain only the emitted value graph', () => {

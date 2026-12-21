@@ -52,7 +52,6 @@ export function checkAndEraseTypeScriptFixture(sources, { emitProfile, dynamicPr
   const typeModule = './types.' + extension
   const siblingModule = './sibling.' + extension
   const entry = toJavaScript(methods[0])
-  const typeOutput = toJavaScript(typeModule)
   const outputNames = [...methods, siblingModule, typeModule].map(toJavaScript)
   const missingTarget = toJavaScript('./missing.' + extension)
   const declaration = './missing.d.' + extension
@@ -190,15 +189,6 @@ export function checkAndEraseTypeScriptFixture(sources, { emitProfile, dynamicPr
       if (result.sourceMapText) capture(outputName + '.map', result.sourceMapText)
     }
   }
-  if (emitted.has(typeOutput)) {
-    const js = ts.createSourceFile(typeOutput, emitted.get(typeOutput), options.target, true, ts.ScriptKind.JS)
-    const inert = js.statements.every((statement) =>
-      ts.isExportDeclaration(statement) && !statement.moduleSpecifier &&
-      statement.exportClause && ts.isNamedExports(statement.exportClause) &&
-      statement.exportClause.elements.length === 0)
-    if (!inert) throw new FrontendError('runtime-profile', 'Type companion emits an observable runtime module')
-  }
-
   if (programEmit) {
     // Non-verbatim emit may elide implicit imports. This fixture contract does
     // not grant that authority: require every non-explicit-type edge, in order,

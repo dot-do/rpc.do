@@ -7,8 +7,9 @@ or custom transformers. Strict checking uses `erasableSyntaxOnly` and
 `verbatimModuleSyntax`; suppression and reference directives are unsupported.
 
 The frontend emits JavaScript, then hands it to the unchanged portable ESM
-lowerer. Declaration-only dependencies disappear only when TypeScript emission
-really erases them and the companion emits nothing except an empty export.
+lowerer. Declaration-only edges disappear when TypeScript emission erases them.
+An otherwise-effectful module is omitted from the runtime bundle if no
+emitted runtime edge reaches it.
 For example, `import {type T}` can preserve a module edge even though its
 specifier is erased; do not remove that edge to make an unsupported program pass.
 Value-level imports and execution semantics remain the responsibility of the
@@ -257,3 +258,13 @@ the helper and observes only the caller's `finally` value 2. The exact emitted
 entry runs through both pinned replay and stepped backends, not native source
 evaluation. A typed declaration for an ungranted function still fails portable
 lowering: declarations supply checker facts, never runtime authority.
+
+The effectful companion test keeps the same authored `observe(91)` body and
+checker-only type cycle in both fixtures. An erased `import type` means that
+body is absent from the emitted entry's reachable bundle; explicit
+`import { type Count }` under verbatim emit leaves an empty import, and the
+same body must execute before the dependent module. The pinned
+`929d8174` linker preserves this distinction in its local interpreter and
+Cap’n Web paths, without native evaluation. Reachability follows emitted
+requests, not labels such as "types"; admitted runtime profiles still decide
+whether to accept the resulting graph.
