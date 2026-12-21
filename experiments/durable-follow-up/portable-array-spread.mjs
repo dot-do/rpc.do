@@ -294,6 +294,7 @@ export function runDefaultsFromSpread(artifact){
 }
 
 const bindingFormat='portable-array-binding-defaults/1'
+const earlierBindingFormat='portable-array-binding-defaults/2'
 const bindingGrammar=parse(`export function run(forward){
   let b=90;
   try{
@@ -306,9 +307,49 @@ const bindingGrammar=parse(`export function run(forward){
   }catch(error){return [error instanceof ReferenceError,b];}
 }`)
 
+function lowerEarlierBindings(file){
+  const [fn]=file.statements
+  need(file.statements.length===1&&ts.isFunctionDeclaration(fn)&&fn.name?.text==='run'&&
+    !fn.asteriskToken&&!fn.type&&!fn.typeParameters&&!fn.parameters.length&&fn.body?.statements.length===2&&
+    fn.modifiers?.length===1&&fn.modifiers[0].kind===ts.SyntaxKind.ExportKeyword)
+  const [stmt,ret]=fn.body.statements
+  need(ts.isVariableStatement(stmt)&&!stmt.modifiers&&stmt.declarationList.declarations.length===1&&
+    [ts.NodeFlags.Let,ts.NodeFlags.Const].includes(stmt.declarationList.flags&ts.NodeFlags.BlockScoped))
+  const [decl]=stmt.declarationList.declarations
+  need(!decl.type&&!decl.exclamationToken&&ts.isArrayBindingPattern(decl.name)&&decl.name.elements.length===2&&
+    decl.initializer&&ts.isArrayLiteralExpression(decl.initializer)&&decl.initializer.elements.length<=2&&
+    decl.initializer.elements.every(ts.isOmittedExpression))
+  const [a,b]=decl.name.elements
+  for(const element of [a,b])need(ts.isBindingElement(element)&&ts.isIdentifier(element.name)&&
+    !element.dotDotDotToken&&!element.propertyName&&element.initializer&&!['observe'].includes(element.name.text))
+  need(a.name.text!==b.name.text)
+  function unwrap(node,label){
+    if(!ts.isParenthesizedExpression(node))return {node,observed:false}
+    const x=node.expression
+    need(ts.isBinaryExpression(x)&&x.operatorToken.kind===ts.SyntaxKind.CommaToken&&
+      ts.isCallExpression(x.left)&&!x.left.questionDotToken&&!x.left.typeArguments&&
+      ts.isIdentifier(x.left.expression)&&x.left.expression.text==='observe'&&x.left.arguments.length===1&&
+      ts.isStringLiteral(x.left.arguments[0])&&x.left.arguments[0].text===label)
+    return {node:x.right,observed:true}
+  }
+  const first=unwrap(a.initializer,'a'),second=unwrap(b.initializer,'b')
+  const e=second.node
+  function literal(n){
+    need(ts.isNumericLiteral(n)&&/^(0|[1-9][0-9]{0,2})$/.test(n.getText(file)))
+    return Number(n.text)
+  }
+  need(ts.isBinaryExpression(e)&&e.operatorToken.kind===ts.SyntaxKind.PlusToken&&
+    ts.isIdentifier(e.left)&&e.left.text===a.name.text)
+  need(ts.isReturnStatement(ret)&&ret.expression&&ts.isArrayLiteralExpression(ret.expression)&&
+    ret.expression.elements.length===2&&ret.expression.elements.every((n,i)=>ts.isIdentifier(n)&&n.text===[a,b][i].name.text))
+  return Object.freeze({format:earlierBindingFormat,first:literal(first.node),offset:literal(e.right),
+    holes:decl.initializer.elements.length,observeFirst:first.observed,observeSecond:second.observed})
+}
+
 export function lowerBindingDefaults(source){
   need(typeof source==='string'&&source.length<=850)
   const file=parse(source),values=[]
+  if(file.statements[0]?.parameters?.length===0)return lowerEarlierBindings(file)
   function compare(want,got){
     need(want.kind===got.kind)
     if(ts.isNumericLiteral(want)){
@@ -327,19 +368,31 @@ export function lowerBindingDefaults(source){
 }
 
 export function runBindingDefaults(artifact,forward){
+  need(artifact&&typeof artifact==='object'&&!types.isProxy(artifact))
+  if(Object.hasOwn(artifact,'holes')){
+    const [format,first,offset,holes,observeFirst,observeSecond]=fields(artifact,
+      ['format','first','offset','holes','observeFirst','observeSecond'])
+    need(format===earlierBindingFormat&&[first,offset,holes].every(integer)&&holes<=2&&
+      typeof observeFirst==='boolean'&&typeof observeSecond==='boolean'&&forward===undefined)
+    const defaults=[['value',first],['eager','+',['parameter',0],['value',offset]]]
+    return runOrderedArrayBinding(holes,defaults,[observeFirst,observeSecond])
+  }
   const [format,outer,later,first,offset]=fields(artifact,['format','outer','later','first','offset'])
   need(format===bindingFormat&&[outer,later,first,offset].every(integer)&&typeof forward==='boolean')
-  const source={length:1,slots:[{present:false}]},cursor={index:0,done:false}
-  const trace=[],bindings=[]
   const defaults=forward?[['parameter',1],['value',later]]:
     [['value',first],['eager','+',['parameter',0],['value',offset]]]
-  for(let i=0;i<2;i++){
+  return runOrderedArrayBinding(1,defaults,[true,true],outer)
+}
+
+function runOrderedArrayBinding(holes,defaults,observations,outer){
+  const source={length:holes,slots:Array.from({length:holes},()=>({present:false}))},cursor={index:0,done:false}
+  const trace=[],bindings=[]
+  for(let i=0;i<defaults.length;i++){
     const next=advanceArrayCursor(source,cursor,undefinedValue)
     let value=next.value
     if(value===undefinedValue){
-      trace.push(i===0?'a':'b')
-      // This recipe's lexical bindings are installed as a namespace up front.
-      // Only initialized slots are in bindings; TDZ never falls back to outer b.
+      if(observations[i])trace.push(i===0?'a':'b')
+      // Slots absent from bindings are lexically uninitialized, not outer reads.
       const evaluated=evaluateDefaultExpression(defaults[i],bindings,null,need)
       if(evaluated.error)return {result:[evaluated.error.error==='ReferenceError',outer],trace}
       value=evaluated.value

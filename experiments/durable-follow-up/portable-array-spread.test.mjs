@@ -144,3 +144,20 @@ test('lexical destructuring defaults see earlier bindings but not a shadowed lat
  assert.throws(()=>lowerBindingDefaults(input.replace("observe('a')","outside('a')")),/Outside/)
  assert.throws(()=>runBindingDefaults(plan,1),/Outside/)
 })
+
+test('independent earlier-default lexical pattern admits pure and observed source without a forward branch',async()=>{
+ const {lowerBindingDefaults,runBindingDefaults}=await import('./portable-array-spread.mjs')
+ const source=`export function run(){
+  let [a=3,b=a+4]=[,];
+  return [a,b];
+ }`
+ const [a=3,b=a+4]=[,]
+ const artifact=JSON.parse(JSON.stringify(lowerBindingDefaults(source)))
+ assert.equal(artifact.format,'portable-array-binding-defaults/2')
+ assert.deepEqual(runBindingDefaults(artifact),{result:[a,b],trace:[]})
+ const observed=source.replace('a=3','a=(observe("a"),3)').replace('b=a+4','b=(observe("b"),a+4)')
+ assert.deepEqual(runBindingDefaults(lowerBindingDefaults(observed)),{result:[a,b],trace:['a','b']})
+ assert.throws(()=>lowerBindingDefaults(source.replace('b=a+4','b=b+4')),/Outside/)
+ assert.throws(()=>runBindingDefaults({...artifact,holes:3}),/Outside/)
+ assert.throws(()=>runBindingDefaults(artifact,false),/Outside/)
+})
