@@ -2137,3 +2137,14 @@ rather than just a synthetic host iteration count. Earlier synchronous
 counted/controlled for and owned async loop artifacts/maps remain byte
 identical in the same batch. Missing source bounds, forged cap and
 caller fuel/authority are not admitted.
+
+### Post-test do-while on the common counted runtime
+
+Pin `6f8f509a66bf6787cb67cad9fbcb94a71c5c6b16`. Zero input runs one
+body and decrements the actual counter 0→−1, unlike the old pre-test
+while. Both match their own authored native traces, with positive
+clamped inputs unchanged in iteration count. Existing while and for
+control artifacts/maps and async loop results retain compatibility
+in the same local batch. Replacing the post-test opcode with the
+pre-test form violates source verification and registered artifact
+identity; callers cannot choose fuel.
