@@ -27854,3 +27854,118 @@ test('Async-from-Sync adapter separates value-close from awaited return in one C
     assert.equal(status,latest.result.status);assert.deepEqual(ran,[...lanes.keys()])
   }finally{globalThis.fetch=saved}
 })
+
+test('owned Error identity survives catch, rethrow and cleanup in one Cap’n Web batch',async()=>{
+  const reader=await load('owned-error67-wire/linked-module-envelope.mjs')
+  const {compileStaticGraph:compile}=await load('owned-error67-wire/static-esm-graph.mjs')
+  const {default:ts}=await import('typescript')
+  const oldReader=await load('owned-custom66-wire/linked-module-envelope.mjs')
+  const {compileStaticGraph:compileOld}=await load('owned-custom66-wire/static-esm-graph.mjs')
+  const entry='./entry.mjs',dir='owned-error67-wire/lexical-callable-fixtures/owned-record/array-loop-owned-error'
+  const read=(path,names)=>Object.fromEntries(names.map(name=>[name,readFileSync(resolve(root,path,name),'utf8')]))
+  const port=name=>({exportRead:{module:entry,export:name,cell:entry+':'+name,type:'number'}})
+  const options={ownedRecords:'owned-error-catch'}
+  const capture=(runtime,compiler,source,options,selected)=>{
+    const envelope=runtime.lowerLinkedModuleEnvelope(compiler(source,entry,options))
+    const machine=runtime.createLinkedModuleStepper(envelope,selected),prefix=[]
+    for(let step;(step=machine.step());)prefix.push(step)
+    return {plan:{descriptor:runtime.describeLinkedModuleCapability(envelope),envelope},result:machine.result(),selected,
+      witness:{format:runtime.linkedReplayWitnessFormat,envelope,prefix:copy(prefix)}}
+  }
+  const priorSource=read('owned-custom66-wire/lexical-callable-fixtures/owned-record/custom-async-from-sync/break/emitted',[entry])
+  const previous={ownedRecords:'owned-async-from-sync'}
+  const prior=capture(reader,compile,priorSource,previous,port('latest'))
+  assert.equal(JSON.stringify(prior),JSON.stringify(capture(oldReader,compileOld,priorSource,previous,port('latest'))))
+  assert.equal(ts.version,'5.9.3')
+  const tsOptions={strict:true,types:[],lib:['lib.es2022.d.ts'],libReplacement:false,target:ts.ScriptTarget.ES2022,
+    module:ts.ModuleKind.ESNext,moduleResolution:ts.ModuleResolutionKind.Bundler,verbatimModuleSyntax:true,erasableSyntaxOnly:true,
+    isolatedModules:true,sourceMap:true,inlineSources:true,noEmitOnError:true}
+  const {execFileSync}=await import('node:child_process')
+  const lanes=new Map()
+  const common=[5,'pulse-1',70,'pulse-2',71,8,'pulse-3']
+  for(const [mode,suffix,selected] of [
+    ['primary',[7,'pulse-4','TypeError',61,70,'pulse-5',71],'first'],
+    ['other',[7,'pulse-4','TypeError',62,70,'pulse-5',71],'second'],
+    ['cleanup-reject',[7,'pulse-4','TypeError',61,70,'pulse-5'],'first'],
+    ['success',[70,'pulse-4',71,99,'pulse-5',70,71,8],undefined],
+  ]){
+    const program=ts.createProgram([resolve(root,dir,mode,'typed/entry.mts')],tsOptions)
+    assert.deepEqual(ts.getPreEmitDiagnostics(program),[])
+    const source={}
+    assert.equal(program.emit(undefined,(file,data)=>{if(file.endsWith('.mjs'))source[entry]=data}).emitSkipped,false)
+    assert.deepEqual(source,read(dir+'/'+mode+'/emitted',[entry]))
+    const native=JSON.parse(execFileSync('node',['--max-old-space-size=32',resolve(root,dir,'native.mjs'),mode],
+      {timeout:2000,maxBuffer:8192,env:{PATH:process.env.PATH}}))
+    assert.deepEqual(native.trace,[...common,...suffix])
+    const lane=capture(reader,compile,source,options,port('latest')),prefix=lane.witness.prefix
+    assert.equal(lane.plan.descriptor.capability,'portable-linked-module-owned-array-continuation/9')
+    const shape=lane.plan.descriptor.ownedComposition,signals=prefix.flatMap(step=>step.signals)
+    const descriptor={kind:'owned-error',name:'TypeError',cause:7}
+    const identities=['first','second'].map(name=>({...descriptor,identity:entry+':'+name}))
+    assert.deepEqual(shape.ownedErrorCells,identities.map(v=>v.identity))
+    assert.deepEqual(shape.ownedErrorCells.map(id=>prefix[0].after.cells.find(cell=>cell.id===id).contents),identities)
+    assert.deepEqual(lane.result.trace.map(([,v])=>v),native.trace.filter(v=>typeof v!=='string'||!v.startsWith('pulse-')))
+    assert.equal(lane.result.output?.value,native.output)
+    assert.deepEqual(lane.result.rejection,native.rejection)
+    const gate=reader.createLinkedModuleStepper(lane.plan.envelope,lane.selected)
+    for(let step;(step=gate.step());){
+      if(step.after.intrinsicDependency.queue.length)assert.throws(()=>gate.result(),/still has queued/)
+    }
+    if(selected){
+      const bound=identities[selected==='first'?0:1]
+      assert.deepEqual(signals.filter(signal=>signal.kind==='owned-loop-catch').map(signal=>signal.value),[bound])
+      const waiting=prefix.find(step=>step.after.ownedLoop?.catcher).after.ownedLoop.catcher
+      assert.deepEqual([waiting.origin.region,waiting.bound],['body',bound])
+      assert.deepEqual(prefix.find(step=>step.after.ownedLoop?.cleanup?.pending.kind==='throw').after.ownedLoop.cleanup.pending.value,bound)
+      const propagated=signals.find(signal=>signal.kind==='owned-loop-propagate-rejection')
+      assert.deepEqual([propagated.origin.region,propagated.value],mode==='cleanup-reject'?
+        ['outer-cleanup',99]:['catch',{...descriptor,identity:entry+':'+native.identity}])
+      for(const expr of ['reason.stack','reason.message','reason']){
+        const exposed=source[entry].replace('observe(reason.name);','observe('+expr+');')
+        assert.notEqual(exposed,source[entry])
+        assert.throws(()=>compile({[entry]:exposed},entry,options),/Invalid bounded owned async/)
+      }
+    }else assert(!signals.some(signal=>signal.kind==='owned-loop-catch'))
+    lanes.set(mode,lane)
+  }
+  lanes.set('prior',prior)
+  const latest=lanes.get('primary'),other=lanes.get('other')
+  assert.deepEqual(latest.result.rejection,other.result.rejection)
+  assert.notDeepEqual(latest.witness.prefix,other.witness.prefix)
+  const forged=copy(latest.plan);forged.descriptor.capability=prior.plan.descriptor.capability
+  const host=port('first')
+  const changed=copy(latest.witness)
+  changed.prefix.find(step=>step.after.ownedLoop?.catcher).after.ownedLoop.catcher.bound.identity=entry+':second'
+  const retargeted=copy(latest.witness);retargeted.prefix=copy(other.witness.prefix)
+  const ran=[]
+  function bind(name,plan){
+    const lane=lanes.get(name);assert(lane)
+    assert.deepEqual(plan,lane.plan,'wrong registered composed artifact');return lane
+  }
+  class Endpoint extends RpcTarget{
+    run(name,plan,selected){
+      const lane=bind(name,plan);assert.deepEqual(selected,lane.selected,'wrong scalar composition port')
+      const value=reader.runLinkedModuleDispatch(plan,selected);ran.push(name);return value
+    }
+    inspect(name,plan,witness){
+      const lane=bind(name,plan),accepted=reader.replayLinkedModulePrefix(plan.envelope,witness,lane.selected)
+      assert.deepEqual(accepted.result,lane.result);return accepted.result.status
+    }
+  }
+  const saved=globalThis.fetch,endpoint=new Endpoint();let requests=0
+  globalThis.fetch=(url,init)=>{requests++;return newHttpBatchRpcResponse(new Request(url,init),endpoint)}
+  try{
+    const rpc=RPC(http('https://fixture.invalid/owned-error-catch-mixed'))
+    const [results,status]=await Promise.all([
+      Promise.all([...lanes].map(([name,lane])=>rpc.run(name,lane.plan,lane.selected))),
+      rpc.inspect('primary',latest.plan,latest.witness),
+      assert.rejects(async()=>rpc.inspect('primary',latest.plan,other.witness),/envelope mismatch/),
+      assert.rejects(async()=>rpc.inspect('primary',latest.plan,changed),/mismatch/i),
+      assert.rejects(async()=>rpc.inspect('primary',latest.plan,retargeted),/mismatch/i),
+      assert.rejects(async()=>rpc.run('primary',forged,latest.selected),/wrong registered composed artifact/),
+      assert.rejects(async()=>rpc.run('primary',latest.plan,host),/wrong scalar composition port/),
+    ])
+    assert.equal(requests,1);assert.deepEqual(copy(results),[...lanes.values()].map(lane=>lane.result))
+    assert.equal(status,latest.result.status);assert.deepEqual(ran,[...lanes.keys()])
+  }finally{globalThis.fetch=saved}
+})
