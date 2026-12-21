@@ -626,3 +626,9 @@ readers and an unrelated operation in one mixed batch. Owner-fixed reply
 grants exercise both delivery orders. Tail rejection still allows its
 independent sibling to respond. Caller grant replacement, snapshot
 injection, and dependency coupling are rejected without publication.
+
+A bounded outer DAG joins the two prior open SCC readers in the mixed
+batch. Three replies can be delivered in reverse readiness order. An
+alternate source adds a synchronous transitive prerequisite, while branch
+observations still wait for stage settlement. Wrong third owner and reader
+profiles are refused without publication.

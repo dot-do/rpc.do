@@ -4065,6 +4065,7 @@ test('open SCC wire sessions isolate serial tail and root ownership across a mix
     createLinkedModuleStepper:stepper}=await load('open-linked/linked-module-envelope.mjs')
   const cap='portable-linked-module-two-await-open-scc/1'
   const siblingCap='portable-linked-module-two-await-open-sibling/1'
+  const dagCap='portable-linked-module-open-scc-async-dag/1'
   const old='portable-linked-module-one-await-open-scc/1'
   const names=[...['ok','tailreject','rootreject'].map((name)=>'async-open-two-'+name),
     'async-open-sibling-ok','async-open-sibling-ok','async-open-sibling-reject']
@@ -4076,14 +4077,22 @@ test('open SCC wire sessions isolate serial tail and root ownership across a mix
     ['c','root','tail','leaf','sibling'].map((m)=>['./'+m+'.js',
       readFileSync(resolve(root,'open-linked/ring-esm-fixtures',dir,m+'.js'),'utf8')])),
     './c.js',{asyncDag:dir.includes('sibling')?'async-open-sibling-scc':'async-open-two-scc',namespaces:true})))
+  const dagSource=Object.fromEntries(['c','root','tail','leaf','sibling','branch','stage','boot'].map((m)=>['./'+m+'.js',
+    readFileSync(resolve(root,'open-linked/ring-esm-fixtures/async-open-dag',m+'.js'),'utf8')]))
+  const alternate={...dagSource,'./stage.js':dagSource['./stage.js'].replace("'./boot.js'","'./relay.js'"),
+    './relay.js':"import { boot as upstream } from './boot.js'; export const boot = upstream; observe(44);"}
+  for(const source of [dagSource,alternate])plans.push(lower(compile(source,'./c.js',{asyncDag:'async-open-dag-scc',namespaces:true})))
+  grants.push(['./stage.js','./tail.js','./sibling.js'].map((owner)=>({owner,fulfilled:true})),
+    ['./stage.js','./sibling.js','./tail.js'].map((owner)=>({owner,fulfilled:true})))
+  const capability=(index)=>index<3?cap:index<6?siblingCap:dagCap
   const port={module:'./c.js',export:'latest',cell:'./tail.js:val',type:'number'}
   const owners=new Map(),published=[]
   let requests=0
   class Endpoint extends RpcTarget{
-    capabilities(){return [cap,siblingCap]}
+    capabilities(){return [cap,siblingCap,dagCap]}
     start(version,plan,index,...supplied){
       assert.equal(supplied.length,0,'only owner can set delivery grant')
-      assert.equal(version,index<3?cap:siblingCap)
+      assert.equal(version,capability(index))
       assert.equal(describe(plan).capability,version)
       assert.deepEqual(plan,plans[index],'plan not admitted for owner')
       assert(!owners.has(index))
@@ -4112,7 +4121,7 @@ test('open SCC wire sessions isolate serial tail and root ownership across a mix
   globalThis.fetch=(url,init)=>{requests++;return newHttpBatchRpcResponse(new Request(url,init),endpoint)}
   try{
     const rpc=RPC(http('https://fixture.invalid/open-two-await-scc'))
-    assert.deepEqual(await rpc.capabilities(),[cap,siblingCap])
+    assert.deepEqual(await rpc.capabilities(),[cap,siblingCap,dagCap])
     await assert.rejects(async()=>rpc.start(old,plans[0],0))
     await assert.rejects(async()=>rpc.start(cap,{...plans[0],format:old},0),/requires one await/)
     const wrong=copy(plans[0]),rootModule=wrong.modules.find(({url})=>url==='./root.js')
@@ -4123,11 +4132,15 @@ test('open SCC wire sessions isolate serial tail and root ownership across a mix
     coupled.modules.find(({url})=>url==='./sibling.js').requests.push('./root.js')
     await assert.rejects(async()=>rpc.start(siblingCap,coupled,3),/independently awaiting entry sibling/)
     await assert.rejects(async()=>rpc.start(siblingCap,plans[3],3,grants[4]),/only owner can set delivery grant/)
+    await assert.rejects(async()=>rpc.start(siblingCap,plans[6],6))
+    await assert.rejects(async()=>rpc.start(dagCap,plans[6],6,[...grants[6].slice(0,2),{owner:'./boot.js',fulfilled:true}]),/only owner can set delivery grant/)
+    assert.throws(()=>stepper(plans[6],{exportRead:port,fixtureReplies:[...grants[6].slice(0,2),{owner:'./boot.js',fulfilled:true}]}),
+      /Invalid fixture reply sequence/)
     assert.deepEqual(published,[])
     const before=requests
-    const started=await Promise.all([...plans.map((p,i)=>rpc.start(i<3?cap:siblingCap,p,i)),rpc.sibling()])
+    const started=await Promise.all([...plans.map((p,i)=>rpc.start(capability(i),p,i)),rpc.sibling()])
     assert.equal(requests-before,1)
-    assert.equal(started[6],17)
+    assert.equal(started[plans.length],17)
     await assert.rejects(async()=>rpc.advance(0,0,started[1].initial),/cannot submit a snapshot/)
     await assert.rejects(async()=>rpc.advance(1,1),/wrong owned transition/)
     const histories=plans.map(()=>[]),results=[]
@@ -4143,6 +4156,35 @@ test('open SCC wire sessions isolate serial tail and root ownership across a mix
     }
     assert.equal(results.filter(Boolean).length,plans.length)
     for(const [i,prefix] of histories.entries()){
+      if(i>=6){
+        assert.deepEqual(prefix[0].after.queue.filter(({kind})=>kind==='resume').map(({url})=>url),
+          ['./tail.js','./sibling.js','./stage.js'])
+        const resumes=prefix.filter(({job})=>job.kind==='resume')
+        assert.deepEqual(resumes.map(({job})=>job.url),grants[i].map(({owner})=>owner))
+        const observations=[], prefixes=[]
+        for(const item of prefix){
+          if(item.job.kind==='resume')prefixes.push([...observations])
+          observations.push(...item.signals.filter(({kind})=>kind==='observe').map(({value})=>value.value))
+        }
+        const {trace,output,status}=results[i]
+        assert.equal(status,'ok')
+        assert.deepEqual(output,{...port,value:8})
+        assert.deepEqual(trace.map(([,v])=>v),observations)
+        const beforeStage=prefix.findIndex(({job})=>job.kind==='resume'&&job.url==='./stage.js')
+        assert(!prefix.slice(0,beforeStage).some(({signals})=>signals.some(({kind,module})=>kind==='observe'&&module==='./branch.js')))
+        assert(prefix.slice(beforeStage+1).some(({signals})=>signals.some(({kind,module})=>kind==='observe'&&module==='./branch.js')))
+        if(i===6){
+          const native=JSON.parse(execFileSync('node',['--max-old-space-size=32',
+            resolve(root,'open-linked/ring-esm-fixtures/native-async-open-dag.mjs')],
+            {timeout:2000,maxBuffer:8192,env:{PATH:process.env.PATH}}))
+          assert.deepEqual({prefixes,trace:observations,latest:output.value},native)
+        }else{
+          assert(prefixes[0].includes(44),'new synchronous prerequisite ran before stage awaited')
+          assert.deepEqual(prefixes[1].slice(-2),[9,9])
+          assert.equal(prefixes[2].at(-1),6)
+        }
+        continue
+      }
       if(i>=3){
         const resolved=prefix.filter(({job})=>job.kind==='resume')
         assert.deepEqual(resolved.map(({job})=>job.url),grants[i].map(({owner})=>owner))
