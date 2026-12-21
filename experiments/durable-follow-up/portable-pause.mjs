@@ -353,8 +353,19 @@ export function lowerPause(source, { functionPort = false, sync = false, settled
       }
       if (op === '=' && heapArrayLength && ts.isPropertyAccessExpression(n.left) &&
           heapBinding(n.left.expression) >= 0 && n.left.name.text === 'length') {
-        need(!n.left.questionDotToken && ts.isNumericLiteral(n.right) && /^[0-3]$/.test(n.right.getText()))
-        instructions.push(['heapArrayResize',[heapBinding(n.left.expression),Number(n.right.text)]])
+        need(!n.left.questionDotToken)
+        const binding=heapBinding(n.left.expression)
+        const text=n.right.getText()
+        if (ts.isNumericLiteral(n.right) && /^[0-3]$/.test(text))
+          instructions.push(['heapArrayResize',[binding,Number(text)]])
+        else {
+          if (/^-?(?:0|[1-9][0-9]{0,9})(?:\.[0-9]{1,6})?$/.test(text)) {
+            const value=Number(text)
+            need(Number.isFinite(value) && Math.abs(value) <= 4294967296 && !Object.is(value,-0))
+            instructions.push(['heapArrayLengthNumber',value])
+          } else emit(instructions,n.right,depth+1)
+          instructions.push(['heapArrayResizeDynamic',binding])
+        }
         return
       }
       if (op === '=' && heapArrayElement(n.left)) {
@@ -831,8 +842,8 @@ function validatePlan(plan, functionPort = false, settledAwait = false) {
         next(depth)
       } else if (op.startsWith('heapArray')) {
         need(functionPort && settledAwait && row.length === 2 &&
-          (op === 'heapArrayAlloc' ? depth >= arg : op === 'heapArrayWrite' ? depth >= 1 : true))
-        next(depth + (op === 'heapArrayAlloc' ? -arg : op === 'heapArrayWrite' ? 0 : 1))
+          (op === 'heapArrayAlloc' ? depth >= arg : ['heapArrayWrite','heapArrayResizeDynamic'].includes(op) ? depth >= 1 : true))
+        next(depth + (op === 'heapArrayAlloc' ? -arg : ['heapArrayWrite','heapArrayResizeDynamic'].includes(op) ? 0 : 1))
       } else if (op.startsWith('heapComputed')) {
         need(functionPort && settledAwait && (op === 'heapComputedWrite' || op === 'heapComputedSelect' ? depth >= 1 : true))
         next(depth + (op === 'heapComputedSelect' ? -1 : op === 'heapComputedRead' ? 1 : 0))

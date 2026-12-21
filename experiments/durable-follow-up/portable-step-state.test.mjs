@@ -2258,9 +2258,38 @@ test('array length truncation and regrowth keep aliases and do not resurrect slo
   forged.heap.objects[0].slots[2]={present:true,value:8}
   assert.throws(()=>resumeSteppedPauseFunction(plan,forged,reply),/Outside/)
   assert.deepEqual(resumeSteppedPauseFunction(plan,clone(grown.checkpoint),reply),expected)
-  for(const invalid of ['4','-1','cell','1.5'])
+  for(const invalid of ["'length'",'{}','[]'])
     assert.throws(()=>lowerPause(source.replace('b.length=3','b.length='+invalid),options),/Outside/)
   const forgedPlan=clone(plan)
   forgedPlan.instructions.find(([op])=>op==='heapArrayResize')[1][1]=4
   assert.throws(()=>startSteppedPauseFunction(forgedPlan,4),/Outside/)
+})
+
+test('dynamic length distinguishes RangeError from valid lengths outside the profile', async () => {
+  const {startSteppedPauseFunction,resumeSteppedPauseFunction}=await import('./portable-step-state.mjs')
+  const options={functionPort:true,settledAwait:true}
+  const source=(rhs,guard='')=>"export async function run(cell){try{const a=[cell,null,8], b=a; b.length = "+rhs+
+    "; return a.length;}"+guard+"finally{observe(await pause('cleanup'));}}"
+  for(const [rhs,num] of [['-1',-1],['1.5',1.5],["await pause('length')",-1],["await pause('length')",2]]){
+    const plan=clone(lowerPause(source(rhs),options))
+    const a=[4,null,8]
+    let expected
+    try {a.length=num;expected={kind:'return',value:a.length}}
+    catch(error){assert(error instanceof RangeError);expected={kind:'throw',value:null,error:error.name}}
+    let edge=startSteppedPauseFunction(plan,4)
+    if(rhs.startsWith('await')){
+      assert.equal(edge.label,'length')
+      assert.deepEqual(edge.checkpoint.heap.objects[0].slots.map(x=>x.value),[4,null,8])
+      edge=resumeSteppedPauseFunction(plan,clone(edge.checkpoint),{step:edge.step,kind:'resolve',value:num})
+    }
+    assert.equal(edge.label,'cleanup')
+    assert.deepEqual(edge.checkpoint.pending,expected)
+    assert.deepEqual(edge.checkpoint.heap.objects[0].slots.map(x=>x.value),a)
+    assert.deepEqual(resumeSteppedPauseFunction(plan,clone(edge.checkpoint),{step:edge.step,kind:'resolve',value:9}),
+      {result:expected,observations:[9]})
+  }
+  const catchable=lowerPause(source('-1','catch{return 77;}'),options)
+  assert.deepEqual(startSteppedPauseFunction(catchable,4).checkpoint.pending,{kind:'return',value:77})
+  const outside=lowerPause(source('4','catch{return 77;}'),options)
+  assert.throws(()=>startSteppedPauseFunction(outside,4),/Outside/)
 })

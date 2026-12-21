@@ -68,11 +68,13 @@ function admit(plan) {
           depth-=arg
         } else {
           need(arrayLength > 0)
-          if (op === 'heapArrayLength') need(arg === 0 || arg === 1)
+          if (op === 'heapArrayLength' || op === 'heapArrayResizeDynamic') need(arg === 0 || arg === 1)
+          else if (op === 'heapArrayLengthNumber') need(typeof arg === 'number' && Number.isFinite(arg) &&
+            Math.abs(arg) <= 4294967296 && !Object.is(arg,-0) && rows[index+1]?.[0] === 'heapArrayResizeDynamic')
           else need(['heapArrayRead','heapArrayWrite','heapArrayHas','heapArrayDelete','heapArrayResize'].includes(op) &&
             Array.isArray(arg) && arg.length === 2 && [0,1].includes(arg[0]) &&
             Number.isInteger(arg[1]) && arg[1] >= 0 && arg[1] < (op === 'heapArrayResize' ? 4 : 3))
-          if (op === 'heapArrayWrite') need(depth >= 1)
+          if (op === 'heapArrayWrite' || op === 'heapArrayResizeDynamic') need(depth >= 1)
           else depth++
         }
         continue
@@ -262,6 +264,12 @@ function codeSection(plan, phase, caller) {
   return [plan.handler, body + cleanup + (plan.helper?.length ?? 0)]
 }
 
+function resizeArray(array,length) {
+  if (length < array.length) array.slots.splice(length)
+  while (array.slots.length < length) array.slots.push({present:false})
+  array.length=length
+}
+
 function advance(plan, state, reply) {
   need(state.outcome === null && state.steps < executionStepLimit)
   const { phase, pc, operands, reaction } = state.frame
@@ -398,14 +406,25 @@ function advance(plan, state, reply) {
       need(values.every((value) => value === null || typeof value === 'boolean' || integer(value)))
       state.heap = {bindings:[0,0],objects:[{id:0,kind:'array',length:arg,slots:values.map(value=>({present:true,value}))}]}
     } else if (op === 'heapArrayLength') operands.push(state.heap.objects[objectId(arg)].length)
+    else if (op === 'heapArrayLengthNumber') operands.push(arg)
+    else if (op === 'heapArrayResizeDynamic') {
+      const array=state.heap.objects[objectId(arg)]
+      const length=operands.at(-1)
+      need(typeof length === 'number')
+      if (!Number.isInteger(length) || length < 0 || length > 0xffffffff) {
+        leave(plan,state,{...completion('throw',null),error:'RangeError'})
+        state.steps++
+        return null
+      }
+      need(length <= 3)
+      resizeArray(array,length)
+    }
     else if (typeof op === 'string' && op.startsWith('heapArray')) {
       const array=state.heap.objects[objectId(arg[0])]
       const slot=array.slots[arg[1]]
       if(op === 'heapArrayResize') {
         const length=arg[1]
-        if (length < array.length) array.slots.splice(length)
-        while (array.slots.length < length) array.slots.push({present:false})
-        array.length=length
+        resizeArray(array,length)
         operands.push(length)
       } else if(op === 'heapArrayDelete') {
         if (slot) array.slots[arg[1]]={present:false}

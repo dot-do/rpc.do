@@ -638,3 +638,11 @@ the deleted scalars. The array ID and aliases do not change. An
 out-of-length literal presence check is false; direct reads or index
 writes outside the current length remain unsupported. Dynamic length
 coercion and generalized sparse methods are outside this profile.
+
+Length assignment can also use a bounded numeric expression, including
+a fixture pause result and decimal numeric literals. A negative,
+noninteger, or out-of-uint32 number produces a catchable tagged
+RangeError before any length or slot mutation. A valid ECMAScript
+length above the profile cap is instead an out-of-profile abort.
+The accepted domain is numeric; string, object, and nonnumeric
+coercions do not run.
