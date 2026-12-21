@@ -1917,3 +1917,13 @@ default; the native traces identify each strict branch. Earlier
 parameter TDZ and unary plans/maps remain byte-identical. Wrong-owner
 artifacts, nullable input directed to a numeric-only callee, ambiguous
 arithmetic, and caller argument data are not admitted.
+
+### Typed Boolean and null live callable exports
+
+Pin `87775ce8daf9e611b3111abbc247a77c11a609ad`. Receiver-owned
+export readers see uninitialized cells before entry execution, then
+publish present typed false and null; neither is absent or numeric.
+Native trace independently distinguishes true, false, and null.
+Numeric misuse and forged result typing fail admission, with no
+caller coercion or selection. Older numeric and nullable tuple readers
+coexist byte-identically and match native projections.
