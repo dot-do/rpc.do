@@ -2,7 +2,7 @@ import { controlCompletion, normalCompletion, throwCompletion } from './language
 
 // Body blocks share the completion vocabulary of ordinary call control flow.
 // No body operation can synthesize or replace the owned cursor.
-export function runOwnedForOfBody({ observe, evaluate, set }, body, value) {
+export function runOwnedForOfBody({ observe, evaluate, set, writeScalar }, body, value) {
   function block(statements, bound) {
     for (const [tag, a, b, c, d] of statements) {
       const get = value => value[0] === 'iteration-value' ? bound : evaluate(value)
@@ -11,6 +11,7 @@ export function runOwnedForOfBody({ observe, evaluate, set }, body, value) {
         if (done.kind !== 'normal') return done
       } else if (tag === 'observe') observe(get(a))
       else if (tag === 'set') set(a, b, () => get(c))
+      else if (tag === 'write-scalar') writeScalar(a,get(b))
       else if (tag === 'throw') return throwCompletion({reason:'number',value:get(a),origin:{kind:'owned-for-of'}})
       else if (tag === 'break' || tag === 'continue') return controlCompletion(tag)
       else throw Error('Unrecognized owned iterator body instruction')

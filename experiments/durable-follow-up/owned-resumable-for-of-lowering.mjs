@@ -1,3 +1,6 @@
+import { lowerOwnedIterator } from './owned-iterator-lowering.mjs'
+import { ownedRecordName } from './owned-record.mjs'
+import { resumableIteratorGraphFormat } from './owned-resumable-custom-iterator.mjs'
 import ts from 'typescript'
 import { loopAwaitCatchFinallyGraphFormat, loopCatchFinallyGraphFormat, loopDoubleAwaitFinallyGraphFormat, loopNestedFinallyGraphFormat, loopAwaitFinallyGraphFormat, loopFinallyGraphFormat, loopGraphFormat } from './owned-resumable-for-of.mjs'
 const check=ok=>{if(!ok)throw Error('Invalid bounded owned async for-of')}
@@ -7,12 +10,13 @@ const number=n=>{check(n&&ts.isNumericLiteral(n)&&Number.isSafeInteger(Number(n.
 const ungroup=n=>ts.isParenthesizedExpression(n)?ungroup(n.expression):n
 const observe=e=>ts.isCallExpression(e)&&!e.questionDotToken&&!e.typeArguments&&ident(e.expression,'observe')&&e.arguments.length===1
 
-export function compileOwnedResumableForOf(sources,entry,boundIntrinsic){
+export function compileOwnedResumableForOf(sources,entry,boundIntrinsic,custom=false){
   const source=sources[entry]
   check(Object.keys(sources).length===1&&typeof source==='string'&&source.length<=3072)
   const file=ts.createSourceFile(entry,source,ts.ScriptTarget.ESNext,true,ts.ScriptKind.JS)
   check(!file.parseDiagnostics.length&&file.statements.length<=12)
   const steps=[],bindings=[],arrays=new Map()
+  let output
   let cleanup=false,awaitCleanup=false,nestedCleanup=false,awaitInner=false,hasCatch=false,awaitCatch=false
   const isConst=decl=>ts.isVariableDeclarationList(decl)&&(decl.flags&ts.NodeFlags.BlockScoped)===ts.NodeFlags.Const&&decl.declarations.length===1
   const member=n=>{
@@ -22,9 +26,24 @@ export function compileOwnedResumableForOf(sources,entry,boundIntrinsic){
   for(const stmt of file.statements){
     if(ts.isVariableStatement(stmt)){
       const decl=stmt.declarationList
-      check(isConst(decl)&&(!stmt.modifiers||stmt.modifiers.length===1&&stmt.modifiers[0].kind===ts.SyntaxKind.ExportKeyword))
+      check((isConst(decl)||custom&&(decl.flags&ts.NodeFlags.BlockScoped)===ts.NodeFlags.Let&&decl.declarations.length===1)&&(!stmt.modifiers||stmt.modifiers.length===1&&stmt.modifiers[0].kind===ts.SyntaxKind.ExportKeyword))
       const {name:id,initializer:n}=decl.declarations[0], cell=name(id)
       check(n)
+      if(custom){
+        const plan=lowerOwnedIterator(n,ownedRecordName)
+        if(plan){
+          check(isConst(decl)&&!stmt.modifiers)
+          bindings.push([cell,false,false])
+          arrays.set(cell,4)
+          steps.push(['owned-iterator-def',cell,plan])
+        }else{
+          check(!output&&!isConst(decl)&&stmt.modifiers)
+          output=cell
+          bindings.push([cell,true,true])
+          steps.push(['init',cell,['number',number(n)]])
+        }
+        continue
+      }
       bindings.push([cell,false,!!stmt.modifiers])
       if(ts.isArrayLiteralExpression(n)){
         arrays.set(cell,n.elements.length)
@@ -67,6 +86,10 @@ export function compileOwnedResumableForOf(sources,entry,boundIntrinsic){
             return ['await',[a[0]==='catch-value'?'if-catch-equal':'if-iteration-equal',b[1],boundIntrinsic(arg.whenTrue),boundIntrinsic(arg.whenFalse)]]
           }
           check(ts.isBinaryExpression(expr)&&expr.operatorToken.kind===ts.SyntaxKind.EqualsToken)
+          if(custom){
+            check(output&&ident(expr.left,output))
+            return ['write-scalar',output,operand(expr.right,catchName)]
+          }
           const [owner,index]=member(expr.left)
           return ['set',owner,String(index),operand(expr.right,catchName)]
         })
@@ -74,7 +97,7 @@ export function compileOwnedResumableForOf(sources,entry,boundIntrinsic){
       const list=stmt.statement.statements
       if(list.length===1&&ts.isTryStatement(list[0])){
         const handler=list[0]
-        check(handler.finallyBlock)
+        check(!custom&&handler.finallyBlock)
         cleanup=true
         const finalBody=block(handler.finallyBlock.statements), protectedBody=handler.tryBlock.statements
         awaitCleanup=finalBody.some(([kind])=>kind==='await')
@@ -97,12 +120,12 @@ export function compileOwnedResumableForOf(sources,entry,boundIntrinsic){
             arrays.get(array)*(awaitInner?3:2),innerBody])
         }else steps.push(['owned-array-for-await-body',array,block(protectedBody),arrays.get(array),finalBody,
           ...(awaitCleanup?[arrays.get(array)*2]:[])])
-      }else steps.push(['owned-array-for-await-body',array,block(list),arrays.get(array)])
+      }else steps.push([custom?'owned-iterator-for-await-body':'owned-array-for-await-body',array,block(list),arrays.get(array)])
     }else{
       check(ts.isExpressionStatement(stmt)&&observe(stmt.expression))
       const arg=stmt.expression.arguments[0]
       steps.push(['observe',ident(arg)?['binding',name(arg)]:['number',number(arg)]])
     }
   }
-  return {format:awaitCatch?loopAwaitCatchFinallyGraphFormat:hasCatch?loopCatchFinallyGraphFormat:awaitInner?loopDoubleAwaitFinallyGraphFormat:nestedCleanup?loopNestedFinallyGraphFormat:awaitCleanup?loopAwaitFinallyGraphFormat:cleanup?loopFinallyGraphFormat:loopGraphFormat,entry,modules:[{url:entry,imports:[],bindings,steps,exports:[],requests:[],namespaceImports:[],effectImports:[]}]}
+  return {format:custom?resumableIteratorGraphFormat:awaitCatch?loopAwaitCatchFinallyGraphFormat:hasCatch?loopCatchFinallyGraphFormat:awaitInner?loopDoubleAwaitFinallyGraphFormat:nestedCleanup?loopNestedFinallyGraphFormat:awaitCleanup?loopAwaitFinallyGraphFormat:cleanup?loopFinallyGraphFormat:loopGraphFormat,entry,modules:[{url:entry,imports:[],bindings,steps,exports:[],requests:[],namespaceImports:[],effectImports:[]}]}
 }

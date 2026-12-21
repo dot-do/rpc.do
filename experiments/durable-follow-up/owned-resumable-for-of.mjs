@@ -85,15 +85,20 @@ export function describeOwnedResumableForOf(entry,modules,linked=false,hasCleanu
 // Ordinary loop fragments use the existing typed control reducer. The frame
 // carries only the bounded body PC and lexical iteration value across an
 // intrinsic Promise reaction, never a caller-provided resume instruction.
-export function advanceOwnedResumableForOf(frame,ports,body,limit,cleanup,rejected,awaitCleanup=false,innerCleanup,catchBody,resumedSite){
+export function advanceOwnedResumableForOf(frame,ports,body,limit,cleanup,rejected,awaitCleanup=false,innerCleanup,catchBody,resumedSite,custom=false){
   const settleIteration=pending=>{
+    if(custom&&(pending.kind==='throw'||pending.kind==='break')){
+      const original=pending
+      pending=frame.cursor.close(pending)
+      ports.pushIteratorClose?.(original,pending)
+    }
     if(pending.kind==='throw')return {kind:'intrinsic-rejection',scalar:pending.value,...(pending.origin?{origin:pending.origin}:{})}
     if(pending.kind==='break')return {kind:'complete',completion:'break'}
     frame.pc=null
   }
   const suspension=(a,phase,bodySite,region)=>{
     const [fulfilled,scalar]=typeof a[0]==='boolean'?a:(a[0]==='if-catch-equal'?frame.catcher.bound:frame.value)===a[1]?a[2]:a[3]
-    return {kind:'intrinsic-await',fulfilled,scalar,bodySite,phase,...(innerCleanup||catchBody?{region}:{})}
+    return {kind:'intrinsic-await',fulfilled,scalar,bodySite,phase,...(innerCleanup||catchBody||custom?{region}:{})}
   }
   // Peel owned cleanup regions one at a time. A handler owns its PC
   // until it finishes, and its completion becomes the next region's input.
@@ -135,8 +140,8 @@ export function advanceOwnedResumableForOf(frame,ports,body,limit,cleanup,reject
     return finishIteration(pending)
   }
   if(rejected){
-    if(!cleanup||frame.pc===null)throw Error('Inactive owned loop cleanup')
-    const reason=throwCompletion({value:rejected.value,...(awaitCleanup?{origin:rejected.site}:{})})
+    if(!cleanup&&!custom||frame.pc===null)throw Error('Inactive owned loop cleanup')
+    const reason=throwCompletion({value:rejected.value,...(awaitCleanup||custom?{origin:rejected.site}:{})})
     if(frame.finally){
       const result=finishCleanup(reason)
       if(result)return result
@@ -190,6 +195,9 @@ export function advanceOwnedResumableForOf(frame,ports,body,limit,cleanup,reject
     }
     if(frame.pc===null){
       const index=frame.cursor.position(),next=frame.cursor.next()
+      if(custom&&next.kind==='throw'){
+        return {kind:'intrinsic-rejection',scalar:next.value,origin:next.origin}
+      }
       if(next.done)return {kind:'complete',completion:'exhausted'}
       if(index>=limit)throw Error('Owned suspended loop exhausted its iteration budget')
       frame.pc=0

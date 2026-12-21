@@ -1802,3 +1802,18 @@ catch await skips that suffix and cannot select the same catch again;
 it enters finally directly with its own region and occurrence. The
 bounded module admits three declared sites, with an actual catch visit
 only after body rejection. No host events or public frames are added.
+
+### Custom IteratorRecord with suspended body
+
+The closed custom-iterator continuation uses the same private IteratorRecord
+as synchronous owned for-of and the same resumable body PC as the Array lane.
+Admission bounds its finite deterministic numeric operation tape using the
+portable reducer with no observation sink, not by executing authored JS.
+A body await owns one intrinsic region/site/occurrence per visited item.
+A late break calls the authored return once; an awaited body rejection
+also closes, but its original numeric throw wins over a return throw.
+Exhaustion and failure in next do not call return. The only exported value
+is the typed scalar assigned inside resumed source. A TS-friendly literal
+return object may carry a numeric value that IteratorClose never reads.
+No externally supplied iterator, object handles, arbitrary Promise, or new
+RPC method is admitted.

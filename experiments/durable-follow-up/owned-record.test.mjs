@@ -2781,3 +2781,79 @@ test('awaited lexical catch retains its bound reason and cannot catch its own re
     }
   }finally{globalThis.fetch=saved}
 })
+
+test('a private custom IteratorRecord closes after the owned body awaits with native throw precedence',async()=>{
+  const base=new URL('./lexical-callable-fixtures/owned-record/custom-iterator-resume/',import.meta.url),entry='./entry.mjs'
+  const compile=code=>lowerLinkedModuleEnvelope(compileStaticGraph({[entry]:code},entry,{ownedRecords:'owned-iterator-resume'}))
+  class Endpoint extends RpcTarget {run(request,options){return runLinkedModuleDispatch(request,options)}}
+  const saved=globalThis.fetch
+  globalThis.fetch=(url,init)=>{
+    assert.equal(String(url),'https://fixture.invalid/resumable-custom-iterator')
+    return newHttpBatchRpcResponse(new Request(url,init),new Endpoint())
+  }
+  try{
+    for(const [fixture,timeline,methods,reason,origin,writes] of [
+      ['break',[10,1,'pulse-1',11,2,'pulse-2',90,2],['open','next','next','return'],undefined,undefined,[1,2]],
+      ['break-throw',[10,1,'pulse-1',11,2,'pulse-2',90],['open','next','next','return'],99,'return',[1,2]],
+      ['pending-throw',[10,1,'pulse-1',11,2,'pulse-2',90],['open','next','next','return'],42,'body',[1]],
+      ['exhaust',[10,1,'pulse-1',11,2,'pulse-2',12,3,'pulse-3',13,3],['open','next','next','next','next'],undefined,undefined,[1,2,3]],
+      ['next-throw',[10,1,'pulse-1',11],['open','next','next'],88,'next',[1]],
+    ]){
+      const code=readFileSync(new URL(fixture+'/emitted/entry.mjs',base),'utf8')
+      const options={strict:true,types:[],lib:['lib.es2022.d.ts'],libReplacement:false,target:ts.ScriptTarget.ES2022,
+        module:ts.ModuleKind.ESNext,moduleResolution:ts.ModuleResolutionKind.Bundler,verbatimModuleSyntax:true,erasableSyntaxOnly:true,
+        isolatedModules:true,sourceMap:true,inlineSources:true,noEmitOnError:true}
+      const program=ts.createProgram([fileURLToPath(new URL(fixture+'/typed/entry.mts',base))],options)
+      assert.equal(ts.version,'5.9.3')
+      assert.deepEqual(ts.getPreEmitDiagnostics(program),[])
+      let js
+      assert.equal(program.emit(undefined,(file,data)=>{if(file.endsWith('.mjs'))js=data}).emitSkipped,false)
+      assert.equal(js,code)
+      const envelope=compile(code),descriptor=describeLinkedModuleCapability(envelope),shape=descriptor.ownedComposition
+      assert.equal(descriptor.capability,'portable-linked-module-owned-custom-iterator-continuation/1')
+      assert.equal(descriptor.awaits,1)
+      const native=JSON.parse(execFileSync('node',['--max-old-space-size=32',fileURLToPath(new URL('native.mjs',base)),fixture],
+        {timeout:2000,maxBuffer:8192,env:{PATH:process.env.PATH}}))
+      assert.deepEqual(native.trace,timeline)
+      const port={exportRead:{module:entry,export:'latest',cell:entry+':latest',type:'number'}}
+      const machine=createLinkedModuleStepper(envelope,port),steps=[]
+      for(let step;(step=machine.step());){
+        steps.push(step)
+        if(step.after.intrinsicDependency.queue.length)assert.throws(()=>machine.result(),/still has queued/)
+      }
+      const result=machine.result(),all=steps.flatMap(s=>s.signals)
+      assert.deepEqual(all.filter(s=>s.kind==='owned-iterator-call').map(s=>s.method),methods)
+      assert.deepEqual(all.filter(s=>s.kind==='write').map(s=>s.value.value),writes)
+      const yieldCount=fixture==='pending-throw'?2:writes.length
+      assert.deepEqual(steps.flatMap(s=>s.after.ownedSuspension?[s.after.ownedSuspension]:[]),Array.from({length:yieldCount},(_,i)=>({
+        module:entry,site:shape.loopIndex,occurrence:i+1,bodySite:shape.bodySite,phase:'body',region:'body',
+      })))
+      assert.deepEqual(steps.flatMap(s=>s.after.ownedLoop?[s.after.ownedLoop.index]:[]),Array.from({length:yieldCount},(_,i)=>i+1))
+      const close=all.find(s=>s.kind==='owned-iterator-close')
+      if(methods.includes('return')){
+        assert.equal(close.pending,fixture==='pending-throw'?'throw':'break')
+        assert.equal(close.selected,reason===undefined?'break':'throw')
+        assert.equal(close.value,reason)
+        assert.ok(all.indexOf(close)>all.findLastIndex(s=>s.kind==='resume-owned-module'))
+      }else assert.equal(close,undefined)
+      if(origin){
+        const thrown=all.find(s=>s.kind==='owned-loop-propagate-rejection')
+        assert.deepEqual([thrown.origin.region??thrown.origin.phase,thrown.value],[origin,reason])
+      }
+      assert.deepEqual(result.trace.map(([,v])=>v),native.trace.filter(v=>typeof v==='number'))
+      assert.equal(result.output?.value,native.output)
+      assert.equal(result.rejection,reason)
+      assert.equal(result.rejection,native.reason)
+      assert.equal(steps.at(-1).after.cells.find(c=>c.id===shape.output).contents.value,native.latest)
+      assert.deepEqual(await RPC(http('https://fixture.invalid/resumable-custom-iterator')).run({descriptor,envelope},port),result)
+      const replay={format:linkedReplayWitnessFormat,envelope,prefix:JSON.parse(JSON.stringify(steps))}
+      assert.deepEqual(replayLinkedModulePrefix(envelope,replay,port).result,result)
+      replay.prefix[0].after.ownedLoop.index++
+      assert.throws(()=>replayLinkedModulePrefix(envelope,replay,port),/mismatch/i)
+      const forged=structuredClone(envelope)
+      forged.modules[0].steps[shape.loopIndex][3]=3
+      assert.throws(()=>createLinkedModuleStepper(forged),/Invalid linked bounded resumable owned iterator/)
+      if(fixture==='exhaust')assert.throws(()=>compile(code.replace('n === 3','n === 9')), /Invalid bounded resumable owned iterator/)
+    }
+  }finally{globalThis.fetch=saved}
+})

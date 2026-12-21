@@ -40,7 +40,14 @@ export function lowerOwnedIterator(node, validBinding) {
       if (ts.isReturnStatement(s)) {
         const o = s.expression
         check(o && ts.isObjectLiteralExpression(o))
-        if (kind === 'return') { check(!o.properties.length); return ['return-object'] }
+        if(kind==='return'){
+          const [value]=o.properties
+          // IteratorClose checks object-ness and does not read result.value.
+          // A literal numeric value supports checked TS without a cast.
+          check(!o.properties.length||o.properties.length===1&&ts.isPropertyAssignment(value)&&
+            named(value.name,'value')&&num(value.initializer))
+          return ['return-object']
+        }
         const [p,v] = o.properties
         check(p && ts.isPropertyAssignment(p) && named(p.name,'done'))
         if (p.initializer.kind === ts.SyntaxKind.TrueKeyword) { check(o.properties.length===1); return ['done'] }
