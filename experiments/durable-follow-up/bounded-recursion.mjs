@@ -93,7 +93,7 @@ function isCountedLoopBody(node, guards = 0) {
   return Array.isArray(node) && (node[0] === 'set' || guards < 2 && node[0] === 'choose' &&
     Array.isArray(node[2]) && node[2][0] === 'loop-control' && isCountedLoopBody(node[3], guards + 1))
 }
-export function isBoundedExpressionBody(b) {
+export function isBoundedExpressionBody(b, ownedCondition = null) {
   if (!Array.isArray(b) || b[0] !== 'bounded-ordinary-expression') return false
   const strictTuple = b[2] === 'strict-arguments-tuple', strictArguments = b[2] === 'strict-arguments-number' || strictTuple, rest = restResultHeader(b)
   const nullable = b[2] === 'nullable-second', resultType = expressionResultType(b)
@@ -118,6 +118,7 @@ export function isBoundedExpressionBody(b) {
         closureArgumentName(a) && Array.isArray(c) && c.length === 2 && Array.from(c).every(closureArgumentName) &&
         new Set([a, ...c]).size === 3 && typeof d === 'string' && typeof e === 'string') return 'number'
     if (op === 'argument' && node.length === 1 && arity === 1 || op === 'number' && node.length === 2 && closureNumber(a)) return 'number'
+    if (op === 'owned-read' && node.length === 2 && ownedCondition?.(a)) return 'number'
     if (op === 'arguments-length' && node.length === 1 && strictArguments) return 'number'
     if (strictArguments && node.length === 2 && [0, 1, 2].includes(a)) {
       if (op === 'arguments-index') return a === 0 ? 'number' : 'rest-scalar'
@@ -425,8 +426,8 @@ function ordinaryParameterProfile(body) {
     strictTuple: ordinaryStrictTuple(body), firstDefault: ordinaryHasFirstDefault(body), secondDefault: ordinaryHasDefault(body),
   }
 }
-export function runBoundedOrdinaryCall(id, body, resolveEarlier, argument, derivedBudget) {
-  if (!boundedRecursiveArgument(argument) || !Number.isInteger(derivedBudget) || derivedBudget < 1 || derivedBudget > 15)
+export function runBoundedOrdinaryCall(id, body, resolveEarlier, argument, derivedBudget, owned = null) {
+  if (!(owned ? owned.validActuals(argument) : boundedRecursiveArgument(argument)) || !Number.isInteger(derivedBudget) || derivedBudget < 1 || derivedBudget > 15)
     throw Error('Invalid bounded ordinary call')
   const omittedActual = Symbol('omitted numeric actual'), explicitUndefined = Symbol('explicit undefined actual')
   const publicActual = argument => Array.isArray(argument) ? Object.freeze(argument.map(v => v === omittedActual ? null : v === explicitUndefined ? { kind: 'undefined' } : v)) : argument
@@ -440,8 +441,8 @@ export function runBoundedOrdinaryCall(id, body, resolveEarlier, argument, deriv
     completions.has(value) && value.kind === 'throw' && value.reason === reason
   let fuel = derivedBudget
   function invoke(id, body, argument, capture) {
-    const tree = normalizeOrdinaryBody(body)
-    const { arity, nullable, rawRest, strictTuple, firstDefault, secondDefault } = ordinaryParameterProfile(body)
+    const tree = owned && isBoundedExpressionBody(body, owned.validKey) ? body[1] : normalizeOrdinaryBody(body)
+    const { arity, nullable, rawRest, strictTuple, firstDefault, secondDefault } = owned ? { arity: owned.arity } : ordinaryParameterProfile(body)
     const validArgs = rawRest ? Array.isArray(argument) && argument.length >= 1 && argument.length <= 3 &&
       Number.isSafeInteger(argument[0]) && argument.slice(1).every(v => v === explicitUndefined || Number.isSafeInteger(v)) : arity === 1 ?
       Number.isSafeInteger(argument) : Array.isArray(argument) &&
@@ -529,6 +530,13 @@ export function runBoundedOrdinaryCall(id, body, resolveEarlier, argument, deriv
         case 'rest-index': {
           const value = frame.raw[a + 1]
           return value === explicitUndefined ? undefined : value
+        }
+        case 'owned-read': {
+          if (!owned?.validKey(a)) throw Error('Invalid ordinary owned read')
+          const value = owned.read(a)
+          if (!closureNumber(value)) throw new TypeError('Ordinary owned property is not a bounded number')
+          events.push(['owned-read', id, a, value])
+          return value
         }
         case 'parameter':
           if (frame.initializingParameters && a === 1) {

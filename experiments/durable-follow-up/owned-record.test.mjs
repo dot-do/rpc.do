@@ -225,3 +225,55 @@ test('callable declarations have independent invocation and private own data on 
     assert.throws(() => { while (stepper.step()); stepper.result() }, /Intrinsic callable property outside owned profile/)
   } finally { globalThis.fetch = saved }
 })
+
+test('ordinary typed expression frames consume two arguments and only the selected lexical owned field', async () => {
+  const base = new URL('./lexical-callable-fixtures/owned-record/', import.meta.url), entry = './entry.mjs'
+  const port = { exportRead: { module: entry, export: 'latest', type: 'number', cell: entry + ':latest' } }
+  const compile = sources => lowerLinkedModuleEnvelope(compileStaticGraph(sources, entry, { ownedRecords: 'ordinary' }))
+  class Endpoint extends RpcTarget {
+    run(request, options) { return runLinkedModuleDispatch(request, options) }
+  }
+  const saved = globalThis.fetch
+  globalThis.fetch = (url, init) => {
+    assert.equal(String(url), 'https://fixture.invalid/owned-record')
+    return newHttpBatchRpcResponse(new Request(url, init), new Endpoint())
+  }
+  try {
+    for (const [dir, fixture, owners, observed, latest, reads] of [
+      ['ordinary', 'ordinary', [entry], [3, 11, 15], 18,
+        [[entry + ':gain', 'offset', 7], [entry + ':other', 'offset', 11], [entry + ':gain', 'offset', 13]]],
+      ['ordinary-typed/emitted', 'ordinary-typed', [entry, './state.mjs'], [3, 11], 12,
+        [['./state.mjs:total', 'base', 7], ['./state.mjs:total', 'base', 7]]],
+    ]) {
+      const sources = Object.fromEntries(owners.map(m => [m, readFileSync(new URL(dir + '/' + m.slice(2), base), 'utf8')]))
+      const envelope = compile(sources), descriptor = describeLinkedModuleCapability(envelope)
+      assert.equal(descriptor.capability, 'portable-linked-module-owned-record/5')
+      if (fixture === 'ordinary') {
+        const [gain, other] = envelope.modules[0].steps.filter(op => op[0] === 'owned-record-def' && op[2] === 'ordinary')
+        assert.notEqual(gain[1], other[1])
+        assert.deepEqual(gain[3], other[3])
+      }
+      const stepper = createLinkedModuleStepper(envelope, port), records = []
+      for (let step; (step = stepper.step());) records.push(step)
+      const actual = stepper.result()
+      const native = JSON.parse(execFileSync('node', ['--max-old-space-size=32',
+        fileURLToPath(new URL('native/' + fixture + '.mjs', base))],
+        { timeout: 2000, maxBuffer: 8192, env: { PATH: process.env.PATH } }))
+      assert.deepEqual(native, { observed, latest })
+      assert.deepEqual({ observed: actual.trace.map(([, v]) => v), latest: actual.output.value }, native)
+      const frames = records.flatMap(r => r.signals).filter(s => s.kind === 'owned-ordinary-frame').map(s => s.event)
+      assert.deepEqual(frames.filter(([kind]) => kind === 'owned-read').map(frame => frame.slice(1)), reads)
+      assert.deepEqual(replayLinkedModulePrefix(envelope, { format: linkedReplayWitnessFormat, envelope,
+        prefix: JSON.parse(JSON.stringify(records)) }, port).result, actual)
+      assert.deepEqual(await RPC(http('https://fixture.invalid/owned-record')).run({ descriptor, envelope }, port), actual)
+      const forged = structuredClone(envelope)
+      forged.modules.find(m => m.url === entry).steps.find(s => s[0] === 'init')[2][2].pop()
+      assert.throws(() => createLinkedModuleStepper(forged, port), /Invalid linked owned call operand/)
+      assert.throws(() => createLinkedModuleStepper({ ...envelope, format: 'portable-linked-module-owned-record/4' }), /Invalid linked owned record declaration/)
+    }
+    assert.throws(() => compile({ [entry]: 'function f(a,b){return a+b;} observe(f(1));' }), /Invalid owned call operand/)
+    assert.throws(() => compile({ [entry]: 'function f(a,f){return f.base;}' }), /Invalid ordinary parameter scope/)
+    assert.throws(() => compile({ [entry]: 'function f(a,b){return a < b ? 0 : this.base;}' }), /Expected bounded expression tree/)
+    assert.throws(() => compile({ [entry]: 'function f(a,b){return a < b ? 0 : other.base;}' }), /Expected bounded expression tree/)
+  } finally { globalThis.fetch = saved }
+})

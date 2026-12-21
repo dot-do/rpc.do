@@ -774,3 +774,27 @@ fixture runs unchanged checked TypeScript output for a function/namespace
 merge across two modules. Its lexical get-or-create sees an already ready
 callable, writes to its own record, and does not replace the function.
 Both use the existing linked wire dispatch and module-owned authority.
+
+The /5 successor bridges callable allocations to the existing ordinary
+expression compiler and evaluator. The source path feeds a real return
+expression to the shared `boundedCallTree`; the runtime uses
+`runBoundedOrdinaryCall` with an explicit numeric parameter-frame mode
+and a narrowly scoped owned-read port. The independent profile admits
+only a finite tree of one or two bound parameters, numeric literals,
+addition/comparison, lazy conditionals, and numeric literal-key reads
+on the lexical declaration's own allocation. Static checking covers
+both conditional arms; evaluation reads only the selected arm. The
+arm skipped by the ordinary fixture references a property that has not
+yet been initialized. Calls enforce exact tuple cardinality before
+execution. Engine events use the defining allocation's cell id even
+when the caller used a private alias. Equal normalized bodies on
+different live allocations do not share property data. Lexical own
+reference is not dynamic `this`, and no arbitrary receiver, computed
+host key, body effect, closure capture, or nested call is admitted.
+
+The `ordinary` fixture proves two equal normalized expression bodies
+over distinct allocated identities and shows the earlier alias sees
+later private property updates. Checked TypeScript 5.9.3 emits the
+`ordinary-typed/emitted` function/namespace merge unchanged; the caller
+uses its two-argument ordinary public interface and the branch reads
+the runtime-initialized own field only when needed.
