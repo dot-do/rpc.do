@@ -593,3 +593,45 @@ test('ordered stage list supports a third occurrence; intermediate rejection pre
   factory[2][2][6][1][0] = factory[2][2][6][0][0]
   assert.throws(() => createLinkedModuleStepper(forged), /defining callable/)
 })
+
+test('guarded await is activated only by the taken source edge', () => {
+  const files = new URL('./lexical-callable-fixtures/branch-await/', import.meta.url)
+  const sources = Object.fromEntries(['entry', 'producer', 'barrel', 'side'].map(name => ['./' + name + '.mjs',
+    readFileSync(new URL(name + '.mjs', files), 'utf8')]))
+  const entry = './entry.mjs', owner = './producer.mjs', paired = compileNamespaceSourceMapping(sources, entry), { envelope } = paired
+  assert.match(requiredLinkedEnvelopeCapability(envelope), /\+guarded-await$/)
+  const site = verifyNamespaceSourceMapping(sources, entry, paired).sites.find(({ kind }) => kind === 'factory-create')
+  assert.deepEqual(site.captureWrite.branch, ['await-if', ['less', ['read', 'reply'], ['read', 'local']], 'second'])
+  const exportRead = { module: entry, export: 'latest', type: 'number', cell: entry + ':latest' }
+  const second = { owner, occurrence: 2, fulfilled: true, value: 5 }
+  for (const mode of ['skip', 'take', 'reject']) {
+    const first = { owner, occurrence: 1, fulfilled: true, value: mode === 'skip' ? 4 : 2 }
+    const fixtureReplies = mode === 'skip' ? [first] : [first,
+      mode === 'reject' ? { owner, occurrence: 2, fulfilled: false } : second]
+    const options = { exportRead, fixtureReplies }, machine = createLinkedModuleStepper(envelope, options), records = []
+    for (let r; (r = machine.step());) records.push(r)
+    const result = machine.result(), observations = [], checkpoints = []
+    for (const { job, signals } of records) {
+      if (job.kind === 'deliver-namespace-fixture') checkpoints.push([...observations])
+      observations.push(...signals.filter(({ kind }) => kind === 'observe').map(({ value }) => value.value))
+    }
+    const native = JSON.parse(execFileSync('node', ['--max-old-space-size=32',
+      fileURLToPath(new URL('native.mjs', files)), mode],
+    { timeout: 2000, maxBuffer: 8192, env: { PATH: process.env.PATH } }))
+    assert.deepEqual({ checkpoints, trace: result.trace.map(([, value]) => value), awaits: checkpoints.length,
+      ...(result.output ? { latest: result.output.value } : { reason: 'fixture' }) }, native)
+    assert.equal(records[2].signals.find(({ kind }) => kind === 'guarded-closure-edge').selected,
+      mode === 'skip' ? 'complete' : 'suspend')
+    assert.deepEqual(records[2].after.suspendedAwaits, mode === 'skip' ? [] : [{ owner, occurrence: 2 }])
+    assert.equal(records.at(-1).after.capturedParameters[0].value, mode === 'skip' ? 10 : mode === 'take' ? 15 : 7)
+    const witness = { format: linkedReplayWitnessFormat, envelope, prefix: records.slice(0, 3) }
+    assert.deepEqual(replayLinkedModulePrefix(envelope, witness, options).next, records[3])
+    const forged = structuredClone(witness)
+    forged.prefix[2].signals.find(({ kind }) => kind === 'guarded-closure-edge').selected = mode === 'skip' ? 'suspend' : 'complete'
+    assert.throws(() => replayLinkedModulePrefix(envelope, forged, options), /prefix mismatch/)
+  }
+  assert.throws(() => createLinkedModuleStepper(envelope, { exportRead,
+    fixtureReplies: [{ owner, occurrence: 1, fulfilled: true, value: 4 }, second] }), /inactive or stale/)
+  assert.throws(() => createLinkedModuleStepper(envelope, { exportRead,
+    fixtureReplies: [{ owner, occurrence: 1, fulfilled: true, value: 2 }] }), /missing eligible owner/)
+})

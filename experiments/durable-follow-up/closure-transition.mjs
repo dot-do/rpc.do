@@ -17,9 +17,10 @@ export function normalizeClosureDelta(value) {
     return { tree: ['add', ['read', 'argument'], ['read', 'reply']], argument: true, reply: true }
   }
   const staged = value[0] === 'staged-local-program'
-  const preAwait = staged || value[0] === 'suspended-local-program'
+  const branch = value[0] === 'branch-local-program'
+  const preAwait = branch || staged || value[0] === 'suspended-local-program'
   const local = preAwait || value[0] === 'local-program'
-  if (local ? value.length !== (staged ? 7 : 6) || !closureArgumentName(value[3]) || [value[1], value[2]].includes(value[3]) ||
+  if (local ? value.length !== (staged || branch ? 7 : 6) || !closureArgumentName(value[3]) || [value[1], value[2]].includes(value[3]) ||
       !Array.isArray(value[4]) || value[4].length !== 2 : value.length !== 4 || value[0] !== 'numeric-expression') return null
   const stages = closureStageBindings(value)
   let nodes = 0, conditional = false
@@ -63,9 +64,18 @@ export function normalizeClosureDelta(value) {
       names.add(stage[0])
     }
   }
+  if (branch) {
+    const edge = value[6]
+    if (!Array.isArray(edge) || edge.length !== 3 || edge[0] !== 'await-if' ||
+        !closureArgumentName(edge[2]) || [value[1], value[2], value[3]].includes(edge[2]) ||
+        walk(edge[1], 0, true) !== 'boolean') return null
+    conditional = true
+  }
   const tree = local ? value[5] : value[3]
-  return walk(tree, 0, local) === 'number' && reads.size === 2 ?
-    { tree, argument: true, reply: true, ...(local ? { local: value[4], ...(preAwait ? { preAwait: true } : {}) } : {}), ...(conditional ? { conditional: true } : {}), ...(staged ? { stages: stages.map(([, expression]) => expression) } : {}) } : null
+  const priorReads = new Set(reads)
+  if (branch) reads.clear()
+  return walk(tree, 0, local) === 'number' && (branch ? !reads.has('reply') && new Set([...priorReads, ...reads]).size === 2 : reads.size === 2) ?
+    { tree, argument: true, reply: true, ...(local ? { local: value[4], ...(preAwait ? { preAwait: true } : {}) } : {}), ...(conditional ? { conditional: true } : {}), ...(staged ? { stages: stages.map(([, expression]) => expression) } : {}), ...(branch ? { branch: value[6][1] } : {}) } : null
 }
 export const isClosureDelta = (value) => normalizeClosureDelta(value) !== null
 
@@ -99,9 +109,15 @@ export function advanceClosureLocal(delta, argument, retained, reply, occurrence
   return closureEvaluator(argument, reply, () => retained, null)(stage)
 }
 
-export function stepClosureAddition(delta, captured, argument, completion, reply, retained) {
+export function closureTakesAwait(delta, argument, retained, reply) {
   const model = normalizeClosureDelta(delta)
-  if (!model || !Number.isSafeInteger(captured) ||
+  if (!model?.branch || !closureNumber(argument) || !Number.isSafeInteger(retained) || !closureNumber(reply)) throw Error('Invalid guarded closure stage')
+  return closureEvaluator(argument, reply, () => retained, null)(model.branch)
+}
+
+export function stepClosureAddition(delta, captured, argument, completion, reply, retained, skipEffect = false) {
+  const model = normalizeClosureDelta(delta)
+  if (!model || skipEffect && !model.branch || !Number.isSafeInteger(captured) ||
       (model.argument ? !closureNumber(argument) : argument !== undefined) ||
       !['fulfill', 'reject'].includes(completion) ||
       (model.preAwait ? !Number.isSafeInteger(retained) : retained !== undefined) ||
@@ -117,7 +133,7 @@ export function stepClosureAddition(delta, captured, argument, completion, reply
       localValue = evaluate(initial[1])
       localWrites.push({ kind: 'let', value: localValue })
     }
-    if (effect[0] === 'set' || evaluate(effect[1])) {
+    if (!skipEffect && (effect[0] === 'set' || evaluate(effect[1]))) {
       localValue = evaluate(effect[effect.length - 1])
       localWrites.push({ kind: 'set', value: localValue })
     }

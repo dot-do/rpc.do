@@ -206,3 +206,11 @@ activation; neither stage writes the capture before final success.
 One-, two- and three-await admitted routes retain separate explicit
 capability negotiation; no arbitrary number of awaits or arbitrary
 source execution.
+
+A guarded source block can skip the second suspension entirely. Its
+typed boolean predicate reads only the immutable argument, first reply,
+and admitted retained local. The receiver checks the fixture script by
+evaluating that pure branch relation, and the live runner independently
+takes the edge from its owned frame. A skipped edge never registers
+occurrence 2; a taken edge does not publish until its own reply and the
+caller reaction. The existing linear list encodings are unchanged.
