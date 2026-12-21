@@ -608,3 +608,9 @@ Booleans, with no plan selection or integer conversion. The array is
 unchanged before reply; length becomes 1 or 0 while the assignment and
 journal retain the Boolean. Caller substitution and replay type changes
 are refused; the cleanup still consumes its legacy integer reply.
+
+The dedicated null export preserves the distinction between uninitialized,
+fulfilled null, and rejected null. Only fulfillment reaches the existing
+synchronous Values port and the direct versioned stepped scalar reply.
+The stepped array length becomes zero and the assignment remains null;
+caller substitution, mismatched numeric port, and forged replay fail.

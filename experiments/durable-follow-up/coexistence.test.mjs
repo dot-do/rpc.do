@@ -3948,3 +3948,112 @@ test('array trim and regrowth preserve alias identity without resurrecting disca
     }
   }finally{globalThis.fetch=saved}
 })
+
+test('declared fulfilled null reaches synchronous Values, while rejected null exports nothing',async()=>{
+  const {execFileSync}=await import('node:child_process')
+  const {compileStaticGraph:compile}=await load('two-chord/static-esm-graph.mjs')
+  const {linkedIntrinsicBindNullFormat:cap,linkedIntrinsicBindFormat:oldCap,lowerLinkedModuleEnvelope:lower,
+    createLinkedModuleStepper:stepper,describeLinkedModuleCapability:describe}=await load('two-chord/linked-module-envelope.mjs')
+  const {lowerValues,runValuesFunction}=await load('portable-values-v6.mjs')
+  const valuePlan=lowerValues('export function run(value){observe(value);return value === null;}',{functionPort:true})
+  const {lowerPause}=await load('stepped-function/portable-pause.mjs')
+  const {startSteppedPauseFunction:start,resumeSteppedPauseFunction:resume}=await load('stepped-function/portable-step-state.mjs')
+  const plan=lowerPause("export async function run(cell){try{const a=[cell,null,8], b=a; cell = (b.length = await pauseScalar('rhs')); observe(a.length); await pause('check'); return cell;}finally{observe(cell);}}",{functionPort:true,settledAwait:true})
+  const names=['bind-null-ok','bind-null-reject']
+  const plans=names.map((dir)=>lower(compile(Object.fromEntries(
+    ['c','watch','sibling','m0','m1','m2','m3'].map((m)=>['./'+m+'.js',
+      readFileSync(resolve(root,'two-chord/ring-esm-fixtures',dir,m+'.js'),'utf8')])),
+    './c.js',{asyncDag:'intrinsic-bind-null-scc',namespaces:true})))
+  const port={module:'./c.js',export:'latest',cell:'./m1.js:val',type:'null'}
+  const published=[]
+  const outputs=new Map()
+  let current
+  class Endpoint extends RpcTarget{
+    capabilities(){return [cap,'fixture-sync-null-values/1']}
+    module(plan,type='null'){
+      assert.equal(describe(plan).capability,cap)
+      const m=stepper(plan,{exportRead:{...port,type}}),jobs=[]
+      for(let job=m.step();job;job=m.step())jobs.push(job)
+      const result=m.result()
+      if(result.output)outputs.set(JSON.stringify(plan),result.output)
+      published.push(result)
+      return {jobs,result}
+    }
+    open(modulePlan,...supplied) {
+      assert.equal(supplied.length,0,'no caller scalar')
+      const output=outputs.get(JSON.stringify(modulePlan))
+      assert(output,'no declared Module value')
+      const edge=start(plan,4)
+      current={output,edge}
+      return copy(edge)
+    }
+    deliver(snapshot,...supplied) {
+      assert.equal(supplied.length,0,'no caller scalar')
+      assert.deepEqual(snapshot,current.edge.checkpoint,'not the owned snapshot')
+      const {type,value}=current.output
+      assert.equal(type,'null')
+      const next=resume(plan,snapshot,{format:'portable-scalar-reply/1',kind:'resolve',step:current.edge.step,type,value})
+      current.edge=next
+      return copy(next)
+    }
+    finish(snapshot,reply){
+      const result=resume(plan,snapshot,reply)
+      assert.deepEqual(snapshot,current.edge.checkpoint,'not the owned snapshot')
+      published.push(result)
+      return result
+    }
+    consume(plan,...supplied){
+      assert.equal(supplied.length,0,'no caller scalar')
+      const selected=outputs.get(JSON.stringify(plan))
+      assert(selected,'no declared Module value')
+      assert.deepEqual(selected,{...port,value:null})
+      const result=runValuesFunction(valuePlan,selected.value)
+      published.push(result)
+      return result
+    }
+  }
+  const saved=globalThis.fetch,endpoint=new Endpoint()
+  globalThis.fetch=(url,init)=>newHttpBatchRpcResponse(new Request(url,init),endpoint)
+  try{
+    const rpc=RPC(http('https://fixture.invalid/typed-null-export'))
+    assert.deepEqual(await rpc.capabilities(),[cap,'fixture-sync-null-values/1'])
+    await assert.rejects(async()=>rpc.module(plans[0],'number'),/scalar type mismatch/)
+    await assert.rejects(async()=>rpc.module({...plans[0],format:oldCap}),/Invalid linked intrinsic awaited binding/)
+    assert.deepEqual(published,[])
+    const results=await Promise.all(plans.map((p)=>rpc.module(p)))
+    for(const [i,{jobs,result}] of results.entries()){
+      const read=(j)=>j.after.cells.find(({id})=>id===port.cell).contents
+      assert.deepEqual(jobs.map(({job})=>job.kind),['start','resume','settle'])
+      assert.deepEqual(read(jobs[0]),{kind:'uninitialized'})
+      assert.equal(jobs[1].job.scalar,null)
+      assert.deepEqual(read(jobs[1]),i===0?{kind:'null',value:null}:{kind:'uninitialized'})
+      const native=JSON.parse(execFileSync('node',['--max-old-space-size=32',
+        resolve(root,'two-chord/ring-esm-fixtures/native-await-binding.mjs'),names[i]],
+        {timeout:2000,maxBuffer:8192,env:{PATH:process.env.PATH}}))
+      const {trace,output,...completion}=result
+      assert.deepEqual({...completion,observed:trace.map(([,v])=>v),...(output?{latest:output.value}:{})},native)
+      assert.deepEqual(output,i===0?{...port,value:null}:undefined)
+    }
+    await assert.rejects(async()=>rpc.consume(plans[1]),/no declared Module value/)
+    await assert.rejects(async()=>rpc.consume(plans[0],null),/no caller scalar/)
+    assert.equal(published.length,2)
+    assert.deepEqual(await rpc.consume(plans[0]),{result:{kind:'return',value:true},observations:[null]})
+    assert.equal(published.length,3)
+    await assert.rejects(async()=>rpc.open(plans[1]),/no declared Module value/)
+    const rhs=await rpc.open(plans[0])
+    assert.equal(rhs.replyFormat,'portable-scalar-reply/1')
+    assert.equal(rhs.checkpoint.heap.objects[0].length,3)
+    await assert.rejects(async()=>rpc.deliver(rhs.checkpoint,0),/no caller scalar/)
+    const check=await rpc.deliver(rhs.checkpoint)
+    assert.equal(check.checkpoint.heap.objects[0].length,0)
+    assert.deepEqual(check.checkpoint.replies,[{format:'portable-scalar-reply/1',kind:'resolve',step:rhs.step,type:'null',value:null}])
+    const bad=copy(check.checkpoint)
+    bad.replies[0].value=0
+    await assert.rejects(async()=>rpc.finish(bad,{kind:'resolve',step:check.step,value:8}),/Outside/)
+    assert.equal(published.length,3)
+    const native=[4,null,8], assignment=(native.length=null)
+    assert.deepEqual(await rpc.finish(check.checkpoint,{kind:'resolve',step:check.step,value:8}),
+      {result:{kind:'return',value:assignment},observations:[native.length,assignment]})
+    assert.equal(published.length,4)
+  }finally{globalThis.fetch=saved}
+})
