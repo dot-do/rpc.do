@@ -9,6 +9,7 @@ import { ownedExpressionValue, reduceOwnedMemberCall } from './owned-member-call
 import { addOrdinaryNumbers, isBoundedExpressionBody, runBoundedOrdinaryCall } from './bounded-recursion.mjs'
 
 export const ownedRecordGraphFormat = 'portable-esm-owned-record/1'
+export const ownedGeneratorDirectGraphFormat = 'portable-esm-owned-record/28'
 export const ownedGeneratorIteratorGraphFormat = 'portable-esm-owned-record/27'
 export const ownedIteratorGraphFormat = 'portable-esm-owned-record/26'
 export const ownedArrayForOfGraphFormat = 'portable-esm-owned-record/25'
@@ -724,7 +725,7 @@ function lowerOwnedClass(node, name, lowerOrdinary, derived = false, superTarget
 }
 
 export function compileOwnedRecordGraph(sources, entry, mode = false, lowerOrdinary = null) {
-  const generator = mode === 'owned-generator-iterator', custom = generator || mode === 'owned-iterator', iteration = custom || mode === 'array-for-of', patternMode = iteration || mode === 'array-binding', defaults = patternMode || mode === 'array-spread-defaults', spread = defaults || mode === 'array-spread', arrays = spread ? 'spread' : mode === 'array-exotic', integrity = mode === 'integrity', descriptors = arrays || integrity || mode === 'descriptor', ownKeys = descriptors || mode === 'own-keys', keyed = ownKeys || mode === 'property-key', derivedPrivate = mode === 'derived-private', privateClasses = derivedPrivate || mode === 'private-class', superMethods = derivedPrivate || mode === 'super-method', derivedClasses = superMethods || mode === 'derived-class', classes = privateClasses || derivedClasses || mode === 'class', updates = mode === 'compound', setters = keyed || classes || updates || mode === 'setter', accessors = setters || mode === 'accessor', prototypes = accessors || mode === 'prototype', argumentTree = prototypes || mode === 'reference-arguments', method = argumentTree || mode === 'method', ordinary = method || mode === 'ordinary', callable = ordinary || mode === 'callable', nested = callable || mode === 'nested', aliases = nested || mode === 'aliases'
+  const direct = mode === 'owned-generator-direct', generator = direct || mode === 'owned-generator-iterator', custom = generator || mode === 'owned-iterator', iteration = custom || mode === 'array-for-of', patternMode = iteration || mode === 'array-binding', defaults = patternMode || mode === 'array-spread-defaults', spread = defaults || mode === 'array-spread', arrays = spread ? 'spread' : mode === 'array-exotic', integrity = mode === 'integrity', descriptors = arrays || integrity || mode === 'descriptor', ownKeys = descriptors || mode === 'own-keys', keyed = ownKeys || mode === 'property-key', derivedPrivate = mode === 'derived-private', privateClasses = derivedPrivate || mode === 'private-class', superMethods = derivedPrivate || mode === 'super-method', derivedClasses = superMethods || mode === 'derived-class', classes = privateClasses || derivedClasses || mode === 'class', updates = mode === 'compound', setters = keyed || classes || updates || mode === 'setter', accessors = setters || mode === 'accessor', prototypes = accessors || mode === 'prototype', argumentTree = prototypes || mode === 'reference-arguments', method = argumentTree || mode === 'method', ordinary = method || mode === 'ordinary', callable = ordinary || mode === 'callable', nested = callable || mode === 'nested', aliases = nested || mode === 'aliases'
   const entries = Object.entries(sources)
   check(path(entry) && entries.length > 0 && entries.length <= 8, 'Invalid owned record modules')
   const modules = entries.map(([url, source]) => {
@@ -733,6 +734,14 @@ export function compileOwnedRecordGraph(sources, entry, mode = false, lowerOrdin
     check(file.parseDiagnostics.length === 0 && file.statements.length <= 32, 'Invalid owned record source')
     const imports = [], bindings = [], steps = [], exports = [], requests = [], namespaceImports = [], effectImports = []
     const methods = createOwnedMethodBindings(), functions = new Set(), classesByName = new Map(), keys = keyed ? new Map() : null
+    const generators = new Set(direct ? file.statements.filter(s=>ts.isFunctionDeclaration(s) && s.asteriskToken).map(s=>identifier(s.name)) : [])
+    const ownedGeneratorInstances = new Set(), ownedGeneratorResults = new Set()
+    const projectGeneratorResult = node => {
+      const n = unwrap(node)
+      if (direct && n && ts.isPropertyAccessExpression(n) && !n.questionDotToken &&
+          ts.isIdentifier(n.expression) && ownedGeneratorResults.has(n.expression.text) && ['value','done'].includes(n.name.text))
+        return ['owned-generator-result-get',n.expression.text,n.name.text]
+    }
     const recordNames = new Set(callable ? file.statements.filter(ts.isFunctionDeclaration)
       .map(stmt => { const fn = identifier(stmt.name); functions.add(fn); return fn }) : [])
     for (const stmt of file.statements) {
@@ -773,7 +782,7 @@ export function compileOwnedRecordGraph(sources, entry, mode = false, lowerOrdin
           ['owned-derived-class-def', name, parent, constructor, entries]) : privateName ? ['owned-private-class-def', name, constructor, entries, privateName] :
             ['owned-class-def', name, constructor, entries])
       } else if (generator && ts.isFunctionDeclaration(stmt) && stmt.asteriskToken) {
-        const name = identifier(stmt.name), plan = lowerOwnedGenerator(stmt, ownedRecordName)
+        const name = identifier(stmt.name), plan = lowerOwnedGenerator(stmt, ownedRecordName, direct)
         bindings.push([name, true, false])
         steps.push(['owned-generator-def',name,plan])
       } else if (callable && ts.isFunctionDeclaration(stmt)) {
@@ -838,6 +847,29 @@ export function compileOwnedRecordGraph(sources, entry, mode = false, lowerOrdin
           }
           const name = identifier(decl.name), init = decl.initializer
           bindings.push([name, flags !== ts.NodeFlags.Const, mods.length === 1])
+          if (direct && plainCall(init)) {
+            if (ts.isIdentifier(init.expression) && generators.has(init.expression.text)) {
+              check(flags === ts.NodeFlags.Const && !mods.length && init.arguments.length === 1 && numeric(init.arguments[0]),
+                'Expected private owned generator instance and one numeric input')
+              ownedGeneratorInstances.add(name)
+              steps.push(['owned-generator-instance',name,init.expression.text,Number(init.arguments[0].text)])
+              continue
+            }
+            const call = init.expression
+            if (ts.isPropertyAccessExpression(call) && !call.questionDotToken && ts.isIdentifier(call.expression) &&
+                ownedGeneratorInstances.has(call.expression.text) && ['next','return'].includes(call.name.text)) {
+              check(flags === ts.NodeFlags.Const && !mods.length && init.arguments.length <= 1,'Expected private owned generator request result')
+              const arg = init.arguments[0]
+              let value
+              if (!arg || named(arg,'undefined') || ts.isVoidExpression(arg) && numeric(arg.expression) && Number(arg.expression.text)===0)
+                value = {kind:'undefined'}
+              else if (arg.kind === ts.SyntaxKind.NullKeyword) value = null
+              else { check(numeric(arg),'Unsupported owned generator control value'); value=Number(arg.text) }
+              ownedGeneratorResults.add(name)
+              steps.push(['owned-generator-request',name,call.expression.text,call.name.text,value])
+              continue
+            }
+          }
           const iterator = custom && lowerOwnedIterator(init, ownedRecordName)
           if (iterator) {
             check(flags === ts.NodeFlags.Const && !mods.length, 'Owned iterator factory must remain private const')
@@ -942,7 +974,7 @@ export function compileOwnedRecordGraph(sources, entry, mode = false, lowerOrdin
               recordNames.add(name)
               steps.push(['owned-method-extract', name, ...ref])
               if (privateClasses) functions.add(name)
-            } else steps.push(['init', name, projection(init, nested, callable, ordinary, method, argumentTree, setters, updates, keys, ownKeys, descriptors, integrity, arrays)])
+            } else steps.push(['init', name, projectGeneratorResult(init) ?? projection(init, nested, callable, ordinary, method, argumentTree, setters, updates, keys, ownKeys, descriptors, integrity, arrays)])
           }
         }
       } else if (iteration && ts.isForOfStatement(stmt)) {
@@ -972,7 +1004,7 @@ export function compileOwnedRecordGraph(sources, entry, mode = false, lowerOrdin
         const iife = lowerIife(expr, nested)
         if (iife) steps.push(iife)
         else if (plainCall(expr) && named(expr.expression, 'observe') && expr.arguments.length === 1)
-          steps.push(['observe', projection(expr.arguments[0], nested, callable, ordinary, method, argumentTree, setters, updates, keys, ownKeys, descriptors, integrity, arrays)])
+          steps.push(['observe', projectGeneratorResult(expr.arguments[0]) ?? projection(expr.arguments[0], nested, callable, ordinary, method, argumentTree, setters, updates, keys, ownKeys, descriptors, integrity, arrays)])
         else {
           check(ts.isBinaryExpression(expr) && (expr.operatorToken.kind === ts.SyntaxKind.EqualsToken ||
             updates && expr.operatorToken.kind === ts.SyntaxKind.PlusEqualsToken))
@@ -987,7 +1019,7 @@ export function compileOwnedRecordGraph(sources, entry, mode = false, lowerOrdin
     }
     return { url, imports, bindings, steps, exports, requests, namespaceImports, effectImports }
   })
-  return { format: generator ? ownedGeneratorIteratorGraphFormat : custom ? ownedIteratorGraphFormat : iteration ? ownedArrayForOfGraphFormat : patternMode ? ownedRecordArrayBindingGraphFormat : defaults ? ownedRecordArrayDefaultsGraphFormat : spread ? ownedRecordArraySpreadGraphFormat : arrays ? ownedRecordArrayGraphFormat : integrity ? ownedRecordIntegrityGraphFormat : descriptors ? ownedRecordDescriptorGraphFormat : ownKeys ? ownedRecordOwnKeysGraphFormat : keyed ? ownedRecordKeyGraphFormat : derivedPrivate ? ownedRecordDerivedPrivateGraphFormat : privateClasses ? ownedRecordPrivateGraphFormat : superMethods ? ownedRecordSuperGraphFormat : derivedClasses ? ownedRecordDerivedGraphFormat : classes ? ownedRecordClassGraphFormat : updates ? ownedRecordUpdateGraphFormat : setters ? ownedRecordSetterGraphFormat : accessors ? ownedRecordAccessorGraphFormat : prototypes ? ownedRecordPrototypeGraphFormat : argumentTree ? ownedRecordArgumentGraphFormat : method ? ownedRecordMethodGraphFormat : ordinary ? ownedRecordOrdinaryGraphFormat : callable ? ownedRecordCallableGraphFormat : nested ? ownedRecordNestedGraphFormat : aliases ? ownedRecordAliasGraphFormat : ownedRecordGraphFormat, entry, modules }
+  return { format: direct ? ownedGeneratorDirectGraphFormat : generator ? ownedGeneratorIteratorGraphFormat : custom ? ownedIteratorGraphFormat : iteration ? ownedArrayForOfGraphFormat : patternMode ? ownedRecordArrayBindingGraphFormat : defaults ? ownedRecordArrayDefaultsGraphFormat : spread ? ownedRecordArraySpreadGraphFormat : arrays ? ownedRecordArrayGraphFormat : integrity ? ownedRecordIntegrityGraphFormat : descriptors ? ownedRecordDescriptorGraphFormat : ownKeys ? ownedRecordOwnKeysGraphFormat : keyed ? ownedRecordKeyGraphFormat : derivedPrivate ? ownedRecordDerivedPrivateGraphFormat : privateClasses ? ownedRecordPrivateGraphFormat : superMethods ? ownedRecordSuperGraphFormat : derivedClasses ? ownedRecordDerivedGraphFormat : classes ? ownedRecordClassGraphFormat : updates ? ownedRecordUpdateGraphFormat : setters ? ownedRecordSetterGraphFormat : accessors ? ownedRecordAccessorGraphFormat : prototypes ? ownedRecordPrototypeGraphFormat : argumentTree ? ownedRecordArgumentGraphFormat : method ? ownedRecordMethodGraphFormat : ordinary ? ownedRecordOrdinaryGraphFormat : callable ? ownedRecordCallableGraphFormat : nested ? ownedRecordNestedGraphFormat : aliases ? ownedRecordAliasGraphFormat : ownedRecordGraphFormat, entry, modules }
 }
 
 export function createOwnedRecordHeap(invokeGetter = null, invokeSetter = null, journalPrivate = null, propertyKeys = createOwnedPropertyKeys()) {

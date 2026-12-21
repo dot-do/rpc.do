@@ -3,11 +3,18 @@ import { isDeepStrictEqual, types } from 'node:util'
 import { applyEagerOperator } from './portable-operators.mjs'
 
 const planFormat='portable-generator/1'
+export const generatorPlanFormatV2='portable-generator/2'
 export const controlFormat='portable-generator-control/1'
+export const generatorControlFormatV2='portable-generator-control/2'
 const stateFormat='portable-generator-state/1'
+const stateFormatV2='portable-generator-state/2'
+const stateFormatFor=plan=>plan.format===generatorPlanFormatV2?stateFormatV2:stateFormat
 const need=(ok)=>{if(!ok)throw Error('Outside the portable generator profile')}
 const scalar=(v)=>v===null||typeof v==='boolean'||Number.isSafeInteger(v)&&Math.abs(v)<=1_000_000&&!Object.is(v,-0)
-const noValue=Object.freeze({kind:'undefined'})
+export const generatorUndefined=Object.freeze({kind:'undefined'})
+const noValue=generatorUndefined
+export const isGeneratorUndefined = v => v && typeof v==='object' && !types.isProxy(v) &&
+  Reflect.ownKeys(v).length===1 && Object.getOwnPropertyDescriptor(v,'kind')?.value==='undefined'
 const exact=(v,keys)=>v && typeof v==='object' && Object.keys(v).sort().join()===keys
 const ident=(node,name)=>node && ts.isIdentifier(node) && node.text===name
 
@@ -76,7 +83,7 @@ export function lowerGenerator(source) {
 }
 
 function admit(plan) {
-  need((exact(plan,'code,format')||exact(plan,'code,format,handler')||exact(plan,'cleanup,code,format')||exact(plan,'cleanup,code,format,handler')) && plan.format===planFormat)
+  need((exact(plan,'code,format')||exact(plan,'code,format,handler')||exact(plan,'cleanup,code,format')||exact(plan,'cleanup,code,format,handler')) && (plan.format===planFormat||plan.format===generatorPlanFormatV2))
   function term(n,depth=0,isHandler=false){
     need(Array.isArray(n)&&depth<=4)
     if(n[0]==='cell'||isHandler&&n[0]==='error')need(n.length===1)
@@ -100,19 +107,21 @@ function admit(plan) {
   rows(plan.code)
   if(Object.hasOwn(plan,'handler'))rows(plan.handler,true)
 }
-function admitControl(record,expectedStep) {
+function admitControl(record,expectedStep,plan) {
   need(record && typeof record==='object' && !types.isProxy(record) &&
     (Object.getPrototypeOf(record)===Object.prototype || Object.getPrototypeOf(record)===null))
   const fields=Object.getOwnPropertyDescriptors(record)
   const names=['format','kind','step','value']
   need(Reflect.ownKeys(fields).length===names.length && names.every(k=>Object.hasOwn(fields,k)&&Object.hasOwn(fields[k],'value')&&fields[k].enumerable))
   const [format,kind,step,value]=names.map(k=>fields[k].value)
-  need(format===controlFormat && ['next','return','throw'].includes(kind)&&step===expectedStep&&scalar(value))
-  return Object.freeze({format,kind,step,value})
+  const tagged = plan.format === generatorPlanFormatV2
+  const isAbsent = tagged && isGeneratorUndefined(value)
+  need(format===(tagged?generatorControlFormatV2:controlFormat) && ['next','return','throw'].includes(kind)&&step===expectedStep&&(scalar(value)||isAbsent))
+  return Object.freeze({format,kind,step,value:isAbsent?noValue:value})
 }
 
 const pin=(plan)=>JSON.stringify([plan.format,plan.code,...(Object.hasOwn(plan,'handler')?[plan.handler]:[]),...(Object.hasOwn(plan,'cleanup')?[{cleanup:plan.cleanup}]:[])])
-const initial=(plan,input)=>({format:stateFormat,plan:pin(plan),input,frame:{pc:0,cell:input,status:'start'},journal:[],observations:[]})
+const initial=(plan,input)=>({format:stateFormatFor(plan),plan:pin(plan),input,frame:{pc:0,cell:input,status:'start'},journal:[],observations:[]})
 export function startGenerator(plan,input){
   admit(plan);need(scalar(input));return initial(plan,input)
 }
@@ -166,13 +175,13 @@ function transition(plan,state,control){
 }
 export function stepGenerator(plan,snapshot,control){
   admit(plan)
-  need(exact(snapshot,'format,frame,input,journal,observations,plan')&&snapshot.format===stateFormat&&
+  need(exact(snapshot,'format,frame,input,journal,observations,plan')&&snapshot.format===stateFormatFor(plan)&&
     snapshot.plan===pin(plan)&&scalar(snapshot.input)&&Array.isArray(snapshot.journal)&&snapshot.journal.length<=9)
   const state=initial(plan,snapshot.input)
   for(const prior of snapshot.journal){
     need(state.frame.status!=='done')
-    transition(plan,state,admitControl(prior,state.journal.length))
+    transition(plan,state,admitControl(prior,state.journal.length,plan))
   }
   need(isDeepStrictEqual(state,snapshot))
-  return {result:transition(plan,state,admitControl(control,state.journal.length)),state}
+  return {result:transition(plan,state,admitControl(control,state.journal.length,plan)),state}
 }

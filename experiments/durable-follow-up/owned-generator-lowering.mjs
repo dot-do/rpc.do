@@ -4,7 +4,7 @@ import {validOwnedGeneratorPlan} from './owned-generator-iterator.mjs'
 const named = (n,text) => n && ts.isIdentifier(n) && n.text === text
 const check = ok => { if (!ok) throw Error('Unsupported owned generator source') }
 
-export function lowerOwnedGenerator(fn, binding) {
+export function lowerOwnedGenerator(fn, binding, direct=false) {
   check(ts.isFunctionDeclaration(fn) && fn.asteriskToken && !fn.modifiers?.length &&
     !fn.typeParameters && !fn.type && fn.parameters.length === 1 && fn.body?.statements.length === 1)
   const param = fn.parameters[0]
@@ -27,11 +27,18 @@ export function lowerOwnedGenerator(fn, binding) {
   }
   const code = scope.tryBlock.statements
   check(code.length === 3)
-  const plan = {format:'portable-generator/1',code:code.map((s,i)=>{
+  const plan = {format:direct?'portable-generator/2':'portable-generator/1',code:code.map((s,i)=>{
     if (i===2) { check(ts.isReturnStatement(s)); return ['return',expr(s.expression)] }
-    check(ts.isExpressionStatement(s) && ts.isYieldExpression(s.expression) && !s.expression.asteriskToken)
-    return ['yield',expr(s.expression.expression),false]
+    check(ts.isExpressionStatement(s))
+    let root = s.expression, store=false
+    if (direct && ts.isBinaryExpression(root)) {
+      check(root.operatorToken.kind === ts.SyntaxKind.EqualsToken && named(root.left,arg))
+      root=root.right
+      store=true
+    }
+    check(ts.isYieldExpression(root) && !root.asteriskToken)
+    return ['yield',expr(root.expression),store]
   })}
-  check(validOwnedGeneratorPlan(plan))
+  check(validOwnedGeneratorPlan(plan,direct))
   return plan
 }

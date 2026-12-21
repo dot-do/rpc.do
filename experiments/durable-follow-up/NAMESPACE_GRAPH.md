@@ -1247,3 +1247,25 @@ under this grammar, the legacy nullable control payload encodes absence
 internally. That placeholder may not be reused to admit observable
 resumption values without a distinct undefined carrier. No new wire
 commands or general ECMAScript claim.
+
+The opt-in `ownedRecords:'owned-generator-direct'` profile (`/28`)
+adds a private named generator instance and bounded source-authored
+`.next([value])` / `.return([value])` controls with private result
+cells. Only result `.done` or `.value` is exposed as a scalar. Instance
+references, results, suspension state, and controls cannot be exported
+or supplied by a caller. The same Values kernel now accepts independently
+versioned `portable-generator/2`, `portable-generator-control/2`, and
+`portable-generator-state/2`: a closed data tag represents undefined
+at rest and never conflates it with null. The legacy plan/control/state
+readers and previous loop adapter retain their original behavior.
+Missing arguments and explicit undefined both normalize to the exact
+undefined tag; `next` on a fresh frame ignores its input as required.
+Closed next/return and return before start make no finally observation;
+suspended return executes finally once and returns the requested payload.
+The data-only checkpoint test rejects substituted null for undefined and
+mixed dialects. Direct generators keep a bounded two-yield structure,
+allow assigning resumed yield values to their one local, and restrict
+their expressions to that local or numeric literals. Unsupported coercion,
+arbitrary dynamic dispatch, throw controls at the source boundary,
+yielding finally, and public generator handles remain outside scope.
+No change to transport commands or effect authority.

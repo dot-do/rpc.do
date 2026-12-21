@@ -1589,3 +1589,44 @@ test('for-of reuses the pinned Values generator frame for break, exhaustion and 
     }
   } finally { globalThis.fetch = saved }
 })
+
+test('linked direct generator requests store real undefined, null and zero and preserve closed-state behavior', async () => {
+  const base = new URL('./lexical-callable-fixtures/owned-record/', import.meta.url), entry = './entry.mjs'
+  const port = { exportRead: { module: entry, export: 'latest', type: 'number', cell: entry + ':latest' } }
+  const compile = source => lowerLinkedModuleEnvelope(compileStaticGraph({ [entry]: source }, entry, { ownedRecords: 'owned-generator-direct' }))
+  const source = readFileSync(new URL('generator-direct/entry.mjs',base),'utf8')
+  const envelope = compile(source), descriptor = describeLinkedModuleCapability(envelope)
+  assert.equal(descriptor.capability, 'portable-linked-module-owned-record/28')
+  const work = createLinkedModuleStepper(envelope,port), records=[]
+  for(let step;(step=work.step());)records.push(step)
+  const actual=work.result(), signals=records.flatMap(r=>r.signals), u={kind:'undefined'}
+  const native = JSON.parse(execFileSync('node', ['--max-old-space-size=32',
+    fileURLToPath(new URL('native/generator-direct.mjs',base))], { timeout:2000,maxBuffer:8192,env:{PATH:process.env.PATH} }))
+  assert.deepEqual(native,{trace:[5,false,u,false,u,null,true,u,true,7,9,null,false,0,true,8],latest:0})
+  assert.deepEqual({trace:actual.trace.map(([,v])=>v),latest:actual.output.value},native)
+  assert.deepEqual(signals.filter(s=>s.kind==='owned-generator-control' && s.cell===entry+':a').map(s=>[s.method,s.status,s.pc]),
+    [['open','start',0],['next','yield',0],['next','yield',1],['return','done',1],['next','done',1],['return','done',1]])
+  assert.deepEqual(signals.filter(s=>s.kind==='owned-generator-result').map(s=>[s.instance,s.done,s.value.kind,s.value.value]),
+    [[entry+':a',false,'number',5],[entry+':a',false,'undefined',undefined],[entry+':a',true,'null',null],
+     [entry+':a',true,'undefined',undefined],[entry+':a',true,'number',7],
+     [entry+':b',false,'number',9],[entry+':b',false,'null',null],[entry+':b',true,'number',0],[entry+':c',true,'number',8]])
+  assert.deepEqual(replayLinkedModulePrefix(envelope, { format: linkedReplayWitnessFormat, envelope,
+    prefix: JSON.parse(JSON.stringify(records)) }, port).result, actual)
+  assert.throws(()=>compile(source.replace('cell = yield cell;','cell = yield cell+1;')), /Unsupported owned generator source/)
+  const fake=structuredClone(envelope)
+  fake.modules[0].steps.find(s=>s[0]==='owned-generator-request')[4]={kind:'undefined',replacement:0}
+  assert.throws(()=>createLinkedModuleStepper(fake,port),/Invalid linked owned generator request/)
+  const wrong=structuredClone(envelope)
+  wrong.format='portable-linked-module-owned-record/27'
+  assert.throws(()=>createLinkedModuleStepper(wrong,port),/Invalid linked owned generator declaration/)
+  assert.throws(()=>compile(source.replace('const first =','export const first =')), /Expected private owned generator request result/)
+  class Endpoint extends RpcTarget { run(request, options) { return runLinkedModuleDispatch(request, options) } }
+  const saved=globalThis.fetch
+  globalThis.fetch=(url,init)=>{
+    assert.equal(String(url),'https://fixture.invalid/owned-record')
+    return newHttpBatchRpcResponse(new Request(url,init),new Endpoint())
+  }
+  try {
+    assert.deepEqual(await RPC(http('https://fixture.invalid/owned-record')).run({descriptor,envelope},port),actual)
+  } finally { globalThis.fetch=saved }
+})
