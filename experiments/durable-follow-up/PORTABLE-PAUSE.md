@@ -545,3 +545,10 @@ projects only a literal slot's `.status`. Receipt order does not
 alter the slot order. Unlike the statically settled form, compile time
 cannot know whether `.value` or `.reason` will be present; both are
 rejected in this profile rather than coercing absence.
+
+Pending modes likewise share the pure ordered prefix reducer from
+Modules checkpoint `30ca42ae`. The opt-in reducer validation accepts
+the Function reply domain, while the Function boundary still validates
+the actual correlated replies separately. The adapter retains its
+own detachment, owner labels, terminal audit, and scalar projections;
+the shared reducer does not grant admission, custody, or cancellation.

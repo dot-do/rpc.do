@@ -1,3 +1,4 @@
+import { reducePendingAggregate } from './settled-aggregate.mjs'
 import { isDeepStrictEqual } from 'node:util'
 import { admitLoops, executionStepLimit, makeLoopPending, pauseOccurrence, reservedRaceStep } from './portable-loop-shape.mjs'
 import { admitRestRead, bindHelperParameters, helperCallShape, helperDefaultPrefix, helperOffset, isRestRead, readRest } from './portable-helper-location.mjs'
@@ -221,20 +222,20 @@ function advance(plan, state, reply) {
     const accepted = {kind:reply.kind,step:reply.step,value:reply.value}
     state.replies.push(accepted)
     const received = [...(prior?.received ?? []), accepted]
-    const partial = received.length < 2 && (allSettled || any && reply.kind === 'reject' || all && reply.kind === 'resolve')
-    const rejected = any && reply.kind === 'reject' && !partial
-    const winner = partial || rejected || allSettled || all && reply.kind === 'resolve' ? null : reply.step
+    const mode = any ? 'any' : all ? 'all' : allSettled ? 'allSettled' : 'race'
+    const {completion} = reducePendingAggregate(mode, received.map(({step,kind,value}) =>
+      [step-site, kind === 'resolve', value]), {functionReplies:true})
+    const partial = completion === null
+    const winner = !partial && (mode === 'race' || any && completion.fulfilled || all && !completion.fulfilled) ? reply.step : null
     state.requestRace = {winner, requests:requests.map((request) => ({
       ...request, status:received.some((delivery) => delivery.step === request.step) ? 'settled' :
         partial ? 'active' : 'detached',
-    })), ...(any || all || allSettled ? {mode:any ? 'any' : all ? 'all' : 'allSettled',received} : {})}
-    if (!partial) {
-      const indexed = all || allSettled ? received.find(({step}) => step === requests[rows[pc][2]].step) : null
-      const settled = allSettled ? {kind:'resolve',value:indexed.kind === 'resolve' ? 'fulfilled' : 'rejected'} :
-        rejected ? {kind:'reject',value:null,error:'AggregateError',
-        errors:requests.map(({step}) => received.find((delivery) => delivery.step === step).value)} :
-        {kind:reply.kind,value:all && reply.kind === 'resolve' ?
-          indexed.value : reply.value}
+    })), ...(mode !== 'race' ? {mode,received} : {})}
+    if (completion) {
+      const {fulfilled,payload} = completion
+      const settled = fulfilled ? {kind:'resolve',value:allSettled ? payload[rows[pc][2]].status :
+        all ? payload[rows[pc][2]] : payload} : any ? {kind:'reject',value:null,error:payload.name,errors:payload.errors} :
+        {kind:'reject',value:payload}
       state.frame.reaction = {kind:'resume-await',pc,settled}
     }
     state.steps++

@@ -1826,3 +1826,29 @@ test('pending allSettled projects status by slot after reversed mixed or rejecte
       assert.throws(()=>lowerPause(source.replace('.status','.'+field),options),/Outside/)
   }
 })
+
+test('shared pending reducer matches native and both profiles across ordered prefixes', async () => {
+  const {reducePendingAggregate}=await import('./settled-aggregate.mjs')
+  for(const mode of ['race','any','all','allSettled'])
+    for(const order of [[0,1],[1,0]]) for(const flags of [[true,true],[false,true],[true,false],[false,false]]){
+      const deliveries=[]
+      const promises=flags.map((_,slot)=>new Promise((resolve,reject)=>{
+        deliveries[slot]=()=>flags[slot]?resolve(slot+1):reject(slot+1)
+      }))
+      const native=Promise[mode](promises).then(payload=>({fulfilled:true,payload}),
+        error=>({fulfilled:false,payload:error instanceof AggregateError?
+          {name:error.name,errors:error.errors}:error}))
+      const journal=[]
+      const completions=[]
+      for(const slot of order){
+        deliveries[slot]()
+        journal.push([slot,flags[slot],slot+1])
+        const base=reducePendingAggregate(mode,journal)
+        assert.deepEqual(reducePendingAggregate(mode,journal,{functionReplies:true}),base)
+        assert.deepEqual(base.state.arrived,journal.map(([index])=>index))
+        if(base.completion) completions.push(base.completion)
+        await Promise.resolve()
+      }
+      assert.deepEqual(completions,[await native])
+    }
+})
