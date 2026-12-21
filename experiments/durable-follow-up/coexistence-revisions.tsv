@@ -1830,3 +1830,6 @@ rpc	4db2c53791f4799b5af85b75921e8de06ea6a068	experiments/durable-follow-up/lexic
 rpc	4db2c53791f4799b5af85b75921e8de06ea6a068	experiments/durable-follow-up/lexical-callable-fixtures/unwind-number/side.mjs	unwind-number-wire/lexical-callable-fixtures/unwind-number/side.mjs
 rpc	4db2c53791f4799b5af85b75921e8de06ea6a068	experiments/durable-follow-up/lexical-callable-fixtures/unwind-number/native.mjs	unwind-number-wire/lexical-callable-fixtures/unwind-number/native.mjs
 rpc	4db2c53791f4799b5af85b75921e8de06ea6a068	experiments/durable-follow-up/lexical-callable-fixtures/unwind-number/uncaught.mjs	unwind-number-wire/lexical-callable-fixtures/unwind-number/uncaught.mjs
+rpc	6184103bc3c274e56696cc712150a5e890f853c5	experiments/durable-follow-up/portable-string-iterator.mjs	string-iterator-wire/portable-string-iterator.mjs
+rpc	c742304025e91c4268c5d48cf9280982d98990a5	experiments/durable-follow-up/portable-ts.mjs	string-iterator-wire/portable-ts.mjs
+rpc	c742304025e91c4268c5d48cf9280982d98990a5	experiments/durable-follow-up/portable-esm.mjs	string-iterator-wire/portable-esm.mjs

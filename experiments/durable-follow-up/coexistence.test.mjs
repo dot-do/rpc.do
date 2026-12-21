@@ -14316,3 +14316,76 @@ test('synchronous source throw unwinds frames and suppresses unrelated operands 
     assert.deepEqual(published,['entry','alternate','caught-number','caught-const'])
   }finally{globalThis.fetch=saved}
 })
+
+test('string iteration pairs UTF-16 numerically without raw surrogate text over wire',async()=>{
+  const runtime=await load('string-iterator-wire/portable-string-iterator.mjs')
+  const {emitTypeScriptModuleArtifact}=await load('string-iterator-wire/portable-ts.mjs')
+  const numeric=await load('numeric-wire/portable-numeric.mjs')
+  const typed=value=>`import type { Reading } from "./types.js";
+    export function run(): Reading[] {
+      const s: string = ${JSON.stringify(value)};
+      const parts: string[] = [...s];
+      return [s.length, s[1].charCodeAt(0), parts.length,
+        parts.map(x => [x.length, x.codePointAt(0)]), s[2].charCodeAt(0)];
+    }`
+  const emit=source=>{
+    const {entry,javascript}=emitTypeScriptModuleArtifact({
+      './state.ts':'export {};','./types.ts':'export type Reading = number | [number, number | undefined][];',
+      './entry.ts':source,
+    }).moduleArtifact
+    assert.deepEqual(Object.keys(javascript),['./entry.js'])
+    assert.match(javascript[entry],/const parts = \[\.\.\.s\];/)
+    return javascript[entry]
+  }
+  const cases=new Map([
+    ['mixed','A😀\uD800X\uDC00'],['reverse-lone','\uDC00\uD800\uDC00\uD800'],
+    ['joiner','👩‍💻'],['lone-high','A\uD800Z'],['combining','e\u0301X'],['ascii','ABC'],
+  ])
+  const lanes=new Map([...cases].map(([name,s])=>{
+    const artifact=runtime.lowerStringIterator(emit(typed(s)))
+    assert.deepEqual(artifact.units,Array.from({length:s.length},(_,i)=>s.charCodeAt(i)))
+    assert.deepEqual(Object.keys(artifact).sort(),['format','units'])
+    return [name,artifact]
+  }))
+  const baseline=numeric.lowerNumeric('export function run(){return 1+2;}')
+  lanes.set('numeric',baseline)
+  assert.throws(()=>runtime.lowerStringIterator(emit(typed('AB'))),/Outside/)
+  assert.throws(()=>runtime.runStringIterator({format:lanes.get('ascii').format,units:[65,65536,67]}),/Outside/)
+  const completed=[]
+  class Endpoint extends RpcTarget{
+    inspect(owner,format,artifact,...extra){
+      assert.equal(extra.length,0,'no caller string or conversion mode')
+      const expected=lanes.get(owner)
+      assert(expected&&expected.format===format,'wrong string iterator reader')
+      assert.deepEqual(artifact,expected,'wrong registered code-unit artifact')
+      const result=owner==='numeric'?numeric.runNumeric(artifact):runtime.runStringIterator(artifact)
+      if(owner!=='numeric')assert(result.flat(2).every(Number.isInteger))
+      completed.push(owner)
+      return result
+    }
+  }
+  const {execFileSync}=await import('node:child_process')
+  const native=JSON.parse(execFileSync('node',['--max-old-space-size=32','--input-type=module','-e',
+    "const ref=s=>{const parts=[...s];return [s.length,s[1].charCodeAt(0),parts.length,parts.map(x=>[x.length,x.codePointAt(0)]),s[2].charCodeAt(0)]};console.log(JSON.stringify(['A\u{1F600}\\uD800X\\uDC00','\\uDC00\\uD800\\uDC00\\uD800','👩‍💻','A\\uD800Z','e\\u0301X','ABC'].map(ref)))"],
+    {timeout:2000,maxBuffer:8192,encoding:'utf8',env:{PATH:process.env.PATH}}))
+  const saved=globalThis.fetch,endpoint=new Endpoint();let requests=0
+  globalThis.fetch=(url,init)=>{requests++;return newHttpBatchRpcResponse(new Request(url,init),endpoint)}
+  try{
+    const rpc=RPC(http('https://fixture.invalid/string-code-unit-projections'))
+    const plan=lanes.get('lone-high')
+    await assert.rejects(async()=>rpc.inspect('lone-high',baseline.format,plan),/wrong string iterator reader/)
+    await assert.rejects(async()=>rpc.inspect('lone-high',plan.format,lanes.get('ascii')),/wrong registered code-unit artifact/)
+    await assert.rejects(async()=>rpc.inspect('lone-high',plan.format,plan,true),/no caller string or conversion mode/)
+    assert.deepEqual(completed,[])
+    const before=requests
+    const result=copy(await Promise.all([...lanes].map(([owner,artifact])=>rpc.inspect(owner,artifact.format,artifact))))
+    assert.equal(requests-before,1)
+    assert.deepEqual(result.slice(0,6),native)
+    assert.deepEqual(result[2],[5,56425,3,[[2,128105],[1,8205],[2,128187]],8205])
+    assert.deepEqual(result[3],[3,55296,3,[[1,65],[1,55296],[1,90]],90])
+    assert.deepEqual(result[4],[3,769,3,[[1,101],[1,769],[1,88]],88])
+    assert.deepEqual(result[5],[3,66,3,[[1,65],[1,66],[1,67]],67])
+    assert.deepEqual(result[6],numeric.runNumeric(baseline))
+    assert.deepEqual(completed,[...lanes.keys()])
+  }finally{globalThis.fetch=saved}
+})

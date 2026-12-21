@@ -1823,3 +1823,14 @@ registered artifact. Uncaught execution retains only its completed
 effect prefix and never publishes the module export. Older caught
 number and const profiles remain byte-identical and yield their
 previous outcomes in the same local batch.
+
+### String indexing versus iteration
+
+Pins `6184103bc3c274e56696cc712150a5e890f853c5` and
+`c742304025e91c4268c5d48cf9280982d98990a5`. Source passes through
+unchanged typed emission and lowers to a dense numeric UTF-16 unit
+list. The wire never carries raw lone surrogate text. Native controls
+cover pairs, isolated and reversed surrogates, a ZWJ sequence, a
+combining mark, and ASCII. Indexing reads code units, while iteration
+combines surrogate pairs, not grapheme clusters. Prior numeric reader
+coexists; unregistered unit sets and wrong capabilities are refused.
