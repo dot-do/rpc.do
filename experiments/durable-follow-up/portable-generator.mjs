@@ -22,8 +22,8 @@ export function lowerGenerator(source) {
   need(ident(param.name,'cell') && !param.initializer && !param.type && !param.dotDotDotToken && !param.questionToken &&
     !param.modifiers?.length && fn.body?.statements.length===1)
   const [block]=fn.body.statements
-  need(ts.isTryStatement(block) && block.finallyBlock?.statements.length===1)
-  const end=block.finallyBlock.statements[0]
+  need(ts.isTryStatement(block) && [1,2].includes(block.finallyBlock?.statements.length))
+  const end=block.finallyBlock.statements.at(-1)
   need(ts.isExpressionStatement(end) && ts.isCallExpression(end.expression) && !end.expression.questionDotToken &&
     !end.expression.typeArguments && ident(end.expression.expression,'observe') &&
     end.expression.arguments.length===1 && ident(end.expression.arguments[0],'cell'))
@@ -38,6 +38,18 @@ export function lowerGenerator(source) {
     if(n.kind===ts.SyntaxKind.TrueKeyword||n.kind===ts.SyntaxKind.FalseKeyword)return ['value',n.kind===ts.SyntaxKind.TrueKeyword]
     need(ts.isBinaryExpression(n) && n.operatorToken.kind===ts.SyntaxKind.PlusToken)
     return ['+',expr(n.left,depth+1),expr(n.right,depth+1)]
+  }
+  let cleanup
+  if(block.finallyBlock.statements.length===2){
+    const [stmt]=block.finallyBlock.statements
+    need(ts.isExpressionStatement(stmt))
+    let root=stmt.expression, stores=false
+    if(ts.isBinaryExpression(root)){
+      need(root.operatorToken.kind===ts.SyntaxKind.EqualsToken && ident(root.left,'cell'))
+      stores=true;root=root.right
+    }
+    need(ts.isYieldExpression(root) && !root.asteriskToken)
+    cleanup=['yield',expr(root.expression),stores]
   }
   function compile(statements, isHandler=false){
     need(statements.length>=(isHandler?1:2) && statements.length<=4)
@@ -58,13 +70,13 @@ export function lowerGenerator(source) {
   const code=compile(block.tryBlock.statements)
   const caught=block.catchClause?.variableDeclaration
   if(block.catchClause)need(caught && ident(caught.name,'error') && !caught.initializer && !caught.type && !caught.exclamationToken)
-  const plan={format:planFormat,code,...(caught?{handler:compile(block.catchClause.block.statements,true)}:{})}
+  const plan={format:planFormat,code,...(cleanup?{cleanup}:{}),...(caught?{handler:compile(block.catchClause.block.statements,true)}:{})}
   admit(plan)
   return plan
 }
 
 function admit(plan) {
-  need((exact(plan,'code,format')||exact(plan,'code,format,handler')) && plan.format===planFormat)
+  need((exact(plan,'code,format')||exact(plan,'code,format,handler')||exact(plan,'cleanup,code,format')||exact(plan,'cleanup,code,format,handler')) && plan.format===planFormat)
   function term(n,depth=0,isHandler=false){
     need(Array.isArray(n)&&depth<=4)
     if(n[0]==='cell'||isHandler&&n[0]==='error')need(n.length===1)
@@ -80,6 +92,11 @@ function admit(plan) {
       term(row[1],0,isHandler)
     }
   }
+  if(Object.hasOwn(plan,'cleanup')){
+    const row=plan.cleanup
+    need(Array.isArray(row) && row.length===3 && row[0]==='yield' && typeof row[2]==='boolean')
+    term(row[1])
+  }
   rows(plan.code)
   if(Object.hasOwn(plan,'handler'))rows(plan.handler,true)
 }
@@ -94,7 +111,7 @@ function admitControl(record,expectedStep) {
   return Object.freeze({format,kind,step,value})
 }
 
-const pin=(plan)=>JSON.stringify([plan.format,plan.code,...(Object.hasOwn(plan,'handler')?[plan.handler]:[])])
+const pin=(plan)=>JSON.stringify([plan.format,plan.code,...(Object.hasOwn(plan,'handler')?[plan.handler]:[]),...(Object.hasOwn(plan,'cleanup')?[{cleanup:plan.cleanup}]:[])])
 const initial=(plan,input)=>({format:stateFormat,plan:pin(plan),input,frame:{pc:0,cell:input,status:'start'},journal:[],observations:[]})
 export function startGenerator(plan,input){
   admit(plan);need(scalar(input));return initial(plan,input)
@@ -105,10 +122,23 @@ function transition(plan,state,control){
   const raised=(value)=>({done:true,throw:value})
   if(frame.status==='done')return control.kind==='throw'?raised(control.value):done(control.kind==='return'?control.value:noValue)
   state.journal.push(control)
+  const terminal=(value,abrupt)=>{frame.status='done';return abrupt?raised(value):done(value)}
+  if(frame.status==='cleanupYield'){
+    const pending=frame.pending
+    delete frame.pending
+    if(control.kind!=='next') return terminal(control.value,control.kind==='throw')
+    if(plan.cleanup[2])frame.cell=control.value
+    state.observations.push(frame.cell)
+    return terminal(pending.value,pending.abrupt)
+  }
   const finish=(value,abrupt=false)=>{
+    if(frame.status!=='start' && plan.cleanup){
+      frame.pending={value,abrupt}
+      frame.status='cleanupYield'
+      return {done:false,value:evaluate(plan.cleanup[1])}
+    }
     if(frame.status!=='start')state.observations.push(frame.cell)
-    frame.status='done'
-    return abrupt?raised(value):done(value)
+    return terminal(value,abrupt)
   }
   if(control.kind==='return')return finish(control.value)
   let code=Object.hasOwn(frame,'error')?plan.handler:plan.code
@@ -137,7 +167,7 @@ function transition(plan,state,control){
 export function stepGenerator(plan,snapshot,control){
   admit(plan)
   need(exact(snapshot,'format,frame,input,journal,observations,plan')&&snapshot.format===stateFormat&&
-    snapshot.plan===pin(plan)&&scalar(snapshot.input)&&Array.isArray(snapshot.journal)&&snapshot.journal.length<=5)
+    snapshot.plan===pin(plan)&&scalar(snapshot.input)&&Array.isArray(snapshot.journal)&&snapshot.journal.length<=9)
   const state=initial(plan,snapshot.input)
   for(const prior of snapshot.journal){
     need(state.frame.status!=='done')

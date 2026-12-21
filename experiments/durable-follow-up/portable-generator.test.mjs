@@ -81,3 +81,31 @@ test('owned generator throw enters catch only after suspension and may yield aga
     }
   }
 })
+
+test('yielding finally retains pending completion unless a new abrupt control replaces it',()=>{
+  const plan=clone(lowerGenerator('export function* run(cell){try{yield cell;return cell;}finally{cell=yield cell+1;observe(cell);}}'))
+  for(const [start,end] of [
+    [['next',0],['next',8]],[['return',7],['next',8]],[['throw',6],['next',8]],
+    [['return',7],['throw',9]],[['throw',6],['return',9]],
+  ]){
+    const tape=[]
+    function* native(cell){try{yield cell;return cell}finally{cell=yield cell+1;tape.push(cell)}}
+    const n=native(4)
+    let state=startGenerator(plan,4)
+    for(const [kind,value] of [['next',99],start,end,['next',0]]){
+      let expected
+      try{
+        expected=n[kind](value)
+        if(expected.value===undefined)expected.value={kind:'undefined'}
+      }catch(error){expected={done:true,throw:error}}
+      const stepped=stepGenerator(plan,clone(state),control(kind,value,state))
+      assert.deepEqual(stepped.result,expected)
+      assert.deepEqual(stepped.state.observations,tape)
+      state=stepped.state
+      if(state.frame.status==='cleanupYield'){
+        const forged=clone(state);forged.frame.pending.value=123
+        assert.throws(()=>stepGenerator(plan,forged,control('next',8,state)),/Outside/)
+      }
+    }
+  }
+})

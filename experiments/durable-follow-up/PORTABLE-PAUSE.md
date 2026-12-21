@@ -806,8 +806,11 @@ finally observation. Each `portable-generator-control/1` request
 carries the exact owned step and a scalar `next` or `return` value.
 Calling return after suspension executes finally; returning before
 entry does not. Terminal next returns a tagged undefined result and
-does not advance state. Yield delegation, arbitrary callbacks,
-and yielding from finally are unsupported. An owned `throw`
+does not advance state. Yield delegation and arbitrary callbacks remain unsupported. A
+cleanup may yield once before its observation; the frame retains
+the pending return or throw. A resumed next completes cleanup and
+restores that completion. A new return or throw injected at the
+cleanup yield instead overrides it and skips the remaining cleanup. An owned `throw`
 request injects a scalar: before entry it escapes without finally;
 at a yield it enters the bounded catch if present. The catch can
 yield and resume with its own bound error. An uncaught injection
