@@ -1911,3 +1911,16 @@ canonical decimal tag (up to 48 digits); runtime equality compares the
 decoded BigInt, never an intermediate Number. No arithmetic, constructor
 call, arbitrary coercion, or public object handle is admitted. /12 still
 rejects these new payloads.
+
+The /14 owned-record catch profile adds bounded one-field ordinary records.
+An admitted local declaration allocates in the same owned heap as other
+objects; a rejection carries a local cell reference between internal jobs,
+not JSON fields or a newly allocated Error token. A checked true identity
+guard admits reads of the one own numeric field, and a checked named write
+to that field reaches the same allocation. Replay reconstructs the
+identity from the program rather than trusting inspection. Public rejection
+discloses only an opaque kind; identity labels remain diagnostic, and no
+record can be returned from the export port. Prototype operations, methods,
+arbitrary property access, foreign records and raw handles remain outside
+this profile. The older Error projection and /13 ground encoding are
+unchanged.

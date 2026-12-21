@@ -6,7 +6,7 @@ import { lowerOwnedIterator } from './owned-iterator-lowering.mjs'
 import { ownedRecordName } from './owned-record.mjs'
 import { resumableIteratorGraphFormat } from './owned-resumable-custom-iterator.mjs'
 import ts from 'typescript'
-import { loopGroundCatchGraphFormat, loopSpecialCatchGraphFormat, loopExactCatchGraphFormat, loopMixedCatchGraphFormat, loopOwnedErrorGraphFormat, loopAwaitCatchFinallyGraphFormat, loopCatchFinallyGraphFormat, loopDoubleAwaitFinallyGraphFormat, loopNestedFinallyGraphFormat, loopAwaitFinallyGraphFormat, loopFinallyGraphFormat, loopGraphFormat } from './owned-resumable-for-of.mjs'
+import { loopRecordCatchGraphFormat, loopGroundCatchGraphFormat, loopSpecialCatchGraphFormat, loopExactCatchGraphFormat, loopMixedCatchGraphFormat, loopOwnedErrorGraphFormat, loopAwaitCatchFinallyGraphFormat, loopCatchFinallyGraphFormat, loopDoubleAwaitFinallyGraphFormat, loopNestedFinallyGraphFormat, loopAwaitFinallyGraphFormat, loopFinallyGraphFormat, loopGraphFormat } from './owned-resumable-for-of.mjs'
 const check=ok=>{if(!ok)throw Error('Invalid bounded owned async for-of')}
 const ident=(n,text)=>n&&ts.isIdentifier(n)&&(text===undefined||n.text===text)
 const name=n=>{check(ident(n));return n.text}
@@ -21,7 +21,7 @@ export function compileOwnedResumableForOf(sources,entry,boundIntrinsic,custom=f
   check(Object.keys(sources).length===1&&typeof source==='string'&&source.length<=3072)
   const file=ts.createSourceFile(entry,source,ts.ScriptTarget.ESNext,true,ts.ScriptKind.JS)
   check(!file.parseDiagnostics.length&&file.statements.length<=12)
-  const steps=[],bindings=[],arrays=new Map(),errorCells=new Set()
+  const steps=[],bindings=[],arrays=new Map(),errorCells=new Set(),recordCells=new Set()
   let output
   let cleanup=false,awaitCleanup=false,nestedCleanup=false,awaitInner=false,hasCatch=false,awaitCatch=false
   const isConst=decl=>ts.isVariableDeclarationList(decl)&&(decl.flags&ts.NodeFlags.BlockScoped)===ts.NodeFlags.Const&&decl.declarations.length===1
@@ -51,7 +51,12 @@ export function compileOwnedResumableForOf(sources,entry,boundIntrinsic,custom=f
         continue
       }
       bindings.push([cell,false,!!stmt.modifiers])
-      if(ownedErrors&&ts.isNewExpression(n)){
+      if(exact==='record'&&ts.isObjectLiteralExpression(n)){
+        const [field]=n.properties
+        check(!stmt.modifiers&&n.properties.length===1&&ts.isPropertyAssignment(field)&&ident(field.name,'value')&&!recordCells.has(cell))
+        recordCells.add(cell)
+        steps.push(['owned-loop-record-def',cell,number(field.initializer)])
+      }else if(ownedErrors&&ts.isNewExpression(n)){
         check(ts.isIdentifier(n.expression)&&n.arguments?.length===2&&!n.typeArguments)
         const [message,opts]=n.arguments
         check(ts.isStringLiteral(message)&&ts.isObjectLiteralExpression(opts)&&opts.properties.length===1)
@@ -68,11 +73,11 @@ export function compileOwnedResumableForOf(sources,entry,boundIntrinsic,custom=f
     }else if(ts.isForOfStatement(stmt)){
       check(!!stmt.awaitModifier===asyncIterator&&isConst(stmt.initializer)&&!stmt.initializer.declarations[0].initializer&&ts.isBlock(stmt.statement))
       const local=name(stmt.initializer.declarations[0].name), array=name(stmt.expression)
-      check(arrays.has(array)&&local!==array&&!['Promise','observe',...(ownedErrors?['Error','TypeError']:[]),...(mixed?['undefined']:[]),...(exact?['Object']:[]),...(['special','ground'].includes(exact)?['NaN','Infinity']:[])].includes(local)&&!errorCells.has(local))
+      check(arrays.has(array)&&local!==array&&!['Promise','observe',...(ownedErrors?['Error','TypeError']:[]),...(mixed?['undefined']:[]),...(exact?['Object']:[]),...(['special','ground','record'].includes(exact)?['NaN','Infinity']:[])].includes(local)&&!errorCells.has(local)&&!recordCells.has(local))
       const primitive=n=>{
         const node=ungroup(n)
         if(!mixed)return undefined
-        if(exact==='ground'){
+        if(['ground','record'].includes(exact)){
           if(ts.isStringLiteral(node))return encodeCompletionPrimitive(node.text,exact)
           const bigintNode=ts.isPrefixUnaryExpression(node)&&node.operator===ts.SyntaxKind.MinusToken?ungroup(node.operand):node
           if(ts.isBigIntLiteral(bigintNode)){
@@ -81,7 +86,7 @@ export function compileOwnedResumableForOf(sources,entry,boundIntrinsic,custom=f
             return encodeCompletionPrimitive(BigInt((node===bigintNode?'':'-')+digits.slice(0,-1)),exact)
           }
         }
-        if(['special','ground'].includes(exact)){
+        if(['special','ground','record'].includes(exact)){
           if(ident(node,'NaN'))return encodeCompletionPrimitive(NaN,exact)
           if(ident(node,'Infinity'))return encodeCompletionPrimitive(Infinity,exact)
           if(ts.isPrefixUnaryExpression(node)&&node.operator===ts.SyntaxKind.MinusToken&&ident(ungroup(node.operand),'Infinity'))
@@ -100,7 +105,8 @@ export function compileOwnedResumableForOf(sources,entry,boundIntrinsic,custom=f
         n=ungroup(n)
         return catchName&&ident(n,catchName)?['catch-value']:ident(n,local)?['iteration-value']:
         ownedErrors&&catchName&&ts.isPropertyAccessExpression(n)&&!n.questionDotToken&&ident(ungroup(n.expression),catchName)?
-          ['catch-error-field',n.name.text]:ownedErrors&&catchName&&ident(n)&&errorCells.has(n.text)?
+          exact==='record'&&n.name.text==='value'?['catch-record-field']:['catch-error-field',n.name.text]:
+        exact==='record'&&catchName&&ident(n)&&recordCells.has(n.text)?['owned-throw-record-ref',n.text]:ownedErrors&&catchName&&ident(n)&&errorCells.has(n.text)?
           ['owned-error-ref',n.text]:catchName&&!ts.isNumericLiteral(n)&&primitive(n)||['number',number(n)]
       }
       const intrinsic=n=>{
@@ -110,6 +116,7 @@ export function compileOwnedResumableForOf(sources,entry,boundIntrinsic,custom=f
           return [false,['owned-error-ref',n.arguments[0].text]]
         if(mixed&&ts.isCallExpression(n)&&!n.questionDotToken&&!n.typeArguments?.length&&n.arguments.length===1&&
           ts.isPropertyAccessExpression(n.expression)&&!n.expression.questionDotToken&&ident(n.expression.expression,'Promise')&&ident(n.expression.name,'reject')){
+          if(exact==='record'&&ident(n.arguments[0])&&recordCells.has(n.arguments[0].text))return [false,['owned-throw-record-ref',n.arguments[0].text]]
           const payload=primitive(n.arguments[0])
           if(payload)return [false,payload]
         }
@@ -156,6 +163,9 @@ export function compileOwnedResumableForOf(sources,entry,boundIntrinsic,custom=f
             check(output&&ident(expr.left,output))
             return ['write-scalar',output,operand(expr.right,catchName)]
           }
+          if(exact==='record'&&catchName&&ts.isPropertyAccessExpression(expr.left)&&!expr.left.questionDotToken&&
+            ident(expr.left.expression)&&recordCells.has(expr.left.expression.text)&&ident(expr.left.name,'value'))
+            return ['set',expr.left.expression.text,'value',['number',number(expr.right)]]
           const [owner,index]=member(expr.left)
           return ['set',owner,String(index),operand(expr.right,catchName)]
         })
@@ -170,12 +180,12 @@ export function compileOwnedResumableForOf(sources,entry,boundIntrinsic,custom=f
         if(handler.catchClause){
           const clause=handler.catchClause, variable=clause.variableDeclaration
           const bound=name(variable?.name)
-          check(awaitCleanup&&bound!==array&&bound!==local&&!['Promise','observe',...(ownedErrors?['Error','TypeError']:[]),...(mixed?['undefined']:[]),...(exact?['Object']:[]),...(['special','ground'].includes(exact)?['NaN','Infinity']:[])].includes(bound)&&!errorCells.has(bound)&&!variable.initializer&&!variable.type)
+          check(awaitCleanup&&bound!==array&&bound!==local&&!['Promise','observe',...(ownedErrors?['Error','TypeError']:[]),...(mixed?['undefined']:[]),...(exact?['Object']:[]),...(['special','ground','record'].includes(exact)?['NaN','Infinity']:[])].includes(bound)&&!errorCells.has(bound)&&!recordCells.has(bound)&&!variable.initializer&&!variable.type)
           hasCatch=true
           const catchBody=block(clause.block.statements,0,bound)
           awaitCatch=catchBody.some(([kind])=>kind==='await')
           steps.push(['owned-array-for-await-body',array,block(protectedBody),arrays.get(array),finalBody,
-            arrays.get(array)*(awaitCatch?3:2),null,catchBody,...(ownedErrors?[exact==='ground'?'ground-completion':exact==='special'?'special-completion':exact?'exact-completion':mixed?'mixed-completion':'owned-error']:[])])
+            arrays.get(array)*(awaitCatch?3:2),null,catchBody,...(ownedErrors?[exact==='record'?'record-completion':exact==='ground'?'ground-completion':exact==='special'?'special-completion':exact?'exact-completion':mixed?'mixed-completion':'owned-error']:[])])
         }else if(protectedBody.length===1&&ts.isTryStatement(protectedBody[0])){
           const inner=protectedBody[0]
           check(!inner.catchClause&&inner.finallyBlock&&awaitCleanup)
@@ -197,5 +207,5 @@ export function compileOwnedResumableForOf(sources,entry,boundIntrinsic,custom=f
       steps.push(['observe',ident(arg)?['binding',name(arg)]:['number',number(arg)]])
     }
   }
-  return {format:exact==='ground'?loopGroundCatchGraphFormat:exact==='special'?loopSpecialCatchGraphFormat:exact?loopExactCatchGraphFormat:mixed?loopMixedCatchGraphFormat:ownedErrors?loopOwnedErrorGraphFormat:fromSync?asyncFromSyncGraphFormat:asyncIterator?asyncIteratorGraphFormat:custom?resumableIteratorGraphFormat:awaitCatch?loopAwaitCatchFinallyGraphFormat:hasCatch?loopCatchFinallyGraphFormat:awaitInner?loopDoubleAwaitFinallyGraphFormat:nestedCleanup?loopNestedFinallyGraphFormat:awaitCleanup?loopAwaitFinallyGraphFormat:cleanup?loopFinallyGraphFormat:loopGraphFormat,entry,modules:[{url:entry,imports:[],bindings,steps,exports:[],requests:[],namespaceImports:[],effectImports:[]}]}
+  return {format:exact==='record'?loopRecordCatchGraphFormat:exact==='ground'?loopGroundCatchGraphFormat:exact==='special'?loopSpecialCatchGraphFormat:exact?loopExactCatchGraphFormat:mixed?loopMixedCatchGraphFormat:ownedErrors?loopOwnedErrorGraphFormat:fromSync?asyncFromSyncGraphFormat:asyncIterator?asyncIteratorGraphFormat:custom?resumableIteratorGraphFormat:awaitCatch?loopAwaitCatchFinallyGraphFormat:hasCatch?loopCatchFinallyGraphFormat:awaitInner?loopDoubleAwaitFinallyGraphFormat:nestedCleanup?loopNestedFinallyGraphFormat:awaitCleanup?loopAwaitFinallyGraphFormat:cleanup?loopFinallyGraphFormat:loopGraphFormat,entry,modules:[{url:entry,imports:[],bindings,steps,exports:[],requests:[],namespaceImports:[],effectImports:[]}]}
 }

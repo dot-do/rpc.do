@@ -1,8 +1,11 @@
+import { ownedRecordCompletionRef } from './owned-record-completion.mjs'
 import { decodeCompletionPrimitive, encodeCompletionPrimitive, isBoundedCompletionPrimitive, isCompletionPrimitivePayload } from './owned-completion-value.mjs'
 import { ownedErrorReference, validOwnedErrorDescriptor } from './owned-error-value.mjs'
 import { completeFinally, normalCompletion, selectCatchBinding, selectCatchValue, throwCompletion } from './language-completion.mjs'
 import { runOwnedForOfBody } from './owned-for-of.mjs'
 
+export const loopRecordCatchGraphFormat='portable-esm-owned-array-continuation/14'
+export const loopRecordCatchEnvelopeFormat='portable-linked-module-owned-array-continuation/14'
 export const loopGroundCatchGraphFormat='portable-esm-owned-array-continuation/13'
 export const loopGroundCatchEnvelopeFormat='portable-linked-module-owned-array-continuation/13'
 export const loopSpecialCatchGraphFormat='portable-esm-owned-array-continuation/12'
@@ -27,7 +30,7 @@ export const loopFinallyGraphFormat='portable-esm-owned-array-continuation/3'
 export const loopFinallyEnvelopeFormat='portable-linked-module-owned-array-continuation/3'
 export const loopGraphFormat='portable-esm-owned-array-continuation/2'
 export const loopEnvelopeFormat='portable-linked-module-owned-array-continuation/2'
-export const loopOps=['owned-loop-error-def','owned-array-for-await-body','owned-loop-array-read']
+export const loopOps=['owned-loop-record-def','owned-loop-error-def','owned-array-for-await-body','owned-loop-array-read']
 const tuple=(x,n)=>Array.isArray(x)&&x.length===n
 const number=n=>Number.isSafeInteger(n)&&n>=0&&n<=9999
 const scalar=v=>tuple(v,2)&&v[0]==='number'&&number(v[1])
@@ -40,29 +43,31 @@ export function describeOwnedResumableForOf(entry,modules,linked=false,hasCleanu
   const m=modules[0]
   if(m?.url!==entry||!Array.isArray(m.steps)||m.steps.length>12||!Array.isArray(m.exports)||
     ![m.requests,linked?m.aliases:m.imports,linked?m.namespaces:m.namespaceImports].every(xs=>Array.isArray(xs)&&!xs.length)||
-    !linked&&(!Array.isArray(m.bindings)||m.bindings.some(b=>['Promise','observe',...(withErrors?['TypeError','Error']:[]),...(mixed?['undefined']:[]),...(exact?['Object']:[]),...(['special','ground'].includes(exact)?['NaN','Infinity']:[])].includes(b?.[0]))||m.exports.length||m.effectImports?.length))return null
+    !linked&&(!Array.isArray(m.bindings)||m.bindings.some(b=>['Promise','observe',...(withErrors?['TypeError','Error']:[]),...(mixed?['undefined']:[]),...(exact?['Object']:[]),...(['special','ground','record'].includes(exact)?['NaN','Infinity']:[])].includes(b?.[0]))||m.exports.length||m.effectImports?.length))return null
   let array,arrayLen,loopIndex,bodySite,cleanupSite,innerCleanupSite,catchSite,scalarCell,statements=0,cleanupStatements=0,innerStatements=0,catchStatements=0
-  const idTag=linked?'cell':'binding', errorCells=new Set()
-  let errorAwaits=0,primitiveAwaits=0
+  const idTag=linked?'cell':'binding', errorCells=new Set(), recordCells=new Set()
+  let errorAwaits=0,primitiveAwaits=0,recordAwaits=0
+  const recordRef=v=>ownedRecordCompletionRef(v)&&recordCells.has(v[1])
   const errorRef=v=>ownedErrorReference(v)&&errorCells.has(v[1])
   const errorProjection=v=>tuple(v,2)&&v[0]==='catch-error-field'&&['name','cause'].includes(v[1])
   const awaitSeed=(v,region)=>{
     if(settled(v))return !withErrors||!!region||v[0]===true
     if(withErrors&&!region&&tuple(v,2)&&v[0]===false&&errorRef(v[1])){errorAwaits++;return true}
+    if(exact==='record'&&!region&&tuple(v,2)&&v[0]===false&&recordRef(v[1])){recordAwaits++;return true}
     if(mixed&&tuple(v,2)&&v[0]===false&&isCompletionPrimitivePayload(v[1],exact)){
       if(!region)primitiveAwaits++
       return true
     }
     return false
   }
-  function validBlock(body,depth=0,cleanup=false){
+  function validBlock(body,depth=0,cleanup=false,knownRecord=false){
     if(!Array.isArray(body)||body.length>8||depth>2)return false
     for(const op of body){
       if(!Array.isArray(op)||++statements>(nestedCleanup||hasCatch?32:hasCleanup?24:16)||
         cleanup==='inner'&&++innerStatements>8||cleanup==='catch'&&++catchStatements>(exact?9:8)||cleanup===true&&++cleanupStatements>8)return false
       const [tag,a,b,c,d]=op
-      const value=v=>operand(v)||cleanup==='catch'&&(withErrors?!mixed&&errorProjection(v):tuple(v,1)&&v[0]==='catch-value')
-      const catchError=v=>withErrors&&cleanup==='catch'&&(errorRef(v)||tuple(v,1)&&v[0]==='catch-value'||mixed&&isCompletionPrimitivePayload(v,exact))
+      const value=v=>operand(v)||cleanup==='catch'&&(withErrors?(!mixed&&errorProjection(v)||knownRecord&&tuple(v,1)&&v[0]==='catch-record-field'):tuple(v,1)&&v[0]==='catch-value')
+      const catchError=v=>withErrors&&cleanup==='catch'&&(errorRef(v)||recordRef(v)||tuple(v,1)&&v[0]==='catch-value'||mixed&&isCompletionPrimitivePayload(v,exact))
       if(tag==='await'){
         const previous=cleanup==='catch'?catchSite:cleanup==='inner'?innerCleanupSite:cleanup?cleanupSite:bodySite
         if(depth||cleanup==='catch'&&!awaitCatch||previous!==undefined||cleanup==='inner'&&!awaitInner||cleanup===true&&!awaitCleanup||!tuple(op,2)||
@@ -74,9 +79,10 @@ export function describeOwnedResumableForOf(entry,modules,linked=false,hasCleanu
       }else if(tag==='observe'){
         if(!tuple(op,2)||!value(a))return false
       }else if(tag==='set'){
+        if(exact==='record'&&cleanup==='catch'&&recordCells.has(a)&&b==='value'&&tuple(op,4)&&scalar(c))continue
         if(!tuple(op,4)||a!==array||typeof b!=='string'||!/^[0-3]$/.test(b)||Number(b)>=arrayLen||!value(c)||withErrors&&errorProjection(c)&&c[1]!=='cause')return false
       }else if(tag==='if-equal'||tag==='if-same'&&exact&&cleanup==='catch'){
-        if(!tuple(op,5)||!(value(a)||catchError(a))||!(value(b)||catchError(b))||!validBlock(c,depth+1,cleanup)||!validBlock(d,depth+1,cleanup))return false
+        if(!tuple(op,5)||!(value(a)||catchError(a))||!(value(b)||catchError(b))||!validBlock(c,depth+1,cleanup,knownRecord||cleanup==='catch'&&tuple(a,1)&&a[0]==='catch-value'&&recordRef(b))||!validBlock(d,depth+1,cleanup,knownRecord))return false
       }else if(tag==='throw'&&cleanup==='catch'){
         if(depth||!tuple(op,2)||!(withErrors?catchError(a):value(a)||tuple(a,2)&&a[0]==='catch-add'&&number(a[1])))return false
       }else if(!tuple(op,1)||!['break','continue'].includes(tag))return false
@@ -86,21 +92,24 @@ export function describeOwnedResumableForOf(entry,modules,linked=false,hasCleanu
   for(const [pc,op] of m.steps.entries()){
     if(!Array.isArray(op))return null
     const [tag,a,b,c]=op
-    if(tag==='owned-loop-error-def'){
-      if(!withErrors||loopIndex!==undefined||!tuple(op,3)||typeof a!=='string'||a===array||errorCells.has(a)||
+    if(tag==='owned-loop-record-def'){
+      if(exact!=='record'||loopIndex!==undefined||!tuple(op,3)||typeof a!=='string'||a===array||errorCells.has(a)||recordCells.has(a)||recordCells.size>=3||!number(b))return null
+      recordCells.add(a)
+    }else if(tag==='owned-loop-error-def'){
+      if(!withErrors||loopIndex!==undefined||!tuple(op,3)||typeof a!=='string'||a===array||errorCells.has(a)||recordCells.has(a)||
         errorCells.size>=3||!validOwnedErrorDescriptor(b))return null
       errorCells.add(a)
     }else if(tag==='owned-array-def'){
-      if(!tuple(op,3)||array||typeof a!=='string'||errorCells.has(a)||!Array.isArray(b)||b.length<2||b.length>4||!Array.from(b).every(scalar))return null
+      if(!tuple(op,3)||array||typeof a!=='string'||errorCells.has(a)||recordCells.has(a)||!Array.isArray(b)||b.length<2||b.length>4||!Array.from(b).every(scalar))return null
       array=a;arrayLen=b.length
     }else if(tag==='owned-array-for-await-body'){
       if(!tuple(op,withErrors?9:hasCatch?8:nestedCleanup?7:awaitCleanup?6:hasCleanup?5:4)||loopIndex!==undefined||typeof a!=='string'||a!==array||c!==arrayLen||
         !validBlock(b)||bodySite===undefined||hasCleanup&&(!validBlock(op[4],0,true)||!cleanupStatements||statements-cleanupStatements>16)||awaitCleanup&&(cleanupSite===undefined||op[5]!==arrayLen*(awaitInner||awaitCatch?3:2))||
         nestedCleanup&&(!validBlock(op[6],0,'inner')||!innerStatements)||awaitInner&&innerCleanupSite===undefined||
-        hasCatch&&(op[6]!==null||!validBlock(op[7],0,'catch')||!catchStatements)||awaitCatch&&catchSite===undefined||withErrors&&(op[8]!==(exact==='ground'?'ground-completion':exact==='special'?'special-completion':exact?'exact-completion':mixed?'mixed-completion':'owned-error')||!errorAwaits||mixed&&!primitiveAwaits))return null
+        hasCatch&&(op[6]!==null||!validBlock(op[7],0,'catch')||!catchStatements)||awaitCatch&&catchSite===undefined||withErrors&&(op[8]!==(exact==='record'?'record-completion':exact==='ground'?'ground-completion':exact==='special'?'special-completion':exact?'exact-completion':mixed?'mixed-completion':'owned-error')||(exact==='record'?!recordAwaits:!errorAwaits||mixed&&!primitiveAwaits)))return null
       loopIndex=pc
     }else if(tag==='owned-loop-array-read'){
-      if(!tuple(op,4)||loopIndex===undefined||scalarCell||typeof a!=='string'||a===array||errorCells.has(a)||b!==array||!number(c)||c>=arrayLen)return null
+      if(!tuple(op,4)||loopIndex===undefined||scalarCell||typeof a!=='string'||a===array||errorCells.has(a)||recordCells.has(a)||b!==array||!number(c)||c>=arrayLen)return null
       scalarCell=a
     }else if(tag==='observe'){
       if(!tuple(op,2)||!(scalar(a)||tuple(a,2)&&a[0]===idTag&&a[1]===scalarCell))return null
@@ -108,20 +117,30 @@ export function describeOwnedResumableForOf(entry,modules,linked=false,hasCleanu
   }
   const exports=linked?m.exports:m.bindings.filter(b=>b?.[2]).map(b=>[b[0],b[0]])
   if(!scalarCell||exports.length!==1||!tuple(exports[0],2)||exports[0][1]!==scalarCell)return null
-  return {module:entry,awaitSites:[loopIndex],loopIndex,bodySite,array,arrayLength:arrayLen,bodyStatements:statements-cleanupStatements-innerStatements-catchStatements,...(hasCleanup?{cleanupStatements}:{}),...(awaitCleanup?{cleanupSite,reactionLimit:arrayLen*(awaitInner||awaitCatch?3:2)}:{}),...(nestedCleanup?{cleanupDepth:2,innerCleanupStatements:innerStatements}:{}),...(awaitInner?{innerCleanupSite}:{}),...(hasCatch?{catchStatements}:{}),...(awaitCatch?{catchSite}:{}),...(withErrors?{ownedErrorCells:[...errorCells]}:{}),...(mixed?{mixedCompletion:true}:{}),...(exact?{exactCompletion:exact}:{}),steps:m.steps.length}
+  return {module:entry,awaitSites:[loopIndex],loopIndex,bodySite,array,arrayLength:arrayLen,bodyStatements:statements-cleanupStatements-innerStatements-catchStatements,...(hasCleanup?{cleanupStatements}:{}),...(awaitCleanup?{cleanupSite,reactionLimit:arrayLen*(awaitInner||awaitCatch?3:2)}:{}),...(nestedCleanup?{cleanupDepth:2,innerCleanupStatements:innerStatements}:{}),...(awaitInner?{innerCleanupSite}:{}),...(hasCatch?{catchStatements}:{}),...(awaitCatch?{catchSite}:{}),...(withErrors?{ownedErrorCells:[...errorCells]}:{}),...(mixed?{mixedCompletion:true}:{}),...(exact?{exactCompletion:exact}:{}),...(exact==='record'?{ownedRecordCompletionCells:[...recordCells]}:{}),steps:m.steps.length}
 }
 
 // Ordinary loop fragments use the existing typed control reducer. The frame
 // carries only the bounded body PC and lexical iteration value across an
 // intrinsic Promise reaction, never a caller-provided resume instruction.
 export function advanceOwnedResumableForOf(frame,ports,body,limit,cleanup,rejected,awaitCleanup=false,innerCleanup,catchBody,resumedSite,custom=false){
+  const privatelyOwned=value=>ports.recordStore?.has(value)?ports.recordStore:ports.errorStore?.has(value)?ports.errorStore:null
+  const encodeAbrupt=value=>privatelyOwned(value)?.project(value,'reference')??
+    (ports.mixedCompletion?encodeCompletionPrimitive(value,ports.exactCompletion):value)
+  const decodeAbrupt=(value,fallback=raw=>raw)=>{
+    if(ports.recordStore&&ownedRecordCompletionRef(value))return ports.recordStore.get(value)
+    if(ports.errorStore&&ownedErrorReference(value))return ports.errorStore.get(value)
+    if(ports.mixedCompletion&&isCompletionPrimitivePayload(value,ports.exactCompletion))
+      return decodeCompletionPrimitive(value,ports.exactCompletion)
+    return fallback(value)
+  }
   const settleIteration=pending=>{
     if(custom&&(pending.kind==='throw'||pending.kind==='break')){
       const original=pending
       pending=frame.cursor.close(pending)
       ports.pushIteratorClose?.(original,pending)
     }
-    if(pending.kind==='throw')return {kind:'intrinsic-rejection',scalar:ports.errorStore?.has(pending.value)?ports.errorStore.project(pending.value,'reference'):ports.mixedCompletion?encodeCompletionPrimitive(pending.value,ports.exactCompletion):pending.value,...(pending.origin?{origin:pending.origin}:{})}
+    if(pending.kind==='throw')return {kind:'intrinsic-rejection',scalar:encodeAbrupt(pending.value),...(pending.origin?{origin:pending.origin}:{})}
     if(pending.kind==='break')return {kind:'complete',completion:'break'}
     frame.pc=null
   }
@@ -161,7 +180,7 @@ export function advanceOwnedResumableForOf(frame,ports,body,limit,cleanup,reject
   function enterCatch(reason){
     const bodyThrow=c=>c.kind==='throw'&&c.origin?.region==='body'
     const bound=ports.errorStore?
-      selectCatchBinding(reason,bodyThrow,value=>ports.errorStore.has(value)||ports.mixedCompletion&&isBoundedCompletionPrimitive(value,ports.exactCompletion)):selectCatchValue(reason,bodyThrow)
+      selectCatchBinding(reason,bodyThrow,value=>privatelyOwned(value)||ports.mixedCompletion&&isBoundedCompletionPrimitive(value,ports.exactCompletion)):selectCatchValue(reason,bodyThrow)
     if(!bound)throw Error('Invalid lexical loop catch entry')
     ports.pushCatch?.(reason.origin,bound.value)
     frame.catcher={pc:0,bound:bound.value,origin:reason.origin}
@@ -172,7 +191,7 @@ export function advanceOwnedResumableForOf(frame,ports,body,limit,cleanup,reject
   }
   if(rejected){
     if(!cleanup&&!custom||frame.pc===null)throw Error('Inactive owned loop cleanup')
-    const reason=throwCompletion({value:ownedErrorReference(rejected.value)&&ports.errorStore?ports.errorStore.get(rejected.value):ports.mixedCompletion&&isCompletionPrimitivePayload(rejected.value,ports.exactCompletion)?decodeCompletionPrimitive(rejected.value,ports.exactCompletion):rejected.value,...(awaitCleanup||custom?{origin:rejected.site}:{})})
+    const reason=throwCompletion({value:decodeAbrupt(rejected.value),...(awaitCleanup||custom?{origin:rejected.site}:{})})
     if(frame.finally){
       const result=finishCleanup(reason)
       if(result)return result
@@ -198,8 +217,8 @@ export function advanceOwnedResumableForOf(frame,ports,body,limit,cleanup,reject
       const pc=catcher.pc++,op=catchBody[pc]
       if(op[0]==='await')return suspension(op[1],'catch',pc,'catch')
       const local={...ports,evaluate:v=>v[0]==='catch-value'?catcher.bound:
-        v[0]==='catch-add'?catcher.bound+v[1]:v[0]==='catch-error-field'?ports.errorStore.project(catcher.bound,v[1]):
-          ownedErrorReference(v)?ports.errorStore.get(v):ports.mixedCompletion&&isCompletionPrimitivePayload(v,ports.exactCompletion)?decodeCompletionPrimitive(v,ports.exactCompletion):ports.evaluate(v)}
+        v[0]==='catch-record-field'?ports.recordStore.project(catcher.bound,'value'):v[0]==='catch-add'?catcher.bound+v[1]:v[0]==='catch-error-field'?ports.errorStore.project(catcher.bound,v[1]):
+          decodeAbrupt(v,ports.evaluate)}
       let done=runOwnedForOfBody(local,[op],frame.value)
       if(done.kind==='throw'){
         const owner=resumedSite?.region==='catch'?resumedSite:catcher.origin
