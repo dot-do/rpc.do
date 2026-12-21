@@ -47,6 +47,7 @@ function admit(plan) {
   let restObject = false
   let methodOpen = false
   let arrayLength = 0
+  let arrayIterator = -1
   let optionalOps = false
   let closures = false
   let closureCalls = 0
@@ -75,6 +76,21 @@ function admit(plan) {
         depth++
         continue
       }
+      if (['arrayIteratorStart','arrayIteratorAdvance','arrayIteratorEnd'].includes(op)) {
+        need(rows === plan.instructions && arrayLength > 0 && row.length === (op === 'arrayIteratorEnd' ? 1 : 2) && depth === 0)
+        if (op === 'arrayIteratorStart') {
+          need(arrayIterator === -1 && (arg === 0 || arg === 1))
+          arrayIterator=0
+        } else if (op === 'arrayIteratorEnd') {
+          need(arrayIterator >= 1)
+          arrayIterator=-2
+        } else {
+          need(arrayIterator >= 0 && arrayIterator < 3 && ['elide','take'].includes(arg))
+          arrayIterator++
+          if (arg === 'take') depth++
+        }
+        continue
+      }
       if (['heapRestCopy','heapRestRead','heapRestHas','heapRestRefSame'].includes(op)) {
         need(rows === plan.instructions && heap && heap !== 3 && !heapMethod && row.length === 2)
         if (op === 'heapRestCopy') {
@@ -95,7 +111,7 @@ function admit(plan) {
         continue
       }
       if (op === 'defaultUndefined') {
-        need(rows === plan.instructions && heap && heap !== 3 && row.length === 2 && depth >= 1 &&
+        need(rows === plan.instructions && heap && (heap !== 3 || arrayIterator > 0) && row.length === 2 && depth >= 1 &&
           Number.isInteger(arg) && arg > index+1 && arg < rows.length && rows[arg]?.[0] === 'setCell' &&
           (!joinDepth.has(arg) || joinDepth.get(arg) === depth))
         joinDepth.set(arg,depth)
@@ -367,6 +383,7 @@ function admit(plan) {
   if (lexicalScope) need(lexicalScope === 3 && !loops && !optionalOps && !overlap && !requestRaces &&
     !closures && !heap && plan.helper === null && plan.instructions.every(([op]) => !shortCircuit.has(op)))
   if (closures) need(closureCalls > 0 && !loops && !overlap && !requestRaces && !heap && plan.helper === null)
+  need(arrayIterator < 0)
   if (optionalOps) need(!loops)
   if (heapComputed) need(heapPending === 0)
   if (heapMethod) need(!methodOpen && !optionalOps && plan.instructions.every(([op]) => !shortCircuit.has(op)))
@@ -622,7 +639,19 @@ function advance(plan, state, reply) {
       for(let i=0;i<depth;i++) id = state.heap.objects[id].reference.target
       return id
     }
-    if (op === 'heapRestCopy') {
+    if (op === 'arrayIteratorStart') {
+      state.frame.arrayIterator={id:objectId(arg),index:0,done:false}
+    } else if (op === 'arrayIteratorAdvance') {
+      const cursor=state.frame.arrayIterator
+      const array=state.heap.objects[cursor.id]
+      let value=undefinedScalar
+      if (!cursor.done && cursor.index < array.length) {
+        const slot=array.slots[cursor.index++]
+        if(slot.present) value=slot.value
+      } else cursor.done=true
+      if(arg==='take') operands.push(value)
+    } else if (op === 'arrayIteratorEnd') delete state.frame.arrayIterator
+    else if (op === 'heapRestCopy') {
       const [source,excluded]=arg
       const object=state.heap.objects[objectId(source)]
       const properties=[]

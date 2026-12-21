@@ -2845,3 +2845,40 @@ test('object rest copies after paused defaults and preserves only shallow refere
     assert.deepEqual(resumeSteppedPauseFunction(plan,clone(after.checkpoint),reply),expected)
   }
 })
+
+test('array destructuring advances elisions and reads later slots after paused defaults', async () => {
+  const {startSteppedPauseFunction,resumeSteppedPauseFunction}=await import('./portable-step-state.mjs')
+  const options={functionPort:true,settledAwait:true}
+  for(const mode of ['hole','elision','null']){
+    const pattern=mode==='hole'?"[cell=(b[1]=await pause('first')),cell=await pause('skip')]":
+      mode==='elision'?"[,cell=await pause('second')]":"[cell=await pause('skip')]"
+    const remove=mode==='hole'?'delete a[0];':mode==='elision'?'delete a[1];':''
+    const source='export async function run(cell){try{const a=[null,cell],b=a;'+remove+
+      '('+pattern+'=b);return cell;}finally{observe(cell);}}'
+    const plan=clone(lowerPause(source,options))
+    const labels=[],tape=[]
+    const pause=async label=>{labels.push(label);return 8}
+    const observe=v=>tape.push(v)
+    const native=async(cell)=>{
+      try{const a=[null,cell],b=a
+        if(mode==='hole'){delete a[0];([cell=(b[1]=await pause('first')),cell=await pause('skip')]=b)}
+        else if(mode==='elision'){delete a[1];([,cell=await pause('second')]=b)}
+        else ([cell=await pause('skip')]=b)
+        return cell
+      }finally{observe(cell)}
+    }
+    const expected={result:{kind:'return',value:await native(4)},observations:tape}
+    let edge=startSteppedPauseFunction(plan,4)
+    if(labels.length){
+      assert.equal(edge.label,labels[0])
+      assert.deepEqual(edge.checkpoint.frame.arrayIterator,{id:0,index:mode==='hole'?1:2,done:false})
+      const reply={step:edge.step,kind:'resolve',value:8}
+      const bad=clone(edge.checkpoint);bad.frame.arrayIterator.index=0
+      assert.throws(()=>resumeSteppedPauseFunction(plan,bad,reply),/Outside/)
+      edge=resumeSteppedPauseFunction(plan,clone(edge.checkpoint),reply)
+    }
+    assert.deepEqual(edge,expected)
+  }
+  const rest="export async function run(cell){try{const a=[cell],b=a; ([...cell]=a);return cell;}finally{observe(cell);}}"
+  assert.throws(()=>lowerPause(rest,options),/Outside/)
+})

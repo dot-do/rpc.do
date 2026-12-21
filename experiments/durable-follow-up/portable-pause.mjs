@@ -720,6 +720,26 @@ export function lowerPause(source, { functionPort = false, sync = false, settled
       need(ts.isExpressionStatement(stmt))
       const call = stmt.expression
       const pattern = ts.isParenthesizedExpression(call) ? call.expression : null
+      if (heapArrayLength && pattern && ts.isBinaryExpression(pattern) &&
+          pattern.operatorToken.kind === ts.SyntaxKind.EqualsToken && ts.isArrayLiteralExpression(pattern.left)) {
+        const binding=heapBinding(pattern.right)
+        const elements=pattern.left.elements
+        need(binding >= 0 && elements.length >= 1 && elements.length <= 3)
+        code.push(['arrayIteratorStart',binding])
+        for(const entry of elements){
+          if(ts.isOmittedExpression(entry)){code.push(['arrayIteratorAdvance','elide']);continue}
+          need(ts.isBinaryExpression(entry) && entry.operatorToken.kind === ts.SyntaxKind.EqualsToken &&
+            named(entry.left,cellName) && !lexicalActive)
+          code.push(['arrayIteratorAdvance','take'])
+          const branch=['defaultUndefined',-1]
+          code.push(branch)
+          emit(code,entry.right,0)
+          branch[1]=code.length
+          code.push(['setCell'],['drop'])
+        }
+        code.push(['arrayIteratorEnd'])
+        return
+      }
       if (heapField && pattern && ts.isBinaryExpression(pattern) &&
           pattern.operatorToken.kind === ts.SyntaxKind.EqualsToken && ts.isObjectLiteralExpression(pattern.left)) {
         const binding=heapBinding(pattern.right)
@@ -1156,6 +1176,9 @@ function validatePlan(plan, functionPort = false, settledAwait = false) {
       } else if (op === 'setCell') {
         need(row.length === 1 && (functionPort || plan.initial !== null) && depth >= 1)
         next(depth)
+      } else if (['arrayIteratorStart','arrayIteratorAdvance','arrayIteratorEnd'].includes(op)) {
+        need(functionPort && settledAwait && row.length === (op === 'arrayIteratorEnd' ? 1 : 2))
+        next(depth + (op === 'arrayIteratorAdvance' && arg === 'take' ? 1 : 0))
       } else if (['heapRestCopy','heapRestRead','heapRestHas','heapRestRefSame'].includes(op)) {
         need(functionPort && settledAwait && row.length === 2)
         next(depth+(op === 'heapRestCopy' ? 0 : 1))

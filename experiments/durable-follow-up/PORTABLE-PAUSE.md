@@ -768,3 +768,11 @@ A copied scalar is independent of later source writes; a copied internal
 reference keeps its target ID. Literal presence, scalar read, and
 reference-identity checks are supported on the rest record. No symbols,
 prototype lookups, generic mutability, or object escape are modeled.
+
+The bounded array destructuring form uses an internal array iterator
+cursor, not property enumeration. Elisions advance it; holes and
+completion supply undefined, but present null bypasses a default.
+A paused default retains the array ID and cursor, and later advance
+reads the then-current slot, including a preceding alias write.
+Array rest, arbitrary iterables, and iterator close callbacks are
+not modeled.
