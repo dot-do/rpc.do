@@ -1843,3 +1843,15 @@ final failure preventing export while retaining both effect prefixes.
 Receiver-side observations confirm the pending values and overrides.
 Prior numeric unwind and catch profiles coexist byte-identically
 with the same projected outcomes; caller cleanup state is not admitted.
+
+### Shared completion algebra, distinct cleanup ownership
+
+Pin `b9f640d30b5c8207daad77bc8d43a098700ba791`. Normal synchronous
+cleanup preserves the pending return or source throw. The same local
+batch opens receiver-owned asynchronous cleanup continuations: equal
+numeric payloads remain distinct return and source-throw completions,
+and no export is published while cleanup is held. Native controls
+match, including ordered async await traces. The pure completion rule
+does not grant authority: sync operations have no continuation permit,
+foreign permits fail, and callers cannot settle or replace completion.
+Earlier sync override and async envelopes/maps are byte-identical.

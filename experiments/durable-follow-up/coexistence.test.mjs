@@ -14481,3 +14481,131 @@ test('synchronous finally replaces return or throw without losing the prior effe
     assert.deepEqual(published,['entry','unwind-number','caught-number'])
   }finally{globalThis.fetch=saved}
 })
+
+test('normal sync and owned async cleanup preserve completion with separate authority',async()=>{
+  const {execFileSync}=await import('node:child_process')
+  const {compileNamespaceSourceMapping:compile}=await load('normal-finally-wire/linked-source-manifest.mjs')
+  const reader=await load('normal-finally-wire/linked-module-envelope.mjs')
+  const older=await load('closure-throw-wire/linked-module-envelope.mjs')
+  const {compileNamespaceSourceMapping:compileEarlier}=await load('closure-throw-wire/linked-source-manifest.mjs')
+  const priorSync=await load('sync-finally-wire/linked-module-envelope.mjs')
+  const {compileNamespaceSourceMapping:compilePriorSync}=await load('sync-finally-wire/linked-source-manifest.mjs')
+  const path='normal-finally-wire/lexical-callable-fixtures/normal-finally'
+  const asyncPath='closure-throw-wire/lexical-callable-fixtures/finally-throw'
+  const priorSyncPath='sync-finally-wire/lexical-callable-fixtures/sync-finally'
+  const producer='./producer.mjs',entry='./entry.mjs'
+  const source=(dir,files)=>Object.fromEntries(files.map(name=>['./'+name+'.mjs',readFileSync(resolve(root,dir,name+'.mjs'),'utf8')]))
+  const exportRead=id=>({module:id,export:'latest',type:'number',cell:id+':latest'})
+  const fixtures=[{owner:producer,site:1,occurrence:1,fulfilled:true,value:4},
+    {owner:producer,site:2,occurrence:2,fulfilled:true,value:2}]
+  const lanes=new Map()
+  function register(owner,sources,id,{async=false,oldReader,oldCompile}={}){
+    const compiled=compile(sources,id),artifact=compiled.envelope
+    const cap=reader.requiredLinkedEnvelopeCapability(artifact)
+    assert.equal(cap,compiled.manifest.capability)
+    const options={exportRead:exportRead(id),...(async?{fixtureReplies:fixtures}:{})}
+    let expected
+    if(oldReader){
+      const old=oldCompile(sources,id)
+      assert.equal(JSON.stringify(artifact),JSON.stringify(old.envelope))
+      assert.equal(JSON.stringify(compiled.manifest),JSON.stringify(old.manifest))
+      expected=oldReader.runLinkedModuleEnvelope(old.envelope,options)
+    }
+    lanes.set(owner,{artifact,cap,options,async,expected})
+  }
+  register('sync-return',source(path,['entry','side']),entry)
+  register('sync-throw',source(path,['uncaught','side']),'./uncaught.mjs')
+  register('sync-old',source(priorSyncPath,['entry','side']),entry,{oldReader:priorSync,oldCompile:compilePriorSync})
+  for(const mode of ['return','throw']){
+    const bundle=source(asyncPath,['entry','producer','barrel','side'])
+    if(mode==='return')bundle[producer]=readFileSync(resolve(root,asyncPath,'producer-return.mjs'),'utf8')
+    register('async-'+mode,bundle,entry,{async:true,oldReader:older,oldCompile:compileEarlier})
+  }
+  const active=new Map(),published=[]
+  class Endpoint extends RpcTarget{
+    open(owner,capability,artifact,...extra){
+      assert.equal(extra.length,0,'no caller cleanup policy')
+      const lane=lanes.get(owner)
+      assert(lane&&lane.cap===capability&&!active.has(owner),'wrong shared-finally reader or owner')
+      assert.deepEqual(artifact,lane.artifact,'wrong registered finally artifact')
+      const machine=reader.createLinkedModuleStepper(lane.artifact,lane.options)
+      const receipt=lane.async?{owner,index:0,site:0}:null
+      active.set(owner,{machine,receipt,trace:[],snapshots:[]})
+      if(!lane.async){
+        const live=active.get(owner),signals=[]
+        for(let step;(step=machine.step());)signals.push(...step.signals)
+        live.sourceCompletion=signals.find(signal=>signal.kind==='uncaught-synchronous-throw')?.completion
+        if(owner==='sync-return'||owner==='sync-throw'){
+          const [first,second]=signals.filter(signal=>signal.kind==='bounded-ordinary-call')
+          const finallyEvents=call=>call.events.filter(([tag])=>tag.includes('finally'))
+          assert.deepEqual(finallyEvents(first),[['enter-finally',lane.artifact.entry+':f',{kind:'return',value:18}],
+            ['normal-finally',lane.artifact.entry+':f']])
+          if(owner==='sync-throw')assert.deepEqual(finallyEvents(second),
+            [['enter-finally',lane.artifact.entry+':x',live.sourceCompletion],['normal-finally',lane.artifact.entry+':x']])
+        }
+        return this.result(owner)
+      }
+      return {receipt}
+    }
+    advance(owner,receipt,...extra){
+      assert.equal(extra.length,0,'no caller completion or reply')
+      const live=active.get(owner)
+      assert(live?.receipt,'no owned async cleanup')
+      assert.deepEqual(receipt,live.receipt,'foreign cleanup receipt')
+      const step=live.machine.step()
+      if(!step){live.receipt=null;return {done:true}}
+      const wait=step.after.suspendedAwaits[0],frame=step.after.asyncClosureFrames[0]
+      if(step.job.kind==='deliver-namespace-fixture')live.snapshots.push([...live.trace])
+      live.trace.push(...step.signals.filter(signal=>signal.kind==='observe').map(signal=>signal.value.value))
+      live.receipt={owner,index:receipt.index+1,site:wait?frame?.site??0:0}
+      return {receipt:live.receipt,pending:frame?.bodyCompletion??null,
+        port:step.after.cells.find(({id})=>id===entry+':latest').contents.kind}
+    }
+    result(owner){
+      const live=active.get(owner),lane=lanes.get(owner)
+      assert(live&&!live.receipt,'async cleanup still owns continuation')
+      const result=live.machine.result()
+      if(lane.expected)assert.deepEqual(result,lane.expected)
+      if(result.output)published.push(owner)
+      const trace=result.trace.map(([,value])=>value)
+      const view=result.output?{trace,latest:result.output.value}:{trace,error:(live.sourceCompletion??result.completion)?.value}
+      return lane.async?{...view,checkpoints:live.snapshots,completion:result.completion??null}:view
+    }
+  }
+  const opts={timeout:2000,maxBuffer:8192,env:{PATH:process.env.PATH}}
+  const native=(dir,...args)=>JSON.parse(execFileSync('node',['--max-old-space-size=32',resolve(root,dir,'native.mjs'),...args],opts))
+  const saved=globalThis.fetch,endpoint=new Endpoint();let requests=0
+  globalThis.fetch=(url,init)=>{requests++;return newHttpBatchRpcResponse(new Request(url,init),endpoint)}
+  try{
+    const rpc=RPC(http('https://fixture.invalid/normal-shared-finally'))
+    const sync=lanes.get('sync-return'),asyncReturn=lanes.get('async-return')
+    await assert.rejects(async()=>rpc.open('sync-return',asyncReturn.cap,sync.artifact),/wrong shared-finally reader/)
+    await assert.rejects(async()=>rpc.open('async-return',asyncReturn.cap,asyncReturn.artifact,fixtures),/no caller cleanup policy/)
+    const before=requests
+    const [ret,thr,prior,ar,at]=await Promise.all([...lanes].map(([owner,{cap,artifact}])=>rpc.open(owner,cap,artifact)))
+    assert.equal(requests-before,1)
+    assert.deepEqual(copy(ret),native(path,'entry'))
+    assert.deepEqual(copy(thr),native(path,'uncaught'))
+    assert.deepEqual(copy(prior),native(priorSyncPath,'entry'))
+    let edges=[ar,at]
+    for(let i=0;i<3;i++)edges=await Promise.all(edges.map(({receipt})=>rpc.advance(receipt.owner,receipt)))
+    assert.deepEqual(edges.map(value=>[value.receipt.site,value.port]),[[2,'uninitialized'],[2,'uninitialized']])
+    assert.deepEqual(edges.map(({pending})=>copy(pending)),[
+      {kind:'return',value:7},{kind:'throw',value:7,origin:{kind:'source',site:1}},
+    ])
+    await assert.rejects(async()=>rpc.advance('async-throw',edges[0].receipt),/foreign cleanup receipt/)
+    await assert.rejects(async()=>rpc.advance('sync-return',edges[0].receipt),/no owned async cleanup/)
+    await assert.rejects(async()=>rpc.advance('async-throw',edges[1].receipt,{kind:'return',value:7}),/no caller completion or reply/)
+    await assert.rejects(async()=>rpc.result('async-return'),/async cleanup still owns continuation/)
+    assert.deepEqual(published,['sync-return','sync-old'])
+    for(let i=0;i<8&&!edges.every(edge=>edge.done);i++)
+      edges=await Promise.all(edges.map(edge=>edge.done?edge:rpc.advance(edge.receipt.owner,edge.receipt)))
+    assert(edges.every(edge=>edge.done))
+    const [returned,thrown]=copy(await Promise.all([rpc.result('async-return'),rpc.result('async-throw')]))
+    assert.deepEqual({trace:returned.trace,checkpoints:returned.checkpoints,awaits:2,latest:returned.latest},native(asyncPath,'ok','return'))
+    assert.deepEqual({trace:thrown.trace,checkpoints:thrown.checkpoints,awaits:2,reason:thrown.error},native(asyncPath,'ok','throw'))
+    assert.equal(returned.latest,7);assert.equal(thrown.error,7)
+    assert.deepEqual(thrown.completion,{kind:'throw',value:7,origin:{kind:'source',site:1}})
+    assert.deepEqual(published,['sync-return','sync-old','async-return'])
+  }finally{globalThis.fetch=saved}
+})
