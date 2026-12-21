@@ -18964,3 +18964,165 @@ test('paired private iteration closures share one owned gate on wire',async()=>{
     assert.deepEqual([...published].sort(),['one-live','retained','success','sync'])
   }finally{globalThis.fetch=saved}
 })
+
+test('checked live BigInt exports feed owned Scalar/4 logical operands without coercion',async()=>{
+  const entry='./entry.mjs'
+  const {compileNamespaceSourceMapping:compile}=await load('bigint-result-wire/linked-source-manifest.mjs')
+  const reader=await load('bigint-result-wire/linked-module-envelope.mjs')
+  const {emitTypeScriptModuleArtifact:emitProducer}=await load('bigint-result-wire/portable-ts.mjs')
+  const {emitTypeScriptModuleArtifact:emitConsumer}=await load('bigint-scalar-wire/portable-ts.mjs')
+  const {lowerPause}=await load('bigint-scalar-wire/portable-pause.mjs')
+  const {startSteppedPauseFunction:start,resumeSteppedPauseFunction:resume,bigIntValueReplyFormat:v4,
+    exactValueReplyFormat:v3}=await load('bigint-scalar-wire/portable-step-state.mjs')
+  const {lowerPause:olderLower}=await load('exact-scalar-wire/portable-pause.mjs')
+  const programs={functionPort:true,settledAwait:true}
+  const typed=`import "./state.mjs";
+    import type { Count } from "./types.mjs";
+    declare function observe(value: Count | bigint | boolean): void;
+    const exact = (n: Count): bigint => { observe(n); return n < 2 ? 9007199254740992n : 9007199254740993n; };
+    const same = (n: Count): boolean => exact(n + 0) === 9007199254740992n ? true : false;
+    observe(exact(1)); observe(exact(2)); observe(same(1)); observe(same(2));
+    export const latest: bigint = exact(2);
+    export const eligible: boolean = same(1);`
+  // A separately checked source probe really exports 0n; this is not imputed to the original producer.
+  const zeroProbe=`import "./state.mjs";
+    import type { Count } from "./types.mjs";
+    declare function observe(value: Count): void;
+    const empty = (n: Count): bigint => { observe(n); return 0n; };
+    export const latest: bigint = empty(2);`
+  const producer=body=>{
+    const {entry:main,javascript}=emitProducer({'./entry.mts':body,
+      './state.mts':'declare function observe(value:number):void; observe(9);','./types.mts':'export type Count = number;'}).moduleArtifact
+    assert.deepEqual(Object.keys(javascript).sort(),[entry,'./state.mjs'])
+    assert.equal(main,entry)
+    return compile(javascript,main)
+  }
+  const initial=producer(typed),probe=producer(zeroProbe)
+  const emit=body=>{
+    const {entry:main,javascript}=emitConsumer({'./state.ts':'export {};',
+      './types.ts':'export type Value = bigint | number | boolean | null;',
+      './entry.ts':`import type { Value } from "./types.js";
+        declare function pauseBigIntValue(label:"a"|"b"):Promise<Value>;
+        declare function pauseExactValue(label:"a"):Promise<Value>;
+        declare function observe(value:Value):void;
+        export async function run(cell:Value):Promise<Value>{${body}}`}).moduleArtifact
+    assert.deepEqual(Object.keys(javascript),['./entry.js'])
+    return javascript[main]
+  }
+  const js=emit('try { cell = (await pauseBigIntValue("a")) || (await pauseBigIntValue("b")); return cell; } finally { observe(cell); }')
+  const plan=lowerPause(js,programs)
+  const oldJs=emit('return await pauseExactValue("a");')
+  const legacy=olderLower(oldJs,programs)
+  assert.equal(JSON.stringify(legacy),JSON.stringify(lowerPause(oldJs,programs)))
+  const exportRead={module:entry,export:'latest',cell:entry+':latest',type:'bigint'}
+  const lanes=new Map([['large',initial],['zero',probe]])
+  const owned=new Map(),ready=new Map(),runs=new Map(),published=[]
+  const begin=(name,record,type)=>reader.createLinkedModuleStepper(record.envelope,{exportRead:{...exportRead,type}})
+  class Endpoint extends RpcTarget {
+    prepare(name,profile,artifact,...extra){
+      assert.equal(extra.length,0,'no caller export choice')
+      const record=lanes.get(name)
+      assert(record&&!owned.has(name)&&reader.requiredLinkedEnvelopeCapability(record.envelope)===profile,'wrong BigInt producer')
+      assert.deepEqual(artifact,record.envelope,'wrong BigInt producer artifact')
+      const machine=begin(name,record,'bigint')
+      assert.equal(machine.snapshot().cells.find(cell=>cell.id===exportRead.cell).contents.kind,'uninitialized')
+      owned.set(name,machine)
+      return {name,prepared:true}
+    }
+    release(name){
+      const machine=owned.get(name)
+      assert(machine&&!ready.has(name),'no unreleased producer')
+      while(machine.step()){}
+      const result=machine.result()
+      assert.equal(result.output.type,'bigint')
+      assert.deepEqual(machine.snapshot().cells.find(cell=>cell.id===exportRead.cell).contents,result.output.value)
+      ready.set(name,result.output.value)
+      return {value:result.output.value,trace:result.trace.map(([,v])=>v)}
+    }
+    start(name,format,artifact,...extra){
+      assert.equal(extra.length,0,'no caller operand')
+      assert(format===v4&&!runs.has(name),'wrong Scalar/4 reader or owner')
+      assert.deepEqual(artifact,plan,'wrong Scalar/4 artifact')
+      assert(ready.has(name),'BigInt export not ready')
+      const edge=start(plan,0),receipt={name,step:edge.step,label:edge.label}
+      assert.equal(edge.replyFormat,v4)
+      runs.set(name,{edge,receipt})
+      return receipt
+    }
+    deliver(name,receipt,...extra){
+      assert.equal(extra.length,0,'no caller operand')
+      const run=runs.get(name)
+      assert(run?.receipt,'no live Scalar/4 permit')
+      assert.deepEqual(receipt,run.receipt,'wrong Scalar/4 permit')
+      const edge=run.edge,value=ready.get(edge.label==='a'?name:'large')
+      assert(value,'BigInt export not ready')
+      const reply={format:v4,kind:'resolve',step:edge.step,type:'bigint',value}
+      const next=resume(plan,edge.checkpoint,reply)
+      if(next.kind==='pause'){
+        assert.deepEqual(next.checkpoint.replies.at(-1),reply)
+        run.edge=next;run.receipt={name,step:next.step,label:next.label}
+        return {receipt:run.receipt,received:value}
+      }
+      run.receipt=null;published.push(name)
+      return {terminal:next,received:value}
+    }
+    prior(format,artifact){
+      assert.equal(format,v3)
+      assert.deepEqual(artifact,legacy)
+      const edge=start(legacy,0)
+      assert.equal(edge.replyFormat,v3)
+      assert.throws(()=>resume(legacy,edge.checkpoint,{format:v3,kind:'resolve',step:edge.step,type:'bigint',value:ready.get('large')}),/Outside/)
+      return resume(legacy,edge.checkpoint,{format:v3,kind:'resolve',step:edge.step,type:'number-special',
+        value:{kind:'number-special',value:'negative-zero'}})
+    }
+  }
+  const wrong=begin('wrong',initial,'number')
+  while(wrong.step()){}
+  assert.throws(()=>wrong.result(),/Export read scalar type mismatch/)
+  const first=start(plan,0)
+  for(const value of [{kind:'bigint',value:'-0'},{kind:'bigint',value:'01'},0])
+    assert.throws(()=>resume(plan,first.checkpoint,{format:v4,kind:'resolve',step:first.step,type:'bigint',value}),/Outside/)
+  const native=()=>{
+    function exact(n){return n<2?9007199254740992n:9007199254740993n}
+    const large=exact(2),zero=0n
+    const run=(left,right)=>{const order=['a'];const value=left||(()=>{order.push('b');return right})();return {order,value:String(value)}}
+    return {large:String(large),zero:String(zero),paths:[run(large,zero),run(zero,large)]}
+  }
+  const {execFileSync}=await import('node:child_process')
+  const expected=JSON.parse(execFileSync('node',['--max-old-space-size=32','--input-type=module','-e',
+    'console.log(JSON.stringify(('+native.toString()+')()))'],{timeout:2000,maxBuffer:8192,env:{PATH:process.env.PATH}}))
+  const tag=value=>({kind:'bigint',value})
+  const saved=globalThis.fetch,endpoint=new Endpoint();let requests=0
+  globalThis.fetch=(url,init)=>{requests++;return newHttpBatchRpcResponse(new Request(url,init),endpoint)}
+  try{
+    const rpc=RPC(http('https://fixture.invalid/live-bigint-scalar'))
+    await assert.rejects(async()=>rpc.start('missing',v4,plan),/BigInt export not ready/)
+    await assert.rejects(async()=>rpc.prepare('large',initial.manifest.capability,probe.envelope),/wrong BigInt producer artifact/)
+    const before=requests
+    await Promise.all([...lanes].map(([name,record])=>rpc.prepare(name,record.manifest.capability,record.envelope)))
+    assert.equal(requests-before,1)
+    await assert.rejects(async()=>rpc.start('zero',v4,plan),/BigInt export not ready/)
+    await assert.rejects(async()=>rpc.prepare('large',initial.manifest.capability,probe.envelope),/wrong BigInt producer/)
+    const [large,zero]=copy(await Promise.all([rpc.release('large'),rpc.release('zero')]))
+    assert.deepEqual(large.value,tag(expected.large))
+    assert.deepEqual(zero.value,tag(expected.zero))
+    const prior=copy(await rpc.prior(v3,legacy))
+    assert.deepEqual(prior,{result:{kind:'return',value:{kind:'number-special',value:'negative-zero'}},observations:[]})
+    const receipts=copy(await Promise.all([rpc.start('large',v4,plan),rpc.start('zero',v4,plan)]))
+    await assert.rejects(async()=>rpc.deliver('zero',receipts[0]),/wrong Scalar\/4 permit/)
+    await assert.rejects(async()=>rpc.deliver('large',receipts[0],tag('1')),/no caller operand/)
+    const [direct,deferred]=copy(await Promise.all([rpc.deliver('large',receipts[0]),rpc.deliver('zero',receipts[1])]))
+    assert.deepEqual(direct.received,tag(expected.large))
+    assert.deepEqual(deferred.received,tag(expected.zero))
+    assert.equal(deferred.receipt.label,'b')
+    await assert.rejects(async()=>rpc.deliver('zero',receipts[1]),/wrong Scalar\/4 permit/)
+    const last=copy(await rpc.deliver('zero',deferred.receipt))
+    assert.deepEqual(last.received,tag(expected.large))
+    for(const [i,out] of [direct,last].entries()){
+      const exact=tag(expected.paths[i].value)
+      assert.deepEqual(out.terminal,{result:{kind:'return',value:exact},observations:[exact]})
+    }
+    assert.deepEqual([['a'],['a',deferred.receipt.label]],expected.paths.map(path=>path.order))
+    assert.deepEqual(published,['large','zero'])
+  }finally{globalThis.fetch=saved}
+})

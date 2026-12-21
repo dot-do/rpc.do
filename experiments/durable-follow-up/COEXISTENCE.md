@@ -2262,3 +2262,7 @@ The exact `870454c83a18a4030c43d992580b132192c81cb4` reader privately captures t
 ### Two private captures through one owned gate
 
 The exact `0313ced2aba786cee85da8b1bab27b1b28a88c16` reader keeps both per-iteration callbacks alive at a single owned suspension. Wire inspection exposes counts and scalar observations, never a callback, cell, or frame. Fulfillment calls 0 then 1 and matches native result 10; rejection calls neither, clears both by terminal state and publishes no value. Reversed capture-order replay and foreign scope are refused; proof data is not a receipt. The earlier one-live async, retained-reply, and synchronous capture readers and their manifests coexist unchanged.
+
+### Live ESM BigInt to owned Scalar/4
+
+Exact checked ESM producer `500b9133`/`3c237a3` feeds a receiver-owned Scalar/4 Function through `3244500`/`17dc987`. The large live value 9007199254740993 is transported as an exact decimal tag and skips the RHS of `||`; a separately checked source probe really exports `0n`, which admits the RHS and then carries the ready large value. The same Function plan and native comparator cover both paths. No permit exists before the registered export is ready. Wrong type, wrong producer plan, noncanonical tag, caller operand and stale permit are refused. Scalar/3 remains byte-identical and keeps negative zero but does not admit a BigInt tag. This does not establish BigInt arithmetic or general execution.
