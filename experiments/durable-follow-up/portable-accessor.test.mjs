@@ -556,3 +556,25 @@ test('object binding and assignment distinguish nullish source, missing property
  assert.throws(()=>lowerDestructureSource(input.replace("observe('declare')","outside('declare')")),/Outside/)
  assert.throws(()=>lowerDestructureSource(input.replace('let {p:a=', 'const {p:a=')),/Outside/)
 })
+
+test('Object.fromEntries consumes bounded pairs, updates duplicate in place, and creates only own data',async()=>{
+ const {lowerFromEntries,runFromEntries}=await import('./portable-accessor.mjs')
+ const source=`export function run(){
+   const local=Symbol('key');
+   const pairs=[['z',1],[local,2],['a',3],[2,4],['__proto__',5],['z',6]];
+   const o=Object.fromEntries(pairs);
+   const d=Object.getOwnPropertyDescriptor(o,local);
+   return [Object.keys(o),Reflect.ownKeys(o).map(k=>k===local?'local':k),o.z,o[local],
+     Object.hasOwn(o,'__proto__'),o['__proto__'],d.writable,d.enumerable,d.configurable,Object.getPrototypeOf(o)===Object.prototype];
+ }`
+ const local=Symbol('key'),pairs=[['z',1],[local,2],['a',3],[2,4],['__proto__',5],['z',6]]
+ const o=Object.fromEntries(pairs),d=Object.getOwnPropertyDescriptor(o,local)
+ const artifact=JSON.parse(JSON.stringify(lowerFromEntries(source)))
+ assert.deepEqual(runFromEntries(artifact),[Object.keys(o),Reflect.ownKeys(o).map(k=>k===local?'local':k),o.z,o[local],
+   Object.hasOwn(o,'__proto__'),o['__proto__'],d.writable,d.enumerable,d.configurable,Object.getPrototypeOf(o)===Object.prototype])
+ assert.deepEqual(runFromEntries(lowerFromEntries(source.replace("['z',6]","[local,6]"))).slice(2,4),[1,6])
+ assert.throws(()=>lowerFromEntries(source.replace('Object.fromEntries(pairs)','Object.fromEntries(injected)')),/Outside/)
+ assert.throws(()=>lowerFromEntries(source.replace("['z',1]","[{},1]")),/Outside/)
+ const forged=structuredClone(artifact);forged.entries[0]=['foreign',0,3]
+ assert.throws(()=>runFromEntries(forged),/Outside/)
+})

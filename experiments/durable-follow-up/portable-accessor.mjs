@@ -1,6 +1,8 @@
 import ts from 'typescript'
 import {isDeepStrictEqual,types} from 'node:util'
 import {scalarIdentity} from './portable-scalar-identity.mjs'
+import {drainArrayCursor} from './portable-array-cursor.mjs'
+
 
 const format='portable-own-accessor/1'
 const logicalFormat='portable-own-accessor/2'
@@ -1125,4 +1127,81 @@ export function runDestructureSource(artifact,mode){
   if(assign.kind==='throw')return {trace,result:[inner,outer,caughtTypeError(assign)]}
   outer=assign.value
   return {trace,result:[inner,outer,false]}
+}
+
+const entriesFormat='portable-object-from-entries/1'
+const entriesGrammar=parse(`export function run(){
+  const local=Symbol('key');
+  const pairs=[];
+  const o=Object.fromEntries(pairs);
+  const d=Object.getOwnPropertyDescriptor(o,local);
+  return [Object.keys(o),Reflect.ownKeys(o).map(k=>k===local?'local':k),o.z,o[local],
+    Object.hasOwn(o,'__proto__'),o['__proto__'],d.writable,d.enumerable,d.configurable,Object.getPrototypeOf(o)===Object.prototype];
+}`)
+
+export function lowerFromEntries(source){
+  need(typeof source==='string'&&source.length<=1050)
+  const file=parse(source)
+  let description,entries
+  const numeric=n=>{
+    need(ts.isNumericLiteral(n)&&/^(0|[1-9][0-9]{0,2})$/.test(n.getText(file)))
+    return Number(n.text)
+  }
+  function compare(want,got){
+    need(want.kind===got.kind)
+    if(ts.isArrayLiteralExpression(want)&&ts.isVariableDeclaration(want.parent)&&want.parent.name.getText(entriesGrammar)==='pairs'){
+      need(got.elements.length>=2&&got.elements.length<=6)
+      entries=got.elements.map(pair=>{
+        need(ts.isArrayLiteralExpression(pair)&&pair.elements.length===2)
+        const [key,value]=pair.elements
+        if(ts.isStringLiteral(key))return ['string',key.text,numeric(value)]
+        if(ts.isIdentifier(key)){need(key.text==='local');return ['symbol',null,numeric(value)]}
+        return ['index',numeric(key),numeric(value)]
+      })
+      return
+    }
+    if(ts.isStringLiteral(want)&&ts.isCallExpression(want.parent)&&want.parent.expression.getText(entriesGrammar)==='Symbol'){
+      description=got.text
+      return
+    }
+    if(ts.isIdentifier(want)||ts.isStringLiteral(want))need(want.text===got.text)
+    const a=want.getChildren(entriesGrammar),b=got.getChildren(file)
+    need(a.length===b.length)
+    for(let i=0;i<a.length;i++)compare(a[i],b[i])
+  }
+  compare(entriesGrammar,file)
+  return admitFromEntries({format:entriesFormat,description,entries})
+}
+
+function admitFromEntries(artifact){
+  const p=copy(artifact)
+  const bounded=n=>integer(n)&&n>=0&&n<=999
+  need(exact(p,'description,entries,format')&&p.format===entriesFormat&&shortKey(p.description)&&
+    Array.isArray(p.entries)&&p.entries.length>=2&&p.entries.length<=6)
+  need(p.entries.every(row=>Array.isArray(row)&&row.length===3&&bounded(row[2])&&
+    (row[0]==='string'&&shortKey(row[1])||row[0]==='index'&&bounded(row[1])||row[0]==='symbol'&&row[1]===null)))
+  need(p.entries.some(row=>row[0]==='symbol'))
+  return p
+}
+
+const ordinaryPrototype=Object.freeze({kind:'ordinary-object-prototype'})
+export function runFromEntries(artifact){
+  const p=admitFromEntries(artifact)
+  const local=runSymbolScope().local(p.description)
+  const slots=p.entries.map(row=>({present:true,value:row}))
+  const iterator={index:0,done:false}
+  const source={length:slots.length,slots}
+  // The standard prototype is represented by a private identity, not a
+  // live host object. Creating an own '__proto__' data key cannot change it.
+  const result={state:ownState(),prototype:ordinaryPrototype}
+  const step=ownMachine(result.state)
+  for(const [kind,key,value] of drainArrayCursor(source,iterator,undefined)){
+    const property=kind==='symbol'?local:kind==='index'?String(key):key
+    step('create-data',property,value)
+  }
+  const descriptor=step('inspect',local)
+  const read=key=>step('read',key).value??{kind:'undefined'}
+  return [step('keys'),step('ownKeys').map(key=>key===local?'local':key),read('z'),read(local),
+    step('has','__proto__'),read('__proto__'),descriptor.writable,descriptor.enumerable,descriptor.configurable,
+    result.prototype===ordinaryPrototype]
 }
