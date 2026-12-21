@@ -1985,3 +1985,64 @@ test('a checked ESM class/array/default body waits for one intrinsic TLA scalar 
     }
   }finally{globalThis.fetch=saved}
 })
+
+test('awaited imported constructor scalar flows into owned class fields and the array/default frame',async()=>{
+  const base=new URL('./lexical-callable-fixtures/owned-record/class-array-imported-constructor/',import.meta.url),entry='./entry.mjs'
+  const compile=source=>lowerLinkedModuleEnvelope(compileStaticGraph(source,entry,{ownedRecords:'class-array-imported-constructor'}))
+  class Endpoint extends RpcTarget {run(request,options){return runLinkedModuleDispatch(request,options)}}
+  const saved=globalThis.fetch
+  globalThis.fetch=(url,init)=>{
+    assert.equal(String(url),'https://fixture.invalid/owned-imported-constructor')
+    return newHttpBatchRpcResponse(new Request(url,init),new Endpoint())
+  }
+  try{
+    for(const [fixture,payload] of [['seven',7],['zero',0],['failure',null]]){
+      const source=Object.fromEntries([entry,'./state.mjs'].map(id=>[id,readFileSync(new URL(fixture+'/emitted/'+id.slice(2),base),'utf8')]))
+      assert.equal(ts.version,'5.9.3')
+      const options={strict:true,types:[],lib:['lib.es2022.d.ts'],libReplacement:false,target:ts.ScriptTarget.ES2022,
+        module:ts.ModuleKind.ESNext,moduleResolution:ts.ModuleResolutionKind.Bundler,verbatimModuleSyntax:true,erasableSyntaxOnly:true,
+        isolatedModules:true,sourceMap:true,inlineSources:true,noEmitOnError:true}
+      const program=ts.createProgram(['entry','state'].map(id=>fileURLToPath(new URL(fixture+'/typed/'+id+'.mts',base))),options)
+      assert.deepEqual(ts.getPreEmitDiagnostics(program),[])
+      const js={}
+      assert.equal(program.emit(undefined,(file,data)=>{if(file.endsWith('.mjs'))js['./'+file.split('/').at(-1)]=data}).emitSkipped,false)
+      assert.deepEqual(js,source)
+      const envelope=compile(source),descriptor=describeLinkedModuleCapability(envelope)
+      assert.equal(descriptor.capability,'portable-linked-module-owned-class-array-composition/4')
+      assert.equal(descriptor.ownedComposition.constructorScalarReads,1)
+      assert.deepEqual(envelope.modules.find(m=>m.url===entry).steps.find(op=>op[0]==='owned-class-construct')[3],['cell','./state.mjs:ready'])
+      const native=JSON.parse(execFileSync('node',['--max-old-space-size=32',fileURLToPath(new URL('native.mjs',base)),fixture],
+        {timeout:2000,maxBuffer:8192,env:{PATH:process.env.PATH}}))
+      assert.deepEqual(native.timeline,payload===null?[1,'pulse']:[1,'pulse',3,payload+3,payload*3+4])
+      for(const [name,value] of Object.entries(native.ports??{latest:undefined})){
+        const port={exportRead:{module:entry,export:name,type:'number',cell:entry+':'+name}}
+        const machine=createLinkedModuleStepper(envelope,port),steps=[]
+        for(let step;(step=machine.step());)steps.push(step)
+        const result=machine.result()
+        assert.deepEqual(result.trace.map(([,v])=>v),native.trace)
+        assert.equal(result.output?.value,value)
+        assert.ok(steps.slice(0,2).every(s=>s.signals.every(r=>r.kind!=='owned-constructor-enter')))
+        if(payload===null){
+          assert.deepEqual(result,{status:'SourceThrow',trace:[['./state.mjs',1]],rejectionOrigin:'./state.mjs',rejection:native.reason})
+          assert.ok(steps.every(s=>s.signals.every(r=>!['owned-constructor-enter','owned-call','owned-array-allocation'].includes(r.kind))))
+        }else{
+          assert.deepEqual(steps[1].after.cells.find(c=>c.id==='./state.mjs:ready').contents,{kind:'number',value:payload})
+          const final=steps.at(-1).signals
+          const construct=final.findIndex(r=>r.kind==='owned-constructor-enter')
+          assert.ok(construct>final.findIndex(r=>r.kind==='intrinsic-dependency-settled'))
+          assert.deepEqual(final[construct].argument,{kind:'number',value:payload})
+          assert.deepEqual(final.filter(s=>s.kind==='owned-call').map(s=>s.argument),
+            [[{kind:'undefined'},8],[payload],[payload,{kind:'undefined'}]])
+        }
+        assert.deepEqual(await RPC(http('https://fixture.invalid/owned-imported-constructor')).run({descriptor,envelope},port),result)
+        assert.deepEqual(replayLinkedModulePrefix(envelope,{format:linkedReplayWitnessFormat,envelope,
+          prefix:JSON.parse(JSON.stringify(steps))},port).result,result)
+      }
+      const forged=structuredClone(envelope)
+      forged.modules.find(m=>m.url===entry).steps.find(op=>op[0]==='owned-class-construct')[3]=['cell','./entry.mjs:latest']
+      assert.throws(()=>createLinkedModuleStepper(forged),/Invalid linked bounded owned class\/array composition/)
+      assert.throws(()=>compile({...source,'./state.mjs':source['./state.mjs'].replace(/ready = \d+/,'ready = undefined')}),
+        /Expected scalar provider literal/)
+    }
+  }finally{globalThis.fetch=saved}
+})

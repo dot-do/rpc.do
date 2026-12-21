@@ -90,7 +90,7 @@ export function describeOwnedClassArrayComposition(entry,modules,linked=false){
 // the same private heap admits independently typed lifetimes. A numeric
 // class slot can be an ordered argument of an array-spread/default call,
 // without adding any inter-module route for the receiver or callable.
-export function describeOwnedLocalClassArrayComposition(entry,modules,linked=false,provider=null){
+export function describeOwnedLocalClassArrayComposition(entry,modules,linked=false,provider=null,constructorImport=false){
   if(!Array.isArray(modules)||modules.length!==1)return null
   const m=modules[0],{steps,exports}=m??{}
   const empty=value=>Array.isArray(value)&&value.length===0
@@ -111,7 +111,7 @@ export function describeOwnedLocalClassArrayComposition(entry,modules,linked=fal
     return true
   }
   const typed=(cell,kind)=>cells.get(cell)?.kind===kind
-  let scalarJoins=0
+  let scalarJoins=0,constructorScalarReads=0
   if(provider)record(routes[0][linked?1:2],'imported-scalar')
   for(const op of steps){
     if(!Array.isArray(op)||typeof op[0]!=='string')return null
@@ -119,7 +119,10 @@ export function describeOwnedLocalClassArrayComposition(entry,modules,linked=fal
     if(tag==='owned-class-def'){
       if(!record(cell,'class')||++counts.classes>2)return null
     }else if(tag==='owned-class-construct'){
-      if(!typed(value,'class')||!integer(op[3])||!record(cell,'instance')||++counts.instances>4)return null
+      const arg=op[3]
+      const fromImport=constructorImport&&Array.isArray(arg)&&arg.length===2&&arg[0]===(linked?'cell':'binding')&&typed(arg[1],'imported-scalar')
+      if(!typed(value,'class')||(!integer(arg)&&!fromImport)||!record(cell,'instance')||++counts.instances>4)return null
+      if(fromImport){constructorScalarReads++;scalarJoins++}
     }else if(tag==='owned-record-def'){
       const body=op[3]
       if(value!=='ordinary'||!Array.isArray(body)||body.length!==5||body[0]!=='bounded-ordinary-expression'||
@@ -166,11 +169,11 @@ export function describeOwnedLocalClassArrayComposition(entry,modules,linked=fal
   const exported=linked?exports.map(pair=>pair?.[1]):m.bindings?.filter(b=>b?.[2]).map(b=>b[0])
   if(!Array.isArray(exported)||!exported.length||exported.some(id=>!typed(id,'scalar'))||
      !counts.classCalls||!counts.classArgumentReads||!counts.instances||!counts.arrays)return null
-  if(provider&&!scalarJoins)return null
-  return {module:entry,...counts,...(provider?{scalarJoins}: {})}
+  if(provider&&!scalarJoins||constructorImport&&!constructorScalarReads)return null
+  return {module:entry,...counts,...(provider?{scalarJoins}: {}),...(constructorImport?{constructorScalarReads}:{})}
 }
 
-export function describeOwnedIntrinsicClassArrayComposition(entry,modules,linked=false){
+export function describeOwnedIntrinsicClassArrayComposition(entry,modules,linked=false,constructorImport=false){
   if(!Array.isArray(modules)||modules.length!==2)return null
   const consumer=modules.find(m=>m?.url===entry),provider=modules.find(m=>m?.url!==entry)
   const empty=x=>Array.isArray(x)&&x.length===0
@@ -190,6 +193,6 @@ export function describeOwnedIntrinsicClassArrayComposition(entry,modules,linked
   }
   if(awaits!==1||inits!==1)return null
   const asyncProvider={module:provider.url,export:name,cell}
-  const owned=describeOwnedLocalClassArrayComposition(entry,[consumer],linked,asyncProvider)
+  const owned=describeOwnedLocalClassArrayComposition(entry,[consumer],linked,asyncProvider,constructorImport)
   return owned&&owned.steps+provider.steps.length<=34?{...owned,asyncProvider,providerSteps:provider.steps.length}:null
 }

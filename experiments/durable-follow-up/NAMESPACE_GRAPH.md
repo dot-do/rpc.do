@@ -1669,3 +1669,19 @@ from body execution. Source/receiver admission rederive the provider
 lineage, sole exported numeric cell, literal await, and aggregate
 operation cap independently. No fixture replies, resolver, general TLA
 inside an owned heap body, or wire command is introduced.
+
+V4 (`ownedRecords: 'class-array-imported-constructor'`) closes the
+data-flow test rather than just gating an unrelated class body. The
+consumer must use the awaited numeric import as an actual constructor
+operand. The linker resolves that operand to the provider's defining
+cell, and the runtime reads and type-checks it before allocating the
+instance. The class-written field subsequently flows into the existing
+array-spread/default call. Source and receiver verify import provenance
+and local roles independently, and the published descriptor counts the
+constructor reads. The checked TS controls distinguish imported 7 from
+0 and distinguish a skipped argument from the present undefined that
+array iteration creates for a hole. Undefined is not a constructor
+input in this profile; its allowed effect is to select the ordinary
+parameter default when it arrives through the array cursor. Rejected
+provider evaluation starts no constructor or caller effect. V3's literal
+constructors retain their exact envelope and history.

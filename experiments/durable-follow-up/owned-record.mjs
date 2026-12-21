@@ -20,6 +20,7 @@ export const ownedGeneratorIteratorGraphFormat = 'portable-esm-owned-record/27'
 export const ownedIteratorGraphFormat = 'portable-esm-owned-record/26'
 export const ownedArrayForOfGraphFormat = 'portable-esm-owned-record/25'
 export const ownedRecordArrayBindingGraphFormat = 'portable-esm-owned-record/24'
+export const ownedImportedConstructorGraphFormat = 'portable-esm-owned-class-array-composition/4'
 export const ownedIntrinsicClassArrayCompositionGraphFormat = 'portable-esm-owned-class-array-composition/3'
 export const ownedLocalClassArrayCompositionGraphFormat = 'portable-esm-owned-class-array-composition/2'
 export const ownedClassArrayCompositionGraphFormat = 'portable-esm-owned-class-array-composition/1'
@@ -741,7 +742,8 @@ export function compileOwnedRecordGraph(sources, entry, mode = false, lowerOrdin
       compileOwnedRecordGraph({[url]:source},url,url===entry?'array-spread-defaults':'class',lowerOrdinary).modules[0])}
   }
 
-  const localComposition=mode==='class-array-local-composition'
+  const importedConstructor=mode==='class-array-imported-constructor'
+  const localComposition=importedConstructor||mode==='class-array-local-composition'
   const multipleTapes = mode === 'owned-async-generator-queue', queuedAsync = multipleTapes || mode === 'owned-async-generator-direct', completingAsync = queuedAsync || mode === 'owned-async-generator-completion', asyncGenerator = completingAsync || mode === 'owned-async-generator', direct = asyncGenerator || mode === 'owned-generator-direct', generator = direct || mode === 'owned-generator-iterator', custom = generator || mode === 'owned-iterator', iteration = custom || mode === 'array-for-of', patternMode = iteration || mode === 'array-binding', defaults = localComposition || patternMode || mode === 'array-spread-defaults', spread = defaults || mode === 'array-spread', arrays = spread ? 'spread' : mode === 'array-exotic', integrity = mode === 'integrity', descriptors = arrays || integrity || mode === 'descriptor', ownKeys = descriptors || mode === 'own-keys', keyed = ownKeys || mode === 'property-key', derivedPrivate = mode === 'derived-private', privateClasses = derivedPrivate || mode === 'private-class', superMethods = derivedPrivate || mode === 'super-method', derivedClasses = superMethods || mode === 'derived-class', classes = localComposition || privateClasses || derivedClasses || mode === 'class', updates = mode === 'compound', setters = keyed || classes || updates || mode === 'setter', accessors = setters || mode === 'accessor', prototypes = accessors || mode === 'prototype', argumentTree = prototypes || mode === 'reference-arguments', method = argumentTree || mode === 'method', ordinary = method || mode === 'ordinary', callable = ordinary || mode === 'callable', nested = callable || mode === 'nested', aliases = nested || mode === 'aliases'
   const entries = Object.entries(sources)
   check(path(entry) && entries.length > 0 && entries.length <= 8, 'Invalid owned record modules')
@@ -944,12 +946,14 @@ export function compileOwnedRecordGraph(sources, entry, mode = false, lowerOrdin
             steps.push(['owned-record-def', name, 'var'])
           } else if (classes && init && ts.isNewExpression(init)) {
             const constructor = identifier(init.expression), args = init.arguments
-            check(flags === ts.NodeFlags.Const && !init.typeArguments && args?.length === 1 && numeric(args[0]) &&
+            const arg=args?.[0]
+            check(flags === ts.NodeFlags.Const && !init.typeArguments && args?.length === 1 &&
+              (numeric(arg)||importedConstructor&&ts.isIdentifier(arg)) &&
               classesByName.has(constructor), 'Expected prior local base class and one bounded constructor argument')
             const proto = ownedClassPrototypeKey(constructor)
             check(methods.prototype(name, proto), 'Invalid owned instance prototype')
             recordNames.add(name)
-            steps.push(['owned-class-construct', name, constructor, Number(args[0].text)])
+            steps.push(['owned-class-construct',name,constructor,numeric(arg)?Number(arg.text):['binding',identifier(arg)]])
           } else if (arrays && init && ts.isArrayLiteralExpression(init)) {
             check(flags === ts.NodeFlags.Const && init.elements.length <= ownedArrayBound, 'Expected bounded local array')
             const elements = init.elements.map(el => {
