@@ -1417,3 +1417,6 @@ rpc	90d82923df10a3246aabb3c75f00de1b30443e57	experiments/durable-follow-up/lexic
 rpc	90d82923df10a3246aabb3c75f00de1b30443e57	experiments/durable-follow-up/lexical-callable-fixtures/catch-finally/entry-override.mjs	closure-catch-finally-wire/lexical-callable-fixtures/catch-finally/entry-override.mjs
 rpc	90d82923df10a3246aabb3c75f00de1b30443e57	experiments/durable-follow-up/lexical-callable-fixtures/catch-finally/barrel-override.mjs	closure-catch-finally-wire/lexical-callable-fixtures/catch-finally/barrel-override.mjs
 rpc	90d82923df10a3246aabb3c75f00de1b30443e57	experiments/durable-follow-up/lexical-callable-fixtures/catch-finally/producer-override.mjs	closure-catch-finally-wire/lexical-callable-fixtures/catch-finally/producer-override.mjs
+rpc	dec3e4f3ea35f6206e546818db1ed4c0317536a1	experiments/durable-follow-up/portable-byte-view.mjs	byte-view-wire/portable-byte-view.mjs
+rpc	5d7c69652b000d05ed7cedc560326e9ab297c754	experiments/durable-follow-up/portable-ts.mjs	byte-view-wire/portable-ts.mjs
+rpc	5d7c69652b000d05ed7cedc560326e9ab297c754	experiments/durable-follow-up/portable-esm.mjs	byte-view-wire/portable-esm.mjs

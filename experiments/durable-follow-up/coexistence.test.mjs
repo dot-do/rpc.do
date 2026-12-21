@@ -10790,3 +10790,83 @@ test('owned catch and finally share stable cleanup site without confusing runtim
     }
   }finally{globalThis.fetch=saved}
 })
+
+test('registered overlapping byte views project bytes and out-of-bounds tag without buffer authority',async()=>{
+  const {lowerByteView:lower,runByteView:run}=await load('byte-view-wire/portable-byte-view.mjs')
+  const {emitTypeScriptModuleArtifact}=await load('byte-view-wire/portable-ts.mjs')
+  const numeric=await load('numeric-wire/portable-numeric.mjs')
+    const typed = value => `
+      import type { Reading } from "./types.js";
+      export function run(): Reading[] {
+        const buffer: ArrayBuffer = new ArrayBuffer(4),
+          whole: Uint8Array<ArrayBuffer> = new Uint8Array(buffer),
+          sub: Uint8Array<ArrayBuffer> = new Uint8Array(buffer, 1, 2);
+        whole[1] = ${value};
+        sub[1] = -1;
+        sub[2] = 13;
+        return [whole[1], whole[2], whole[3], sub[0], sub[1], sub[2], sub.byteOffset, sub.length];
+      }`
+    const emit = source => {
+      const { entry, javascript } = copy(emitTypeScriptModuleArtifact({
+        './state.ts': 'export {};', './types.ts': 'export type Reading = number | undefined;',
+        './entry.ts': source,
+      }).moduleArtifact)
+      assert.deepEqual(Object.keys(javascript), ['./entry.js'])
+      assert.match(javascript[entry], /const buffer = new ArrayBuffer\(4\), whole = new Uint8Array\(buffer\), sub = new Uint8Array\(buffer, \d+, 2\)/)
+      assert.doesNotMatch(javascript[entry], /import|Reading|Uint8Array</)
+      return javascript[entry]
+    }
+
+  const cases=[257,-257].map(value=>({owner:'view-'+value,artifact:lower(emit(typed(value)))}))
+  const [a,b]=cases,malformed=structuredClone(a.artifact)
+  malformed.writes[0][0]=-1
+  assert.throws(()=>run(malformed),/Outside/)
+  assert.throws(()=>lower(emit(typed(257).replace('buffer, 1, 2','buffer, 3, 2'))),/Outside/)
+  const prior=[['negative-zero','-0'],['bigint','9007199254740993n+4n']].map(([owner,expr])=>({
+    owner,artifact:numeric.lowerNumeric('export function run(){return '+expr+';}'),
+  }))
+  const observed=[]
+  const registry=createRegisteredArtifacts([...cases.map(({owner,artifact})=>({owner,artifact,profile:artifact.format,run(p){
+    const output=run(p)
+    assert(output.bytes.every(value=>Number.isInteger(value)&&value>=0&&value<=255))
+    assert(output.result.every(value=>typeof value==='number'||value?.kind==='undefined'))
+    observed.push(owner)
+    return output
+  }})),...prior.map(({owner,artifact})=>({owner,artifact,profile:artifact.format,run:numeric.runNumeric}))])
+  const native=value=>{
+    const buffer=new ArrayBuffer(4),whole=new Uint8Array(buffer),sub=new Uint8Array(buffer,1,2)
+    whole[1]=value;sub[1]=-1;sub[2]=13
+    return {bytes:Array.from(whole),result:[whole[1],whole[2],whole[3],sub[0],sub[1],
+      sub[2]===undefined?{kind:'undefined'}:sub[2],sub.byteOffset,sub.length]}
+  }
+  let requests=0
+  class Endpoint extends RpcTarget{
+    read(owner,reader,artifact,...extra){
+      assert.equal(extra.length,0,'no caller buffer or view')
+      return registry.run(owner,reader,artifact)
+    }
+  }
+  const saved=globalThis.fetch,endpoint=new Endpoint()
+  globalThis.fetch=(url,init)=>{requests++;return newHttpBatchRpcResponse(new Request(url,init),endpoint)}
+  try{
+    const rpc=RPC(http('https://fixture.invalid/owned-byte-view-overlap'))
+    await assert.rejects(async()=>rpc.read(a.owner,a.artifact.format,b.artifact),/artifact differs/)
+    await assert.rejects(async()=>rpc.read(a.owner,a.artifact.format,malformed),/artifact differs/)
+    await assert.rejects(async()=>rpc.read(a.owner,prior[0].artifact.format,a.artifact),/unregistered artifact owner or profile/)
+    await assert.rejects(async()=>rpc.read(a.owner,a.artifact.format,a.artifact,{bytes:[1,1],offset:0}),/no caller buffer or view/)
+    assert.deepEqual(observed,[])
+    const before=requests
+    const results=await Promise.all([...cases,...prior].map(({owner,artifact})=>rpc.read(owner,artifact.format,artifact)))
+    assert.equal(requests-before,1)
+    assert.deepEqual(copy(results.splice(2)),[{kind:'normal',value:{type:'number',value:'-0'}},
+      {kind:'normal',value:{type:'bigint',value:'9007199254740997'}}])
+    const {execFileSync}=await import('node:child_process')
+    const expected=JSON.parse(execFileSync('node',['--max-old-space-size=32','--input-type=module','-e',
+      'console.log(JSON.stringify([257,-257].map('+native.toString()+')))'],
+      {timeout:2000,maxBuffer:8192,encoding:'utf8',env:{PATH:process.env.PATH}}))
+    assert.deepEqual(copy(results),expected)
+    assert.deepEqual(copy(results),[1,255].map(first=>({bytes:[0,first,255,0],
+      result:[first,255,0,first,255,{kind:'undefined'},1,2]})))
+    assert.deepEqual(observed,cases.map(({owner})=>owner))
+  }finally{globalThis.fetch=saved}
+})

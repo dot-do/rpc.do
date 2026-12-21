@@ -1402,3 +1402,14 @@ at (2,2) is not a cleanup permit at (2,3). Native Node confirms
 normal, source-throw and fixture recovery, catch and cleanup
 rejections, and authored cleanup override. The earlier catch and
 finally readers remain separate capabilities in the same batch.
+
+### Bounded overlapping byte views
+
+Exact `dec3e4f` / `5d7c696` wire two Uint8Array views sharing
+one fixed four-byte buffer. Node agrees that writing 257 or −257
+through the full view yields 1 or 255 in the overlapping subview.
+The subview's write at its own index 2 is ignored, even though the
+corresponding underlying byte exists; its read returns a tagged
+undefined and the fourth byte stays 0. Wire output is only copied
+bytes/scalars; wrong reader, artifact, bounds and caller buffer/view
+reject. The older tagged numeric reader shares the batch unchanged.
