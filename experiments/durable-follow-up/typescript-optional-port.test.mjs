@@ -673,3 +673,59 @@ test('typed bounded array iteration preserves elisions, holes, and paused later 
       error => error.phase === 'typecheck' && error.codes.includes(2488))
   })
 })
+
+test('typed array rest turns holes into present undefined after a paused alias write', async () => {
+  await withBackend('8588a6cb1825815e9dd64f2b8dcdf245a56e539b', async ({
+    lowerPause, startSteppedPauseFunction, resumeSteppedPauseFunction,
+  }) => {
+    const typed = (result, restType = 'Cell[]') => `
+      import type { Cell } from "./types.js";
+      declare function observe(value: number | boolean): void;
+      declare function pause(label: "fill" | "cleanup"): Promise<number>;
+      export async function run(cell: Cell): Promise<Cell | boolean> {
+        try {
+          const a: Cell[] = [null, cell, 8], b: Cell[] = a;
+          let r: ${restType};
+          delete b[0];
+          delete b[2];
+          ([cell = (b[1] = await pause("fill")), ...r] = a);
+          observe(1 in r);
+          return ${result};
+        } finally { observe(await pause("cleanup")); }
+      }`;
+    const emit = (source) => {
+      const { entry, javascript } = clone(emitTypeScriptModuleArtifact({
+        ...fixture, './entry.ts': source,
+        './types.ts': 'export type Cell = number | null | undefined;',
+      }).moduleArtifact)
+      assert.deepEqual(Object.keys(javascript), ['./entry.js'])
+      assert.match(javascript[entry], /\[cell = \(b\[1\] = await pause\("fill"\)\), \.\.\.r\] = a/)
+      assert.doesNotMatch(javascript[entry], /import|declare|Cell/)
+      return javascript[entry]
+    }
+    const options = { functionPort: true, settledAwait: true }
+    for (const [expression, expected] of [['r[0]', 7], ['r[1] === undefined', true]]) {
+      const plan = clone(lowerPause(emit(typed(expression)), options))
+      const fill = startSteppedPauseFunction(plan, 4)
+      assert.equal(fill.label, 'fill')
+      assert.equal(fill.checkpoint.frame.arrayIterator.index, 1)
+      assert.equal(fill.checkpoint.heap.arrayRest, undefined)
+      const cleanup = resumeSteppedPauseFunction(plan, clone(fill.checkpoint), {
+        kind: 'resolve', value: 7, step: fill.step,
+      })
+      assert.equal(cleanup.label, 'cleanup')
+      assert.deepEqual(cleanup.checkpoint.heap.arrayRest.entries, [7, { kind: 'portable-undefined' }])
+      assert.deepEqual(cleanup.checkpoint.pending, { kind: 'return', value: expected })
+      const bad = clone(cleanup.checkpoint)
+      bad.heap.arrayRest.entries[1] = null
+      const reply = { kind: 'resolve', value: 9, step: cleanup.step }
+      assert.throws(() => resumeSteppedPauseFunction(plan, bad, reply), /Outside/)
+      assert.deepEqual(resumeSteppedPauseFunction(plan, clone(cleanup.checkpoint), reply),
+        { result: { kind: 'return', value: expected }, observations: [true, 9] })
+    }
+    assert.throws(() => emit(typed('r[0]', 'number[]')),
+      error => error.phase === 'typecheck' && error.codes.includes(2322))
+    const iterator = emit(typed('r[0]').replace('...r] = a)', '...r] = a.values())'))
+    assert.throws(() => lowerPause(iterator, options), /Outside/)
+  })
+})
