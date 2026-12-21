@@ -1306,3 +1306,14 @@ paths resume the caller once. Strict Node confirms visible behavior and
 delivery order. Wrong, foreign, or stale permits and caller-supplied
 cleanup state are protocol refusals, not language completion. The
 earlier bounded-loop profile remains in the mixed batch.
+
+### Owned prototype replacement
+
+Exact `9a9ee4a` / `0941cca` verify replacement, lookup, and shadowing with
+fresh locally owned fixture objects. Creating a prototype cycle throws.
+On the nonextensible leaf, reapplying the exact prototype is successful
+but applying a different same-valued prototype returns false. The native
+Node control and wire return only scalars; no raw object, prototype or
+authority escapes. Alternate exact registrations and caller-proposed
+prototypes are refused; prior Reflect.get and descriptor readers run
+in the same batch.

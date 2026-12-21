@@ -9864,3 +9864,117 @@ test('owned awaited cleanup retains the pending body cause and can supersede it 
     }
   }finally{globalThis.fetch=saved}
 })
+
+test('registered prototype replacement uses object identity even for equal values over wire',async()=>{
+  const {lowerPrototypeChange:lower,runPrototypeChange:run}=await load('prototype-change-wire/portable-accessor.mjs')
+  const {emitTypeScriptModuleArtifact}=await load('prototype-change-wire/portable-ts.mjs')
+  const descriptor=await load('descriptor-wire/portable-accessor.mjs')
+  const getter=await load('reflect-get-wire/portable-accessor.mjs')
+    const typed = (value, baseValue) => `
+      import type { Shape } from "./types.js";
+      export function run(): unknown[] {
+        const base: Shape = { p: ${baseValue} }, alt: Shape = { p: 4 }, leaf = Object.create(base) as Shape;
+        const before: number = leaf.p;
+        const changed = Reflect.setPrototypeOf(leaf, alt);
+        const inherited: number = leaf.p;
+        leaf.p = ${value};
+        let cycle: boolean = false;
+        try { Object.setPrototypeOf(alt, leaf); }
+        catch (error: unknown) { cycle = error instanceof TypeError; }
+        Object.preventExtensions(leaf);
+        const same = Object.setPrototypeOf(leaf, alt) === leaf;
+        const refused = Reflect.setPrototypeOf(leaf, base);
+        return [before, changed, inherited, leaf.p, base.p, alt.p, cycle, same, refused, Object.getPrototypeOf(leaf) === alt];
+      }`
+    const emit = source => {
+      const { entry, javascript } = copy(emitTypeScriptModuleArtifact({
+        './state.ts': 'export {};', './types.ts': 'export interface Shape { p: number }',
+        './entry.ts': source,
+      }).moduleArtifact)
+      assert.deepEqual(Object.keys(javascript), ['./entry.js'])
+      assert.match(javascript[entry], /Reflect\.setPrototypeOf\(leaf, alt\)/)
+      assert.doesNotMatch(javascript[entry], /import|Shape| as |: number|: unknown/)
+      return javascript[entry]
+    }
+    const reference = ([value,baseValue]) => {
+      const base = { p: baseValue }, alt = { p: 4 }, leaf = Object.create(base)
+      const before = leaf.p, changed = Reflect.setPrototypeOf(leaf, alt), inherited = leaf.p
+      leaf.p = value
+      let cycle = false
+      try { Object.setPrototypeOf(alt, leaf) } catch (error) { cycle = error instanceof TypeError }
+      Object.preventExtensions(leaf)
+      const same = Object.setPrototypeOf(leaf, alt) === leaf
+      const refused = Reflect.setPrototypeOf(leaf, base)
+      return [before, changed, inherited, leaf.p, base.p, alt.p, cycle, same, refused, Object.getPrototypeOf(leaf) === alt]
+    }
+  const old=descriptor.lowerDescriptor(`export function run(){
+    const o = { get q() { observe('called'); return 0; } };
+    Object.defineProperty(o,'p',{value:4,writable:true,configurable:false,enumerable:true});
+    let write=false,drop=false;
+    try{o.p = 9;}catch(error){write=error instanceof TypeError;}
+    const d=Object.getOwnPropertyDescriptor(o,'p'),q=Object.getOwnPropertyDescriptor(o,'q');
+    const count=Object.keys(o).length;
+    try{delete o.p;}catch(error){drop=error instanceof TypeError;}
+    return [write,drop,count,d.value,d.writable,d.configurable,d.enumerable,typeof q.get,Object.hasOwn(o,'p')];
+  }`)
+
+
+  const getPlan=getter.lowerReflectGet(`export function run(){
+    const base={data:2,get view(){return this.data;}};
+    const mid=Object.create(base);
+    mid.data=5;
+    const leaf=Object.create(mid);
+    const other={data:9};
+    const before=[leaf.view,Reflect.get(leaf,'view',other),Reflect.get(leaf,'data',other)];
+    leaf.data=7;
+    return [before,leaf.view,mid.view,base.view,Object.keys(leaf),Object.keys(mid)];
+  }`)
+
+  const inputs=[[0,2],[8,4]]
+  const cases=inputs.map(([value,baseValue],i)=>({owner:'prototype-'+i,artifact:lower(emit(typed(value,baseValue)))}))
+  const [a,b]=cases,forged={...a.artifact,newPrototype:0}
+  assert.throws(()=>run(forged),/Outside/)
+  assert.throws(()=>lower(emit(typed(8,4).replace('Reflect.setPrototypeOf(leaf, base)','Reflect.setPrototypeOf(leaf, null)'))),/Outside/)
+  const observed=[]
+  const registry=createRegisteredArtifacts([...cases.map(({owner,artifact})=>({owner,artifact,profile:artifact.format,run(p){
+    const result=run(p)
+    assert(result.every(value=>['number','boolean'].includes(typeof value)))
+    observed.push(owner)
+    return result
+  }})),{owner:'descriptor',artifact:old,profile:old.format,run:descriptor.runDescriptor},
+    {owner:'reflect-get',artifact:getPlan,profile:getPlan.format,run:getter.runReflectGet}])
+  let requests=0
+  class Endpoint extends RpcTarget{
+    prototypeCase(owner,reader,artifact,...extra){
+      assert.equal(extra.length,0,'no caller prototype or object handle')
+      return registry.run(owner,reader,artifact)
+    }
+  }
+  const saved=globalThis.fetch,endpoint=new Endpoint()
+  globalThis.fetch=(url,init)=>{requests++;return newHttpBatchRpcResponse(new Request(url,init),endpoint)}
+  try{
+    const rpc=RPC(http('https://fixture.invalid/prototype-change-owned'))
+    const profile=a.artifact.format
+    await assert.rejects(async()=>rpc.prototypeCase(a.owner,profile,b.artifact),/artifact differs/)
+    await assert.rejects(async()=>rpc.prototypeCase(a.owner,profile,forged),/artifact differs/)
+    await assert.rejects(async()=>rpc.prototypeCase(a.owner,getPlan.format,getPlan),/unregistered artifact owner or profile/)
+    await assert.rejects(async()=>rpc.prototypeCase(a.owner,profile,a.artifact,{prototype:{p:4}}),/no caller prototype or object handle/)
+    assert.deepEqual(observed,[])
+    const before=requests
+    const results=await Promise.all(cases.map(({owner,artifact})=>rpc.prototypeCase(owner,profile,artifact))
+      .concat(rpc.prototypeCase('descriptor',old.format,old),rpc.prototypeCase('reflect-get',getPlan.format,getPlan)))
+    assert.equal(requests-before,1)
+    assert.deepEqual(copy(results.pop()),[[5,9,5],7,5,2,['data'],['data']])
+    assert.deepEqual(copy(results.pop()),{result:[false,true,2,9,true,false,true,'function',true],trace:[]})
+    const {execFileSync}=await import('node:child_process')
+    const expected=JSON.parse(execFileSync('node',['--max-old-space-size=32','--input-type=module','-e',
+      'console.log(JSON.stringify('+JSON.stringify(inputs)+'.map('+reference.toString()+')))'],
+      {timeout:2000,maxBuffer:8192,encoding:'utf8',env:{PATH:process.env.PATH}}))
+    assert.deepEqual(copy(results),expected)
+    assert.deepEqual(copy(results),[
+      [2,true,4,0,2,4,true,true,false,true],
+      [4,true,4,8,4,4,true,true,false,true],
+    ])
+    assert.deepEqual(observed,cases.map(({owner})=>owner))
+  }finally{globalThis.fetch=saved}
+})
