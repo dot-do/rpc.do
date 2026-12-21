@@ -2097,3 +2097,13 @@ for the tested inputs. The native traces agree. It uses the prior
 local-write profile, with byte-identical earlier ordinary write and
 named early-return artifacts in the same batch. Immutable, malformed,
 and cross-registered writes are refused.
+
+### Structural synchronous counted loop
+
+Pin `cbb241cda6a0de99e25fba0cc86e3fb3e2851634`. The native fixture
+covers zero, partial, exact-bound and greater-than-bound input with
+the same source clamp. The receiver independently observes decrementing
+fuel across 0/3/3/2 iterations; neither a larger forged cap nor a
+caller fuel grant can alter it. Prior async loop, ordinary lexical
+write and unary readers coexist with byte-identical artifacts/maps.
+Native outcomes and replay observations are not authority.
