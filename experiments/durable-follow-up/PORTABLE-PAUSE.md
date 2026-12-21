@@ -526,3 +526,10 @@ Ownership tags are routing labels, not credentials; the caller must
 supply the authenticated checkpoint. Duplicate rejection is local to
 a single drain instance and is not a cross-process deduplication or
 custody guarantee.
+
+The same bounded two-request edge supports `await Promise.any`.
+A rejection journals that child without settling the Function, and the
+next edge offers only the still-active child. The first fulfillment
+queues internal resumption; total rejection emits AggregateError with
+reasons in original operand order, not arrival order. A previously
+settled child is not eligible for the detached loser drain.

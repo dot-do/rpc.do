@@ -1736,3 +1736,37 @@ test('separate terminal loser drain records one delivery without touching Functi
   assert.deepEqual(terminal,frozen)
   assert.deepEqual(stepExplicitState(plan,terminal).state.outcome,{result:{kind:'return',value:5},observations:[8]})
 })
+
+test('pending Promise.any keeps the other input live and orders total rejection by slot', async () => {
+  const {startSteppedPauseFunction,resumeSteppedPauseFunction}=await import('./portable-step-state.mjs')
+  const source="export async function run(cell){try{return await Promise.any([pause('a'),pause('b')]);}finally{observe(await pause('cleanup'));}}"
+  const plan=lowerPause(source,{functionPort:true,settledAwait:true})
+  for(const [firstIndex,lastKind] of [[1,'reject'],[0,'reject'],[1,'resolve']]){
+    const deferred=()=>{let resolve,reject;const promise=new Promise((a,b)=>{resolve=a;reject=b});return {promise,resolve,reject}}
+    const native=[deferred(),deferred()]
+    const expected=Promise.any(native.map(x=>x.promise)).then(value=>({kind:'return',value}),
+      error=>({kind:'throw',value:null,error:error.name,errors:error.errors}))
+    const first=startSteppedPauseFunction(plan,0)
+    const a={step:first.requests[firstIndex].step,kind:'reject',value:'slot-'+firstIndex}
+    native[firstIndex].reject(a.value)
+    await Promise.resolve()
+    const next=resumeSteppedPauseFunction(plan,clone(first.checkpoint),a)
+    assert.deepEqual(next.requests,[first.requests[1-firstIndex]])
+    assert.equal(next.checkpoint.requestRace.winner,null)
+    assert.throws(()=>resumeSteppedPauseFunction(plan,clone(next.checkpoint),a),/Outside/)
+    const b={step:next.requests[0].step,kind:lastKind,value:lastKind==='resolve'?9:'slot-'+(1-firstIndex)}
+    native[1-firstIndex][lastKind](b.value)
+    const forged=clone(next.checkpoint)
+    forged.requestRace.received[0].step=b.step
+    assert.throws(()=>resumeSteppedPauseFunction(plan,forged,b),/Outside/)
+    const cleanup=resumeSteppedPauseFunction(plan,clone(next.checkpoint),b)
+    assert.equal(cleanup.label,'cleanup')
+    assert.deepEqual(cleanup.checkpoint.pending,await expected)
+    assert.deepEqual(resumeSteppedPauseFunction(plan,clone(cleanup.checkpoint),{step:cleanup.step,kind:'resolve',value:8}),
+      {result:await expected,observations:[8]})
+  }
+  const early=startSteppedPauseFunction(plan,0)
+  const after=resumeSteppedPauseFunction(plan,early.checkpoint,{step:early.requests[1].step,kind:'resolve',value:5})
+  assert.equal(after.label,'cleanup')
+  assert.deepEqual(after.checkpoint.requestRace.requests.map(({status})=>status),['detached','settled'])
+})

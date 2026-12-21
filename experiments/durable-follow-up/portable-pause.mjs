@@ -307,7 +307,7 @@ export function lowerPause(source, { functionPort = false, sync = false, settled
       }
       if (settledAwait && settledIntrinsic(call, ['race','any'])) {
         const [array] = call.arguments
-        if (call.expression.name.text === 'race' && ts.isArrayLiteralExpression(array) && array.elements.some((n) =>
+        if (ts.isArrayLiteralExpression(array) && array.elements.some((n) =>
             ts.isCallExpression(n) && ts.isIdentifier(n.expression) && n.expression.text === 'pause')) {
           need(array.elements.length === 2)
           const labels = array.elements.map((n) => {
@@ -316,7 +316,7 @@ export function lowerPause(source, { functionPort = false, sync = false, settled
               validLabel(n.arguments[0].text))
             return n.arguments[0].text
           })
-          instructions.push(['awaitRaceRequests', labels])
+          instructions.push([call.expression.name.text === 'any' ? 'awaitAnyRequests' : 'awaitRaceRequests', labels])
           return
         }
         emitAggregate(instructions, call, depth)
@@ -612,7 +612,7 @@ function validatePlan(plan, functionPort = false, settledAwait = false) {
       } else if (op === 'setCell') {
         need(row.length === 1 && (functionPort || plan.initial !== null) && depth >= 1)
         next(depth)
-      } else if (op === 'awaitRaceRequests') {
+      } else if ((op === 'awaitRaceRequests' || op === 'awaitAnyRequests')) {
         need(functionPort && settledAwait && row.length === 2 && Array.isArray(arg) && arg.length === 2 &&
           validLabel(arg[0]) && validLabel(arg[1]))
         next(depth+1)

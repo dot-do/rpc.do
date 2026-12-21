@@ -45,7 +45,7 @@ function admit(plan) {
         depth++
         continue
       }
-      if (op === 'awaitRaceRequests') {
+      if ((op === 'awaitRaceRequests' || op === 'awaitAnyRequests')) {
         need(!helper && !cleanup && rows === plan.instructions && ++requestRaces === 1 &&
           row.length === 2 && Array.isArray(arg) && arg.length === 2 && validLabel(arg[0]) && validLabel(arg[1]))
         depth++
@@ -204,18 +204,33 @@ function advance(plan, state, reply) {
     return null
   }
   const [op, arg] = rows[pc]
-  if (op === 'awaitRaceRequests') {
-    need(!state.requestRace)
+  if ((op === 'awaitRaceRequests' || op === 'awaitAnyRequests')) {
+    const any = op === 'awaitAnyRequests'
+    const prior = state.requestRace
+    need(!prior || any && prior.winner === null)
     const site = reservedRaceStep + 2*(offset + pc)
     const requests = arg.map((label,i) => ({step:site+i,label}))
-    if (reply === undefined) return { kind:'pause', label:'race', step:site+1024, requests }
-    const winner = requests.find((request) => request.step === reply.step)
-    need(winner && exact(reply, 'kind,step,value') && (reply.kind === 'resolve' ? integer(reply.value) :
-      reply.kind === 'reject' && typeof reply.value === 'string' && reply.value.length <= 80))
-    state.replies.push({kind:reply.kind,step:reply.step,value:reply.value})
-    state.requestRace = { winner:reply.step, requests:requests.map((request) =>
-      ({...request,status:request.step === reply.step ? 'settled' : 'detached'})) }
-    state.frame.reaction = {kind:'resume-await',pc,settled:{kind:reply.kind,value:reply.value}}
+    const active = requests.filter(({step}) => !prior?.received.some((delivery) => delivery.step === step))
+    if (reply === undefined) return {kind:'pause',label:any ? 'any' : 'race',step:site+1024,requests:active}
+    need(exact(reply,'kind,step,value') && active.some(({step}) => step === reply.step) &&
+      (reply.kind === 'resolve' ? integer(reply.value) : reply.kind === 'reject' &&
+       typeof reply.value === 'string' && reply.value.length <= 80))
+    const accepted = {kind:reply.kind,step:reply.step,value:reply.value}
+    state.replies.push(accepted)
+    const received = [...(prior?.received ?? []), accepted]
+    const partial = any && reply.kind === 'reject' && received.length < 2
+    const rejected = any && reply.kind === 'reject' && !partial
+    const winner = partial || rejected ? null : reply.step
+    state.requestRace = {winner, requests:requests.map((request) => ({
+      ...request, status:received.some((delivery) => delivery.step === request.step) ? 'settled' :
+        partial ? 'active' : 'detached',
+    })), ...(any ? {mode:'any',received} : {})}
+    if (!partial) {
+      const settled = rejected ? {kind:'reject',value:null,error:'AggregateError',
+        errors:requests.map(({step}) => received.find((delivery) => delivery.step === step).value)} :
+        {kind:reply.kind,value:reply.value}
+      state.frame.reaction = {kind:'resume-await',pc,settled}
+    }
     state.steps++
     return null
   }
@@ -368,6 +383,7 @@ export function startDetachedRaceDrain(plan, terminal) {
   need(state.outcome !== null && validRaceOwner(state.raceOwner) && state.requestRace)
   const owner = state.raceOwner
   const loser = state.requestRace.requests.find(({status}) => status === 'detached')
+  need(loser)
   let delivered = false
   return Object.freeze({
     deliver(delivery) {
