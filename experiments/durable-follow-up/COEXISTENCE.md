@@ -1886,3 +1886,13 @@ before the default reads the earlier initialized parameter. Native
 scalar traces match. Earlier required tuples and unary plans remain
 byte-identical in the same batch; malformed default slots, a missing
 default used by a short call, and caller data are refused.
+
+### Parameter TDZ after argument evaluation
+
+Pin `1c9d3475aeb4541a8ce33258c93f711ca14eda53`. Receiver audit
+distinguishes evaluated arguments from initialized parameter bindings:
+the later argument's effect has already happened in the explicit hole
+case, yet a read of its uninitialized binding throws a modeled
+ReferenceError. The pair body does not run on either failing case.
+Native traces agree; supplying the first argument succeeds. Prior
+earlier-parameter default and unary profiles remain byte-identical.

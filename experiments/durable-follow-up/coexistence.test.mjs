@@ -14870,3 +14870,86 @@ test('tuple defaults distinguish omitted and void zero from supplied zero over w
     assert.deepEqual(published,['tuple','renamed','older-tuple','older-unary'])
   }finally{globalThis.fetch=saved}
 })
+
+test('parameter TDZ follows argument evaluation but prevents body effects over wire',async()=>{
+  const {execFileSync}=await import('node:child_process')
+  const {compileNamespaceSourceMapping:compile}=await load('parameter-tdz-wire/linked-source-manifest.mjs')
+  const reader=await load('parameter-tdz-wire/linked-module-envelope.mjs')
+  const entry='./entry.mjs',exportRead={module:entry,export:'latest',type:'number',cell:entry+':latest'}
+  const dir='parameter-tdz-wire/lexical-callable-fixtures/parameter-tdz'
+  const olderPath='tuple-default-wire/lexical-callable-fixtures/tuple-default'
+  const unaryPath='expression-call-wire/lexical-callable-fixtures/expression-call'
+  const read=path=>Object.fromEntries(['entry','side'].map(name=>['./'+name+'.mjs',
+    readFileSync(resolve(root,path,name+'.mjs'),'utf8')]))
+  const source=read(dir),lanes=new Map()
+  const add=(key,compiled)=>{
+    const {envelope:artifact,manifest}=compiled,profile=reader.requiredLinkedEnvelopeCapability(artifact)
+    assert.equal(manifest.capability,profile)
+    lanes.set(key,{artifact,profile})
+  }
+  add('tuple',compile(source,entry))
+  add('renamed',compile({...source,[entry]:source[entry].replaceAll(/\bpair\b/g,'combine')},entry))
+  const lane=lanes.get('tuple')
+  assert.match(lane.profile,/\+bounded-parameter-tdz\+bounded-parameter-default\+/)
+  assert.notDeepEqual(lane.artifact,lanes.get('renamed').artifact)
+  const forged=structuredClone(lane.artifact)
+  forged.modules.find(({url})=>url===entry).steps.find(op=>op[1]===entry+':pair')[2].pop()
+  assert.throws(()=>reader.createLinkedModuleStepper(forged,{exportRead}),/linked ordinary callee within depth 4/)
+  for(const [owner,prefix,path] of [['older-tuple','tuple-default-wire',olderPath],['older-unary','expression-call-wire',unaryPath]]){
+    const {compileNamespaceSourceMapping:olderCompile}=await load(prefix+'/linked-source-manifest.mjs')
+    const sources=read(path),prior=olderCompile(sources,entry),current=compile(sources,entry)
+    assert.equal(JSON.stringify(current.envelope),JSON.stringify(prior.envelope))
+    assert.equal(JSON.stringify(current.manifest),JSON.stringify(prior.manifest))
+    add(owner,prior)
+  }
+  const completed=[],published=[]
+  class Endpoint extends RpcTarget{
+    run(owner,profile,artifact,...extra){
+      assert.equal(extra.length,0,'no caller arguments or closure')
+      const registration=lanes.get(owner)
+      assert(registration&&registration.profile===profile,'wrong tuple reader')
+      assert.deepEqual(artifact,registration.artifact,'wrong registered tuple artifact')
+      const machine=reader.createLinkedModuleStepper(registration.artifact,{exportRead}),signals=[]
+      for(let step;(step=machine.step());)signals.push(...step.signals)
+      const out=machine.result(),trace=out.trace.map(([,value])=>value)
+      assert(trace.every(value=>Number.isInteger(value)&&value>=0))
+      completed.push(owner)
+      if(owner==='tuple'||owner==='renamed'){
+        const [absent,given,explicit]=signals.filter(signal=>signal.kind==='bounded-ordinary-call')
+        const target=entry+':'+(owner==='tuple'?'pair':'combine')
+        const events=call=>call.events.filter(([kind])=>kind==='argument-tuple'||kind.includes('parameter')||kind==='observe')
+        assert.deepEqual(events(absent),[['argument-tuple',target,[]],
+          ['throw-parameter-reference-error',target,1],['catch-parameter-reference-error',entry+':missing',1],
+          ['observe',entry+':g',32]])
+        assert.deepEqual(events(given),[['observe',entry+':g',3],['argument-tuple',target,[8]],
+          ['default-parameter',target,1,3],['observe',target,11]])
+        assert.deepEqual(events(explicit),[['observe',entry+':g',12],['argument-tuple',target,[null,17]],
+          ['throw-parameter-reference-error',target,1],['catch-parameter-reference-error',entry+':hole',1],
+          ['observe',entry+':g',42]])
+      }
+      if(out.output){published.push(owner);return {trace,latest:out.output.value}}
+      assert.equal(out.status,'SourceThrow')
+      return {trace,error:signals.find(signal=>signal.kind==='uncaught-synchronous-throw').completion.value}
+    }
+  }
+  const opts={timeout:2000,maxBuffer:8192,env:{PATH:process.env.PATH}}
+  const native=path=>JSON.parse(execFileSync('node',['--max-old-space-size=32',resolve(root,path,'native.mjs')],opts))
+  const original=native(dir)
+  assert.deepEqual(original,{trace:[9,32,37,3,11,11,12,42,47,2,10],latest:10})
+  const saved=globalThis.fetch,endpoint=new Endpoint();let requests=0
+  globalThis.fetch=(url,init)=>{requests++;return newHttpBatchRpcResponse(new Request(url,init),endpoint)}
+  try{
+    const rpc=RPC(http('https://fixture.invalid/ordered-parameter-tdz'))
+    await assert.rejects(async()=>rpc.run('tuple',lane.profile,forged),/wrong registered tuple artifact/)
+    await assert.rejects(async()=>rpc.run('tuple',lane.profile,lanes.get('renamed').artifact),/wrong registered tuple artifact/)
+    await assert.rejects(async()=>rpc.run('tuple',lanes.get('older-unary').profile,lane.artifact),/wrong tuple reader/)
+    await assert.rejects(async()=>rpc.run('tuple',lane.profile,lane.artifact,[13,8]),/no caller arguments or closure/)
+    assert.deepEqual(completed,[])
+    const before=requests
+    const outcomes=copy(await Promise.all([...lanes].map(([owner,{artifact,profile}])=>rpc.run(owner,profile,artifact))))
+    assert.equal(requests-before,1)
+    assert.deepEqual(outcomes,[original,original,native(olderPath),native(unaryPath)])
+    assert.deepEqual(completed,[...lanes.keys()])
+    assert.deepEqual(published,['tuple','renamed','older-tuple','older-unary'])
+  }finally{globalThis.fetch=saved}
+})
