@@ -551,3 +551,8 @@ The intrinsic chain waits through every reaction before binding its live
 cell. A rejected chain keeps the old value and exposes no output. The
 actual declared successful value 49, not caller input, starts the cyclic
 Values Function and its portable heap mutation matches native behavior.
+
+The computed-key heap case resolves the target and increments the captured
+value before pausing its right-hand side. The wire snapshot retains that
+target and operand, and native replay gives 12. Unknown or forged targets
+are rejected without publication.
