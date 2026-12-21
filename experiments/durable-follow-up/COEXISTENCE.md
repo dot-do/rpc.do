@@ -2127,3 +2127,13 @@ undefined; typeof null is the string object without authorizing object
 operands. Type-valid object inputs still fail the narrowed portable
 admission. Earlier numeric v1, v2 and v3 remain readable with unchanged
 projected outcomes in the same local batch; no caller hooks are accepted.
+
+### Source-clamped while with the common counted runtime
+
+Pin `c80cee808a8886f3a0247fc77f97a73ef6d56816`. Native traces
+confirm zero, partial, exact-bounded and clamped inputs. Receiver audit
+verifies the actual visible counter decrements 3→2→1→0 and 2→1→0,
+rather than just a synthetic host iteration count. Earlier synchronous
+counted/controlled for and owned async loop artifacts/maps remain byte
+identical in the same batch. Missing source bounds, forged cap and
+caller fuel/authority are not admitted.
