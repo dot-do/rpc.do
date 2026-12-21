@@ -2980,3 +2980,46 @@ test('bounded for-of closes on break and throw but not continue to exhaustion', 
     assert.deepEqual(edge,{result:expected,observations:tape})
   }
 })
+
+test('one versioned typed scalar reply serves both operands of common nullish execution',async()=>{
+ const {valueReplyFormat,startSteppedPauseFunction,resumeSteppedPauseFunction}=await import('./portable-step-state.mjs')
+ const opts={functionPort:true,settledAwait:true}
+ const source="export async function run(cell){try{cell=(await pauseValue('left')) ?? ((await pauseValue('right')) ?? 7);return cell;}finally{observe(cell);}}"
+ const plan=clone(lowerPause(source,opts))
+ const undefinedTag={kind:'undefined'}
+ const operands=[['boolean',false],['boolean',true],['string',''],['string','hello 🌍'],['null',null],['undefined',undefinedTag]]
+ for(const left of operands)for(const right of operands){
+  const visits=[],observations=[]
+  const used=([type,value])=>type==='undefined'?undefined:value
+  const pause=async id=>{visits.push(id);return used(id==='left'?left:right)}
+  const native=async()=>{let cell=0;try{cell=(await pause('left'))??((await pause('right'))??7);return cell}finally{observations.push(cell)}}
+  const expected={result:{kind:'return',value:await native()},observations}
+  const reply=(edge,[type,value])=>{
+   assert.equal(edge.replyFormat,'portable-scalar-reply/2');assert.equal(edge.replyFormat,valueReplyFormat)
+   return {format:valueReplyFormat,kind:'resolve',step:edge.step,type,value}
+  }
+  const first=startSteppedPauseFunction(plan,0)
+  const labels=[first.label]
+  let end=resumeSteppedPauseFunction(plan,clone(first.checkpoint),reply(first,left))
+  if(end.kind==='pause'){
+   labels.push(end.label)
+   end=resumeSteppedPauseFunction(plan,clone(end.checkpoint),reply(end,right))
+  }
+  assert.deepEqual(labels,visits)
+  assert.deepEqual(end,expected)
+ }
+ const first=startSteppedPauseFunction(plan,0)
+ const resume=value=>resumeSteppedPauseFunction(plan,clone(first.checkpoint),
+   {format:valueReplyFormat,kind:'resolve',step:first.step,type:'undefined',value})
+ assert.throws(()=>resume(undefined),/Outside/)
+ assert.throws(()=>resume(null),/Outside/)
+ assert.throws(()=>resume({kind:'undefined',extra:true}),/Outside/)
+ let getterRan=false
+ assert.throws(()=>resume({get kind(){getterRan=true;return 'undefined'}}),/Outside/)
+ assert.equal(getterRan,false)
+ const eq=clone(lowerPause("export async function run(cell){return (await pauseValue('inspect'))===undefined;}",opts))
+ const edge=startSteppedPauseFunction(eq,0)
+ const reply={format:valueReplyFormat,kind:'resolve',step:edge.step,type:'undefined',value:undefinedTag}
+ assert.equal(resumeSteppedPauseFunction(eq,clone(edge.checkpoint),reply).result.value,true)
+ assert.equal(resumeSteppedPauseFunction(eq,clone(edge.checkpoint),{...reply,type:'null',value:null}).result.value,false)
+})
