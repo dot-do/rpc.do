@@ -17,12 +17,13 @@ export function normalizeClosureDelta(value) {
     return { tree: ['add', ['read', 'argument'], ['read', 'reply']], argument: true, reply: true }
   }
   const staged = value[0] === 'staged-local-program'
+  const cleanup = value[0] === 'cleanup-local-program'
   const loop = value[0] === 'loop-local-program'
   const join = value[0] === 'join-branch-local-program'
   const branch = join || value[0] === 'branch-local-program'
-  const preAwait = loop || branch || staged || value[0] === 'suspended-local-program'
+  const preAwait = cleanup || loop || branch || staged || value[0] === 'suspended-local-program'
   const local = preAwait || value[0] === 'local-program'
-  if (local ? value.length !== (join ? 8 : staged || branch || loop ? 7 : 6) || !closureArgumentName(value[3]) || [value[1], value[2]].includes(value[3]) ||
+  if (local ? value.length !== (join ? 8 : staged || branch || loop || cleanup ? 7 : 6) || !closureArgumentName(value[3]) || [value[1], value[2]].includes(value[3]) ||
       !Array.isArray(value[4]) || value[4].length !== 2 : value.length !== 4 || value[0] !== 'numeric-expression') return null
   const stages = closureStageBindings(value)
   let nodes = 0, conditional = false
@@ -85,11 +86,17 @@ export function normalizeClosureDelta(value) {
       conditional = true
     }
   }
+  if (cleanup) {
+    const edge = value[6]
+    if (!Array.isArray(edge) || edge.length !== 3 || edge[0] !== 'finally' || !closureArgumentName(edge[1]) ||
+        [value[1], value[2], value[3]].includes(edge[1]) || walk(edge[2], 0, true) !== 'number' ||
+        value[4][1][0] !== 'set') return null
+  }
   const tree = local ? value[5] : value[3]
   const priorReads = new Set(reads)
-  if (branch || loop) reads.clear()
-  return walk(tree, 0, local) === 'number' && (branch || loop ? (join || !reads.has('reply')) && new Set([...priorReads, ...reads]).size === 2 : reads.size === 2) ?
-    { tree, argument: true, reply: true, ...(local ? { local: value[4], ...(preAwait ? { preAwait: true } : {}) } : {}), ...(conditional ? { conditional: true } : {}), ...(staged ? { stages: stages.map(([, expression]) => expression) } : {}), ...(branch ? { branch: value[6][1], ...(join ? { joins: true } : {}) } : {}), ...(loop ? { loop: value[6][1], ...(value[6].length === 4 ? { control: value[6][3] } : {}) } : {}) } : null
+  if (branch || loop || cleanup) reads.clear()
+  return walk(tree, 0, local) === 'number' && (branch || loop || cleanup ? (join || !reads.has('reply')) && new Set([...priorReads, ...reads]).size === 2 : reads.size === 2) ?
+    { tree, argument: true, reply: true, ...(local ? { local: value[4], ...(preAwait ? { preAwait: true } : {}) } : {}), ...(conditional ? { conditional: true } : {}), ...(staged ? { stages: stages.map(([, expression]) => expression) } : {}), ...(branch ? { branch: value[6][1], ...(join ? { joins: true } : {}) } : {}), ...(cleanup ? { cleanup: value[6][2] } : {}), ...(loop ? { loop: value[6][1], ...(value[6].length === 4 ? { control: value[6][3] } : {}) } : {}) } : null
 }
 export const isClosureDelta = (value) => normalizeClosureDelta(value) !== null
 
@@ -154,9 +161,23 @@ export function stepControlledClosureLoop(delta, argument, retained, reply, occu
     repeats: action !== 'break' && occurrence < model.loop }
 }
 
+// Only modeled fixture completions reach this transition. Runtime faults
+// are not coerced to language rejection or passed through finally here.
+export function stepClosureCleanup(delta, { site, argument, retained, bodyCompletion, fulfillment, reply }) {
+  const model = normalizeClosureDelta(delta)
+  const incoming = site === 1 && bodyCompletion === undefined || site === 2 &&
+    (bodyCompletion?.kind === 'normal' || bodyCompletion?.kind === 'fixture-rejection' && bodyCompletion.site === 1)
+  if (!model?.cleanup || !incoming || !closureNumber(argument) || !Number.isSafeInteger(retained) ||
+      typeof fulfillment !== 'boolean' || (fulfillment ? !closureNumber(reply) : reply !== undefined)) throw Error('Invalid closure cleanup transition')
+  const completion = fulfillment ? { kind: 'normal' } : { kind: 'fixture-rejection', site }
+  const local = fulfillment ? closureEvaluator(argument, reply, () => retained, null)
+    (site === 1 ? model.local[1][1] : model.cleanup) : retained
+  return { local, completion: site === 2 && fulfillment ? bodyCompletion : completion, next: site === 1 ? 2 : null }
+}
+
 export function stepClosureAddition(delta, captured, argument, completion, reply, retained, skipEffect = false) {
   const model = normalizeClosureDelta(delta)
-  if (!model || skipEffect && !(model.branch || model.loop) || !Number.isSafeInteger(captured) ||
+  if (!model || skipEffect && !(model.branch || model.loop || model.cleanup) || !Number.isSafeInteger(captured) ||
       (model.argument ? !closureNumber(argument) : argument !== undefined) ||
       !['fulfill', 'reject'].includes(completion) ||
       (model.preAwait ? !Number.isSafeInteger(retained) : retained !== undefined) ||

@@ -241,3 +241,13 @@ skips the ordinary assignment but spends that iteration and can advance
 only within the original fuel. Admission and execution use one pure
 loop transition. The same site/occurrence and rejection checks apply;
 labels, arbitrary statements, nesting, and unbounded loops remain out.
+
+A bounded authored `try/finally` can hold one owned fixture await and
+local update in each block. The protected body derives a normal or
+site-owned fixture-rejection completion; both reach the cleanup site.
+Successful cleanup preserves the pending completion, and rejected cleanup
+replaces it with its own site identity. Only normal final completion
+runs the following capture return and caller write. Transport/admission
+errors never turn into language rejection. Scope is fixture completion,
+not arbitrary throws, finally returns, host cancellation, or resource
+cleanup guarantees.
