@@ -23662,3 +23662,75 @@ test('owned /23 spread defaults check raw tuples independently of scalar output 
     assert.deepEqual(ran,[...lanes.keys()]);assert.deepEqual(verified,['authored'])
   }finally{globalThis.fetch=saved}
 })
+
+test('owned /24 array binding defaults and rest share exact cursor semantics over mixed wire',async()=>{
+  const reader=await load('owned-binding24-wire/linked-module-envelope.mjs')
+  const {compileStaticGraph:compile}=await load('owned-binding24-wire/static-esm-graph.mjs')
+  const oldReader=await load('owned-spread23-wire/linked-module-envelope.mjs')
+  const {compileStaticGraph:compileOld}=await load('owned-spread23-wire/static-esm-graph.mjs')
+  const entry='./entry.mjs',dir='owned-binding24-wire/lexical-callable-fixtures/owned-record'
+  const port={exportRead:{module:entry,export:'latest',cell:entry+':latest',type:'number'}}
+  const source=readFileSync(resolve(root,dir,'array-binding/entry.mjs'),'utf8')
+  const priorSource=readFileSync(resolve(root,'owned-spread23-wire/lexical-callable-fixtures/owned-record/array-spread-defaults/entry.mjs'),'utf8')
+  const make=(text,ownedRecords='array-binding')=>reader.lowerLinkedModuleEnvelope(compile({[entry]:text},entry,{ownedRecords}))
+  const capture=(runtime,envelope)=>{
+    const machine=runtime.createLinkedModuleStepper(envelope,port),prefix=[]
+    for(let step;(step=machine.step());)prefix.push(step)
+    return {plan:{descriptor:runtime.describeLinkedModuleCapability(envelope),envelope},result:machine.result(),
+      witness:{format:runtime.linkedReplayWitnessFormat,envelope,prefix:copy(prefix)}}
+  }
+  const row=capture(reader,make(source)),prior=capture(reader,make(priorSource,'array-spread-defaults'))
+  const old=capture(oldReader,oldReader.lowerLinkedModuleEnvelope(compileOld({[entry]:priorSource},entry,{ownedRecords:'array-spread-defaults'})))
+  assert.equal(JSON.stringify(prior),JSON.stringify(old))
+  assert.equal(row.plan.descriptor.capability,'portable-linked-module-owned-record/24')
+  const {execFileSync}=await import('node:child_process')
+  const native=JSON.parse(execFileSync('node',['--max-old-space-size=32',resolve(root,dir,'native/array-binding.mjs')],
+    {timeout:2000,maxBuffer:8192,env:{PATH:process.env.PATH}}))
+  assert.deepEqual(native,{trace:[7,0,9,{kind:'undefined'},12,true,true,6,0,6,0,1],latest:6})
+  assert.deepEqual({trace:row.result.trace.map(([,value])=>value),latest:row.result.output.value},native)
+  const defaults=witness=>witness.prefix.flatMap(step=>step.signals).filter(signal=>signal.kind==='owned-array-binding-default')
+  assert.deepEqual(defaults(row.witness).map(signal=>[signal.cell,signal.exhausted,signal.value.value]),
+    [[entry+':first',false,7],[entry+':next',false,9],[entry+':absent',true,6]])
+  const heap=row.witness.prefix.at(-1).after.cells
+  const fields=id=>heap.find(cell=>cell.id===entry+':'+id).contents.fields
+  assert.deepEqual(fields('alias'),fields('original'))
+  assert.deepEqual(fields('original').map(([key])=>key),['length','1','2','3','5'])
+  assert.deepEqual(fields('rest').map(([key])=>key),['length','0','1'])
+  assert.deepEqual(fields('empty').map(([key,value])=>[key,value.value]),[['length',0]])
+  const wrong=copy(row.plan)
+  wrong.envelope.modules[0].steps.find(step=>step[0]==='owned-array-bind')[2][3][2][1]=entry+':absent'
+  assert.throws(()=>reader.createLinkedModuleStepper(wrong.envelope,port),/Invalid linked owned array binding declaration/)
+  const changed=copy(row.witness);defaults(changed)[0].exhausted=true
+  const lanes=new Map([['binding',row],['prior',prior]]),ran=[],verified=[]
+  function bind(name,plan){
+    const lane=lanes.get(name);assert(lane)
+    assert.deepEqual(plan,lane.plan,'wrong registered array binding artifact');return lane
+  }
+  class Endpoint extends RpcTarget{
+    run(name,plan,options){
+      bind(name,plan);assert.deepEqual(options,port,'no raw rest port')
+      const value=reader.runLinkedModuleDispatch(plan,options);ran.push(name);return value
+    }
+    inspect(name,plan,witness){
+      const lane=bind(name,plan)
+      const value=reader.replayLinkedModulePrefix(plan.envelope,witness,port).result
+      assert.deepEqual(value,lane.result);verified.push(name);return value.status
+    }
+  }
+  const saved=globalThis.fetch,endpoint=new Endpoint();let requests=0
+  globalThis.fetch=(url,init)=>{requests++;return newHttpBatchRpcResponse(new Request(url,init),endpoint)}
+  try{
+    const rpc=RPC(http('https://fixture.invalid/owned-array-binding'))
+    const [results,status]=await Promise.all([
+      Promise.all([...lanes].map(([name,lane])=>rpc.run(name,lane.plan,port))),
+      rpc.inspect('binding',row.plan,row.witness),
+      assert.rejects(async()=>rpc.inspect('binding',row.plan,changed),/prefix mismatch/),
+      assert.rejects(async()=>rpc.inspect('prior',prior.plan,row.witness),/envelope mismatch/),
+      assert.rejects(async()=>rpc.run('binding',wrong,port),/wrong registered array binding artifact/),
+      assert.rejects(async()=>rpc.run('binding',row.plan,{exportRead:{...port.exportRead,type:'array'}}),/no raw rest port/),
+    ])
+    assert.equal(requests,1)
+    assert.deepEqual(copy(results),[row.result,prior.result]);assert.equal(status,row.result.status)
+    assert.deepEqual(ran,['binding','prior']);assert.deepEqual(verified,['binding'])
+  }finally{globalThis.fetch=saved}
+})
