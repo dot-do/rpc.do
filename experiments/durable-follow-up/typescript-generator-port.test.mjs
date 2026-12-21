@@ -9,15 +9,15 @@ import { emitTypeScriptModuleArtifact } from './portable-ts.mjs'
 const root = fileURLToPath(new URL('../../', import.meta.url))
 const clone = value => JSON.parse(JSON.stringify(value))
 
-async function withGenerator(backend, check) {
+async function withGenerator(backend, check, implementation = 'portable-generator.mjs') {
   const scratch = mkdtempSync(join(root, '.typed-generator-'))
   try {
-    for (const name of ['portable-generator.mjs', 'portable-operators.mjs']) {
+    for (const name of [implementation, 'portable-operators.mjs']) {
       const bytes = execFileSync('git', ['--no-replace-objects', 'show', backend + ':experiments/durable-follow-up/' + name],
         { cwd: root, timeout: 2000, maxBuffer: 131072 })
       writeFileSync(join(scratch, name), bytes, { flag: 'wx' })
     }
-    await check(await import(pathToFileURL(join(scratch, 'portable-generator.mjs'))))
+    await check(await import(pathToFileURL(join(scratch, implementation))))
   } finally {
     rmSync(scratch, { recursive: true, force: true })
   }
@@ -241,4 +241,78 @@ test('typed delegated throw enters the matching handler only after the proper cl
     assert.throws(() => emit(typed(true, false).replace('yield error as Count', 'yield error')),
       error => error.phase === 'typecheck' && error.codes.includes(2322))
   })
+})
+
+test('unchanged typed async generator emit preserves ordered pending next and resumption input', async () => {
+  await withGenerator('f17063d6b33cdf0169decb2474d2e80f9b8c79c2', async ({
+    eventFormat, lowerAsyncGenerator, startAsyncGenerator, stepAsyncGenerator,
+  }) => {
+    const typed = `
+      import type { Count } from "./types.js";
+      declare function observe(value: Count): void;
+      declare function pause(label: "load"): Promise<Count>;
+      export async function* run(cell: Count): AsyncGenerator<Count, Count, Count> {
+        try { cell = await pause("load"); yield cell; cell = yield cell + 1; return cell; }
+        finally { observe(cell); }
+      }`
+    const emit = (source, state = 'export {};') => {
+      const { entry, javascript } = clone(emitTypeScriptModuleArtifact({
+        './state.ts': state, './types.ts': 'export type Count = number;', './entry.ts': source,
+      }).moduleArtifact)
+      assert.deepEqual(Object.keys(javascript), ['./entry.js'])
+      assert.match(javascript[entry], /export async function\* run\(cell\)/)
+      assert.doesNotMatch(javascript[entry], /import|declare|Count|AsyncGenerator</)
+      return javascript[entry]
+    }
+    const plan = clone(lowerAsyncGenerator(emit(typed)))
+    const observations = []
+    let release
+    const loaded = new Promise(resolve => { release = resolve })
+    // Authored native control; emitted source is never evaluated by the host.
+    async function* reference(cell) {
+      try { cell = await loaded; yield cell; cell = yield cell + 1; return cell }
+      finally { observations.push(cell) }
+    }
+    const native = reference(1)
+    const completed = []
+    const first = native.next(90).then(result => completed.push({ id: 0, ...result }))
+    const second = native.next(91).then(result => completed.push({ id: 1, ...result }))
+    await Promise.resolve()
+    assert.deepEqual(completed, [])
+
+    let state = startAsyncGenerator(plan, 1)
+    const event = (kind, fields) => ({ format: eventFormat, kind, ...fields })
+    const step = (kind, fields) => {
+      const next = stepAsyncGenerator(plan, clone(state), event(kind, fields))
+      state = next.state
+      return next
+    }
+    const drain = () => {
+      for (let ticks = 0; state.jobs.length && ticks < 16; ticks++) step('tick')
+      assert.equal(state.jobs.length, 0)
+    }
+    step('next', { id: 0, value: 90 })
+    assert.deepEqual(step('tick').request, { step: 0, label: 'load' })
+    step('next', { id: 1, value: 91 })
+    assert.deepEqual(state.results, [])
+    const bad = clone(state)
+    bad.queue.reverse()
+    assert.throws(() => stepAsyncGenerator(plan, bad,
+      event('fixture-resolve', { step: 0, value: 5 })), /Outside/)
+    step('fixture-resolve', { step: 0, value: 5 })
+    drain()
+    release(5)
+    await Promise.all([first, second])
+    assert.deepEqual(completed, [{ id: 0, done: false, value: 5 }, { id: 1, done: false, value: 6 }])
+    assert.deepEqual(state.results, completed)
+    step('next', { id: 2, value: 7 })
+    drain()
+    assert.deepEqual(await native.next(7), { done: true, value: 7 })
+    assert.deepEqual(state.results[2], { id: 2, done: true, value: 7 })
+    assert.deepEqual(state.observations, observations)
+    const excluded = emit(typed.replace('pause("load")', 'Promise.resolve(cell)'))
+    assert.throws(() => lowerAsyncGenerator(excluded), /Outside/)
+    assert.throws(() => emit(typed, 'import { run } from "./entry.js"; run(0).next("bad");'),
+      error => error.phase === 'typecheck' && error.codes.includes(2345))
+  }, 'portable-async-generator.mjs')
 })
