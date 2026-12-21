@@ -2574,3 +2574,7 @@ Pin `0b4f0871f7e664de6309b1be8ff7c81a8e6773c5`. Four strict TS 5.9.3 byte-exact 
 ### Ground BigInt and lexical strings in catch /13
 
 Pin `c4722a5c499dcd7b92745131432dd8bbdc9c992b`. Five strict TS 5.9.3 byte-exact sources match independent Node traces and rejections. One socketless Cap’n Web batch preserves 9007199254740993n, distinguishes 7n from 7 and "7", and preserves astral/composed string units without normalization. A path-like string is data only. Two separately admitted equivalent Error-ending plans differ in catch value type and cannot exchange evidence. Wrong BigInt decimal/lone-surrogate carriers, reader and private port are refused under this bounded profile; prior /12 artifact, result and history remain byte-identical.
+
+### Private owned record in catch /14
+
+Pin `e1c87512085d201b34c1560d811f91b7cb318aa8`. Two strict TS 5.9.3 byte-identical sources match fixed Node traces over one socketless Cap’n Web batch. The original private receiver survives catch await, sees the named mutation from 7 to 9, and can rethrow; a separate same-shaped record still reads 7. Both wire rejections are opaque and contain no usable identity or export. Substituting either the second record in an actual suspended catch or the authentic other operation history is refused. Out-of-scope record reference, field/output and reader checks stay separate. Prior /13 descriptor, result and evidence remain byte exact.
