@@ -439,3 +439,8 @@ ordering. Early rejection queues one resume; later input cannot resettle.
 The Module discards aggregate data and keeps parents blocked through the
 resume; the Function projects one scalar. Wrong owner and external reply
 inputs fail before publication.
+
+The same batch separates fixed Promise.race from Promise.all. A first
+fulfillment wins race despite a queued later rejection, while all rejects.
+The loser cannot change the queued resume, and the parent remains gated
+until settlement. Wrong capability and forged loser snapshots are refused.
