@@ -12105,3 +12105,117 @@ test('unified staged continuation readers preserve all prior family artifacts in
     assert.equal(next.latest.output.value,10)
   }finally{globalThis.fetch=saved}
 })
+
+test('direct and staged closures share graph admission without changing prior source maps or native timing',async()=>{
+  const {execFileSync}=await import('node:child_process')
+  const {compileNamespaceSourceMapping:compile}=await load('direct-graph-wire/linked-source-manifest.mjs')
+  const {closureContinuationGraph,stepClosureContinuation}=await load('direct-graph-wire/closure-transition.mjs')
+  const {createLinkedModuleStepper:stepper,requiredLinkedEnvelopeCapability:required}=await load('direct-graph-wire/linked-module-envelope.mjs')
+  const entry='./entry.mjs',producer='./producer.mjs',left='./left.mjs',right='./right.mjs'
+  const exportRead={module:entry,export:'latest',type:'number',cell:entry+':latest'}
+  const names=[entry,producer,'./barrel.mjs','./side.mjs']
+  const fixture=(path,names)=>Object.fromEntries(names.map(name=>[name,readFileSync(resolve(root,path,name),'utf8')]))
+  const directory=(prefix,fixture)=>prefix+'/lexical-callable-fixtures/'+fixture
+  const extract=(artifact,owner)=>artifact.modules.find(({url})=>url===owner).steps.find(([, ,op])=>op?.[0]==='factory-create')[2][2]
+  const directGraph={version:1,family:'direct-closure',entry:1,budget:1,maximumHandlerDepth:0,sites:[{id:1,successors:[null]}]}
+  const originals=[]
+  for(const [prefix,example,isStaged] of [['parallel-closure','parallel',false],['argument-wire','argument',false],
+    ['reply-wire','reply',false],['conditional-wire','conditional',false],['retained-local-wire','retained',false],
+    ['legacy-graph-wire','legacy-graph',true]]){
+    const originalCompiler=await load(prefix+'/linked-source-manifest.mjs'),originalReader=await load(prefix+'/linked-module-envelope.mjs')
+    const dir=directory(prefix,example),source=fixture(dir,isStaged?names:[entry,left,right])
+    const paired=originalCompiler.compileNamespaceSourceMapping(source,entry)
+    assert.equal(JSON.stringify(compile(source,entry)),JSON.stringify(paired),example)
+    assert.equal(required(paired.envelope),originalReader.requiredLinkedEnvelopeCapability(paired.envelope))
+    if(isStaged)assert.equal(closureContinuationGraph(extract(paired.envelope,producer)).family,'catch-only')
+    else for(const owner of [left,right])assert.deepEqual(closureContinuationGraph(extract(paired.envelope,owner)),directGraph)
+    originals.push({example,dir,artifact:paired.envelope,reader:originalReader,profile:required(paired.envelope)})
+  }
+  const routes=new Map()
+  for(const turn of ['same','separate'])for(const ordering of ['forward','reverse','reject-right']){
+    const items=(ordering==='forward'?[left,right]:[right,left]).map(owner=>({owner,occurrence:1,fulfilled:ordering!=='reject-right'||owner!==right}))
+    routes.set(turn+'-'+ordering,{...originals[0],native:[ordering,...(turn==='same'?['same-turn']:[])],batch:turn==='same',
+      options:{exportRead,[turn==='same'?'fixtureReplyBatch':'fixtureReplies']:items}})
+  }
+  for(const original of originals.slice(1)){
+    const {example}=original
+    const fixtureReplyBatch=[right,left].map((owner,i)=>({owner,occurrence:1,fulfilled:true,
+      ...(['reply','conditional','retained'].includes(example)?{value:[9,4][i]}:{})}))
+    routes.set(example,{...original,options:example==='legacy-graph'?
+      {exportRead,fixtureReplies:[{owner:producer,site:1,occurrence:1,fulfilled:false,value:7},
+        {owner:producer,site:2,occurrence:2,fulfilled:true,value:2}]}:{exportRead,fixtureReplyBatch}})
+  }
+  const dir=directory('direct-graph-wire','direct-graph'),source=fixture(dir,names)
+  for(const fulfilled of [true,false]){
+    const artifact=compile({...source,[producer]:source[producer].replace('pause(1)',fulfilled?'pause(1)':'pause(0)')},entry).envelope
+    const delta=extract(artifact,producer)
+    assert.deepEqual(closureContinuationGraph(delta),directGraph)
+    const input={site:1,occurrence:1,argument:9,captured:7,fulfilled}
+    assert.deepEqual(stepClosureContinuation(delta,input),{kind:'complete',next:null,completion:fulfilled?
+      {kind:'return',value:16,write:{before:7,after:16}}:{kind:'reject'}})
+    assert.throws(()=>stepClosureContinuation(delta,{...input,occurrence:2}),/graph step/)
+    assert.throws(()=>stepClosureContinuation(delta,{...input,reply:2}),/transition input/)
+    routes.set(fulfilled?'resolve':'reject',{artifact,profile:required(artifact),options:{exportRead}})
+  }
+  let requests=0,runs=0
+  class Endpoint extends RpcTarget{
+    run(owner,reader,artifact,...extra){
+      assert.equal(extra.length,0,'no caller direct graph or reply')
+      const route=routes.get(owner)
+      assert(route?.profile===reader,'wrong direct closure profile')
+      assert.deepEqual(artifact,route.artifact,'wrong exact direct closure artifact')
+      const machine=stepper(route.artifact,route.options),history=[]
+      for(let record;(record=machine.step());){
+        history.push({
+          job:record.job.kind,values:record.signals.filter(s=>s.kind==='observe').map(s=>s.value.value),
+          captures:record.after.capturedParameters.map(({value})=>value),
+          port:record.after.cells.find(({id})=>id===exportRead.cell).contents.kind,
+        })
+      }
+      const outcome=machine.result()
+      runs++
+      return {history,outcome,...(route.reader?{earlier:route.reader.runLinkedModuleEnvelope(route.artifact,route.options)}:{})}
+    }
+  }
+  const saved=globalThis.fetch,endpoint=new Endpoint()
+  globalThis.fetch=(url,init)=>{requests++;return newHttpBatchRpcResponse(new Request(url,init),endpoint)}
+  try{
+    const rpc=RPC(http('https://fixture.invalid/direct-closure-graph'))
+    const positive=routes.get('resolve'),negative=routes.get('reject')
+    await assert.rejects(async()=>rpc.run('resolve',positive.profile,negative.artifact),/wrong exact direct closure artifact/)
+    await assert.rejects(async()=>rpc.run('resolve',originals[0].profile,positive.artifact),/wrong direct closure profile/)
+    await assert.rejects(async()=>rpc.run('resolve',positive.profile,positive.artifact,directGraph),/no caller direct graph or reply/)
+    assert.equal(runs,0)
+    const before=requests
+    const entries=[...routes]
+    const results=await Promise.all(entries.map(([owner,{profile,artifact}])=>rpc.run(owner,profile,artifact)))
+    assert.equal(requests-before,1)
+    for(const [i,[owner,route]] of entries.entries()){
+      const {history,outcome,earlier}=results[i]
+      if(earlier)assert.deepEqual(copy(outcome),copy(earlier),owner)
+      if(route.native){
+        const trace=[],checkpoints=[]
+        let firstMicrotask
+        for(const [k,edge] of history.entries()){
+          if(edge.job==='deliver-namespace-fixture')checkpoints.push([...trace])
+          trace.push(...edge.values)
+          if(k===4&&route.batch)firstMicrotask=[...trace]
+        }
+        const native=JSON.parse(execFileSync('node',['--max-old-space-size=32',resolve(root,route.dir,'native.mjs'),...route.native],
+          {timeout:2000,maxBuffer:8192,env:{PATH:process.env.PATH}}))
+        assert.deepEqual({trace,checkpoints,...(route.batch?{firstMicrotask}:{}),...(outcome.output?{latest:outcome.output.value}:{reason:'fixture'})},
+          native,owner)
+      }
+      if(['resolve','reject'].includes(owner)){
+        assert.deepEqual(history.map(edge=>edge.job),['start','resume-async-closure','resume-async-closure-caller'])
+        assert.equal(history[1].port,'uninitialized')
+        assert.deepEqual(history[1].captures,[owner==='resolve'?16:7])
+        const native=JSON.parse(execFileSync('node',['--max-old-space-size=32',resolve(root,dir,'native.mjs'),owner],
+          {timeout:2000,maxBuffer:8192,env:{PATH:process.env.PATH}}))
+        assert.deepEqual({pending:history[0].values,trace:history.flatMap(edge=>edge.values),
+          ...(outcome.output?{latest:outcome.output.value}:{reason:'fixture'})},native)
+      }
+    }
+    assert.equal(runs,entries.length)
+  }finally{globalThis.fetch=saved}
+})

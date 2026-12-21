@@ -1540,3 +1540,16 @@ Its admitted catch graph rejects out-of-budget steps. The old
 parallel one-shot still works but has no continuation graph;
 neither caller-supplied graph nor a crossed artifact/reader
 grants authority.
+
+### Direct closures in the shared continuation gate
+
+Exact `5ebcb332` puts previously separate direct async closure
+bodies under a terminal, one-site continuation graph. Six prior
+source maps and envelopes serialize exactly as before, and the
+prior readers and new graph return the same outcomes. All six
+native parallel timing branches still match, including separate
+turns and same-turn microtask checkpoints. The standalone held
+argument produces 16 on fulfillment or leaves capture 7 on
+rejection, with distinct body and caller jobs and an unopened
+export before caller continuation. Unsupported occurrence/input
+and caller-supplied graphs or crossed artifacts are refused.
