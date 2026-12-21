@@ -631,3 +631,10 @@ identity across a pause. Deletion makes a tagged hole without changing
 length; writing that slot fills it. Raw reads of a hole, initial holes,
 out-of-range indices, methods, prototypes, and array escape are not
 admitted.
+
+A literal array length assignment supports lengths zero through three.
+Shrinking drops tail slots and regrowth appends holes, never restoring
+the deleted scalars. The array ID and aliases do not change. An
+out-of-length literal presence check is false; direct reads or index
+writes outside the current length remain unsupported. Dynamic length
+coercion and generalized sparse methods are outside this profile.

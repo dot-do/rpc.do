@@ -2230,6 +2230,37 @@ test('array hole preserves fixed length and shared alias through pause', async (
     assert.throws(()=>resumeSteppedPauseFunction(plan,bad,reply),/Outside/)
   }
   for(const bad of [source.replace('[null,cell]','[,cell]'),source.replace('a[0]+a[1]','a'),
-    source.replace('a[0]+a[1]','a.map(cell)'),source.replace('a[0]+a[1]','a[2]')])
+    source.replace('a[0]+a[1]','a.map(cell)'),source.replace('a[0]+a[1]','a[3]')])
     assert.throws(()=>lowerPause(bad,options),/Outside/)
+})
+
+test('array length truncation and regrowth keep aliases and do not resurrect slots', async () => {
+  const {startSteppedPauseFunction,resumeSteppedPauseFunction}=await import('./portable-step-state.mjs')
+  const options={functionPort:true,settledAwait:true}
+  const source="export async function run(cell){try{const a=[cell,null,8], b=a; observe(b.length=1); await pause('short'); b.length=3; observe(2 in a); await pause('grown'); return a.length;}finally{observe(cell);}}"
+  const plan=clone(lowerPause(source,options))
+  const tape=[]
+  const observe=v=>tape.push(v)
+  const pause=async()=>1
+  const native=async(cell)=>{
+    try{const a=[cell,null,8],b=a;observe(b.length=1);await pause();b.length=3;observe(2 in a);await pause();return a.length}
+    finally{observe(cell)}
+  }
+  const expected={result:{kind:'return',value:await native(4)},observations:tape}
+  const short=startSteppedPauseFunction(plan,4)
+  const before=short.checkpoint.heap.objects[0]
+  assert.deepEqual(before,{id:0,kind:'array',length:1,slots:[{present:true,value:4}]})
+  const grown=resumeSteppedPauseFunction(plan,clone(short.checkpoint),{step:short.step,kind:'resolve',value:1})
+  assert.deepEqual(grown.checkpoint.heap.objects[0],{...before,length:3,slots:[{present:true,value:4},{present:false},{present:false}]})
+  assert.deepEqual(grown.checkpoint.heap.bindings,[0,0])
+  const reply={step:grown.step,kind:'resolve',value:1}
+  const forged=clone(grown.checkpoint)
+  forged.heap.objects[0].slots[2]={present:true,value:8}
+  assert.throws(()=>resumeSteppedPauseFunction(plan,forged,reply),/Outside/)
+  assert.deepEqual(resumeSteppedPauseFunction(plan,clone(grown.checkpoint),reply),expected)
+  for(const invalid of ['4','-1','cell','1.5'])
+    assert.throws(()=>lowerPause(source.replace('b.length=3','b.length='+invalid),options),/Outside/)
+  const forgedPlan=clone(plan)
+  forgedPlan.instructions.find(([op])=>op==='heapArrayResize')[1][1]=4
+  assert.throws(()=>startSteppedPauseFunction(forgedPlan,4),/Outside/)
 })

@@ -69,9 +69,9 @@ function admit(plan) {
         } else {
           need(arrayLength > 0)
           if (op === 'heapArrayLength') need(arg === 0 || arg === 1)
-          else need(['heapArrayRead','heapArrayWrite','heapArrayHas','heapArrayDelete'].includes(op) &&
+          else need(['heapArrayRead','heapArrayWrite','heapArrayHas','heapArrayDelete','heapArrayResize'].includes(op) &&
             Array.isArray(arg) && arg.length === 2 && [0,1].includes(arg[0]) &&
-            Number.isInteger(arg[1]) && arg[1] >= 0 && arg[1] < arrayLength)
+            Number.isInteger(arg[1]) && arg[1] >= 0 && arg[1] < (op === 'heapArrayResize' ? 4 : 3))
           if (op === 'heapArrayWrite') need(depth >= 1)
           else depth++
         }
@@ -401,10 +401,19 @@ function advance(plan, state, reply) {
     else if (typeof op === 'string' && op.startsWith('heapArray')) {
       const array=state.heap.objects[objectId(arg[0])]
       const slot=array.slots[arg[1]]
-      if(op === 'heapArrayDelete') {array.slots[arg[1]]={present:false}; operands.push(true)}
-      else if(op === 'heapArrayHas') operands.push(slot.present)
-      else if(op === 'heapArrayRead') {need(slot.present);operands.push(slot.value)}
+      if(op === 'heapArrayResize') {
+        const length=arg[1]
+        if (length < array.length) array.slots.splice(length)
+        while (array.slots.length < length) array.slots.push({present:false})
+        array.length=length
+        operands.push(length)
+      } else if(op === 'heapArrayDelete') {
+        if (slot) array.slots[arg[1]]={present:false}
+        operands.push(true)
+      } else if(op === 'heapArrayHas') operands.push(slot?.present === true)
+      else if(op === 'heapArrayRead') {need(slot?.present);operands.push(slot.value)}
       else {
+        need(slot)
         const value=operands.at(-1)
         need(value === null || typeof value === 'boolean' || integer(value))
         array.slots[arg[1]]={present:true,value}

@@ -234,7 +234,7 @@ export function lowerPause(source, { functionPort = false, sync = false, settled
   }
 
   function heapArrayIndex(node) {
-    need(ts.isNumericLiteral(node) && /^[0-2]$/.test(node.getText()) && Number(node.text) < heapArrayLength)
+    need(ts.isNumericLiteral(node) && /^[0-2]$/.test(node.getText()))
     return Number(node.text)
   }
   function heapArrayElement(n) {
@@ -349,6 +349,12 @@ export function lowerPause(source, { functionPort = false, sync = false, settled
       const lhsObject = heapReference(n.left), rhsObject = heapReference(n.right)
       if (op === '===' && lhsObject !== null && rhsObject !== null) {
         instructions.push(['heapSame',[lhsObject,rhsObject]])
+        return
+      }
+      if (op === '=' && heapArrayLength && ts.isPropertyAccessExpression(n.left) &&
+          heapBinding(n.left.expression) >= 0 && n.left.name.text === 'length') {
+        need(!n.left.questionDotToken && ts.isNumericLiteral(n.right) && /^[0-3]$/.test(n.right.getText()))
+        instructions.push(['heapArrayResize',[heapBinding(n.left.expression),Number(n.right.text)]])
         return
       }
       if (op === '=' && heapArrayElement(n.left)) {
