@@ -2487,7 +2487,7 @@ test('optional own access distinguishes modeled undefined from defined null on r
   const edge=startSteppedPauseFunction(plan,4)
   assert.equal(edge.label,'fallback')
   assert.deepEqual(resumeSteppedPauseFunction(plan,clone(edge.checkpoint),{step:edge.step,kind:'resolve',value:9}),expected)
-  for(const bad of ["a?.[await pause('dynamic')]",'a?.constructor','a?.score.deep'])
+  for(const bad of ["a?.[await pause('dynamic')]",'a?.constructor','a?.score.deep.more'])
     assert.throws(()=>lowerPause(source.replace('a?.missing ??',bad+' ??'),options),/Outside/)
 })
 
@@ -2526,5 +2526,36 @@ test('computed optional key awaits only for a present modeled receiver', async (
       assert.throws(()=>startSteppedPauseFunction(changed,4),/Outside/)
     }
     assert.deepEqual(edge,{result:{kind:'return',value},observations:tape})
+  }
+})
+
+test('nested optional chain differs from parentheses boundary and defined null field', async () => {
+  const {startSteppedPauseFunction,resumeSteppedPauseFunction}=await import('./portable-step-state.mjs')
+  const options={functionPort:true,settledAwait:true}
+  for(const [expr,op] of [
+    ['null?.link.score',()=>null?.link.score],
+    ['(null?.link).score',()=>(null?.link).score],
+    ['a?.score.deep',a=>a?.score.deep],
+    ['a?.missing.deep',a=>a?.missing.deep],
+    ['b?.link.score',(_,b)=>b?.link.score],
+    ['(b?.link).score',(_,b)=>(b?.link).score],
+  ]){
+    const source="export async function run(cell){try{const a={score:null}, b={score:cell,link:a}, c=b; return "+expr+
+      " ?? 7;}finally{observe(await pause('cleanup'));}}"
+    const plan=clone(lowerPause(source,options))
+    const a={score:null},b={score:4,link:a}
+    let expected
+    try{expected={kind:'return',value:op(a,b)??7}}catch(error){expected={kind:'throw',value:null,error:error.name}}
+    const edge=startSteppedPauseFunction(plan,4)
+    assert.equal(edge.label,'cleanup')
+    assert.deepEqual(edge.checkpoint.pending,expected)
+    const reply={step:edge.step,kind:'resolve',value:9}
+    assert.deepEqual(resumeSteppedPauseFunction(plan,clone(edge.checkpoint),reply),{result:expected,observations:[9]})
+    if(expected.kind==='throw'){
+      const guarded=lowerPause(source.replace('}finally','}catch{return 88;}finally'),options)
+      assert.deepEqual(startSteppedPauseFunction(guarded,4).checkpoint.pending,{kind:'return',value:88})
+      const forged=clone(edge.checkpoint);delete forged.pending.error
+      assert.throws(()=>resumeSteppedPauseFunction(plan,forged,reply),/Outside/)
+    }
   }
 })

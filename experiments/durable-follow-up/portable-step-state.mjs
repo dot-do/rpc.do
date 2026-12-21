@@ -84,6 +84,15 @@ function admit(plan) {
         optionalEnd=0
         continue
       }
+      if (op === 'optionalNested') {
+        optionalOps=true
+        need(row.length === 2 && Array.isArray(arg) && arg.length === 4 && Array.isArray(arg[0]) &&
+          arg[0].length === 2 && field(arg[1]) && field(arg[2]) && typeof arg[3] === 'boolean')
+        const [receiver,ref]=arg[0]
+        need(receiver === 'heap' ? heap && heap !== 3 && binding(ref) : ['null','cell'].includes(receiver) && ref === null)
+        depth++
+        continue
+      }
       if (op === 'optionalOwn' || op === 'optionalIsUndefined') {
         optionalOps = true
         if (op === 'optionalOwn') {
@@ -465,7 +474,33 @@ function advance(plan, state, reply) {
       for(let i=0;i<depth;i++) id = state.heap.objects[id].reference.target
       return id
     }
-    if (op === 'optionalComputedStart') {
+    if (op === 'optionalNested') {
+      const [[receiver,ref],first,last,grouped]=arg
+      let result
+      let error=false
+      if (receiver !== 'heap') {
+        need(receiver === 'null' || state.cells.entry === null)
+        error=grouped
+        result=undefinedScalar
+      } else {
+        const object=state.heap.objects[objectId(ref)]
+        if (object.reference?.field === first) {
+          const target=state.heap.objects[object.reference.target]
+          need(target.reference?.field !== last)
+          result=target.field === last && target.present !== false ? target.value : undefinedScalar
+        } else {
+          const scalar=object.field === first && object.present !== false ? object.value : undefinedScalar
+          need(scalar === null || isUndefinedScalar(scalar))
+          error=true
+        }
+      }
+      if (error) {
+        leave(plan,state,{...completion('throw',null),error:'TypeError'})
+        state.steps++
+        return null
+      }
+      operands.push(result)
+    } else if (op === 'optionalComputedStart') {
       if (arg[0] === 'heap') state.frame.optionalTarget=objectId(arg[1])
       else {
         need(arg[0] === 'null' || state.cells.entry === null)

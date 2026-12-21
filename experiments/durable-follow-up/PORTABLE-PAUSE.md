@@ -690,3 +690,11 @@ is captured before evaluating the condition, which can suspend. A
 null receiver bypasses that entire key region and its fixture request.
 Nested computed keys, longer chains, prototype lookup, accessors,
 and loop combinations remain unsupported.
+
+For two static own accesses, `a?.b.c` skips the continuation when
+the original receiver is null. `(a?.b).c` crosses the chain
+boundary and throws a tagged TypeError in that case. On a present
+object, a missing or null `b` likewise throws at nonoptional
+`.c`; an actual internal reference can be followed. Computed
+nested chains, primitive boxing, longer chains, and arbitrary
+TypeError object reflection are outside the profile.

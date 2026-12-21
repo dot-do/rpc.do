@@ -279,6 +279,16 @@ export function lowerPause(source, { functionPort = false, sync = false, settled
       ts.isIdentifier(expression) && expression.text === cellName && !loweringHelper ? ['cell',null] : null
   }
 
+  function nestedOptional(node) {
+    if (!settledAwait || !ts.isPropertyAccessExpression(node) || node.questionDotToken) return null
+    const grouped=ts.isParenthesizedExpression(node.expression)
+    const first=grouped ? node.expression.expression : node.expression
+    if (!ts.isPropertyAccessExpression(first) || !first.questionDotToken) return null
+    const receiver=optionalReceiver(first.expression)
+    need(receiver && !heapArrayLength && isOwnHeapField(first.name.text) && isOwnHeapField(node.name.text))
+    return [receiver,first.name.text,node.name.text,grouped]
+  }
+
   function emit(instructions, n, depth) {
     need(n && depth <= 16 && instructions.length < 40)
     if (ts.isParenthesizedExpression(n)) return emit(instructions, n.expression, depth + 1)
@@ -298,6 +308,8 @@ export function lowerPause(source, { functionPort = false, sync = false, settled
       }
       need(ref !== null)
       instructions.push(['heapDelete',ref])
+    } else if (nestedOptional(n)) {
+      instructions.push(['optionalNested',nestedOptional(n)])
     } else if (settledAwait && ts.isElementAccessExpression(n) && n.questionDotToken) {
       need(!optionalComputing && !heapArrayLength && !loweringHelper)
       let key = n.argumentExpression
@@ -380,7 +392,7 @@ export function lowerPause(source, { functionPort = false, sync = false, settled
       if (settledAwait && op === '===') {
         const undefinedName = (node) => ts.isIdentifier(node) && node.text === 'undefined'
         const operand = undefinedName(n.left) ? n.right : undefinedName(n.right) ? n.left : null
-        if (operand && ts.isPropertyAccessExpression(operand) && operand.questionDotToken) {
+        if (operand && ts.isPropertyAccessExpression(operand) && (operand.questionDotToken || nestedOptional(operand))) {
           emit(instructions,operand,depth+1)
           instructions.push(['optionalIsUndefined'])
           return
@@ -900,9 +912,9 @@ function validatePlan(plan, functionPort = false, settledAwait = false) {
       } else if (op === 'optionalComputedSelect') {
         need(functionPort && settledAwait && row.length === 2 && depth >= 1)
         next(depth)
-      } else if (op === 'optionalOwn' || op === 'optionalIsUndefined') {
-        need(functionPort && settledAwait && (op === 'optionalOwn' ? row.length === 2 : row.length === 1 && depth >= 1))
-        next(depth + (op === 'optionalOwn' ? 1 : 0))
+      } else if (op === 'optionalOwn' || op === 'optionalNested' || op === 'optionalIsUndefined') {
+        need(functionPort && settledAwait && (op !== 'optionalIsUndefined' ? row.length === 2 : row.length === 1 && depth >= 1))
+        next(depth + (op === 'optionalIsUndefined' ? 0 : 1))
       } else if (op.startsWith('heapArray')) {
         need(functionPort && settledAwait && row.length === 2 &&
           (op === 'heapArrayAlloc' ? depth >= arg : ['heapArrayWrite','heapArrayResizeDynamic'].includes(op) ? depth >= 1 : true))
