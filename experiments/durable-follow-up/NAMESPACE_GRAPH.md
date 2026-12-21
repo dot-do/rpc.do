@@ -586,3 +586,22 @@ normal cleanup and nested finally. To prove it, extend the expression lemma
 to tagged source and target completions, then establish that related pending
 throws are replaced by the related return values under the same initialized
 environment. The witness is not that proof or an authorization token.
+
+### Direct async translation evidence
+
+`async-translation-witness.mjs` checks an opt-in, separate source/target
+relation for one direct async closure using a scalar fixture await. It
+selects a single module with an actual factory, its owned closure, numeric
+initial state, and the await-driven result write. The body suspends at
+`await pause(1)`; the direct continuation has one static site and resumes
+into a typed numeric conditional/capture update. The checker compares both
+arms structurally and rejects other admission shapes. The native fixture
+uses the existing required parallel context for scalar fixture replies; the
+other owner is not attested by this witness.
+
+The graph and owning module here are static correspondence data, not proof
+of an active run, control of a capability, or a delivery receipt. Runtime
+admission still independently owns that gate. Tests exercise both arms and
+rejection without publication, and reject substitutions of the source await,
+target fixture, branch, static site, or nominated owner. No existing witness,
+artifact format, or default enforcement changes.
