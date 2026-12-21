@@ -2481,3 +2481,6 @@ Exact `fad46cdd9bfb3879f352880cea15bacf381ec4c8` coexists with byte-identical th
 
 ### Computed intrinsic Promise.all
 Exact `972a56de55fb4533f3825f565d04f2248f2c4bb8` coexists with byte-identical nested thenable artifact, result and replay in one socketless Cap’n Web batch. Native computations and the reducer agree on actual arrival order [1,0] and input-ordered outputs 13/21. Rejection 42 from the first arrival persists despite already queued loser observation and later reason 43, with one owner resume and no output. Wrong descriptor and external receipt are denied, and a forged arrival index or foreign prefix fails diagnostic replay.
+
+### Computed intrinsic allSettled and race
+Exact `5986800b7ae8754c915ce9265ae1af997fafc1e9` runs alongside byte-identical computed all in a single socketless Cap’n Web batch. All four native controls match the pulse; allSettled waits for both indexed records before projecting false or reason 43, whereas race resumes for the first fulfillment 21 or rejection 42 and preserves the later already-queued loser effect without another resume. A computed-all run can yield the same 21, but its different policy/replay does not substitute for race. Wrong projection policy, foreign witness and external fixture receipt are denied.
