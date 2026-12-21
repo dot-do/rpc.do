@@ -32865,3 +32865,134 @@ test('optional Promise scheduler diagnostic binds indexed FIFO and late effects 
     assert(results.every(outcome=>['slots','queue','group','steps','lateEffects','proof','policy'].every(k=>!Object.hasOwn(outcome,k))))
   }finally{globalThis.fetch=saved}
 })
+
+test('optional owned thenable scheduler verifies Get capture and adoption without granting registry rights', async () => {
+  const entry='./entry.mjs',owner='./owner.mjs',urls=[entry,owner,'./sibling.mjs'],cases=[]
+  const {fileURLToPath}=await import('node:url')
+  const {execFileSync}=await import('node:child_process')
+  const {default:ts}=await import('typescript')
+  const callbackTypes='/** @this {{value:number}} @param {(value:number)=>void} resolve @param {(value:number)=>void} reject */ '
+  const nestedCallbackTypes='/** @this {{value:number}} @param {(value:number|{value:number,then:(resolve:(value:number)=>void,reject:(value:number)=>void)=>void})=>void} resolve @param {(value:number)=>void} reject */ '
+  const innerCallbackTypes='/** @this {{value:number}} @param {(value:number)=>void} innerResolve @param {(value:number)=>void} innerReject */ '
+  const getterType='/** @returns {(resolve:(value:number)=>void,reject:(value:number)=>void)=>void} */ '
+  function checkedFiles(base,mode){
+    const path=url=>fileURLToPath(new URL(mode+'/'+url,base))
+    const original=new Map(urls.map(url=>[path(url),readFileSync(path(url),'utf8')]))
+    const annotated=new Map([...original].map(([file,src])=>[file,
+      src.replace(/(?:then|return function)\(resolve, reject\)/,match=>match.startsWith('return')?
+        'return '+callbackTypes+'function(resolve, reject)':(base.pathname.includes('owned-nested-thenable')?nestedCallbackTypes:callbackTypes)+match)
+        .replace('return function(innerResolve, innerReject)','return '+innerCallbackTypes+'function(innerResolve, innerReject)')
+        .replace('get then()',getterType+'get then()')]))
+    const options={strict:true,checkJs:true,allowJs:true,noEmit:true,types:[],lib:['lib.es2022.d.ts'],libReplacement:false,
+      target:ts.ScriptTarget.ES2022,module:ts.ModuleKind.ESNext,moduleResolution:ts.ModuleResolutionKind.Bundler,verbatimModuleSyntax:true}
+    const host=ts.createCompilerHost(options),get=host.getSourceFile.bind(host),ambient=path('ambient.d.ts')
+    host.getSourceFile=(file,...args)=> file===ambient?ts.createSourceFile(file,'declare function observe(value:number):void;',args[0]):
+      annotated.has(file)?ts.createSourceFile(file,annotated.get(file),args[0]):get(file,...args)
+    const program=ts.createProgram([ambient,...urls.map(path)],options,host)
+    assert.equal(ts.version,'5.9.3')
+    assert.deepEqual(ts.getPreEmitDiagnostics(program).map(d=>ts.flattenDiagnosticMessageText(d.messageText,' ')),[])
+    return Object.fromEntries(urls.map(url=>{
+      const checked=program.getSourceFile(path(url)).text
+      assert.equal(checked.replace(callbackTypes,'').replace(getterType,'').replace(nestedCallbackTypes,'').replace(innerCallbackTypes,''),original.get(path(url)))
+      return [url,original.get(path(url))]
+    }))
+  }
+
+  async function adoption(pin){
+    const {compileStaticGraph}=await load(pin+'/static-esm-graph.mjs')
+    const {lowerLinkedModuleEnvelope}=await load(pin+'/linked-module-envelope.mjs')
+    const {readOwnedThenableCut:read,encodeOwnedThenableCut:encode,runOwnedThenableReference:ref}
+      =await load(pin+'/owned-thenable-program-cut.mjs')
+    const {inspectOwnedThenableCutAdapter:inspect}=await load(pin+'/owned-thenable-program-cut-adapter.mjs')
+    return {pin,read,ref,compile:(sources,asyncDag)=>encode(lowerLinkedModuleEnvelope(compileStaticGraph(sources,entry,{asyncDag}))),
+      lower:(sources,asyncDag)=>lowerLinkedModuleEnvelope(compileStaticGraph(sources,entry,{asyncDag})),
+      run:raw=>inspect(raw,{readOwnedThenableCut:read})}
+  }
+  const scheduler=await adoption('mixed-adoption-scheduler')
+  const {checkThenableScheduler,liftThenableScheduler,checkThenableLatchGraph}=await load(scheduler.pin+'/thenable-scheduler-refinement.mjs')
+  assert.deepEqual(checkThenableLatchGraph(),{states:27,edges:65})
+  const verify=(bytes,trace=scheduler.run(bytes))=>liftThenableScheduler(checkThenableScheduler(bytes),trace)
+  const routes=new Set()
+  let alternate
+  for(const [family,mode,value,failed] of [
+    ['owned-thenable','resolved',7,false],['owned-thenable','before',42,true],['owned-thenable','rejected',22,true],
+    ['owned-then-property','resolved',7,false],['owned-then-property','before',42,true],['owned-then-property','noncallable',9,false],
+    ['owned-nested-thenable','resolved',7,false],['owned-nested-thenable','innerreject',33,true],['owned-nested-thenable','getterthrow',34,true],
+  ]){
+    const pin=family==='owned-nested-thenable'?'mixed-adoption-nested':'mixed-adoption-thenable'
+    const old=await adoption(pin),base=pathToFileURL(resolve(root,pin,'fixtures',family)+'/')
+    const sources=checkedFiles(base,mode),graph=family+'-dag',bytes=old.compile(sources,graph),baseline=old.run(bytes)
+    assert.deepEqual(scheduler.compile(sources,graph),bytes)
+    assert.deepEqual(scheduler.run(bytes),baseline)
+    assert.deepEqual(scheduler.ref(bytes),baseline)
+    const evidence=verify(bytes,baseline)
+    assert.deepEqual(evidence,verify(bytes,scheduler.ref(bytes)))
+    routes.add(evidence.route)
+    const native=JSON.parse(execFileSync('node',['--max-old-space-size=32',fileURLToPath(new URL('native.mjs',base)),mode],
+      {timeout:2000,maxBuffer:8192,env:{PATH:process.env.PATH}}))
+    assert.deepEqual(baseline.outcome.effects.map(([,v])=>v),native.trace)
+    assert.deepEqual(failed?baseline.outcome.rejection:baseline.outcome.result,['number',value])
+    assert.equal(failed?native.reason:native.latest,value)
+    if(family==='owned-thenable'&&mode==='resolved'){
+      alternate=scheduler.compile({...sources,[owner]:sources[owner].replace('reject(22)','reject(23)')},graph)
+      assert.notDeepEqual(alternate,bytes)
+      assert.deepEqual(scheduler.run(alternate),baseline)
+      assert.deepEqual(scheduler.ref(alternate),baseline)
+      assert.notDeepEqual(verify(alternate).observations,evidence.observations)
+    }
+    cases.push({owner:family+'-'+mode,format:old.read(bytes).format,bytes,baseline,evidence,run:raw=>old.run(raw).outcome})
+  }
+  assert.deepEqual([...routes].sort(),['held-private','invoked','nested','pre-rejected'])
+  assert.deepEqual(cases[0].baseline.outcome.result,cases[3].baseline.outcome.result)
+  assert.deepEqual(cases[1].baseline.outcome.rejection,cases[4].baseline.outcome.rejection)
+  assert.notEqual(cases[1].evidence.route,cases[4].evidence.route)
+  const ran=[],seen=[],pack=(format,bytes)=>({format,bytes})
+  const registry=createRegisteredArtifacts(cases.map(({owner,format,bytes,run})=>({
+    owner,profile:format,artifact:pack(format,bytes),run(artifact){
+      assert.deepEqual(artifact.bytes,bytes);ran.push(owner);return run(artifact.bytes)
+    },
+  })))
+  class Endpoint extends RpcTarget {
+    run(owner,format,bytes,...extra){
+      assert.equal(extra.length,0,'not a thenable scheduler wire command')
+      assert(bytes instanceof Uint8Array);seen.push([owner,bytes])
+      return registry.run(owner,format,pack(format,bytes))
+    }
+  }
+  const saved=globalThis.fetch,endpoint=new Endpoint();let requests=0
+  globalThis.fetch=(url,init)=>{requests++;return newHttpBatchRpcResponse(new Request(url,init),endpoint)}
+  try{
+    const rpc=RPC(http('https://fixture.invalid/optional-thenable-scheduler'))
+    let submissions=0
+    const submit=(record,diagnostic=undefined)=>{
+      const bytes=diagnostic?.bytes??record.bytes
+      if(diagnostic)verify(bytes,diagnostic.trace)
+      submissions++
+      return rpc.run(record.owner,record.format,bytes)
+    }
+    const direct=cases[0],nested=cases[6],held=cases[5]
+    for(const [record,change] of [
+      [direct,x=>x.steps[0].transitions.shift()],
+      [direct,x=>x.steps[0].queue.shift()],
+      [nested,x=>x.steps[1].queue.reverse()],
+      [nested,x=>x.steps[1].effects.pop()],
+      [held,x=>{x.steps[0].result=['number',9]}],
+      [held,x=>{x.steps[0].latest=['number',9]}],
+    ]){
+      const wrong=structuredClone(record.baseline);change(wrong)
+      assert.deepEqual(wrong.outcome,record.baseline.outcome)
+      assert.throws(()=>submit(record,{trace:wrong}),/wrong Get.capture.invoke.order.settlement/)
+    }
+    assert.equal(submissions,0);assert.equal(requests,0);assert.deepEqual(seen,[])
+    const [results]=await Promise.all([
+      Promise.all(cases.map((record,i)=>i%2===0?submit(record,{trace:record.baseline}):submit(record))),
+      assert.rejects(async()=>submit(direct,{bytes:alternate}),/artifact differs from receiver registration/),
+      assert.rejects(async()=>rpc.run(direct.owner,direct.format,direct.bytes,{captured:1}),/not a thenable scheduler wire command/),
+    ])
+    assert.equal(requests,1);assert.equal(submissions,cases.length+1)
+    assert.deepEqual(copy(results),cases.map(record=>record.baseline.outcome))
+    assert.deepEqual(ran,cases.map(record=>record.owner))
+    assert.deepEqual(seen,cases.map(({owner,bytes})=>[owner,bytes]).concat([[direct.owner,alternate]]))
+    assert(results.every(outcome=>['steps','capture','queue','observations','route','proof'].every(k=>!Object.hasOwn(outcome,k))))
+  }finally{globalThis.fetch=saved}
+})
