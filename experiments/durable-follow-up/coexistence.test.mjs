@@ -4064,23 +4064,30 @@ test('open SCC wire sessions isolate serial tail and root ownership across a mix
   const {describeLinkedModuleCapability:describe, lowerLinkedModuleEnvelope:lower,
     createLinkedModuleStepper:stepper}=await load('open-linked/linked-module-envelope.mjs')
   const cap='portable-linked-module-two-await-open-scc/1'
+  const siblingCap='portable-linked-module-two-await-open-sibling/1'
   const old='portable-linked-module-one-await-open-scc/1'
-  const names=['ok','tailreject','rootreject'].map((name)=>'async-open-two-'+name)
+  const names=[...['ok','tailreject','rootreject'].map((name)=>'async-open-two-'+name),
+    'async-open-sibling-ok','async-open-sibling-ok','async-open-sibling-reject']
+  const grants=[undefined,undefined,undefined,...[false,true,false].map((reverse,i)=>{
+    const ordered=[{owner:'./tail.js',fulfilled:i!==2},{owner:'./sibling.js',fulfilled:true}]
+    return reverse?ordered.reverse():ordered
+  })]
   const plans=names.map((dir)=>lower(compile(Object.fromEntries(
     ['c','root','tail','leaf','sibling'].map((m)=>['./'+m+'.js',
       readFileSync(resolve(root,'open-linked/ring-esm-fixtures',dir,m+'.js'),'utf8')])),
-    './c.js',{asyncDag:'async-open-two-scc',namespaces:true})))
+    './c.js',{asyncDag:dir.includes('sibling')?'async-open-sibling-scc':'async-open-two-scc',namespaces:true})))
   const port={module:'./c.js',export:'latest',cell:'./tail.js:val',type:'number'}
   const owners=new Map(),published=[]
   let requests=0
   class Endpoint extends RpcTarget{
-    capabilities(){return [cap]}
-    start(version,plan,index){
-      assert.equal(version,cap)
-      assert.equal(describe(plan).capability,cap)
+    capabilities(){return [cap,siblingCap]}
+    start(version,plan,index,...supplied){
+      assert.equal(supplied.length,0,'only owner can set delivery grant')
+      assert.equal(version,index<3?cap:siblingCap)
+      assert.equal(describe(plan).capability,version)
       assert.deepEqual(plan,plans[index],'plan not admitted for owner')
       assert(!owners.has(index))
-      const machine=stepper(plan,{exportRead:port})
+      const machine=stepper(plan,{exportRead:port,...(grants[index]?{fixtureReplies:grants[index]}:{})})
       owners.set(index,{machine,next:0})
       return {index,initial:machine.snapshot()}
     }
@@ -4105,23 +4112,27 @@ test('open SCC wire sessions isolate serial tail and root ownership across a mix
   globalThis.fetch=(url,init)=>{requests++;return newHttpBatchRpcResponse(new Request(url,init),endpoint)}
   try{
     const rpc=RPC(http('https://fixture.invalid/open-two-await-scc'))
-    assert.deepEqual(await rpc.capabilities(),[cap])
+    assert.deepEqual(await rpc.capabilities(),[cap,siblingCap])
     await assert.rejects(async()=>rpc.start(old,plans[0],0))
     await assert.rejects(async()=>rpc.start(cap,{...plans[0],format:old},0),/requires one await/)
     const wrong=copy(plans[0]),rootModule=wrong.modules.find(({url})=>url==='./root.js')
     const [pause]=rootModule.steps.splice(rootModule.steps.findIndex(([tag])=>tag==='pause'),1)
     wrong.modules.find(({url})=>url==='./sibling.js').steps.push(pause)
     await assert.rejects(async()=>rpc.start(cap,wrong,0),/distinct DFS tail and root/)
+    const coupled=copy(plans[3])
+    coupled.modules.find(({url})=>url==='./sibling.js').requests.push('./root.js')
+    await assert.rejects(async()=>rpc.start(siblingCap,coupled,3),/independently awaiting entry sibling/)
+    await assert.rejects(async()=>rpc.start(siblingCap,plans[3],3,grants[4]),/only owner can set delivery grant/)
     assert.deepEqual(published,[])
     const before=requests
-    const started=await Promise.all([...plans.map((p,i)=>rpc.start(cap,p,i)),rpc.sibling()])
+    const started=await Promise.all([...plans.map((p,i)=>rpc.start(i<3?cap:siblingCap,p,i)),rpc.sibling()])
     assert.equal(requests-before,1)
-    assert.equal(started[3],17)
+    assert.equal(started[6],17)
     await assert.rejects(async()=>rpc.advance(0,0,started[1].initial),/cannot submit a snapshot/)
     await assert.rejects(async()=>rpc.advance(1,1),/wrong owned transition/)
-    const histories=[[],[],[]],results=[]
-    for(let tick=0;tick<14&&results.filter(Boolean).length<3;tick++){
-      const live=[0,1,2].filter((i)=>!results[i])
+    const histories=plans.map(()=>[]),results=[]
+    for(let tick=0;tick<14&&results.filter(Boolean).length<plans.length;tick++){
+      const live=plans.map((_,i)=>i).filter((i)=>!results[i])
       const batch=await Promise.all([...live.map((i)=>rpc.advance(i,histories[i].length)),rpc.sibling()])
       assert.equal(batch.pop(),17)
       for(const [k,edge] of batch.entries()){
@@ -4130,8 +4141,32 @@ test('open SCC wire sessions isolate serial tail and root ownership across a mix
         else results[index]=edge.result
       }
     }
-    assert.equal(results.filter(Boolean).length,3)
+    assert.equal(results.filter(Boolean).length,plans.length)
     for(const [i,prefix] of histories.entries()){
+      if(i>=3){
+        const resolved=prefix.filter(({job})=>job.kind==='resume')
+        assert.deepEqual(resolved.map(({job})=>job.url),grants[i].map(({owner})=>owner))
+        assert.deepEqual(prefix[0].after.queue.filter(({kind})=>kind==='resume').map(({url})=>url),['./tail.js','./sibling.js'])
+        assert.equal(prefix[0].after.records.find(({id})=>id==='./root.js').pending,1)
+        const observations=[], waits=[]
+        for(const item of prefix){
+          if(item.job.kind==='resume'&&item.job.url===grants[i][1].owner)waits.push([...observations])
+          observations.push(...item.signals.filter(({kind})=>kind==='observe').map(({value})=>value.value))
+          if(item.job.kind==='start')waits.push([...observations])
+        }
+        if(i===5) {
+          assert.equal(resolved[0].job.outcome,false)
+          assert.equal(resolved[1].job.outcome,true)
+          assert(resolved[1].signals.some(({kind,module})=>kind==='observe'&&module==='./sibling.js'))
+        }
+        const native=JSON.parse(execFileSync('node',['--max-old-space-size=32',
+          resolve(root,'open-linked/ring-esm-fixtures/native-async-open.mjs'),names[i],i===4?'reverse':'forward'],
+          {timeout:2000,maxBuffer:8192,env:{PATH:process.env.PATH}}))
+        const {trace,output,status}=results[i]
+        assert.deepEqual({waits,trace:trace.map(([,v])=>v),...(status==='ok'?{latest:output.value}:{reason:'fixture'})},native)
+        assert.deepEqual(output,i===5?undefined:{...port,value:8})
+        continue
+      }
       const seen=[], ownersSeen=[], waits=[]
       for(const item of prefix){
         seen.push(...item.signals.filter(({kind})=>kind==='observe').map(({value})=>value.value))
@@ -4153,6 +4188,6 @@ test('open SCC wire sessions isolate serial tail and root ownership across a mix
       assert.deepEqual(output,i===0?{...port,value:8}:undefined)
       await assert.rejects(async()=>rpc.advance(i,prefix.length),/no live owner/)
     }
-    assert.equal(published.length,3)
+    assert.equal(published.length,plans.length)
   }finally{globalThis.fetch=saved}
 })

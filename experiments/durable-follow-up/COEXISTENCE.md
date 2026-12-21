@@ -620,3 +620,9 @@ independent transition cursors. The unrelated ESM sibling progresses
 during the tail suspension. Tail rejection cannot start root; root
 rejection produces no export. Only successful final settlement exposes 8.
 Wrong reader, owner cursor, or caller snapshot is rejected.
+
+The concurrent-sibling capability coexists with both-owner serial SCC
+readers and an unrelated operation in one mixed batch. Owner-fixed reply
+grants exercise both delivery orders. Tail rejection still allows its
+independent sibling to respond. Caller grant replacement, snapshot
+injection, and dependency coupling are rejected without publication.
