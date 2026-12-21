@@ -7131,10 +7131,18 @@ test('parallel async closure bodies honor owned order and publish only successfu
   const prior=priorCompiler.compileNamespaceSourceMapping(fixture('async-body-wire/lexical-callable-fixtures/async-body',
     ['entry','producer','barrel','side']),entry).envelope
   const port={module:entry,export:'latest',type:'number',cell:entry+':latest'}
-  const left='./left.mjs',right='./right.mjs',names=['forward','reverse','reject-right']
-  const options=(lane)=>({exportRead:port,fixtureReplies:(lane==='forward'?[left,right]:[right,left]).map((owner)=>({
-    owner,occurrence:1,fulfilled:lane!=='reject-right'||owner!==right,
-  }))})
+  const left='./left.mjs',right='./right.mjs'
+  const scenarios=new Map([['forward',['forward',false]],['reverse',['reverse',false]],['reject-right',['reject-right',false]],
+    ['same-forward',['forward',true]],['same-reverse',['reverse',true]],['same-reject',['reject-right',true]]])
+  const names=[...scenarios.keys()]
+  const options=(lane)=>{
+    const [which,batch]=scenarios.get(lane)
+    return {exportRead:port,[batch?'fixtureReplyBatch':'fixtureReplies']:(which==='forward'?[left,right]:[right,left]).map((owner)=>({
+      owner,occurrence:1,fulfilled:which!=='reject-right'||owner!==right,
+    }))}
+  }
+  const dependent=compile(fixture('parallel-ns/namespace-async-fixtures/dependent',['entry','left','priced','rated','right','side']),entry).envelope
+  assert.throws(()=>stepper(dependent,{fixtureReplyBatch:options('same-forward').fixtureReplyBatch}),/independent async closure owners/)
   const duplicate=options('forward');duplicate.fixtureReplies[1]=duplicate.fixtureReplies[0]
   assert.throws(()=>stepper(plan,duplicate),/stale owner/)
   const owners=new Map(),published=[]
@@ -7160,6 +7168,7 @@ test('parallel async closure bodies honor owned order and publish only successfu
       return {receipt:session.receipt,kind:transition.job.kind,
         phases:transition.after.asyncClosureFrames.map(({phase})=>phase),
         captures:transition.after.capturedParameters.map(({value})=>value),
+        sequences:[left,right].map((owner)=>transition.after.cells.find(({id})=>id===owner+':sequence').contents.value),
         entry:transition.after.modules.find(({url})=>url===entry).status,
         observations:transition.signals.filter(({kind})=>kind==='observe').map(({value})=>value.value)}
     }
@@ -7196,26 +7205,36 @@ test('parallel async closure bodies honor owned order and publish only successfu
         // This receipt genuinely advanced the same lane earlier but belongs
         // to the already-completed first delivery, not the second.
         await assert.rejects(async()=>rpc.advance('reject-right',records[2][1].receipt),/foreign or stale closure occurrence/)
-        assert.deepEqual(edges.map(({receipt})=>receipt.occurrence),[2,2,2])
+        assert.deepEqual(edges.map(({receipt})=>receipt.occurrence),[2,2,2,2,2,2])
       }
     }
     const results=await Promise.all(names.map((lane)=>rpc.read(lane)))
     for(const [i,history] of records.entries()){
-      assert.deepEqual(history.map(({kind})=>kind),['start',
-        ...Array(2).fill(['deliver-namespace-fixture','resume-async-closure','resume-async-closure-caller']).flat()])
+      const [which,batch]=scenarios.get(names[i])
+      assert.deepEqual(history.map(({kind})=>kind),batch?['start','deliver-namespace-fixture','deliver-namespace-fixture',
+        'resume-async-closure','resume-async-closure','resume-async-closure-caller','resume-async-closure-caller']:
+        ['start',...Array(2).fill(['deliver-namespace-fixture','resume-async-closure','resume-async-closure-caller']).flat()])
+      if(batch){
+        assert.deepEqual(history[4].sequences,[4,8])
+        assert.deepEqual(history[4].captures,which==='reject-right'?[10,11]:[10,14])
+      }
       const trace=[],checkpoints=[]
-      for(const edge of history){
+      let firstMicrotask
+      for(const [k,edge] of history.entries()){
         if(edge.kind==='deliver-namespace-fixture')checkpoints.push([...trace])
         trace.push(...edge.observations)
+        if(batch&&k===4)firstMicrotask=[...trace]
       }
       const result=results[i]
-      const native=JSON.parse(execFileSync('node',['--max-old-space-size=32',resolve(root,dir,'native.mjs'),names[i]],
+      const native=JSON.parse(execFileSync('node',['--max-old-space-size=32',resolve(root,dir,'native.mjs'),which,...(batch?['same-turn']:[])],
         {timeout:2000,maxBuffer:8192,env:{PATH:process.env.PATH}}))
-      assert.deepEqual({checkpoints,trace,...(result.output?{latest:result.output.value}:{reason:'fixture'})},native)
+      assert.deepEqual({checkpoints,...(batch?{firstMicrotask}:{}),trace,...(result.output?{latest:result.output.value}:{reason:'fixture'})},native)
       assert.deepEqual(result.trace.map(([,v])=>v),trace)
     }
-    assert.deepEqual(edges.map(({captures})=>captures),[[10,14],[10,14],[10,11]])
-    assert.equal(results[2].status,'FixtureRejection');assert(!Object.hasOwn(results[2],'output'))
-    assert.deepEqual(published,['forward','reverse'])
+    assert.deepEqual(edges.map(({captures})=>captures),[[10,14],[10,14],[10,11],[10,14],[10,14],[10,11]])
+    for(const rejected of [results[2],results[5]]){
+      assert.equal(rejected.status,'FixtureRejection');assert(!Object.hasOwn(rejected,'output'))
+    }
+    assert.deepEqual(published,['forward','reverse','same-forward','same-reverse'])
   }finally{globalThis.fetch=saved}
 })

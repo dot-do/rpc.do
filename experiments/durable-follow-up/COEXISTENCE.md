@@ -1023,3 +1023,11 @@ An authentic prior-occurrence receipt from the same lane and a sibling
 lane receipt both refuse. The earlier single-body/caller reader still
 works in the opening batch; no caller chooses the delivery order or
 receives closure handles.
+
+Exact `8fba1d83` adds receiver-owned same-turn delivery on the same
+parallel closure plan. Both deliveries are staged before either body;
+both bodies update their captures before either caller changes its
+sequence. Forward, reverse, and right-rejection traces match native
+queueMicrotask checkpoints and contrast with the separately transported
+legacy separate-turn schedule. The caller cannot pass a schedule and an
+await owner with an unfinished dependency cannot be staged in this batch.
