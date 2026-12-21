@@ -234,7 +234,8 @@ function closureIterationPair(statements, argument, capture, result) {
       !ts.isForStatement(loop) || !ts.isBlock(loop.statement) || loop.statement.statements.length !== 1) return null
   const slots = bindings.map(d => d.name.text), count = slots.length
   const init = loop.initializer && ts.isVariableDeclarationList(loop.initializer) &&
-    loop.initializer.flags & ts.NodeFlags.Let && loop.initializer.declarations.length === 1 && loop.initializer.declarations[0]
+    !(loop.initializer.flags & (ts.NodeFlags.BlockScoped & ~ts.NodeFlags.Let)) && loop.initializer.declarations.length === 1 && loop.initializer.declarations[0]
+  const shared = Boolean(init && !(loop.initializer.flags & ts.NodeFlags.Let))
   const counter = init && ts.isIdentifier(init.name) && init.name.text, test = loop.condition, step = loop.incrementor
   const reply = boundIntermediateAwait(wait), store = loop.statement.statements[0]
   if (![...slots, counter, reply].every(closureArgumentName) || new Set([...slots, counter, reply, argument, capture]).size !== count + 4 ||
@@ -262,7 +263,7 @@ function closureIterationPair(statements, argument, capture, result) {
     return plus(expr) && call(expr.right, slots[index]) && orderedCalls(expr.left, index - 1)
   }
   return assignments(store, 0) && plus(result) && named(result.right, reply) && orderedCalls(result.left, count - 1) ?
-    [count === 2 ? 'iteration-pair-call' : 'iteration-batch-call', argument, reply, counter, ...slots] : null
+    [shared ? 'iteration-shared-call' : count === 2 ? 'iteration-pair-call' : 'iteration-batch-call', argument, reply, counter, ...slots] : null
 }
 function closureIterationCapture(statements, argument, capture, result) {
   if (statements.length !== 3 || !argument || !capture || !result) return null
@@ -2023,7 +2024,7 @@ function link(plan) {
       const capture = namespaceGraph && step[0] === 'eval-default-callable' && tuple(step[1], 2) && step[1][0] === 'capture' && name(step[1][1])
       const factory = namespaceGraph && step[0] === 'eval-default-callable' && tuple(step, 3) && name(target) &&
         ((tuple(step[1], 2) || (tuple(step[1], 3) && number(step[1][2]) || tuple(step[1], 4) && !['pause', 'eval', 'arguments'].includes(step[1][1]) &&
-          [0, 1].includes(step[1][3]) && isClosureDelta(step[1][2]) && step[1][2]?.[1] !== step[1][1] && step[1][2]?.[2] !== step[1][1] && (!['nested-reply-call', 'retained-reply-call', 'iteration-retained-call', 'iteration-pair-call', 'iteration-batch-call'].includes(step[1][2]?.[0]) || step[1][3] === 1 && !step[1][2].slice(1).includes(step[1][1])) && (!['local-program', 'suspended-local-program', 'staged-local-program', 'branch-local-program', 'join-branch-local-program', 'loop-local-program', 'loop-finally-program', 'cleanup-local-program', 'return-cleanup-program', 'catch-return-program', 'catch-finally-program', 'nested-handler-program', 'nested-finally-program'].includes(step[1][2]?.[0]) || step[1][2][3] !== step[1][1]) && (step[1][2]?.[0] !== 'staged-local-program' ||
+          [0, 1].includes(step[1][3]) && isClosureDelta(step[1][2]) && step[1][2]?.[1] !== step[1][1] && step[1][2]?.[2] !== step[1][1] && (!['nested-reply-call', 'retained-reply-call', 'iteration-retained-call', 'iteration-pair-call', 'iteration-batch-call', 'iteration-shared-call'].includes(step[1][2]?.[0]) || step[1][3] === 1 && !step[1][2].slice(1).includes(step[1][1])) && (!['local-program', 'suspended-local-program', 'staged-local-program', 'branch-local-program', 'join-branch-local-program', 'loop-local-program', 'loop-finally-program', 'cleanup-local-program', 'return-cleanup-program', 'catch-return-program', 'catch-finally-program', 'nested-handler-program', 'nested-finally-program'].includes(step[1][2]?.[0]) || step[1][2][3] !== step[1][1]) && (step[1][2]?.[0] !== 'staged-local-program' ||
           step[1][3] === 1 && closureStageBindings(step[1][2]).every(([binding]) => binding !== step[1][1])) &&
           (!['branch-local-program', 'join-branch-local-program'].includes(step[1][2]?.[0]) || step[1][3] === 1 &&
           step[1][2][6][2] !== step[1][1] && step[1][2]?.[7] !== step[1][1]) &&

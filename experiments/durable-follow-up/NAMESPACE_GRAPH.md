@@ -510,3 +510,10 @@ The three-slot reader negotiates a separate capability but uses the same
 private activation storage, owned resume, and ordered invocation machinery.
 Invalid length, duplicate slot, mismatched branch, or reordered source
 projection is rejected rather than inferred.
+
+The same bounded async projection admits a separate `for (var ...)` profile.
+Its callbacks have distinct private handles but share one function-scoped
+counter cell. The loop increments that cell to the final bound before the
+owned await, so both late reads see the final value rather than a per-iteration
+snapshot. Rejection retires the handles without invoking them. This is not
+general `var` support or arbitrary function hoisting.
