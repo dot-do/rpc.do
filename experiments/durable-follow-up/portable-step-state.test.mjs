@@ -1601,3 +1601,41 @@ test('allSettled projects only present fields and fulfills even after two reject
         assert.throws(()=>lowerPause(source(access),options),/Outside/)
     }
 })
+
+test('fixed Promise.any fulfills with the first winner or tags ordered double rejection', async () => {
+  const {startSteppedPauseFunction,resumeSteppedPauseFunction}=await import('./portable-step-state.mjs')
+  const options={functionPort:true,settledAwait:true}
+  for(const [left,right] of [['reject','resolve'],['resolve','resolve'],['resolve','reject'],['reject','reject']]){
+    const chain='Promise.any([Promise.'+left+'(null),Promise.'+right+'(6)])'
+    const plan=clone(lowerPause("export async function run(cell){try{return await "+chain+
+      ";}finally{observe(await pause('cleanup'));}}",options))
+    const expected=await Promise.any([Promise[left](null),Promise[right](6)])
+      .then(value=>({kind:'return',value}),error=>({kind:'throw',value:null,error:error.name,errors:error.errors}))
+    let state=startExplicitState(plan,0)
+    const jobs=[]
+    let edge
+    for(let i=0;i<50;i++){
+      if(state.frame.reaction){
+        jobs.push(state.frame.reaction)
+        assert.throws(()=>stepExplicitState(plan,clone(state),{kind:'resolve',value:0,step:0}),/Outside/)
+      }
+      const next=stepExplicitState(plan,clone(state))
+      if(next.kind==='pause'){edge=next;break}
+      state=next.state
+    }
+    assert.deepEqual(jobs.map(({kind})=>kind),['any-input','any-input','resume-await'])
+    assert.equal(jobs[0].winner,null)
+    assert.deepEqual(jobs[1].winner,left==='resolve'?{kind:'resolve',value:null}:null)
+    assert.equal(edge?.label,'cleanup')
+    assert.deepEqual(edge.state.pending,expected)
+    const reply={kind:'resolve',value:8,step:edge.step}
+    assert.deepEqual(resumeSteppedPauseFunction(plan,clone(edge.state),reply),{result:expected,observations:[8]})
+    if(expected.kind==='throw'){
+      const forged=clone(edge.state)
+      forged.pending.errors.reverse()
+      assert.throws(()=>resumeSteppedPauseFunction(plan,forged,reply),/Outside/)
+      const guarded=lowerPause('export async function run(cell){try{return await '+chain+';}catch{return 99;}}',options)
+      assert.deepEqual(startSteppedPauseFunction(guarded,0),{result:{kind:'return',value:99},observations:[]})
+    }
+  }
+})

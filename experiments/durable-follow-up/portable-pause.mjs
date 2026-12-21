@@ -187,10 +187,10 @@ export function lowerPause(source, { functionPort = false, sync = false, settled
       const start = instructions.length
       emit(instructions, input.arguments[0], depth + 1)
       need(!instructions.slice(start).some(([op]) => op === 'await' || op === 'callHelper' ||
-        op === 'awaitAllIndex' || op === 'awaitAllSettledField' || op === 'awaitRace' || isSettledAwait(op)))
+        op === 'awaitAllIndex' || op === 'awaitAllSettledField' || op === 'awaitRace' || op === 'awaitAny' || isSettledAwait(op)))
       kinds.push(input.expression.name.text)
     }
-    instructions.push(index === null ? ['awaitRace', kinds] : field === null ? ['awaitAllIndex', kinds, index] : ['awaitAllSettledField', kinds, index, field])
+    instructions.push(index === null ? [call.expression.name.text === 'any' ? 'awaitAny' : 'awaitRace', kinds] : field === null ? ['awaitAllIndex', kinds, index] : ['awaitAllSettledField', kinds, index, field])
   }
 
   function emit(instructions, n, depth) {
@@ -305,7 +305,7 @@ export function lowerPause(source, { functionPort = false, sync = false, settled
           supplied === full ? ['callHelper', arity] : ['callHelper', arity, supplied])
         return
       }
-      if (settledAwait && settledIntrinsic(call, ['race'])) {
+      if (settledAwait && settledIntrinsic(call, ['race','any'])) {
         emitAggregate(instructions, call, depth)
         return
       }
@@ -599,7 +599,7 @@ function validatePlan(plan, functionPort = false, settledAwait = false) {
       } else if (op === 'setCell') {
         need(row.length === 1 && (functionPort || plan.initial !== null) && depth >= 1)
         next(depth)
-      } else if (['awaitAllIndex','awaitRace','awaitAllSettledField'].includes(op)) {
+      } else if (['awaitAllIndex','awaitRace','awaitAny','awaitAllSettledField'].includes(op)) {
         need(functionPort && settledAwait && depth >= 2)
         admitAggregate(row, need)
         next(depth - 1)

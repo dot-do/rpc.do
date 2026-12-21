@@ -490,3 +490,11 @@ input jobs finish even when both reject; await always fulfills with the
 selected scalar. The selected input's statically known settlement must
 have the requested field. Absent fields, escaped objects or arrays,
 identity, and dynamic index/property access are outside the profile.
+
+The fixed `Promise.any` variant selects the first fulfillment; a
+rejection before it does not win. If both input jobs reject, await
+throws a portable AggregateError completion (null scalar placeholder,
+stable error tag, and both reasons in input order). A binding-free
+catch can handle it; the terminal transport result exposes the data
+tag and reasons only. Error object identity, reflective access, bound
+catch parameters, and live inputs are not modeled.

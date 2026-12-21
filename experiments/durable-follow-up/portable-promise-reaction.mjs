@@ -103,7 +103,7 @@ export function admitAggregate(row, need) {
   const [op, kinds, index, field] = row
   need(Array.isArray(kinds) && kinds.length === 2 &&
     ['resolve','reject'].includes(kinds[0]) && ['resolve','reject'].includes(kinds[1]))
-  if (op === 'awaitRace') need(row.length === 2)
+  if (op === 'awaitRace' || op === 'awaitAny') need(row.length === 2)
   else {
     need(index === 0 || index === 1)
     if (op === 'awaitAllSettledField') need(row.length === 4 &&
@@ -114,8 +114,8 @@ export function admitAggregate(row, need) {
 
 export function makeAggregateReaction([op, kinds, index = null, field = null], pc, values, site, sequence, need) {
   need(values.every((v) => v === null || typeof v === 'boolean' || integer(v)))
-  return {kind:op === 'awaitRace' ? 'race-input' : field === null ? 'all-input' : 'all-settled-input', pc, site, sequence, phase:0, id:`${site}:${sequence}:0`, index,
-    ...(field === null ? {} : {field}), inputs:values.map((value,i) => ({kind:kinds[i],value})), ...(op === 'awaitRace' ? {winner:null} : {rejected:null})}
+  return {kind:op === 'awaitRace' ? 'race-input' : op === 'awaitAny' ? 'any-input' : field === null ? 'all-input' : 'all-settled-input', pc, site, sequence, phase:0, id:`${site}:${sequence}:0`, index,
+    ...(field === null ? {} : {field}), inputs:values.map((value,i) => ({kind:kinds[i],value})), ...(op === 'awaitRace' || op === 'awaitAny' ? {winner:null} : {rejected:null})}
 }
 
 export function runAggregateReaction(job) {
@@ -127,6 +127,12 @@ export function runAggregateReaction(job) {
     const selected = index === 0 ? job.first : current
     const value = job.field === 'status' ? selected.kind === 'resolve' ? 'fulfilled' : 'rejected' : selected.value
     return {kind:'resume-await',pc,site,sequence,phase:2,id,settled:{kind:'resolve',value}}
+  }
+  if (job.kind === 'any-input') {
+    const winner = job.winner ?? (current.kind === 'resolve' ? current : null)
+    if (phase === 0) return {...job, phase:1,id,winner}
+    const settled = winner ?? {kind:'reject',value:null,error:'AggregateError',errors:inputs.map(({value}) => value)}
+    return {kind:'resume-await',pc,site,sequence,phase:2,id,settled}
   }
   if (job.kind === 'race-input') {
     if (phase === 0) return {...job, phase:1, id:`${site}:${sequence}:1`, winner:current}

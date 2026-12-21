@@ -44,7 +44,7 @@ function admit(plan) {
         depth++
         continue
       }
-      if (['awaitAllIndex','awaitRace','awaitAllSettledField'].includes(op)) {
+      if (['awaitAllIndex','awaitRace','awaitAny','awaitAllSettledField'].includes(op)) {
         need(depth >= 2)
         admitAggregate(row, need)
         depth--
@@ -168,12 +168,19 @@ function advance(plan, state, reply) {
     // An internal reaction is a separate deterministic step. A caller
     // cannot see it as a host pause or supply its result.
     need(reply === undefined && reaction.pc === pc)
-    if (['all-input','race-input','all-settled-input'].includes(reaction.kind)) state.frame.reaction = runAggregateReaction(reaction)
+    if (['all-input','race-input','any-input','all-settled-input'].includes(reaction.kind)) state.frame.reaction = runAggregateReaction(reaction)
     else if (['then', 'finally-frontier', 'adopt-promise', 'forward-adoption'].includes(reaction.kind)) state.frame.reaction = runThenReaction(reaction, need)
     else {
       need(reaction.kind === 'resume-await')
       delete state.frame.reaction
-      if (reaction.settled.kind === 'reject') leave(plan, state, completion('throw', reaction.settled.value))
+      if (reaction.settled.kind === 'reject') {
+        const result = completion('throw', reaction.settled.value)
+        if (reaction.settled.error === 'AggregateError') {
+          result.error = 'AggregateError'
+          result.errors = [...reaction.settled.errors]
+        }
+        leave(plan, state, result)
+      }
       else { operands.push(reaction.settled.value); state.frame.pc++ }
     }
     state.steps++
@@ -198,7 +205,7 @@ function advance(plan, state, reply) {
     else { operands.push(reply.value); state.frame.pc++ }
   } else {
     need(reply === undefined)
-    if (['awaitAllIndex','awaitRace','awaitAllSettledField'].includes(op)) {
+    if (['awaitAllIndex','awaitRace','awaitAny','awaitAllSettledField'].includes(op)) {
       state.frame.reaction = makeAggregateReaction(rows[pc], pc, operands.splice(-2), offset + pc, state.steps, need)
       state.steps++
       return null
