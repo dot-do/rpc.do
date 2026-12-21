@@ -829,3 +829,12 @@ scalar readings but false receiver equality. Rejecting a fixture at
 the adapter exits before the constructor runner, just as the native
 await rejection precedes initialization. Only scalar results and
 receipts cross the wire, not receiver IDs, objects, or heap snapshots.
+
+Exact derived runner `2c939c0` with unchanged typed emission from
+`376f6ed` uses a separate reader alongside the base cases. One receiver is
+allocated only after the owned argument arrives. The trace follows base
+field, base body, derived field, derived body. Changing only the
+super-argument offset changes the same destination fields from [9,21] to
+[11,23], with unchanged ordering. Cross-owner receipts and a shape-valid
+artifact for the other registration are refused. Rejected delivery exits
+before allocation, and only scalar results and event labels are returned.

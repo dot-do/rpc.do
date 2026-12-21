@@ -926,3 +926,6 @@ rpc	c0c7e0a35f3faee7ed6fa1d6dfb2c57413552244	experiments/durable-follow-up/names
 rpc	2711f37f1cc9a4813e49e32813a4d9260a861f20	experiments/durable-follow-up/portable-class.mjs	class-wire/portable-class.mjs
 rpc	5c907cf0f3941a45d02ae00c83b39625d9523bd5	experiments/durable-follow-up/portable-ts.mjs	class-wire/portable-ts.mjs
 rpc	5c907cf0f3941a45d02ae00c83b39625d9523bd5	experiments/durable-follow-up/portable-esm.mjs	class-wire/portable-esm.mjs
+rpc	2c939c025a34c008722c03cda02583d2c9f45e50	experiments/durable-follow-up/portable-class.mjs	derived-wire/portable-class.mjs
+rpc	376f6edeb42a2648f2a745d4fccc03dba2971128	experiments/durable-follow-up/portable-ts.mjs	derived-wire/portable-ts.mjs
+rpc	376f6edeb42a2648f2a745d4fccc03dba2971128	experiments/durable-follow-up/portable-esm.mjs	derived-wire/portable-esm.mjs
