@@ -32,21 +32,8 @@ const fixture = {
 const clone = (value) => JSON.parse(JSON.stringify(value))
 
 test('typed optional access preserves null receiver, missing own field and own null across checkpoints', async () => {
-  const scratch = mkdtempSync(join(root, '.typed-nullish-'))
-  try {
-    for (const name of [
-      'portable-pause.mjs', 'portable-loop-shape.mjs', 'portable-helper-location.mjs',
-      'portable-eager-lowering.mjs', 'portable-operators.mjs', 'portable-completion.mjs',
-      'portable-function-port.mjs', 'portable-step-state.mjs', 'portable-promise-reaction.mjs',
-      'settled-aggregate.mjs', 'promise-reaction.mjs',
-    ]) {
-      const bytes = execFileSync('git', ['--no-replace-objects', 'show', revision + ':' + prefix + name],
-        { cwd: root, timeout: 2000, maxBuffer: 131072 })
-      writeFileSync(join(scratch, name), bytes, { flag: 'wx' })
-    }
-    const { lowerPause } = await import(pathToFileURL(join(scratch, 'portable-pause.mjs')))
-    const { scalarReplyFormat, startExplicitState, stepExplicitState, startSteppedPauseFunction, resumeSteppedPauseFunction } =
-      await import(pathToFileURL(join(scratch, 'portable-step-state.mjs')))
+  await withBackend(revision, async ({ lowerPause, scalarReplyFormat, stepExplicitState,
+    startSteppedPauseFunction, resumeSteppedPauseFunction }) => {
     const options = { functionPort: true, settledAwait: true }
     const lower = (sources) => {
       const result = emitTypeScriptModuleArtifact(sources)
@@ -93,7 +80,77 @@ test('typed optional access preserves null receiver, missing own field and own n
         .replace('a?.missing ??', expr + ' ??') })
       assert.throws(() => lowerPause(rejected, options), /Outside/)
     }
+  })
+})
+
+async function withBackend(revision, check) {
+  const scratch = mkdtempSync(join(root, '.typed-optional-'))
+  try {
+    for (const name of [
+      'portable-pause.mjs', 'portable-loop-shape.mjs', 'portable-helper-location.mjs',
+      'portable-eager-lowering.mjs', 'portable-operators.mjs', 'portable-completion.mjs',
+      'portable-function-port.mjs', 'portable-step-state.mjs', 'portable-promise-reaction.mjs',
+      'settled-aggregate.mjs', 'promise-reaction.mjs',
+    ]) {
+      const bytes = execFileSync('git', ['--no-replace-objects', 'show', revision + ':' + prefix + name],
+        { cwd: root, timeout: 2000, maxBuffer: 131072 })
+      writeFileSync(join(scratch, name), bytes, { flag: 'wx' })
+    }
+    const { lowerPause } = await import(pathToFileURL(join(scratch, 'portable-pause.mjs')))
+    const { scalarReplyFormat, startExplicitState, stepExplicitState, startSteppedPauseFunction, resumeSteppedPauseFunction } =
+      await import(pathToFileURL(join(scratch, 'portable-step-state.mjs')))
+    await check({ lowerPause, scalarReplyFormat, startExplicitState, stepExplicitState,
+      startSteppedPauseFunction, resumeSteppedPauseFunction })
   } finally {
     rmSync(scratch, { recursive: true, force: true })
   }
+}
+
+test('typed computed optional access skips the awaited key when the receiver is null', async () => {
+  await withBackend('fb3094c0d47500f63a72d606c9819c6e86fbfa70', async ({
+    lowerPause, startSteppedPauseFunction, resumeSteppedPauseFunction,
+  }) => {
+    const typed = `
+      import type { Score } from "./types.js";
+      declare function observe(value: number): void;
+      declare function pause(label: "key"): Promise<number>;
+      export async function run(cell: number): Promise<number> {
+        try {
+          const a: Score = { score: 41 }, b: Score = a;
+          return b?.[(cell = cell + await pause("key")) < 10 ? "score" : "missing"] ?? 99;
+        } finally { observe(cell); }
+      }`;
+    const emit = (source) => {
+      const result = emitTypeScriptModuleArtifact({ ...fixture, './entry.ts': source })
+      const { entry, javascript } = clone(result.moduleArtifact)
+      assert.deepEqual(Object.keys(javascript), ['./entry.js'])
+      assert.ok(result.checkerGraph.semanticInputs.virtualSources.includes('./types.ts'))
+      return javascript[entry]
+    }
+    const options = { functionPort: true, settledAwait: true }
+    const js = emit(typed)
+    assert.match(js, /b\?\.\[\(cell = cell \+ await pause\("key"\)\) < 10 \? "score" : "missing"\] \?\? 99/)
+    for (const [present, keyReply, expectedReturn, expectedCell] of [
+      [false, null, 99, 4], [true, 3, 41, 7], [true, 8, 99, 12],
+    ]) {
+      const input = present ? js : emit(typed.replace(
+        'return b?.[', 'return (null as Score | null)?.['))
+      if (!present) assert.match(input, /null\)?\?\.\[/)
+      const plan = clone(lowerPause(input, options))
+      let next = startSteppedPauseFunction(plan, 4)
+      if (present) {
+        assert.equal(next.label, 'key')
+        next = resumeSteppedPauseFunction(plan, clone(next.checkpoint), {
+          kind: 'resolve', value: keyReply, step: next.step,
+        })
+      }
+      assert.deepEqual(next, { result: { kind: 'return', value: expectedReturn },
+        observations: [expectedCell] })
+    }
+
+    const dynamic = emit(typed.replace('Promise<number>;','Promise<"score" | "missing">;')
+      .replace('(cell = cell + await pause("key")) < 10 ? "score" : "missing"', 'await pause("key")'))
+    assert.match(dynamic, /b\?\.\[await pause\("key"\)\]/)
+    assert.throws(() => lowerPause(dynamic, options), /Outside/)
+  })
 })
