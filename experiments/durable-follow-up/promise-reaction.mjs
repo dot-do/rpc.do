@@ -86,6 +86,13 @@ function computedInputRejected([ok,value,stages]){
 export function validComputedAggregateProgram(mode, inputs, selector){
   if(!validComputedAll(inputs))return false
   if(mode==='race')return selector===null
+  if(mode==='any'){
+    const allRejected=inputs.every(computedInputRejected)
+    // Raw AggregateError cannot escape the module contract.
+    return selector===null?!allRejected:allRejected&&Array.isArray(selector)&&
+      (selector.length===2&&selector[0]==='catch-reason'&&[0,1].includes(selector[1])||
+       selector.length===1&&selector[0]==='catch-is-aggregate-error')
+  }
   if(mode!=='allSettled'||!Array.isArray(selector)||![0,1].includes(selector[0]))return false
   if(selector.length===3)return selector[1]==='status'&&selector[2]==='fulfilled'
   return selector.length===2&&selector[1]===(computedInputRejected(inputs[selector[0]])?'reason':'value')

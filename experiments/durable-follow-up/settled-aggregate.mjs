@@ -128,7 +128,8 @@ export function bindingProjectionMode(inputs, selector, statusOnly = false) {
 // completion. This consumes the reducer's private data payload, not a
 // caller-supplied language object.
 export function projectComputedAggregateScalar(mode,payload,selector){
-  if(mode==='race'&&selector===null&&Number.isInteger(payload))return payload
+  if((mode==='race'&&selector===null||mode==='any'&&(selector===null||selector?.[0]==='catch-reason'))&&Number.isInteger(payload))return payload
+  if(mode==='any'&&Array.isArray(selector)&&selector[0]==='catch-is-aggregate-error'&&typeof payload==='boolean')return payload
   if(Array.isArray(payload)&&payload.length===2){
     if(mode==='all'&&[0,1].includes(selector)&&payload.every(Number.isInteger))return payload[selector]
     if(mode==='allSettled'&&Array.isArray(selector)&&[0,1].includes(selector[0])){
@@ -139,4 +140,12 @@ export function projectComputedAggregateScalar(mode,payload,selector){
     }
   }
   throw Error('Invalid computed aggregate projection')
+}
+
+export function projectComputedAnyRejection(payload,selector){
+  if(payload?.name!=='AggregateError'||!Array.isArray(payload.errors)||payload.errors.length!==2||!payload.errors.every(Number.isInteger))
+    throw Error('Invalid internal computed any rejection')
+  if(selector?.[0]==='catch-is-aggregate-error')return true
+  if(selector?.[0]==='catch-reason'&&[0,1].includes(selector[1]))return payload.errors[selector[1]]
+  throw Error('Invalid computed any rejection projection')
 }

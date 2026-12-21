@@ -1,6 +1,6 @@
 import { validOwnedThenable, resolveOwnedThenable, invokeOwnedThenable, hasOwnedNestedResolution } from './owned-thenable.mjs'
-import { reduceSettledAggregate, reducePendingAggregate, pendingAggregateSpec, pendingGroupSites, settledAggregateMode } from './settled-aggregate.mjs'
-import { boundedPromiseInteger, isScalarReaction, isBoundedScalarChain, isAdoptingScalarChain, isScalarFinalizer, isTwoSettledScalarInputs, transitionIntrinsicPromiseJob, validComputedAll, computedAllHandler } from './promise-reaction.mjs'
+import { reduceSettledAggregate, reducePendingAggregate, pendingAggregateSpec, pendingGroupSites, settledAggregateMode, projectComputedAnyRejection } from './settled-aggregate.mjs'
+import { boundedPromiseInteger, isScalarReaction, isBoundedScalarChain, isAdoptingScalarChain, isScalarFinalizer, isTwoSettledScalarInputs, transitionIntrinsicPromiseJob, validComputedAll, computedAllHandler, validComputedAggregateProgram } from './promise-reaction.mjs'
 
 // Experimental scheduler oracle, not a wire admission/execution path.
 // Closed inert operations only: observe scalar, and at most one modeled await.
@@ -54,8 +54,9 @@ export function createSccTransitionStepper(entry, records, execute, splitReactio
         awaits++
         continue
       }
-      if(Array.isArray(op)&&op[0]==='promise-computed-aggregate-bind'&&op.length===4&&execute&&splitReactions&&
-          !manualReplies&&['allSettled','race'].includes(op[3])&&validComputedAll(op[1])&&
+      if(Array.isArray(op)&&op[0]==='promise-computed-aggregate-bind'&&execute&&splitReactions&&
+          !manualReplies&&(op.length===4&&['allSettled','race'].includes(op[3])&&validComputedAll(op[1])||
+            op.length===5&&op[3]==='any'&&validComputedAggregateProgram('any',op[1],op[4]))&&
           Number.isInteger(op[2])&&op[2]>=0&&op[2]<body.length){
         awaits++
         continue
@@ -160,7 +161,7 @@ export function createSccTransitionStepper(entry, records, execute, splitReactio
         return
       } else if(op==='promise-computed-all-bind'||op==='promise-computed-aggregate-bind'){
         const legacy=op==='promise-computed-all-bind'
-        m.computedAggregate={binding:scalar,reactions:[],mode:legacy?'all':increment,legacy}
+        m.computedAggregate={binding:scalar,reactions:[],mode:legacy?'all':increment,legacy,catchSelector:onRejected}
         for(const [input,[fulfilled,seed,chain]] of value.entries()){
           jobs.push([m,fulfilled,legacy?'computed-all-then':'computed-aggregate-then',undefined,seed,input,chain[0],chain,0])
         }
@@ -398,7 +399,20 @@ export function createSccTransitionStepper(entry, records, execute, splitReactio
         const {completion}=reducePendingAggregate(aggregate.mode,reactions)
         aggregate.reactions=reactions
         transitions.push([job.kind,m.id,increment,ok,scalar])
-        if(completion)jobs.push([m,completion.fulfilled,'resume',++m.occurrences,completion.payload,aggregate.binding])
+        if(completion){
+          if(aggregate.mode==='any'&&aggregate.catchSelector){
+            aggregate.caught=completion
+            jobs.push([m,completion.fulfilled,'computed-any-catch'])
+          }else jobs.push([m,completion.fulfilled,'resume',++m.occurrences,completion.payload,aggregate.binding])
+        }
+      } else if(job.kind==='computed-any-catch'){
+        const aggregate=m.computedAggregate, completion=aggregate?.caught
+        if(!completion||aggregate.mode!=='any'||!aggregate.catchSelector||completion.fulfilled)
+          throw Error('Invalid computed any catch continuation')
+        delete aggregate.caught
+        const value=projectComputedAnyRejection(completion.payload,aggregate.catchSelector)
+        transitions.push(['computed-any-catch',m.id,...aggregate.catchSelector])
+        jobs.push([m,true,'resume',++m.occurrences,value,aggregate.binding])
       } else if(job.kind==='resolve-owned-thenable'){
         const reference=m.ownedThenReference
         if(!reference)throw Error('Owned thenable job lost its reference')

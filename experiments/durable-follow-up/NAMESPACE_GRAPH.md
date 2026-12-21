@@ -1537,3 +1537,15 @@ outcome of the first reaction; losing active work still drains without
 overwriting it. The export reader receives only the approved scalar, not
 the result array or its records. Computed any, arbitrary iterable/host
 Promise inputs and record escapes remain out of profile.
+
+The same computed-aggregate profile also admits `Promise.any` over two
+bounded intrinsic chains. A rejection records its slot but does not
+settle the result; the first fulfillment wins. When both computed
+inputs reject, the shared accumulator builds an internal AggregateError
+record ordered by input index, not reaction arrival. Source must use a
+bounded `.catch(error => error.errors[0|1])` or
+`.catch(error => error.name === 'AggregateError')` projection for this
+all-rejected form. The catch runs as a separate queued reaction before
+the await resumes. The error object and reasons array do not pass across
+the result port; only the verified Number or Boolean does. Raw errors,
+arbitrary Error introspection/callbacks and host deliveries are excluded.

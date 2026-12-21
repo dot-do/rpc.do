@@ -318,16 +318,40 @@ function boundAggregateProjection(source, statusOnly, computed=false, settledCom
   return [inputs, selector]
 }
 
+function parseComputedAnyCatch(callback){
+  check(ts.isArrowFunction(callback)&&!callback.modifiers?.length&&!callback.typeParameters?.length&&!callback.type&&
+    callback.parameters.length===1,'Expected owned bounded Promise.any rejection projection')
+  const [param]=callback.parameters
+  check(ts.isIdentifier(param.name)&&!param.dotDotDotToken&&!param.questionToken&&!param.initializer&&!param.type&&
+    !param.modifiers?.length,'Invalid Promise.any rejection binding')
+  const field=(node,property)=>ts.isPropertyAccessExpression(node)&&!node.questionDotToken&&ts.isIdentifier(node.expression)&&
+    node.expression.text===param.name.text&&node.name.text===property
+  const body=callback.body
+  if(ts.isBinaryExpression(body)&&body.operatorToken.kind===ts.SyntaxKind.EqualsEqualsEqualsToken&&
+      field(body.left,'name')&&ts.isStringLiteral(body.right)&&body.right.text==='AggregateError')return ['catch-is-aggregate-error']
+  check(ts.isElementAccessExpression(body)&&!body.questionDotToken&&field(body.expression,'errors')&&
+    ts.isNumericLiteral(body.argumentExpression)&&[0,1].includes(Number(body.argumentExpression.text)),
+    'Expected owned AggregateError scalar reason or name check')
+  return ['catch-reason',Number(body.argumentExpression.text)]
+}
+
 function lowerComputedAggregate(initializer){
   if(ts.isAwaitExpression(initializer)){
-    const call=initializer.expression,member=call.expression
+    let call=initializer.expression,selector=null
+    if(ts.isCallExpression(call)&&ts.isPropertyAccessExpression(call.expression)&&call.expression.name.text==='catch'){
+      check(!call.questionDotToken&&!call.expression.questionDotToken&&!call.typeArguments&&call.arguments.length===1,
+        'Invalid computed any catch')
+      selector=parseComputedAnyCatch(call.arguments[0])
+      call=call.expression.expression
+    }
+    const member=call.expression
     check(ts.isCallExpression(call)&&!call.questionDotToken&&!call.typeArguments&&ts.isPropertyAccessExpression(member)&&
-      !member.questionDotToken&&ts.isIdentifier(member.expression)&&member.expression.text==='Promise'&&member.name.text==='race'&&
-      call.arguments.length===1&&ts.isArrayLiteralExpression(call.arguments[0])&&call.arguments[0].elements.length===2,
-      'Expected two intrinsic computed race inputs')
-    const inputs=call.arguments[0].elements.map(input=>boundIntrinsicChain(input,false,true))
-    check(validComputedAggregateProgram('race',inputs,null),'Invalid computed race inputs')
-    return [inputs,null,'race']
+      !member.questionDotToken&&ts.isIdentifier(member.expression)&&member.expression.text==='Promise'&&
+      ['race','any'].includes(member.name.text)&&call.arguments.length===1&&ts.isArrayLiteralExpression(call.arguments[0])&&
+      call.arguments[0].elements.length===2,'Expected two intrinsic computed race or any inputs')
+    const inputs=call.arguments[0].elements.map(input=>boundIntrinsicChain(input,false,true)),mode=member.name.text
+    check(validComputedAggregateProgram(mode,inputs,selector),'Invalid computed aggregate inputs or catch projection')
+    return [inputs,selector,mode]
   }
   return [...boundAggregateProjection(initializer,false,true,true),'allSettled']
 }
