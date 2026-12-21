@@ -9978,3 +9978,127 @@ test('registered prototype replacement uses object identity even for equal value
     assert.deepEqual(observed,cases.map(({owner})=>owner))
   }finally{globalThis.fetch=saved}
 })
+
+test('owned cleanup preserves or overrides a pending source return over wire',async()=>{
+  const {execFileSync}=await import('node:child_process')
+  const {compileNamespaceSourceMapping:compile}=await load('closure-return-wire/linked-source-manifest.mjs')
+  const {createLinkedModuleStepper:stepper,requiredLinkedEnvelopeCapability:required}=await load('closure-return-wire/linked-module-envelope.mjs')
+  const dir='closure-return-wire/lexical-callable-fixtures/finally-return'
+  const entry='./entry.mjs',producer='./producer.mjs'
+  const sources=path=>Object.fromEntries([entry,producer,'./barrel.mjs','./side.mjs'].map(name=>[name,readFileSync(resolve(root,path,name),'utf8')]))
+  const original=sources(dir)
+  const {envelope:plan,manifest}=compile(original,entry),profile=required(plan)
+  assert.match(profile,/\+owned-finally\+pending-return$/)
+  const override=compile({...original,[producer]:readFileSync(resolve(root,dir,'producer-override.mjs'),'utf8')},entry)
+  assert.equal(required(override.envelope),profile)
+  for(const [m,style] of [[manifest,'finally'],[override.manifest,'finally-return']]){
+    const mapped=m.sites.find(({kind})=>kind==='factory-create')
+    assert.deepEqual(mapped.completion.pending,['return',['add',['read','local'],['read','reply']]])
+    assert.equal(mapped.completion.cleanup[0],style)
+  }
+  const modes=['preserve-ok','preserve-body','preserve-cleanup','override-ok','override-body','override-both']
+  const lane=(name)=>{
+    const [style,mode]=name.split('-')
+    return {style,mode,artifact:style==='preserve'?plan:override.envelope}
+  }
+  const exportRead={module:entry,export:'latest',type:'number',cell:entry+':latest'}
+  const options=mode=>({exportRead,fixtureReplies:[1,2].map(site=>{
+    const fulfilled=mode!=='both'&&mode!==(site===1?'body':'cleanup')
+    return {owner:producer,site,occurrence:site,fulfilled,...(fulfilled?{value:site===1?4:2}:{})}
+  })})
+  assert.throws(()=>stepper(plan,{exportRead,fixtureReplies:options('body').fixtureReplies.slice(0,1)}),/missing eligible owner/)
+  assert.throws(()=>compile({...original,[producer]:original[producer].replace('next + cleanup','missing(cleanup)')},entry),/bounded returning cleanup/)
+  const oldCompiler=await load('closure-finally-wire/linked-source-manifest.mjs')
+  const oldReader=await load('closure-finally-wire/linked-module-envelope.mjs')
+  const old=oldCompiler.compileNamespaceSourceMapping(sources('closure-finally-wire/lexical-callable-fixtures/finally'),entry).envelope
+  const legacy=oldReader.requiredLinkedEnvelopeCapability(old)
+  assert.equal(profile,legacy+'+pending-return')
+  const live=new Map(),published=[]
+  let requests=0
+  class Endpoint extends RpcTarget{
+    open(owner,reader,artifact,...extra){
+      assert.equal(extra.length,0,'no caller cleanup policy')
+      assert(modes.includes(owner)&&reader===profile&&!live.has(owner),'wrong cleanup reader or owner')
+      const configured=lane(owner)
+      assert.deepEqual(artifact,configured.artifact,'wrong cleanup artifact')
+      const receipt={owner,cursor:0,occurrence:0,site:0}
+      live.set(owner,{machine:stepper(configured.artifact,options(configured.mode)),receipt})
+      return receipt
+    }
+    advance(owner,receipt,...extra){
+      assert.equal(extra.length,0,'no caller cleanup state or result')
+      const state=live.get(owner)
+      assert(state?.receipt,'no owned cleanup continuation')
+      assert.deepEqual(receipt,state.receipt,'foreign or stale cleanup permit')
+      const record=state.machine.step()
+      if(!record){state.receipt=null;return {done:true}}
+      const wait=record.after.suspendedAwaits[0],frame=record.after.asyncClosureFrames[0]
+      state.receipt={owner,cursor:receipt.cursor+1,occurrence:wait?.occurrence??0,site:wait?frame?.site??0:0}
+      return {receipt:state.receipt,job:record.job.kind,at:[record.job.occurrence,record.job.site],
+        pending:frame?.bodyCompletion??null,capture:record.after.capturedParameters[0]?.value,
+        port:record.after.cells.find(({id})=>id===exportRead.cell).contents.kind,
+        visible:record.signals.filter(({kind})=>kind==='observe').map(({value})=>value.value)}
+    }
+    result(owner){
+      const out=live.get(owner).machine.result()
+      if(out.output)published.push(owner)
+      return out
+    }
+    earlier(){return oldReader.runLinkedModuleEnvelope(old,{exportRead,
+      fixtureReplies:options('ok').fixtureReplies})}
+  }
+  const saved=globalThis.fetch,endpoint=new Endpoint()
+  globalThis.fetch=(url,init)=>{requests++;return newHttpBatchRpcResponse(new Request(url,init),endpoint)}
+  try{
+    const rpc=RPC(http('https://fixture.invalid/owned-finally-return'))
+    await assert.rejects(async()=>rpc.open('preserve-ok',legacy,plan),/wrong cleanup reader or owner/)
+    await assert.rejects(async()=>rpc.open('preserve-ok',profile,override.envelope),/wrong cleanup artifact/)
+    await assert.rejects(async()=>rpc.open('preserve-ok',profile,plan,options('both')),/no caller cleanup policy/)
+    const before=requests
+    const opened=await Promise.all(modes.map(owner=>rpc.open(owner,profile,lane(owner).artifact)).concat(rpc.earlier()))
+    assert.equal(requests-before,1);assert.equal(opened.pop().output.value,16)
+    let edges=opened.map(receipt=>({receipt})),histories=modes.map(()=>[])
+    for(let i=0;i<3;i++){
+      edges=await Promise.all(edges.map(({receipt})=>rpc.advance(receipt.owner,receipt)))
+      edges.forEach((edge,n)=>histories[n].push(edge))
+    }
+    assert.deepEqual(edges.map(edge=>[edge.receipt.site,edge.receipt.occurrence,edge.capture,edge.port]),modes.map(()=>[2,2,7,'uninitialized']))
+    const causes=modes.map(owner=>options(lane(owner).mode).fixtureReplies[0].fulfilled?
+      {kind:'return',value:7}:{kind:'fixture-rejection',site:1})
+    assert.deepEqual(edges.map(edge=>copy(edge.pending)),causes)
+    const pending=edges[0]
+    await assert.rejects(async()=>rpc.advance('preserve-ok',edges[3].receipt),/foreign or stale cleanup permit/)
+    await assert.rejects(async()=>rpc.advance('preserve-ok',histories[0][0].receipt),/foreign or stale cleanup permit/)
+    await assert.rejects(async()=>rpc.advance('preserve-ok',pending.receipt,{kind:'return',value:19}),/no caller cleanup state or result/)
+    await assert.rejects(async()=>rpc.result('preserve-ok'),/queued jobs/)
+    assert.deepEqual(published,[])
+    for(const [i,edge] of edges.entries()){
+      let next=edge
+      for(let count=0;count<8;count++){
+        next=await rpc.advance(next.receipt.owner,next.receipt)
+        if(next.done)break
+        histories[i].push(next)
+      }
+      assert.equal(next.done,true)
+    }
+    const terminals=await Promise.all(modes.map(owner=>rpc.result(owner)))
+    assert.deepEqual(terminals.map(out=>out.output?.value),[7,undefined,undefined,5,5,undefined])
+    assert.deepEqual(terminals.map(out=>out.completion?.site),[undefined,1,2,undefined,undefined,2])
+    assert.deepEqual(published,['preserve-ok','override-ok','override-body'])
+    for(const [i,mode] of modes.entries()){
+      const sequence=histories[i],trace=[],checkpoints=[]
+      const deliveries=sequence.filter(edge=>edge.job==='deliver-namespace-fixture')
+      assert.deepEqual(deliveries.map(edge=>edge.at),[[1,1],[2,2]])
+      assert.deepEqual(copy(deliveries[1].pending),causes[i])
+      assert.equal(sequence.filter(edge=>edge.job==='resume-async-closure-caller').length,1)
+      for(const edge of sequence){
+        if(edge.job==='deliver-namespace-fixture')checkpoints.push([...trace])
+        trace.push(...edge.visible)
+      }
+      const native=JSON.parse(execFileSync('node',['--max-old-space-size=32',resolve(root,dir,'native.mjs'),lane(mode).mode,lane(mode).style],
+        {timeout:2000,maxBuffer:8192,env:{PATH:process.env.PATH}}))
+      assert.deepEqual({trace,checkpoints,awaits:2,...(terminals[i].output?{latest:terminals[i].output.value}:{reason:terminals[i].completion.site===1?'body':'cleanup'})},native)
+      assert.equal(sequence.at(-1).capture,7)
+    }
+  }finally{globalThis.fetch=saved}
+})

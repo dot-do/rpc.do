@@ -1317,3 +1317,15 @@ Node control and wire return only scalars; no raw object, prototype or
 authority escapes. Alternate exact registrations and caller-proposed
 prototypes are refused; prior Reflect.get and descriptor readers run
 in the same batch.
+
+### Pending source return and awaited override
+
+Exact `5db81769` adds a distinct pending-return capability. Both
+variants retain source return 7 (or a rejection at body site 1) while
+the export cell remains uninitialized. A fulfilled ordinary cleanup
+preserves return 7 or the rejection; an authored finally return
+substitutes 5 even for a pending body rejection. Cleanup rejection
+wins over both pending return and body rejection. All six native Node
+traces match, no captured parameter changes, and a caller cannot
+rewrite a pending completion or use another lane's cleanup permit.
+Prior `fd424425` body/finally still runs in the opening batch.
