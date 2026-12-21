@@ -537,3 +537,8 @@ The own-reference profile preserves two IDs even when both hold 4.
 Mutation through the link updates only the target to 7, retaining the
 other field at 4 and matching native observations. A forged equal-valued
 alternate target cannot resume or publish.
+
+The mixed heap cohort also checks the scoped Module intrinsic binding
+profile. Scalar await initializes or writes its defining cell only on a
+successful owned resume. Rejection retains TDZ or prior value; the parent
+stays pending until settlement and output matches the native fixture.

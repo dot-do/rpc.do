@@ -3464,12 +3464,30 @@ for(const reference of [false,true]) test(`bounded heap identity survives wire p
   const options={functionPort:true,settledAwait:true}
   const plan=lowerPause(source,options)
   const cap='fixture-function-heap-alias/1'
+  const {execFileSync}=await import('node:child_process')
+  const {compileStaticGraph:compile}=await load('two-chord/static-esm-graph.mjs')
+  const {linkedIntrinsicBindFormat:bindCap,linkedIntrinsicPromiseFormat:oldCap,lowerLinkedModuleEnvelope:lower,
+    createLinkedModuleStepper:stepper,describeLinkedModuleCapability:describe}=await load('two-chord/linked-module-envelope.mjs')
+  const names=['bind-init-ok','bind-init-reject','bind-write-ok','bind-write-reject']
+  const plans=reference?names.map((dir)=>lower(compile(Object.fromEntries(
+    ['c','watch','sibling','m0','m1','m2','m3'].map((m)=>['./'+m+'.js',
+      readFileSync(resolve(root,'two-chord/ring-esm-fixtures',dir,m+'.js'),'utf8')])),
+    './c.js',{asyncDag:'intrinsic-bind-scc',namespaces:true}))):[]
+  const port={module:'./c.js',export:'latest',cell:'./m1.js:val',type:'number'}
   const published=[]
   for(const unsupported of [source.replace('score:cell','get score(){return cell;}'),
     reference?source.replace('link:a','link:b'):source.replace('return a.score','return a')])assert.throws(()=>lowerPause(unsupported,options),/Outside/)
   let owner
   class Endpoint extends RpcTarget{
-    capabilities(){return [cap]}
+    capabilities(){return [cap,bindCap]}
+    module(plan){
+      assert.equal(describe(plan).capability,bindCap)
+      const m=stepper(plan,{exportRead:port}),jobs=[]
+      for(let job=m.step();job;job=m.step())jobs.push(job)
+      const result=m.result()
+      published.push(result)
+      return {jobs,result}
+    }
     start(version,input){
       assert.equal(version,cap)
       assert(!owner)
@@ -3492,7 +3510,7 @@ for(const reference of [false,true]) test(`bounded heap identity survives wire p
   globalThis.fetch=(url,init)=>newHttpBatchRpcResponse(new Request(url,init),endpoint)
   try{
     const rpc=RPC(http('https://fixture.invalid/heap-alias'))
-    assert.deepEqual(await rpc.capabilities(),[cap])
+    assert.deepEqual(await rpc.capabilities(),[cap,bindCap])
     await assert.rejects(async()=>rpc.start(cap,{score:4}),/Outside/)
     const edge=await rpc.start(cap,4)
     assert.equal(edge.label,'delta')
@@ -3524,8 +3542,24 @@ for(const reference of [false,true]) test(`bounded heap identity survives wire p
       finally{observations.push(cell)}
     }
     const expected={result:{kind:'return',value:await native(4)},observations}
-    assert.deepEqual(await rpc.resume(cap,copy(edge.checkpoint),reply),{heap:heap(reference?7:11),outcome:expected})
+    if(reference)await assert.rejects(async()=>rpc.module({...plans[0],format:oldCap}),/Invalid linked intrinsic awaited binding/)
+    assert.deepEqual(published,[])
+    const [heapResult,...bindings]=await Promise.all([rpc.resume(cap,copy(edge.checkpoint),reply),...plans.map((m)=>rpc.module(m))])
+    assert.deepEqual(heapResult,{heap:heap(reference?7:11),outcome:expected})
+    for(const [i,{jobs,result}] of bindings.entries()){
+      const before=i<2?{kind:'uninitialized'}:{kind:'number',value:1}
+      const read=(j)=>j.after.cells.find(({id})=>id===port.cell).contents
+      assert.deepEqual(jobs.map(({job})=>job.kind),['start','resume','settle'])
+      assert.deepEqual(read(jobs[0]),before)
+      assert.deepEqual(read(jobs[1]),i%2===0?{kind:'number',value:42}:before)
+      assert.equal(jobs[1].after.records.find(({id})=>id==='./m0.js').pending,1)
+      const native=JSON.parse(execFileSync('node',['--max-old-space-size=32',
+        resolve(root,'two-chord/ring-esm-fixtures/native-await-binding.mjs'),names[i]],
+        {timeout:2000,maxBuffer:8192,env:{PATH:process.env.PATH}}))
+      const {trace,output,...completion}=result
+      assert.deepEqual({...completion,observed:trace.map(([,v])=>v),...(output?{latest:output.value}:{})},native)
+    }
     await assert.rejects(async()=>rpc.resume(cap,copy(edge.checkpoint),reply),/no active owner/)
-    assert.deepEqual(published,[expected])
+    assert.deepEqual(published,[expected,...bindings.map(({result})=>result)])
   }finally{globalThis.fetch=saved}
 })
