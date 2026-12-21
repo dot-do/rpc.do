@@ -1967,3 +1967,33 @@ test('nullable scalar parameters preserve null, false and zero without invoking 
     [entry]: sources[entry].replace('b === null ? a + 10 : b === false ? a + 20 : b === true ? a + 30 : a + 40', 'a + b') }, entry),
   /bounded tuple callable/)
 })
+
+test('ordinary scalar functions return actual Boolean and null values through typed ESM exports', () => {
+  const files = new URL('./lexical-callable-fixtures/scalar-result/', import.meta.url), entry = './entry.mjs'
+  const sources = Object.fromEntries(['entry', 'side'].map(name => ['./' + name + '.mjs',
+    readFileSync(new URL(name + '.mjs', files), 'utf8')]))
+  const paired = compileNamespaceSourceMapping(sources, entry), { envelope } = paired
+  const manifest = verifyNamespaceSourceMapping(sources, entry, paired)
+  assert.match(manifest.capability, /\+bounded-typed-result\+/)
+  assert.deepEqual(manifest.sites.filter(site => site.kind === 'callable-call').map(site => site.result),
+    ['boolean', 'boolean', 'null', 'null', 'boolean'])
+  const native = JSON.parse(execFileSync('node', ['--max-old-space-size=32', fileURLToPath(new URL('native.mjs', files))],
+    { timeout: 2000, maxBuffer: 8192, env: { PATH: process.env.PATH } }))
+  for (const [key, type] of [['latest', 'null'], ['eligible', 'boolean']]) {
+    const options = { exportRead: { module: entry, export: key, type, cell: entry + ':' + key } }
+    const machine = createLinkedModuleStepper(envelope, options), steps = []
+    for (let r; (r = machine.step());) steps.push(r)
+    const result = machine.result()
+    assert.deepEqual(result.trace.map(([, value]) => value), native.trace)
+    assert.equal(result.output.value, native[key])
+    assert.deepEqual(steps.at(-1).after.cells.find(c => c.id === options.exportRead.cell).contents, { kind: type, value: native[key] })
+  }
+  assert.deepEqual(native, { trace: [9, true, false, null], latest: null, eligible: false })
+  const numericUse = sources[entry].replace('observe(decide(1))',
+    'const invalid = (n) => { const x = decide(n + 1); return x + 1 }; observe(invalid(0))')
+  assert.throws(() => compileNamespaceSourceMapping({ ...sources, [entry]: numericUse }, entry), /ordinary callee within depth 4/)
+  const forged = structuredClone(envelope)
+  const body = forged.modules.find(({ url }) => url === entry).steps.find(op => op[1] === entry + ':decide')[2]
+  body[2] = 'null-result'
+  assert.throws(() => createLinkedModuleStepper(forged), /linked defining callable declaration/)
+})

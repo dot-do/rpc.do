@@ -79,11 +79,12 @@ export function normalizeOrdinaryBody(b) {
 
 export function isBoundedExpressionBody(b) {
   if (!Array.isArray(b) || b[0] !== 'bounded-ordinary-expression') return false
-  const nullable = b[2] === 'nullable-second'
+  const nullable = b[2] === 'nullable-second', resultType = expressionResultType(b)
   if (nullable ? b.length !== 4 || !isTypedScalar(b[3]) || typeof b[3][1] !== 'boolean' :
+    resultType !== 'number' ? b.length !== 3 :
     (b.length !== 2 && !([3, 4, 5].includes(b.length) && b[2] === 2)) ||
     b.length >= 4 && !isPriorParameterDefault(b[3]) || b.length === 5 && !isLaterParameterRead(b[4])) return false
-  const arity = nullable ? 2 : b[2] ?? 1
+  const arity = nullable || b[2] === 2 ? 2 : 1
   let count = 0, writes = 0
   const check = (node, depth, locals = new Map(), tdz = null, caught = false) => {
     if (!Array.isArray(node) || depth > 6 || ++count > 24) return null
@@ -91,7 +92,7 @@ export function isBoundedExpressionBody(b) {
     const child = n => check(n, depth + 1, locals, tdz, caught)
     if (op === 'argument' && node.length === 1 && arity === 1 || op === 'number' && node.length === 2 && closureNumber(a)) return 'number'
     if (op === 'parameter' && node.length === 2 && arity === 2 && (a === 0 || a === 1)) return nullable && a === 1 ? 'nullable-scalar' : 'number'
-    if (isTypedScalar(node)) return 'literal-scalar'
+    if (isTypedScalar(node)) return node[1] === null ? 'null' : 'boolean'
     if (op === 'local' && node.length === 2 && typeof a === 'string' && locals.has(a) && a !== tdz) return 'number'
     if (['let', 'let-mutable'].includes(op) && node.length === 4 && closureArgumentName(a) && !locals.has(a) && child(c) === 'number')
       return check(d, depth + 1, new Map([...locals, [a, op === 'let-mutable']]), tdz, caught)
@@ -132,14 +133,17 @@ export function isBoundedExpressionBody(b) {
     if (node.length === 3 && op === 'call-tuple' && typeof a === 'string' && a.length > 0 && a.length <= 64 &&
         Array.isArray(c) && c.length <= 2 &&
         (c.length === 0 || (omittedParameter(c[0]) || child(c[0]) === 'number') &&
-          (c.length === 1 || ['number', 'literal-scalar'].includes(child(c[1]))))) return 'number'
+          (c.length === 1 || (child(c[1]) === 'number' || isTypedScalar(c[1]))))) return 'number'
     if (node.length === 3 && op === 'strict-scalar-equal' &&
-        child(a) === 'nullable-scalar' && ['literal-scalar', 'number'].includes(child(c))) return 'boolean'
+        child(a) === 'nullable-scalar' && (child(c) === 'number' || isTypedScalar(c))) return 'boolean'
     if (node.length === 3 && ['add', 'less'].includes(op) && child(a) === 'number' && child(c) === 'number') return op === 'less' ? 'boolean' : 'number'
-    if (node.length === 4 && op === 'choose' && child(a) === 'boolean' && child(c) === 'number' && child(d) === 'number') return 'number'
+    if (node.length === 4 && op === 'choose' && child(a) === 'boolean') {
+      const yes = child(c), no = child(d)
+      return yes === no && ['number', 'boolean', 'null'].includes(yes) ? yes : null
+    }
     return null
   }
-  return check(b[1], 0, new Map(), null, b[1]?.[0] === 'throw-number' ? 'root-number' : false) === 'number'
+  return check(b[1], 0, new Map(), null, b[1]?.[0] === 'throw-number' ? 'root-number' : false) === resultType
 }
 
 function containsLocalRead(node, name) {
@@ -149,6 +153,8 @@ const containsTdzRead = node => hasLocalOp(node, 'tdz-local')
 const isTypedScalar = node => Array.isArray(node) && node.length === 2 && node[0] === 'scalar' &&
   (node[1] === null || typeof node[1] === 'boolean')
 const nullableScalar = value => value === null || typeof value === 'boolean' || Number.isSafeInteger(value)
+const expressionResultType = body => body?.[2] === 'boolean-result' ? 'boolean' : body?.[2] === 'null-result' ? 'null' : 'number'
+export const ordinaryResultType = body => isBoundedExpressionBody(body) ? expressionResultType(body) : 'number'
 export const ordinaryNullable = body => isBoundedExpressionBody(body) && body[2] === 'nullable-second'
 const isParamZero = node => Array.isArray(node) && node.length === 2 && node[0] === 'parameter' && node[1] === 0
 const isNumericLiteral = node => Array.isArray(node) && node.length === 2 && node[0] === 'number' && closureNumber(node[1])
@@ -160,12 +166,12 @@ const isLaterParameterRead = node => Array.isArray(node) && node.length === 2 &&
 const omittedParameter = node => Array.isArray(node) && node.length === 1 && node[0] === 'omitted-parameter'
 export const ordinaryHasFirstDefault = body => isBoundedExpressionBody(body) && body.length === 5
 export const ordinaryHasDefault = body => isBoundedExpressionBody(body) && body.length >= 4
-export const ordinarySiteMatches = (cell, arity, tuple, missingFirst, nullableArg) => cell &&
+export const ordinarySiteMatches = (cell, arity, tuple, missingFirst, nullableArg) => cell && cell.ordinaryResult === 'number' &&
   (tuple ? cell.ordinaryArity === 2 && (!nullableArg || cell.ordinaryNullable) && (!missingFirst || cell.ordinaryFirstDefault) && (arity === 2 || cell.ordinaryDefault) :
     cell.ordinaryArity === arity)
-export const ordinaryArity = body => isBoundedExpressionBody(body) && body.length >= 3 ? 2 : 1
+export const ordinaryArity = body => isBoundedExpressionBody(body) && (body[2] === 2 || body[2] === 'nullable-second') ? 2 : 1
 export const usesParameterReferenceCatch = body => isBoundedExpressionBody(body) && hasLocalOp(body[1], 'catch-parameter-reference')
-export const usesOrdinaryTuple = body => isBoundedExpressionBody(body) && (body.length >= 3 || hasLocalOp(body[1], 'call-tuple'))
+export const usesOrdinaryTuple = body => isBoundedExpressionBody(body) && (ordinaryArity(body) === 2 || hasLocalOp(body[1], 'call-tuple'))
 export const usesOrdinaryRethrow = body => isBoundedExpressionBody(body) && hasLocalOp(body[1], 'throw-number-at')
 export const usesOrdinaryNormalFinally = body => isBoundedExpressionBody(body) && hasLocalOp(body[1], 'finally-normal')
 export const usesOrdinaryFinally = body => isBoundedExpressionBody(body) && (hasLocalOp(body[1], 'finally-return') || hasLocalOp(body[1], 'finally-normal'))
@@ -409,6 +415,9 @@ export function runBoundedOrdinaryCall(id, body, resolveEarlier, argument, deriv
     }
     try {
       const result = evaluate(tree)
+      const expected = ordinaryResultType(body)
+      if (!(expected === 'null' ? result === null : expected === 'boolean' ? typeof result === 'boolean' : Number.isSafeInteger(result)))
+        throw Error('Invalid typed ordinary result')
       events.push(['return', id, result])
       return result
     } catch (completion) {

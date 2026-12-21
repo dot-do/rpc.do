@@ -1,4 +1,4 @@
-import { isBoundedRecursiveBody, boundedRecursiveArgument, isBoundedOrdinaryLeaf, isBoundedOrdinaryCaller, boundedNumericCallable, ordinaryCallDepth, isBoundedOrdinaryPair, isBoundedOrdinaryChoice, isBoundedExpressionBody, ordinaryCallBudget, ordinaryCallees, ordinaryArity, ordinaryCallSites, ordinaryHasDefault, ordinaryHasFirstDefault, ordinaryNullable, ordinarySiteMatches } from './bounded-recursion.mjs'
+import { isBoundedRecursiveBody, boundedRecursiveArgument, isBoundedOrdinaryLeaf, isBoundedOrdinaryCaller, boundedNumericCallable, ordinaryCallDepth, isBoundedOrdinaryPair, isBoundedOrdinaryChoice, isBoundedExpressionBody, ordinaryCallBudget, ordinaryCallees, ordinaryArity, ordinaryCallSites, ordinaryHasDefault, ordinaryHasFirstDefault, ordinaryNullable, ordinaryResultType, ordinarySiteMatches } from './bounded-recursion.mjs'
 import { isClosureDelta, closureArgumentName, closureNumber, closureStageBindings } from './closure-transition.mjs'
 import { jsonModuleId, hasExactJsonAttribute, linkedJsonNamespacePolicy, prepareNamespaceJsonHost } from './json-import.mjs'
 import { createImportMetaRegistry } from './import-meta.mjs'
@@ -774,6 +774,26 @@ export function compileStaticGraph(sources, entry, { asyncDag = false, reexports
               ts.isStringLiteral(call.arguments[0]) && path(call.arguments[0].text), 'Expected entry-local literal bundle import')
             emit([dynamic === 'caught' || dynamic === 'branches' ? 'dynamic-import-catch' : 'dynamic-import', n, call.arguments[0].text])
           } else {
+            if (namespaceGraph && lexical === ts.NodeFlags.Const && ts.isArrowFunction(initializer) &&
+                initializer.parameters.length === 1 && (ts.isBinaryExpression(initializer.body) &&
+                  initializer.body.operatorToken.kind === ts.SyntaxKind.LessThanToken ||
+                  ts.isConditionalExpression(initializer.body) && [
+                    ts.SyntaxKind.NullKeyword, ts.SyntaxKind.TrueKeyword, ts.SyntaxKind.FalseKeyword,
+                  ].includes(initializer.body.whenTrue.kind) ||
+                  [ts.SyntaxKind.NullKeyword, ts.SyntaxKind.TrueKeyword, ts.SyntaxKind.FalseKeyword].includes(initializer.body.kind))) {
+              const parameter = initializer.parameters[0]
+              check(!initializer.modifiers?.length && !initializer.type && !initializer.typeParameters &&
+                ts.isIdentifier(parameter.name) && closureArgumentName(parameter.name.text) && parameter.name.text !== n &&
+                !parameter.dotDotDotToken && !parameter.initializer && !parameter.type && !parameter.questionToken &&
+                !parameter.modifiers?.length, 'Expected a bounded scalar result parameter')
+              const tree = boundedCallTree(initializer.body, parameter.name.text, n, 0, new Set(), defaultTuples)
+              const descriptor = ['boolean-result', 'null-result'].map(type => ['bounded-ordinary-expression', tree, type])
+                .find(isBoundedExpressionBody)
+              check(descriptor, 'Expected typed Boolean or null result')
+              bindings.push([n, false, modifiers.length !== 0])
+              emit(['eval-default-callable', descriptor, n])
+              continue
+            }
             if (namespaceGraph && lexical === ts.NodeFlags.Const &&
                 (ts.isArrowFunction(initializer) || ts.isFunctionExpression(initializer) && !initializer.asteriskToken &&
                   initializer.name?.text === n) && initializer.parameters.length === 2) {
@@ -1466,6 +1486,7 @@ function link(plan) {
       def.ordinaryDefault = ordinaryHasDefault(step[1])
       def.ordinaryFirstDefault = ordinaryHasFirstDefault(step[1])
       def.ordinaryNullable = ordinaryNullable(step[1])
+      def.ordinaryResult = ordinaryResultType(step[1])
       def.factory = factory ? step[1][0] === 'closure-choice' ? 'factory-call' : step[1][0] : null
       const asyncFactory = factory && step[1][0] === 'factory-call' && m.steps.find(([tag, descriptor, name]) =>
         tag === 'eval-default-callable' && name === step[1][1] && descriptor?.[0] === 'factory-create' && descriptor.length === 4)
