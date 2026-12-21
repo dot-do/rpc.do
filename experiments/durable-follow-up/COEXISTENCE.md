@@ -2294,3 +2294,7 @@ Exact `47a12895721e25e8e5e663cc1e4aab5e99a48d42` keeps a private helper callable
 ### Hoisted helper reads a live outer cell
 
 Exact `46a1863e94d880d5979a834e0c9fc443ff6b6623` proves the private helper observes the same live cell before and after the outer write, for both admitted argument cases. The native observable trace and output match local Cap’n Web; model call/write events and replay agree separately. No helper or cell handle escapes. The earlier nested declaration/lexical TDZ and module-level default-declaration plans remain exact in the mixed batch.
+
+### Capture TDZ versus callable TDZ
+
+The exact `a4de5f0af007b837b261f3a9d959b9117d784d43` reader models entering the already instantiated helper before its outer lexical read throws. An uninitialized callable binding instead throws without entering. Both native and wire observably report trace [9] and ReferenceError with no public export. The distinct helper entry and failure origin are model-only evidence, also replayed; they are not part of the wire result. Earlier live capture, nested declaration, and module hoisting plans stay exact. A separately valid reordered source cannot verify against the captured-TDZ artifact.
