@@ -1332,3 +1332,21 @@ Both Node and the portable path run cleanup exactly once.
 No arbitrary number/order of controls, thenables, external receipts,
 runtime host promises, new RPC commands or multi-module grants follow
 from this admission.
+
+The `ownedRecords:'owned-async-generator-queue'` successor (`/32`)
+admits a first next and three total controls, with exactly two nexts and
+one return. It retains /31's private instance, ordinal await order,
+bounded scalar arguments, and exact single-module scope. Source linking
+and receiver admission derive admissibility from the cardinality and
+remaining quotas, not from an enumerated tape. The shared Values v4
+scheduler now advances immediate steps off the current pending machine
+job and schedules a linked turn only for an await/yield/return reaction.
+Both /31 and /32 use that scheduler and the same async declaration
+lowerer as /30. The /31 reader still requires its original next,return,next
+tape.
+
+Native eight-pulse evidence for next,next,return distinguishes the
+second yield, queued return await, one finally, and eventual consumer
+delivery. For next,return,next, the same runtime settles the closed
+next in the return reaction. No change to the Values artifact format,
+transport commands, external authority, or admitted receiver count.

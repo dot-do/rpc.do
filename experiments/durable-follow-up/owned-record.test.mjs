@@ -1762,3 +1762,53 @@ test('queued direct async generator controls settle in FIFO with independent awa
     assert.deepEqual(await RPC(http('https://fixture.invalid/owned-record')).run({descriptor,envelope},port),result)
   }finally{globalThis.fetch=saved}
 })
+
+test('one queued async generator scheduler follows two admitted request tapes by head job and ordinal',async()=>{
+  const base=new URL('./lexical-callable-fixtures/owned-record/',import.meta.url),entry='./entry.mjs'
+  const port={exportRead:{module:entry,export:'latest',type:'number',cell:entry+':latest'}}
+  const compile=(source,mode='owned-async-generator-queue')=>
+    lowerLinkedModuleEnvelope(compileStaticGraph({[entry]:source},entry,{ownedRecords:mode}))
+  class Endpoint extends RpcTarget { run(request, options) { return runLinkedModuleDispatch(request, options) } }
+  const saved=globalThis.fetch
+  globalThis.fetch=(url,init)=>{
+    assert.equal(String(url),'https://fixture.invalid/owned-record')
+    return newHttpBatchRpcResponse(new Request(url,init),new Endpoint())
+  }
+  try{
+    for(const [fixture,methods,jobs,expected] of [
+      ['entry',['next','return','next'],['intrinsic','yield','return-await'],
+        [1,10,11,12,4,false,4,13,23,true,14,{kind:'undefined'},true,50,15]],
+      ['next-next-return',['next','next','return'],['intrinsic','yield','yield','return-await'],
+        [1,10,11,12,4,false,13,5,false,4,14,23,true,50,15,16,17]],
+    ]){
+      const source=readFileSync(new URL('async-generator-direct/'+fixture+'.mjs',base),'utf8')
+      const envelope=compile(source),descriptor=describeLinkedModuleCapability(envelope)
+      assert.equal(descriptor.capability,'portable-linked-module-owned-record/32')
+      const stepper=createLinkedModuleStepper(envelope,port),records=[]
+      for(let step;(step=stepper.step());)records.push(step)
+      const result=stepper.result(),signals=records.flatMap(r=>r.signals)
+      const native=JSON.parse(execFileSync('node',['--max-old-space-size=32',
+        fileURLToPath(new URL('native/async-generator-direct.mjs',base)),fixture],
+        {timeout:2000,maxBuffer:8192,env:{PATH:process.env.PATH}}))
+      assert.deepEqual(native,{trace:expected,latest:23})
+      assert.deepEqual({trace:result.trace.map(([,v])=>v),latest:result.output.value},native)
+      assert.deepEqual(records[0].signals.filter(s=>s.reaction==='queued').map(s=>s.request),methods)
+      assert(!records[0].signals.some(s=>s.kind==='owned-queued-async-settled'))
+      assert.deepEqual(records.filter(r=>r.job.kind==='owned-queued-async-turn').map(r=>r.job.reaction),jobs)
+      const settled=signals.filter(s=>s.kind==='owned-queued-async-settled')
+      assert.deepEqual(settled.map(s=>s.ticket),signals.filter(s=>s.kind==='owned-queued-async-delivered').map(s=>s.ticket))
+      assert.deepEqual(replayLinkedModulePrefix(envelope,{format:linkedReplayWitnessFormat,envelope,
+        prefix:JSON.parse(JSON.stringify(records))},port).result,result)
+      assert.deepEqual(await RPC(http('https://fixture.invalid/owned-record')).run({descriptor,envelope},port),result)
+      if(fixture==='next-next-return'){
+        assert.deepEqual(settled.map(s=>[s.done,s.value.value]),[[false,4],[false,5],[true,23]])
+        assert.throws(()=>compile(source,'owned-async-generator-direct'),/Invalid queued async generator operation/)
+        assert.throws(()=>compile(source.replace('generator.return(23)','generator.next(23)')),/Invalid queued async generator operation/)
+        assert.throws(()=>compile(source.replace('generator.next(88)','generator.return(88)')),/Invalid queued async generator operation/)
+        const downgrade=structuredClone(envelope)
+        downgrade.format='portable-linked-module-owned-record/31'
+        assert.throws(()=>createLinkedModuleStepper(downgrade,port),/Invalid linked queued async generator operation/)
+      }
+    }
+  }finally{globalThis.fetch=saved}
+})

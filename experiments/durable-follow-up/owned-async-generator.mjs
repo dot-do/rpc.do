@@ -88,28 +88,38 @@ export function createOwnedAsyncLoop(plan,input,{ enqueue, observe, signal, body
 
 // This is a source-derived admission automaton, not a queue grant.
 // The receiver independently replays it over the decoded instructions.
-const directKinds=['next','return','next']
-export function checkOwnedAsyncDirect(){
+const directRequestLimit=3
+const legacyKinds=['next','return','next']
+function admissibleDirectKind(kinds,kind,multipleTapes){
+  if(kinds.length>=directRequestLimit)return false
+  if(!multipleTapes)return kind===legacyKinds[kinds.length]
+  // Fixed first next, bounded cardinality and quotas, not a list of tapes.
+  if(!kinds.length)return kind==='next'
+  return kind==='next' ? kinds.filter(k=>k==='next').length<2 :
+    kind==='return' && !kinds.includes('return')
+}
+
+export function checkOwnedAsyncDirect(multipleTapes=false){
   let instance, awaitCount=0
-  const tickets=[]
+  const tickets=[], kinds=[]
   return {
     instance(id,input){if(instance!==undefined||!n(input))return false;instance=id;return true},
     request(id,source,kind,value){
-      if(tickets.length===3||!n(value)||instance===undefined||source!==instance||kind!==directKinds[tickets.length])return false
-      tickets.push(id);return true
+      if(!admissibleDirectKind(kinds,kind,multipleTapes)||!n(value)||instance===undefined||source!==instance)return false
+      kinds.push(kind);tickets.push(id);return true
     },
     await(ticket){
-      if(tickets.length!==3||awaitCount===3||tickets[awaitCount]!==ticket)return false
+      if(tickets.length!==directRequestLimit||awaitCount===directRequestLimit||tickets[awaitCount]!==ticket)return false
       awaitCount++;return true
     },
-    complete(){return awaitCount===3},
+    complete(){return awaitCount===directRequestLimit},
   }
 }
 
-export function createOwnedQueuedAsyncGenerator(plan,input,{enqueue,observe,signal,settled}){
+export function createOwnedQueuedAsyncGenerator(plan,input,{enqueue,observe,signal,settled,multipleTapes=false}){
   if(!validOwnedAsyncGenerator(plan,true,true)||!n(input))throw Error('Invalid queued async generator')
   let state=startAsyncGenerator(plan,input), expected=null
-  const tickets=[]
+  const tickets=[], kinds=[]
   function schedule(kind){
     if(expected)throw Error('A queued async generator reaction already exists')
     expected=kind;enqueue(kind)
@@ -124,31 +134,40 @@ export function createOwnedQueuedAsyncGenerator(plan,input,{enqueue,observe,sign
     const result=state.results.at(-1)
     settled(tickets[result.id],{done:result.done,value:result.value?.kind==='undefined'?undefined:result.value})
   }
+  function drive(){
+    // All immediate operations run in the current turn; only an actual
+    // intrinsic await boundary schedules a new linked FIFO job. This is
+    // driven by the machine's current head job, not the source tape shape.
+    for(let fuel=0;fuel<8;fuel++){
+      const job=state.jobs[0]
+      if(!job){
+        if(state.frame.status==='await')schedule('intrinsic')
+        return
+      }
+      if(job.kind==='run-next'){event('tick');continue}
+      if(job.kind==='settle-next'){settle();continue}
+      if(job.kind==='yield-reaction'){schedule('yield');return}
+      if(job.kind==='run-return'){schedule('return-await');return}
+      throw Error('Outside admitted queued generator operation')
+    }
+    throw Error('Immediate async generator transition budget exceeded')
+  }
   return {
     submit(ticket,kind,value){
       const id=tickets.length
-      if(id>=3||kind!==directKinds[id]||!n(value))throw Error('Invalid direct async generator request')
-      tickets.push(ticket)
+      if(!admissibleDirectKind(kinds,kind,multipleTapes)||!n(value))throw Error('Invalid direct async generator request')
+      tickets.push(ticket);kinds.push(kind)
       event(kind,{id,value})
       signal('queued',state.frame.status,kind,state.queue.length)
-      if(id===0){event('tick');schedule('intrinsic')}
+      if(id===0)drive()
     },
     turn(kind){
       if(kind!==expected)throw Error('Stale queued async generator turn')
       expected=null;signal(kind,state.frame.status,null,state.queue.length)
-      if(kind==='intrinsic'){
-        event('intrinsic-reaction');event('tick');schedule('yield')
-      }else if(kind==='yield'){
-        event('tick');settle()
-        if(state.jobs[0]?.kind!=='run-return')throw Error('Missing queued return')
-        schedule('return-await')
-      }else if(kind==='return-await'){
-        event('tick');settle()
-        // When the queued return settles, DrainQueue finishes the already
-        // submitted next of the completed generator in the same reaction.
-        if(state.jobs[0]?.kind!=='run-next'||state.frame.status!=='done')throw Error('Missing queued closed next')
-        event('tick');settle()
-      }else throw Error('Unknown queued async generator turn')
+      if(kind==='intrinsic'){event('intrinsic-reaction');event('tick')}
+      else if(kind==='yield'||kind==='return-await')event('tick')
+      else throw Error('Unknown queued async generator turn')
+      drive()
     },
   }
 }
