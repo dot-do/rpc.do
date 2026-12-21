@@ -200,3 +200,53 @@ test('typed assertion erasure preserves grouping and the optional-chain TypeErro
     assert.throws(() => emitTypeScriptModuleArtifact(sources('(cell?.link).score')), /possibly 'undefined'/)
   })
 })
+
+test('typed awaited loop cleanup replaces a pending return or throw across a replay checkpoint', async () => {
+  await withBackend('3bc00dc80c9bfb6409c88ce2be64fc21512ab053', async ({
+    lowerPause, startSteppedPauseFunction, resumeSteppedPauseFunction,
+  }) => {
+    // Native-model outcomes: break exits after the first cleanup; continue loops
+    // twice. In both cases outer finally observes the final value of cell.
+    for (const [abrupt, jump, stops, value, observations] of [
+      ['return', 'break', 1, 11, [21, 1]],
+      ['throw', 'continue', 2, 12, [21, 22, 2]],
+    ]) {
+      const sources = {
+        ...fixture,
+        './types.ts': 'export type Count = number; export type Cleanup = "cleanup";',
+        './entry.ts': `
+          import type { Count, Cleanup } from "./types.js";
+          declare function observe(value: Count): void;
+          declare function pause(label: Cleanup): Promise<Count>;
+          export async function run(cell: Count): Promise<Count> {
+            try {
+              while (cell < 2) {
+                cell = cell + 1;
+                try { ${abrupt} cell; }
+                finally { observe(await pause("cleanup")); ${jump}; }
+              }
+              return cell + 10;
+            } finally { observe(cell); }
+          }`,
+      }
+      const artifact = clone(emitTypeScriptModuleArtifact(sources).moduleArtifact)
+      assert.deepEqual(Object.keys(artifact.javascript), ['./entry.js'])
+      const javascript = artifact.javascript[artifact.entry]
+      assert.doesNotMatch(javascript, /Count|Cleanup|import|declare/)
+      assert.ok(javascript.includes(`${abrupt} cell;`))
+      assert.ok(javascript.includes(`${jump};`))
+      const plan = clone(lowerPause(javascript, { functionPort: true }))
+      let edge = startSteppedPauseFunction(plan, 0)
+      for (let i = 1; i <= stops; i++) {
+        assert.equal(edge.label, 'cleanup')
+        assert.deepEqual(edge.checkpoint.loopPending, { record: { kind: abrupt, value: i }, target: null })
+        const reply = { kind: 'resolve', step: edge.step, value: 20 + i }
+        const bad = clone(edge.checkpoint)
+        bad.loopPending.record.value = 999
+        assert.throws(() => resumeSteppedPauseFunction(plan, bad, reply), /Outside/)
+        edge = resumeSteppedPauseFunction(plan, clone(edge.checkpoint), reply)
+      }
+      assert.deepEqual(edge, { result: { kind: 'return', value }, observations })
+    }
+  })
+})
