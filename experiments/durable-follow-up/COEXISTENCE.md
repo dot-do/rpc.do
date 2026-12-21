@@ -640,3 +640,12 @@ but stage never receives admission and no export is published. Two legal
 delivery orders and the rejection are compared with native Node. A held-out
 relay preserves the same dependency through a transitive synchronous module.
 Caller-supplied delivery grants and early or unreachable replies are refused.
+
+The caught bundle-import reader at exact `10133956` runs alongside the
+previous linked reader. Two separate invocations each evaluate one failing
+target once, distinguish another target failing with the same error kind,
+and preserve a successful cached namespace. The native witness confirms
+the Boolean comparisons and observable evaluation order. On the wire, only
+the job class and terminal scalar trace are returned, not an Error object
+or a token the caller could use as a settlement. This fixture does not
+grant ambient import or establish production owner authentication.

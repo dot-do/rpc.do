@@ -4279,3 +4279,87 @@ test('open SCC wire sessions isolate serial tail and root ownership across a mix
     assert.equal(published.length,plans.length)
   }finally{globalThis.fetch=saved}
 })
+
+test('caught bundle evaluation preserves failure and namespace identity in a mixed wire batch',async()=>{
+  const {execFileSync}=await import('node:child_process')
+  const {compileStaticGraph:compile}=await load('open-linked/static-esm-graph.mjs')
+  const {linkedDynamicCatchFormat:caught,requiredLinkedEnvelopeCapability:required,lowerLinkedModuleEnvelope:lower,
+    createLinkedModuleStepper:stepper}=await load('open-linked/linked-module-envelope.mjs')
+  const sources=Object.fromEntries(['entry','bad','other','good'].map((n)=>['./'+n+'.mjs',
+    readFileSync(resolve(root,'open-linked/dynamic-esm-fixtures/evaluation-cache',n+'.mjs'),'utf8')]))
+  const plan=lower(compile(sources,'./entry.mjs',{dynamic:'caught'}))
+  const ordinary=lower(compile({'./entry.mjs':'observe(40);'},'./entry.mjs',{dynamic:true}))
+  const plain=required(ordinary)
+  const entries={catchA:{plan,profile:caught},catchB:{plan,profile:caught},plain:{plan:ordinary,profile:plain}}
+  const running=new Map(),published=[]
+  let requests=0
+  class Endpoint extends RpcTarget{
+    capabilities(){return [plain,caught]}
+    start(owner,reader,submitted){
+      const assigned=entries[owner]
+      assert(assigned&&!running.has(owner),'invalid owner')
+      assert.equal(reader,assigned.profile,'wrong reader')
+      assert.equal(required(submitted),reader)
+      assert.deepEqual(submitted,assigned.plan,'unassigned operation')
+      running.set(owner,{machine:stepper(submitted),cursor:0})
+      return {owner,cursor:0}
+    }
+    advance(owner,ticket,...extras){
+      const scoped=running.get(owner)
+      assert(scoped&&!scoped.closed,'invalid owner')
+      assert.equal(extras.length,0,'no external outcome token')
+      assert.deepEqual(ticket,{owner,cursor:scoped.cursor},'wrong operation ticket')
+      const transition=scoped.machine.step()
+      if(transition){
+        // Inspection returns only public job class; neither receiver nor Error objects cross the wire.
+        return {ticket:{owner,cursor:++scoped.cursor},kind:transition.job.kind}
+      }
+      scoped.closed=true
+      const result=scoped.machine.result()
+      published.push(owner)
+      return {result}
+    }
+  }
+  const native=JSON.parse(execFileSync('node',['--max-old-space-size=32',
+    resolve(root,'open-linked/dynamic-esm-fixtures/native.mjs'),'evaluation-cache'],
+    {timeout:2000,maxBuffer:8192,env:{PATH:process.env.PATH}}))
+  const saved=globalThis.fetch,endpoint=new Endpoint()
+  globalThis.fetch=(url,init)=>{requests++;return newHttpBatchRpcResponse(new Request(url,init),endpoint)}
+  try{
+    const rpc=RPC(http('https://fixture.invalid/caught-import'))
+    assert.deepEqual(await rpc.capabilities(),[plain,caught])
+    await assert.rejects(async()=>rpc.start('catchA',plain,plan),/wrong reader/)
+    await assert.rejects(async()=>rpc.start('catchA',caught,ordinary))
+    const forged=copy(plan)
+    forged.modules.find((m)=>m.url==='./entry.mjs').steps.find((step)=>JSON.stringify(step).includes('./bad.mjs'))[2]='node:fs'
+    await assert.rejects(async()=>rpc.start('catchA',caught,forged))
+    assert.throws(()=>compile({...sources,'./entry.mjs':sources['./entry.mjs'].replace('./bad.mjs','node:fs')},
+      './entry.mjs',{dynamic:'caught'}))
+    assert.deepEqual(published,[])
+    const before=requests
+    const [a,b,p]=await Promise.all([rpc.start('catchA',caught,plan),rpc.start('catchB',caught,plan),rpc.start('plain',plain,ordinary)])
+    assert.equal(requests-before,1)
+    await assert.rejects(async()=>rpc.advance('catchA',b),/wrong operation ticket/)
+    await assert.rejects(async()=>rpc.advance('catchA',a,{kind:'ReferenceError',id:1}),/no external outcome token/)
+    await assert.rejects(async()=>rpc.advance('unknown',a),/invalid owner/)
+    assert.deepEqual(published,[])
+    const states=[a,b,p].map((ticket)=>({ticket,jobs:[]}))
+    for(let tick=0;tick<32&&states.some((x)=>!x.result);tick++){
+      const active=states.filter((x)=>!x.result)
+      const replies=await Promise.all(active.map(({ticket})=>rpc.advance(ticket.owner,ticket)))
+      for(const [i,reply] of replies.entries()){
+        if(reply.result)active[i].result=reply.result
+        else {active[i].ticket=reply.ticket;active[i].jobs.push(reply.kind)}
+      }
+    }
+    const expected={status:'ok',trace:[['./bad.mjs',2],['./other.mjs',5],['./entry.mjs',true],['./entry.mjs',false],
+      ['./good.mjs',7],['./entry.mjs',true]]}
+    assert.deepEqual(native,{status:'ok',observed:expected.trace.map(([,value])=>value)})
+    for(const state of states.slice(0,2)){
+      assert.deepEqual(state.result,expected)
+      assert.equal(state.jobs.filter((kind)=>kind==='import-catch').length,5)
+    }
+    assert.deepEqual(states[2].result,{status:'ok',trace:[['./entry.mjs',40]]})
+    assert.deepEqual(published.sort(),['catchA','catchB','plain'])
+  }finally{globalThis.fetch=saved}
+})
