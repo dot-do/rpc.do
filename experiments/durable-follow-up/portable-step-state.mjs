@@ -1,5 +1,5 @@
 import { reducePendingAggregate } from './settled-aggregate.mjs'
-import { admitSpecialNumber, decodeSpecialNumber, isSpecialNumber } from './portable-special-number.mjs'
+import { admitSpecialNumber, decodeSpecialNumber, isSpecialNumber, admitTaggedBigInt, decodeTaggedBigInt, isTaggedBigInt } from './portable-special-number.mjs'
 import { advanceArrayCursor, drainArrayCursor } from './portable-array-cursor.mjs'
 import { isDeepStrictEqual, types } from 'node:util'
 import { admitLoops, executionStepLimit, makeLoopPending, pauseOccurrence, reservedRaceStep } from './portable-loop-shape.mjs'
@@ -15,6 +15,7 @@ export const booleanReplyFormat = 'portable-boolean-reply/1'
 export const scalarReplyFormat = 'portable-scalar-reply/1'
 export const valueReplyFormat = 'portable-scalar-reply/2'
 export const exactValueReplyFormat = 'portable-scalar-reply/3'
+export const bigIntValueReplyFormat = 'portable-scalar-reply/4'
 const need = (ok) => { if (!ok) throw Error('Outside the explicit stack-state profile') }
 const exact = (v, keys) => v && typeof v === 'object' && Object.keys(v).sort().join() === keys
 const integer = (v) => Number.isSafeInteger(v) && Math.abs(v) <= 1_000_000 && !Object.is(v, -0)
@@ -22,7 +23,8 @@ const binary = new Set(['+', '-', '*', '%', '<', '==='])
 const shortCircuit = new Set(['&&', '||', '??'])
 const undefinedScalar = Object.freeze({kind:'portable-undefined'})
 const isUndefinedScalar = (value) => value === undefinedScalar
-const decodeSteppedScalar = value=>isUndefinedScalar(value)?undefined:decodeSpecialNumber(value)
+const decodeSteppedScalar = value=>isUndefinedScalar(value)?undefined:decodeTaggedBigInt(decodeSpecialNumber(value))
+const isTaggedNumber = value=>isSpecialNumber(value)||isTaggedBigInt(value)
 const pendingRequestOps = new Set(['awaitRaceRequests','awaitAnyRequests','awaitAllRequests','awaitAllSettledRequests'])
 const observeableBinding = (v) => integer(v) || v === null || typeof v === 'boolean' || isBoundedArrayLengthString(v)
 const validLabel = (v) => typeof v === 'string' && /^[a-z][a-z0-9-]{0,15}$/.test(v)
@@ -79,7 +81,7 @@ function admit(plan) {
       need((!joinDepth.has(index) || joinDepth.get(index) === depth) && Array.isArray(row))
       depths.set(index, depth)
       const [op, arg] = row
-      if (op === 'push' || op === 'await' || op === 'awaitBoolean' || op === 'awaitScalar' || op === 'awaitValue' || op === 'awaitExactValue') {
+      if (op === 'push' || op === 'await' || op === 'awaitBoolean' || op === 'awaitScalar' || op === 'awaitValue' || op === 'awaitExactValue' || op === 'awaitBigIntValue') {
         need(row.length === 2 && (op === 'push' ? integer(arg) || typeof arg === 'boolean' : validLabel(arg)))
         depth++
         continue
@@ -484,7 +486,7 @@ function leave(plan, state, completionRecord) {
     state.frame = frame('cleanup')
   } else {
     const result = state.pending === null ? completionRecord : afterCleanup(state.pending, completionRecord)
-    state.outcome = isSpecialNumber(result.value)&&['return','throw'].includes(result.kind)?
+    state.outcome = isTaggedNumber(result.value)&&['return','throw'].includes(result.kind)?
       {result,observations:state.tape}:finishFunction(result,state.tape,need)
     state.pending = null
     state.frame = null
@@ -517,10 +519,12 @@ function admitTypedReply(reply, step, profile) {
   const {format,kind,step:received,type,value}=Object.fromEntries(Object.entries(fields).map(([key,descriptor])=>[key,descriptor.value]))
   need(format === profile && kind === 'resolve' && received === step)
   if (profile === booleanReplyFormat) need(typeof value === 'boolean')
-  else if(profile===exactValueReplyFormat&&type==='number-special'){
+  else if(profile===bigIntValueReplyFormat&&type==='bigint'){
+    return Object.freeze({format,kind,step,type,value:admitTaggedBigInt(value,need)})
+  } else if([exactValueReplyFormat,bigIntValueReplyFormat].includes(profile)&&type==='number-special'){
     const tag=admitSpecialNumber(value,need)
     return Object.freeze({format,kind,step,type,value:tag})
-  } else if([valueReplyFormat,exactValueReplyFormat].includes(profile) && type === 'undefined'){
+  } else if([valueReplyFormat,exactValueReplyFormat,bigIntValueReplyFormat].includes(profile) && type === 'undefined'){
     need(value && typeof value === 'object' && !types.isProxy(value) &&
       [Object.prototype,null].includes(Object.getPrototypeOf(value)))
     const tag=Object.getOwnPropertyDescriptors(value)
@@ -528,7 +532,7 @@ function admitTypedReply(reply, step, profile) {
       Object.hasOwn(tag.kind,'value')&&tag.kind.value==='undefined')
     return Object.freeze({format,kind,step,type,value:Object.freeze({kind:'undefined'})})
   } else need(type === 'null' && value === null || type === 'boolean' && typeof value === 'boolean' ||
-    [valueReplyFormat,exactValueReplyFormat].includes(profile) && type==='number' && integer(value) ||
+    [valueReplyFormat,exactValueReplyFormat,bigIntValueReplyFormat].includes(profile) && type==='number' && integer(value) ||
     type === 'string' && (profile === scalarReplyFormat ? isBoundedArrayLengthString(value) : typeof value==='string'&&value.length<=128))
   return Object.freeze({format,kind,step,...(profile !== booleanReplyFormat ? {type} : {}),value})
 }
@@ -674,10 +678,10 @@ function advance(plan, state, reply) {
     state.steps++
     return null
   }
-  if (op === 'await' || op === 'awaitBoolean' || op === 'awaitScalar' || op === 'awaitValue' || op === 'awaitExactValue') {
+  if (op === 'await' || op === 'awaitBoolean' || op === 'awaitScalar' || op === 'awaitValue' || op === 'awaitExactValue' || op === 'awaitBigIntValue') {
     const step = pauseOccurrence(offset + pc, state.replies)
-    if (op === 'awaitBoolean' || op === 'awaitScalar' || op === 'awaitValue' || op === 'awaitExactValue') {
-      const profile=op === 'awaitBoolean' ? booleanReplyFormat : op === 'awaitScalar' ? scalarReplyFormat : op === 'awaitValue' ? valueReplyFormat : exactValueReplyFormat
+    if (op === 'awaitBoolean' || op === 'awaitScalar' || op === 'awaitValue' || op === 'awaitExactValue' || op === 'awaitBigIntValue') {
+      const profile=op === 'awaitBoolean' ? booleanReplyFormat : op === 'awaitScalar' ? scalarReplyFormat : op === 'awaitValue' ? valueReplyFormat : op === 'awaitExactValue' ? exactValueReplyFormat : bigIntValueReplyFormat
       if (reply === undefined) return {kind:'pause',label:arg,step,replyFormat:profile}
       const accepted=admitTypedReply(reply,step,profile)
       state.replies.push(accepted)
@@ -1003,7 +1007,7 @@ function advance(plan, state, reply) {
     else if (op === 'setCell') { need(!isUndefinedScalar(operands.at(-1))); state.cells.entry = operands.at(-1) }
     else if (op === 'observe') {
       const value=operands.pop()
-      if(isSpecialNumber(value)){need(state.tape.length<32);state.tape.push(value)}
+      if(isTaggedNumber(value)){need(state.tape.length<32);state.tape.push(value)}
       else observeScalar(state.tape,value,need)
     }
     else if (op === 'drop') operands.pop()
@@ -1045,6 +1049,7 @@ function advance(plan, state, reply) {
     } else if (binary.has(op)) {
       const right = operands.pop()
       const left = operands.pop()
+      need(op==='==='||!isTaggedBigInt(left)&&!isTaggedBigInt(right))
       const value = applyEagerOperator(op,decodeSteppedScalar(left),decodeSteppedScalar(right),need)
       need(integer(value) || typeof value === 'boolean')
       operands.push(value)

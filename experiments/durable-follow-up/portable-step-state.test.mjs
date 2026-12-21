@@ -3121,3 +3121,49 @@ test('interned Number tag identity is not ECMAScript strict numeric equality',as
   assert.equal(send(edge,secondType,second).result.value,expected)
  }
 })
+
+test('typed BigInt scalar retains exact decimal operand without Number coercion',async()=>{
+ const {bigIntValueReplyFormat,exactValueReplyFormat,startSteppedPauseFunction,resumeSteppedPauseFunction}=await import('./portable-step-state.mjs')
+ const format='portable-scalar-reply/4'
+ assert.equal(bigIntValueReplyFormat,format)
+ const opts={functionPort:true,settledAwait:true}
+ const tag=value=>({kind:'bigint',value})
+ const rows=[['bigint',tag('0'),0n],['bigint',tag('9007199254740993'),9007199254740993n],
+   ['bigint',tag('-9007199254740993'),-9007199254740993n],['number',0,0],['boolean',false,false],['null',null,null]]
+ const encode=value=>typeof value==='bigint'?tag(String(value)):value
+ const deliver=(plan,edge,type,value)=>resumeSteppedPauseFunction(plan,clone(edge.checkpoint),
+  {format,kind:'resolve',step:edge.step,type,value})
+ for(const op of ['&&','||','??','===']){
+  const plan=clone(lowerPause("export async function run(cell){try{cell=(await pauseBigIntValue('a')) "+op+
+    " (await pauseBigIntValue('b'));await pause('tail');return cell;}finally{observe(cell);}}",opts))
+  for(const left of rows)for(const right of rows){
+   const labels=[]
+   const pause=async name=>{labels.push(name);return (name==='a'?left:right)[2]}
+   const expected=op==='&&'?(await pause('a'))&&(await pause('b')):op==='||'?(await pause('a'))||(await pause('b')):
+     op==='??'?(await pause('a'))??(await pause('b')):(await pause('a'))===(await pause('b'))
+   const seen=[]
+   const send=(edge,[type,value])=>{assert.equal(edge.replyFormat,format);seen.push(edge.label);return deliver(plan,edge,type,value)}
+   let edge=send(startSteppedPauseFunction(plan,0),left)
+   if(edge.label==='b')edge=send(edge,right)
+   assert.deepEqual(labels,seen)
+   assert.equal(edge.label,'tail')
+   assert.deepEqual(resumeSteppedPauseFunction(plan,clone(edge.checkpoint),{kind:'resolve',step:edge.step,value:0}),
+     {result:{kind:'return',value:encode(expected)},observations:[encode(expected)]})
+  }
+ }
+ const one=clone(lowerPause("export async function run(cell){return await pauseBigIntValue('a');}",opts))
+ const start=startSteppedPauseFunction(one,0)
+ const special={kind:'number-special',value:'negative-zero'}
+ assert.deepEqual(deliver(one,start,'number-special',special).result.value,special)
+ let touched=false
+ assert.throws(()=>deliver(one,start,'bigint',{kind:'bigint',get value(){touched=true;return '1'}}),/Outside/)
+ assert.equal(touched,false)
+ for(const bad of [0n,0,'0',tag('-0'),tag('+1'),tag('01'),tag('1e9'),tag('1'.repeat(49)),{...tag('1'),extra:true}])
+   assert.throws(()=>deliver(one,start,'bigint',bad),/Outside/)
+ const old=clone(lowerPause("export async function run(cell){return await pauseExactValue('a');}",opts))
+ const older=startSteppedPauseFunction(old,0)
+ assert.throws(()=>resumeSteppedPauseFunction(old,older.checkpoint,
+  {format:exactValueReplyFormat,kind:'resolve',step:older.step,type:'bigint',value:tag('0')}),/Outside/)
+ const arithmetic=clone(lowerPause("export async function run(cell){return (await pauseBigIntValue('a'))+1;}",opts))
+ assert.throws(()=>deliver(arithmetic,startSteppedPauseFunction(arithmetic,0),'bigint',tag('1')),/Outside/)
+})

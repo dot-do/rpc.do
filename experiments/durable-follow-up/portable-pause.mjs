@@ -219,7 +219,7 @@ export function lowerPause(source, { functionPort = false, sync = false, settled
       need(settledIntrinsic(input, ['resolve','reject']))
       const start = instructions.length
       emit(instructions, input.arguments[0], depth + 1)
-      need(!instructions.slice(start).some(([op]) => op === 'await' || op === 'awaitBoolean' || op === 'awaitScalar' || op === 'awaitValue' || op === 'awaitExactValue' || op === 'callHelper' ||
+      need(!instructions.slice(start).some(([op]) => op === 'await' || op === 'awaitBoolean' || op === 'awaitScalar' || op === 'awaitValue' || op === 'awaitExactValue' || op === 'awaitBigIntValue' || op === 'callHelper' ||
         op === 'awaitAllIndex' || op === 'awaitAllSettledField' || op === 'awaitRace' || op === 'awaitAny' || isSettledAwait(op)))
       kinds.push(input.expression.name.text)
     }
@@ -452,7 +452,7 @@ export function lowerPause(source, { functionPort = false, sync = false, settled
         let bare=operand
         while(bare&&ts.isParenthesizedExpression(bare))bare=bare.expression
         const ownedValue=bare&&ts.isAwaitExpression(bare)&&ts.isCallExpression(bare.expression)&&
-          ts.isIdentifier(bare.expression.expression)&&['pauseValue','pauseExactValue'].includes(bare.expression.expression.text)&&
+          ts.isIdentifier(bare.expression.expression)&&['pauseValue','pauseExactValue','pauseBigIntValue'].includes(bare.expression.expression.text)&&
           cellName!=='undefined'&&!helperParameters.includes('undefined')
         if (operand && (ownedValue || ts.isPropertyAccessExpression(operand) && (operand.questionDotToken || nestedOptional(operand)))) {
           emit(instructions,operand,depth+1)
@@ -734,10 +734,10 @@ export function lowerPause(source, { functionPort = false, sync = false, settled
         }
       }
       if (settledAwait && ts.isCallExpression(call) && !call.questionDotToken && !call.typeArguments &&
-          ts.isIdentifier(call.expression) && ['pauseBoolean','pauseScalar','pauseValue','pauseExactValue'].includes(call.expression.text)) {
+          ts.isIdentifier(call.expression) && ['pauseBoolean','pauseScalar','pauseValue','pauseExactValue','pauseBigIntValue'].includes(call.expression.text)) {
         need(call.arguments.length === 1 && ts.isStringLiteral(call.arguments[0]) && validLabel(call.arguments[0].text))
-        const kinds={pauseBoolean:'awaitBoolean',pauseScalar:'awaitScalar',pauseValue:'awaitValue',pauseExactValue:'awaitExactValue'}
-        if(['pauseValue','pauseExactValue'].includes(call.expression.text))
+        const kinds={pauseBoolean:'awaitBoolean',pauseScalar:'awaitScalar',pauseValue:'awaitValue',pauseExactValue:'awaitExactValue',pauseBigIntValue:'awaitBigIntValue'}
+        if(['pauseValue','pauseExactValue','pauseBigIntValue'].includes(call.expression.text))
           need(cellName!==call.expression.text&&!helperParameters.includes(call.expression.text))
         instructions.push([kinds[call.expression.text],call.arguments[0].text])
         return
@@ -1340,7 +1340,7 @@ function validatePlan(plan, functionPort = false, settledAwait = false) {
       } else if (op.startsWith('heapComputed')) {
         need(functionPort && settledAwait && (op === 'heapComputedWrite' || op === 'heapComputedSelect' ? depth >= 1 : true))
         next(depth + (op === 'heapComputedSelect' ? -1 : op === 'heapComputedRead' ? 1 : 0))
-      } else if (['awaitBoolean','awaitScalar','awaitValue','awaitExactValue'].includes(op)) {
+      } else if (['awaitBoolean','awaitScalar','awaitValue','awaitExactValue','awaitBigIntValue'].includes(op)) {
         need(functionPort && settledAwait && row.length === 2 && validLabel(arg))
         next(depth+1)
       } else if (op === 'heapForward') {
