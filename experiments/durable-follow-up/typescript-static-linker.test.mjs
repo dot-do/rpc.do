@@ -536,3 +536,70 @@ test('unchanged typed ordinary Boolean and null functions publish through the ca
     rmSync(scratch, { recursive: true, force: true })
   }
 })
+
+test('typed ordinary strings retain exact Unicode values through canonical linked exports', async () => {
+  const revision = '9c4af1e6e509817b958da8fa51788e45889e7613'
+  const scratch = mkdtempSync(join(repository, '.typed-string-linker-'))
+  try {
+    for (const name of [
+      'linked-source-manifest.mjs', 'static-esm-graph.mjs', 'linked-module-envelope.mjs',
+      'closure-transition.mjs', 'bounded-recursion.mjs', 'json-import.mjs', 'import-meta.mjs',
+      'module-scalar.mjs', 'settled-aggregate.mjs', 'promise-reaction.mjs',
+      'reference-scc.mjs', 'language-completion.mjs',
+    ]) {
+      const bytes = execFileSync('git', ['--no-replace-objects', 'show',
+        revision + ':experiments/durable-follow-up/' + name], { cwd: repository, timeout: 2000, maxBuffer: 1048576 })
+      writeFileSync(join(scratch, name), bytes, { flag: 'wx' })
+    }
+    const { compileNamespaceSourceMapping, verifyNamespaceSourceMapping } =
+      await import(pathToFileURL(join(scratch, 'linked-source-manifest.mjs')))
+    const { runLinkedModuleEnvelope } = await import(pathToFileURL(join(scratch, 'linked-module-envelope.mjs')))
+    const decomposed = 'e\u0301😀'
+    const composed = 'é😀'
+    const typed = (right = composed) => `
+      import "./state.mjs";
+      import type { Count } from "./types.mjs";
+      declare function observe(value: Count | string | boolean): void;
+      const word = (n: Count): string => { observe(n); return n < 2 ? ${JSON.stringify(decomposed)} : ${JSON.stringify(right)}; };
+      const same = (n: Count): boolean => word(n + 0) === ${JSON.stringify(decomposed)} ? true : false;
+      observe(word(1)); observe(word(2)); observe(same(1)); observe(same(2));
+      export const latest: string = word(2);
+      export const eligible: boolean = same(1);
+    `
+    const emit = right => {
+      const { moduleArtifact } = emitTypeScriptModuleArtifact({
+        './entry.mts': typed(right), './state.mts': 'declare function observe(value: number): void; observe(9);',
+        './types.mts': 'export type Count = number;',
+      })
+      assert.deepEqual(Object.keys(moduleArtifact.javascript).sort(), ['./entry.mjs', './state.mjs'])
+      assert.doesNotMatch(moduleArtifact.javascript[moduleArtifact.entry], /declare|Count|: string|: boolean/)
+      return moduleArtifact
+    }
+    const { entry, javascript } = emit()
+    const paired = compileNamespaceSourceMapping(javascript, entry)
+    const manifest = verifyNamespaceSourceMapping(javascript, entry, paired)
+    assert.match(manifest.capability, /\+bounded-string-result\+bounded-typed-call\+bounded-typed-result\+/)
+    assert.deepEqual(manifest.sites.filter(site => site.kind === 'callable-call').map(site => site.result),
+      ['string', 'string', 'boolean', 'boolean', 'string', 'boolean'])
+    const trace = [9]
+    const word = n => { trace.push(n); return n < 2 ? decomposed : composed }
+    const same = n => word(n + 0) === decomposed
+    trace.push(word(1)); trace.push(word(2)); trace.push(same(1)); trace.push(same(2))
+    const native = { latest: word(2), eligible: same(1) }
+    assert.deepEqual(trace, [9, 1, decomposed, 2, composed, 1, true, 2, false, 2, 1])
+    assert.notEqual(decomposed, composed)
+    assert.equal(decomposed.normalize(), composed)
+    for (const [key, type] of [['latest', 'string'], ['eligible', 'boolean']]) {
+      const result = runLinkedModuleEnvelope(paired.envelope,
+        { exportRead: { module: entry, export: key, type, cell: entry + ':' + key } })
+      assert.deepEqual(result.trace.map(([, value]) => value), trace)
+      assert.equal(result.output.value, native[key])
+    }
+    for (const invalid of ['\uD800', 'x'.repeat(65)]) {
+      const artifact = emit(invalid)
+      assert.throws(() => compileNamespaceSourceMapping(artifact.javascript, artifact.entry), /Invalid bounded scalar string/)
+    }
+  } finally {
+    rmSync(scratch, { recursive: true, force: true })
+  }
+})
