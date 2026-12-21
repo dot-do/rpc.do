@@ -431,3 +431,35 @@ test('typed conditional reads only its selected branch while all AST arms are ad
   malformed.modules.find(({ url }) => url === './left.mjs').steps.find(([, , op]) => op?.[0] === 'factory-create')[2][2][3][3] = ['number', Infinity]
   assert.throws(() => createLinkedModuleStepper(malformed, options), /defining callable/)
 })
+
+test('nested async lexical let is initialized once; only the taken local statement runs', () => {
+  const files = new URL('./lexical-callable-fixtures/local/', import.meta.url)
+  const sources = Object.fromEntries(['entry', 'left', 'right'].map(name => ['./' + name + '.mjs',
+    readFileSync(new URL(name + '.mjs', files), 'utf8')]))
+  const entry = './entry.mjs', paired = compileNamespaceSourceMapping(sources, entry), { envelope } = paired
+  assert.match(requiredLinkedEnvelopeCapability(envelope), /\+scoped-local-program$/)
+  const manifest = verifyNamespaceSourceMapping(sources, entry, paired)
+  assert.deepEqual(manifest.sites.filter(({ kind }) => kind === 'factory-create').map(({ captureWrite }) => captureWrite.local), ['next', 'next'])
+  for (const reject of [false, true]) {
+    const options = { exportRead: { module: entry, export: 'latest', type: 'number', cell: entry + ':latest' },
+      fixtureReplyBatch: [{ owner: './right.mjs', occurrence: 1, fulfilled: !reject, ...(!reject ? { value: 9 } : {}) },
+        { owner: './left.mjs', occurrence: 1, fulfilled: true, value: 4 }] }
+    const machine = createLinkedModuleStepper(envelope, options), records = []
+    for (let rec; (rec = machine.step());) records.push(rec)
+    const result = machine.result()
+    const native = JSON.parse(execFileSync('node', ['--max-old-space-size=32',
+      fileURLToPath(new URL('native.mjs', files)), reject ? 'reject-right' : 'reverse', 'same-turn'],
+    { timeout: 2000, maxBuffer: 8192, env: { PATH: process.env.PATH } }))
+    assert.deepEqual({ trace: result.trace.map(([, value]) => value),
+      ...(result.output ? { latest: result.output.value } : { reason: 'fixture' }) },
+    { trace: native.trace, ...(native.latest !== undefined ? { latest: native.latest } : { reason: native.reason }) })
+    const writes = records.flatMap(({ signals }) => signals.filter(({ kind }) => kind === 'write-parameter-cell'))
+    const left = [{ kind: 'let', value: 2 }, { kind: 'set', value: 6 }], right = [{ kind: 'let', value: 9 }]
+    assert.deepEqual(writes.map(({ localWrites }) => localWrites), reject ? [left] : [right, left])
+    assert.deepEqual(records[4].after.capturedParameters.map(({ value }) => value), reject ? [13, 11] : [13, 20])
+  }
+  assert.throws(() => compileNamespaceSourceMapping({ ...sources,
+    './left.mjs': sources['./left.mjs'].replace('let next = delta', 'let next = next') }, entry), /bounded lexical factory/)
+  assert.throws(() => compileNamespaceSourceMapping({ ...sources,
+    './right.mjs': sources['./right.mjs'].replace('next + delta', 'outside(delta)') }, entry), /bounded lexical factory/)
+})

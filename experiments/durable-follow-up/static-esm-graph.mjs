@@ -190,25 +190,43 @@ function moduleName(node, defaults, quoted = false) {
   }
   return defaults && kind(node, 'Identifier') && node.text === 'default' ? 'default' : id(node)
 }
-function closureNumericTree(node, argument, reply, depth = 0) {
+function closureNumericTree(node, argument, reply, local, depth = 0) {
   if (depth > 12 || !node) return null
-  if (ts.isParenthesizedExpression(node)) return closureNumericTree(node.expression, argument, reply, depth + 1)
+  if (ts.isParenthesizedExpression(node)) return closureNumericTree(node.expression, argument, reply, local, depth + 1)
   if (ts.isNumericLiteral(node) && closureNumber(Number(node.text))) return ['number', Number(node.text)]
   if (ts.isIdentifier(node)) return node.text === argument ? ['read', 'argument'] :
-    node.text === reply ? ['read', 'reply'] : null
+    node.text === reply ? ['read', 'reply'] : node.text === local ? ['read', 'local'] : null
   if (ts.isConditionalExpression(node)) {
-    const test = closureNumericTree(node.condition, argument, reply, depth + 1)
-    const yes = closureNumericTree(node.whenTrue, argument, reply, depth + 1)
-    const no = closureNumericTree(node.whenFalse, argument, reply, depth + 1)
+    const test = closureNumericTree(node.condition, argument, reply, local, depth + 1)
+    const yes = closureNumericTree(node.whenTrue, argument, reply, local, depth + 1)
+    const no = closureNumericTree(node.whenFalse, argument, reply, local, depth + 1)
     if (test && yes && no) return ['choose', test, yes, no]
   }
   if (ts.isBinaryExpression(node) &&
       (node.operatorToken.kind === ts.SyntaxKind.PlusToken || node.operatorToken.kind === ts.SyntaxKind.LessThanToken)) {
-    const left = closureNumericTree(node.left, argument, reply, depth + 1)
-    const right = closureNumericTree(node.right, argument, reply, depth + 1)
+    const left = closureNumericTree(node.left, argument, reply, local, depth + 1)
+    const right = closureNumericTree(node.right, argument, reply, local, depth + 1)
     if (left && right) return [node.operatorToken.kind === ts.SyntaxKind.PlusToken ? 'add' : 'less', left, right]
   }
   return null
+}
+function closureLocalProgram(statements, argument, reply, capture, result) {
+  const [, declaration, control] = statements
+  const list = ts.isVariableStatement(declaration) && !declaration.modifiers?.length && declaration.declarationList
+  const binding = list && (list.flags & ts.NodeFlags.Let) && list.declarations.length === 1 && list.declarations[0]
+  const local = binding && ts.isIdentifier(binding.name) && !binding.type && !binding.exclamationToken && binding.name.text
+  if (!closureArgumentName(local) || [argument, reply, capture].includes(local)) return null
+  const tree = (node) => closureNumericTree(node, argument, reply, local)
+  function assignment(node) {
+    if (ts.isBlock(node)) node = node.statements.length === 1 ? node.statements[0] : null
+    const expr = node && ts.isExpressionStatement(node) && node.expression
+    return expr && ts.isBinaryExpression(expr) && expr.operatorToken.kind === ts.SyntaxKind.EqualsToken &&
+      ts.isIdentifier(expr.left) && expr.left.text === local ? tree(expr.right) : null
+  }
+  const assigned = ts.isIfStatement(control) ? !control.elseStatement && assignment(control.thenStatement) : assignment(control)
+  if (!assigned) return null
+  const effect = ts.isIfStatement(control) ? ['if-set', tree(control.expression), assigned] : ['set', assigned]
+  return ['local-program', argument, reply, local, [['let', tree(binding.initializer)], effect], tree(result)]
 }
 function namespacePath(node, quoted = false) {
   const reversed = []
@@ -538,8 +556,10 @@ export function compileStaticGraph(sources, entry, { asyncDag = false, reexports
               const inner = initializer.body, parameter = initializer.parameters[0]
               const asyncBody = ts.isArrowFunction(inner) && inner.modifiers?.length === 1 &&
                 inner.modifiers[0].kind === ts.SyntaxKind.AsyncKeyword && ts.isBlock(inner.body) &&
-                inner.body.statements.length === 2
-              const [awaitStatement, returnStatement] = asyncBody ? inner.body.statements : []
+                [2, 4].includes(inner.body.statements.length)
+              const statements = asyncBody ? inner.body.statements : []
+              const localBody = statements.length === 4
+              const awaitStatement = statements[0], returnStatement = statements[statements.length - 1]
               const decl = awaitStatement && ts.isVariableStatement(awaitStatement) && !awaitStatement.modifiers?.length &&
                 awaitStatement.declarationList.flags & ts.NodeFlags.Const && awaitStatement.declarationList.declarations.length === 1 &&
                 awaitStatement.declarationList.declarations[0]
@@ -557,19 +577,20 @@ export function compileStaticGraph(sources, entry, { asyncDag = false, reexports
               const hasFormal = asyncBody && formal && ts.isIdentifier(formal.name) && closureArgumentName(formal.name.text) &&
                 !formal.dotDotDotToken && !formal.type && !formal.questionToken && !formal.initializer && !formal.modifiers?.length &&
                 formal.name.text !== parameter?.name.text && result && ts.isBinaryExpression(result)
-              const legacyDelta = hasFormal &&
+              const legacyDelta = hasFormal && !localBody &&
                 (!replyName ? ts.isIdentifier(result.right) && result.right.text === formal.name.text :
                   replyName !== formal.name.text && replyName !== parameter.name.text && ts.isBinaryExpression(result.right) &&
                   result.right.operatorToken.kind === ts.SyntaxKind.PlusToken &&
                   ts.isIdentifier(result.right.left) && result.right.left.text === formal.name.text &&
                   ts.isIdentifier(result.right.right) && result.right.right.text === replyName)
               const candidate = hasFormal && replyName && replyName !== formal.name.text && replyName !== parameter.name.text &&
-                ['numeric-expression', formal.name.text, replyName, closureNumericTree(result.right, formal.name.text, replyName)]
+                (localBody ? closureLocalProgram(statements, formal.name.text, replyName, parameter.name.text, result.right) :
+                  ['numeric-expression', formal.name.text, replyName, closureNumericTree(result.right, formal.name.text, replyName)])
               const expressionDelta = candidate && isClosureDelta(candidate) ? candidate : null
               const argumentDelta = legacyDelta || expressionDelta
               const addition = result && ts.isBinaryExpression(result) &&
                 result.operatorToken.kind === ts.SyntaxKind.PlusEqualsToken &&
-                ts.isIdentifier(result.left) && result.left.text === parameter?.name.text && (!replyName && ts.isNumericLiteral(result.right) || argumentDelta)
+                ts.isIdentifier(result.left) && result.left.text === parameter?.name.text && (!localBody && !replyName && ts.isNumericLiteral(result.right) || argumentDelta)
               const plain = (arrow) => !arrow.modifiers?.length && !arrow.type && !arrow.typeParameters
               check(plain(initializer) && !modifiers.length && initializer.parameters.length === 1 &&
                 !parameter.dotDotDotToken && !parameter.type && !parameter.questionToken && !parameter.initializer &&
@@ -816,7 +837,7 @@ function link(plan) {
       const capture = namespaceGraph && step[0] === 'eval-default-callable' && tuple(step[1], 2) && step[1][0] === 'capture' && name(step[1][1])
       const factory = namespaceGraph && step[0] === 'eval-default-callable' && tuple(step, 3) && name(target) &&
         ((tuple(step[1], 2) || (tuple(step[1], 3) && number(step[1][2]) || tuple(step[1], 4) && !['pause', 'eval', 'arguments'].includes(step[1][1]) &&
-          [0, 1].includes(step[1][3]) && isClosureDelta(step[1][2]) && step[1][2]?.[1] !== step[1][1] && step[1][2]?.[2] !== step[1][1])) && step[1][0] === 'factory-create' && name(step[1][1]) ||
+          [0, 1].includes(step[1][3]) && isClosureDelta(step[1][2]) && step[1][2]?.[1] !== step[1][1] && step[1][2]?.[2] !== step[1][1] && (step[1][2]?.[0] !== 'local-program' || step[1][2][3] !== step[1][1]))) && step[1][0] === 'factory-create' && name(step[1][1]) ||
          tuple(step[1], 3) && step[1][0] === 'factory-call' && name(step[1][1]) && number(step[1][2]))
       check((factory || (named || tuple(step, 2)) && (number(step[1]) || capture)) && def && !def.callable &&
         (factory ? !def.mutable && (step[1][0] !== 'factory-create' || !def.exported) : named ? !def.exported && bounded(m.exports) && m.exports.some((item) =>

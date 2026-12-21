@@ -165,3 +165,13 @@ runtime evaluates the comparison and only the selected arm. The
 conditional profile's inspected write signals include ordered slot
 reads, making accidental evaluation of the dormant arm observable
 without running user code. Existing numeric-only signals stay unchanged.
+
+The constrained async closure body can now declare one nested numeric
+`let` **after** its fixture await, execute one assignment (optionally
+under an `if` guard), and return a capture update using the local. The
+same typed expression interpreter runs guards, initializers, sets and
+the final result; receiver admission types each statement, forbids
+self-read before initialization and requires all referenced slots in
+scope. Local sets appear in checked write evidence only when executed.
+This deliberately excludes scopes across another suspension, loops,
+arbitrary effects and pre-await control.

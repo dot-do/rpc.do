@@ -12,29 +12,44 @@ export function normalizeClosureDelta(value) {
   if (value.length === 3 && value[0] === 'argument-reply') {
     return { tree: ['add', ['read', 'argument'], ['read', 'reply']], argument: true, reply: true }
   }
-  if (value.length !== 4 || value[0] !== 'numeric-expression') return null
+  const local = value[0] === 'local-program'
+  if (local ? value.length !== 6 || !closureArgumentName(value[3]) || [value[1], value[2]].includes(value[3]) ||
+      !Array.isArray(value[4]) || value[4].length !== 2 : value.length !== 4 || value[0] !== 'numeric-expression') return null
   let nodes = 0, conditional = false
   const reads = new Set()
-  function walk(node, depth) {
+  function walk(node, depth, localReady = false) {
     if (depth > 4 || ++nodes > 15 || !Array.isArray(node)) return null
     if (node.length === 2 && node[0] === 'number') return closureNumber(node[1]) ? 'number' : null
+    if (node.length === 2 && node[0] === 'read' && node[1] === 'local') return localReady ? 'number' : null
     if (node.length === 2 && node[0] === 'read' && (node[1] === 'argument' || node[1] === 'reply')) {
       reads.add(node[1])
       return 'number'
     }
     if (node.length === 3 && (node[0] === 'add' || node[0] === 'less')) {
-      const left = walk(node[1], depth + 1), right = walk(node[2], depth + 1)
+      const left = walk(node[1], depth + 1, localReady), right = walk(node[2], depth + 1, localReady)
       return left === 'number' && right === 'number' ? (node[0] === 'less' ? 'boolean' : 'number') : null
     }
     if (node.length === 4 && node[0] === 'choose') {
       conditional = true
-      const test = walk(node[1], depth + 1), yes = walk(node[2], depth + 1), no = walk(node[3], depth + 1)
+      const test = walk(node[1], depth + 1, localReady), yes = walk(node[2], depth + 1, localReady), no = walk(node[3], depth + 1, localReady)
       return test === 'boolean' && yes === 'number' && no === 'number' ? 'number' : null
     }
     return null
   }
-  return walk(value[3], 0) === 'number' && reads.size === 2 ?
-    { tree: value[3], argument: true, reply: true, ...(conditional ? { conditional: true } : {}) } : null
+  if (local) {
+    const [initial, effect] = value[4]
+    if (!Array.isArray(initial) || initial.length !== 2 || initial[0] !== 'let' || walk(initial[1], 0) !== 'number' ||
+        !Array.isArray(effect)) return null
+    if (effect[0] === 'set') {
+      if (effect.length !== 2 || walk(effect[1], 0, true) !== 'number') return null
+    } else if (effect[0] === 'if-set') {
+      if (effect.length !== 3 || walk(effect[1], 0, true) !== 'boolean' || walk(effect[2], 0, true) !== 'number') return null
+      conditional = true
+    } else return null
+  }
+  const tree = local ? value[5] : value[3]
+  return walk(tree, 0, local) === 'number' && reads.size === 2 ?
+    { tree, argument: true, reply: true, ...(local ? { local: value[4] } : {}), ...(conditional ? { conditional: true } : {}) } : null
 }
 export const isClosureDelta = (value) => normalizeClosureDelta(value) !== null
 
@@ -45,12 +60,13 @@ export function stepClosureAddition(delta, captured, argument, completion, reply
       !['fulfill', 'reject'].includes(completion) ||
       (completion === 'fulfill' && model.reply ? !closureNumber(reply) : reply !== undefined)) throw Error('Invalid closure transition input')
   if (completion === 'reject') return { kind: 'reject' }
-  const reads = []
+  const reads = [], localWrites = []
+  let localValue
   function evaluate([op, left, right, alternate]) {
     if (op === 'number') return left
     if (op === 'read') {
       if (model.conditional) reads.push(left)
-      return left === 'argument' ? argument : reply
+      return left === 'argument' ? argument : left === 'reply' ? reply : localValue
     }
     if (op === 'choose') return evaluate(evaluate(left) ? right : alternate)
     if (op === 'less') return evaluate(left) < evaluate(right)
@@ -59,7 +75,16 @@ export function stepClosureAddition(delta, captured, argument, completion, reply
     if (!Number.isSafeInteger(value)) throw Error('Invalid modeled scalar addition')
     return value
   }
+  if (model.local) {
+    const [initial, effect] = model.local
+    localValue = evaluate(initial[1])
+    localWrites.push({ kind: 'let', value: localValue })
+    if (effect[0] === 'set' || evaluate(effect[1])) {
+      localValue = evaluate(effect[effect.length - 1])
+      localWrites.push({ kind: 'set', value: localValue })
+    }
+  }
   const value = captured + evaluate(model.tree)
   if (!Number.isSafeInteger(value)) throw Error('Invalid modeled scalar update')
-  return { kind: 'return', value, write: { before: captured, after: value }, ...(model.conditional ? { reads } : {}) }
+  return { kind: 'return', value, write: { before: captured, after: value }, ...(model.conditional ? { reads } : {}), ...(model.local ? { localWrites } : {}) }
 }
