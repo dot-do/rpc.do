@@ -1058,3 +1058,12 @@ accessor shares the batch. The registered wire route returns only
 projected flags, scalar values, caught-error indicators, and empty trace.
 Different flags, an invalid flag value, an external getter instruction
 or the wrong reader fail before execution, not as a language catch.
+
+Exact `b6c54c06` folds each owned scalar reply into its own immutable
+closure argument. Right 11+5+9 becomes 25 and left 7+2+4 becomes 13;
+right rejection leaves 11 while the independently fulfilled left still
+becomes 13. Both deliveries precede writes and both body writes precede
+publication. Native same-turn checkpoints and terminal traces match;
+the prior argument-only reader coexists. Invalid scalar payloads refuse
+at runner admission, and the transport rejects caller-supplied schedules
+or values and authentic but foreign same-shaped receipts.
