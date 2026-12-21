@@ -293,3 +293,13 @@ finally observation distinguish these paths. A forged prior reply is refused.
 Invalid typed host arguments fail checking; a matching declaration for an
 ungranted host call still fails portable lowering. This checkpoint concerns
 nullish coalescing only, not optional chaining.
+
+The pinned Values `f67c4528` profile now accepts the exact TS emit of
+single-level optional own access combined with nullish coalescing. A typed
+nullable receiver resolved to null and a missing own field compare equal
+to modeled undefined, while a present own field initialized to null
+compares equal to null only. Tampering an internal undefined operand into
+null fails replay. The missing field requests the fallback pause, producing
+the authored observation trace and return value. Computed and multistep
+optional accesses retain their syntax and are explicitly rejected. This
+tests internal semantics, not undefined return/transport representation.
