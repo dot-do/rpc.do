@@ -798,3 +798,13 @@ A body throw preserves its original value even when the close recipe
 throws. The iterator cursor, done/closed state, and repeated pause
 occurrences are replayed. General loop bindings, labels, and async
 iterator protocol are not modeled.
+
+The separate `portable-generator/1` profile recognizes an exported
+`function* run(cell)` with bounded yield statements, optional
+assignment of a resumed scalar, a scalar return, and one fixed
+finally observation. Each `portable-generator-control/1` request
+carries the exact owned step and a scalar `next` or `return` value.
+Calling return after suspension executes finally; returning before
+entry does not. Terminal next returns a tagged undefined result and
+does not advance state. Yield delegation, arbitrary callbacks,
+exception injection, and yielding from finally are unsupported.

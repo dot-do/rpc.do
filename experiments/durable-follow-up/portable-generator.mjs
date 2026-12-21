@@ -1,0 +1,128 @@
+import ts from 'typescript'
+import { isDeepStrictEqual, types } from 'node:util'
+import { applyEagerOperator } from './portable-operators.mjs'
+
+const planFormat='portable-generator/1'
+export const controlFormat='portable-generator-control/1'
+const stateFormat='portable-generator-state/1'
+const need=(ok)=>{if(!ok)throw Error('Outside the portable generator profile')}
+const scalar=(v)=>v===null||typeof v==='boolean'||Number.isSafeInteger(v)&&Math.abs(v)<=1_000_000&&!Object.is(v,-0)
+const noValue=Object.freeze({kind:'undefined'})
+const exact=(v,keys)=>v && typeof v==='object' && Object.keys(v).sort().join()===keys
+const ident=(node,name)=>node && ts.isIdentifier(node) && node.text===name
+
+export function lowerGenerator(source) {
+  need(typeof source==='string' && source.length<=512)
+  const file=ts.createSourceFile('generator.mjs',source,ts.ScriptTarget.ESNext,true,ts.ScriptKind.JS)
+  const [fn]=file.statements
+  need(!file.parseDiagnostics.length && file.statements.length===1 && ts.isFunctionDeclaration(fn) &&
+    fn.asteriskToken && ident(fn.name,'run') && fn.modifiers?.length===1 && fn.modifiers[0].kind===ts.SyntaxKind.ExportKeyword &&
+    !fn.type && !fn.typeParameters && fn.parameters.length===1)
+  const [param]=fn.parameters
+  need(ident(param.name,'cell') && !param.initializer && !param.type && !param.dotDotDotToken && !param.questionToken &&
+    !param.modifiers?.length && fn.body?.statements.length===1)
+  const [block]=fn.body.statements
+  need(ts.isTryStatement(block) && !block.catchClause && block.finallyBlock?.statements.length===1)
+  const end=block.finallyBlock.statements[0]
+  need(ts.isExpressionStatement(end) && ts.isCallExpression(end.expression) && !end.expression.questionDotToken &&
+    !end.expression.typeArguments && ident(end.expression.expression,'observe') &&
+    end.expression.arguments.length===1 && ident(end.expression.arguments[0],'cell'))
+  function expr(n,depth=0){
+    need(n && depth<=4)
+    if(ident(n,'cell')) return ['cell']
+    if(ts.isParenthesizedExpression(n)) return expr(n.expression,depth+1)
+    if(ts.isNumericLiteral(n) && /^(0|[1-9][0-9]{0,5})$/.test(n.getText()))return ['value',Number(n.text)]
+    if(n.kind===ts.SyntaxKind.NullKeyword)return ['value',null]
+    if(n.kind===ts.SyntaxKind.TrueKeyword||n.kind===ts.SyntaxKind.FalseKeyword)return ['value',n.kind===ts.SyntaxKind.TrueKeyword]
+    need(ts.isBinaryExpression(n) && n.operatorToken.kind===ts.SyntaxKind.PlusToken)
+    return ['+',expr(n.left,depth+1),expr(n.right,depth+1)]
+  }
+  const statements=block.tryBlock.statements
+  need(statements.length>=2 && statements.length<=4)
+  const code=statements.map((stmt,index)=>{
+    if(index===statements.length-1){need(ts.isReturnStatement(stmt));return ['return',expr(stmt.expression)]}
+    need(ts.isExpressionStatement(stmt))
+    let root=stmt.expression, stores=false
+    if(ts.isBinaryExpression(root)){
+      need(root.operatorToken.kind===ts.SyntaxKind.EqualsToken && ident(root.left,'cell'))
+      stores=true
+      root=root.right
+    }
+    need(ts.isYieldExpression(root)&&!root.asteriskToken)
+    return ['yield',expr(root.expression),stores]
+  })
+  const plan={format:planFormat,code}
+  admit(plan)
+  return plan
+}
+
+function admit(plan) {
+  need(exact(plan,'code,format') && plan.format===planFormat && Array.isArray(plan.code) && plan.code.length>=2 && plan.code.length<=4)
+  function term(n,depth=0){
+    need(Array.isArray(n)&&depth<=4)
+    if(n[0]==='cell')need(n.length===1)
+    else if(n[0]==='value')need(n.length===2 && scalar(n[1]))
+    else {need(n[0]==='+'&&n.length===3);term(n[1],depth+1);term(n[2],depth+1)}
+  }
+  for(const [index,row] of plan.code.entries()){
+    need(Array.isArray(row))
+    if(index===plan.code.length-1)need(row[0]==='return'&&row.length===2)
+    else need(row[0]==='yield'&&row.length===3&&typeof row[2]==='boolean')
+    term(row[1])
+  }
+}
+function admitControl(record,expectedStep) {
+  need(record && typeof record==='object' && !types.isProxy(record) &&
+    (Object.getPrototypeOf(record)===Object.prototype || Object.getPrototypeOf(record)===null))
+  const fields=Object.getOwnPropertyDescriptors(record)
+  const names=['format','kind','step','value']
+  need(Reflect.ownKeys(fields).length===names.length && names.every(k=>Object.hasOwn(fields,k)&&Object.hasOwn(fields[k],'value')&&fields[k].enumerable))
+  const [format,kind,step,value]=names.map(k=>fields[k].value)
+  need(format===controlFormat && (kind==='next'||kind==='return')&&step===expectedStep&&scalar(value))
+  return Object.freeze({format,kind,step,value})
+}
+
+const pin=(plan)=>JSON.stringify([plan.format,plan.code])
+const initial=(plan,input)=>({format:stateFormat,plan:pin(plan),input,frame:{pc:0,cell:input,status:'start'},journal:[],observations:[]})
+export function startGenerator(plan,input){
+  admit(plan);need(scalar(input));return initial(plan,input)
+}
+function transition(plan,state,control){
+  const frame=state.frame
+  const done=(value)=>({done:true,value})
+  if(frame.status==='done')return done(control.kind==='return'?control.value:noValue)
+  state.journal.push(control)
+  const finish=(value)=>{
+    if(frame.status!=='start')state.observations.push(frame.cell)
+    frame.status='done'
+    return done(value)
+  }
+  if(control.kind==='return')return finish(control.value)
+  if(frame.status==='yield'){
+    if(plan.code[frame.pc][2])frame.cell=control.value
+    frame.pc++
+  }
+  function evaluate([op,arg,right]){
+    if(op==='cell')return frame.cell
+    if(op==='value')return arg
+    const value=applyEagerOperator('+',evaluate(arg),evaluate(right),need)
+    need(scalar(value))
+    return value
+  }
+  const [op,term]=plan.code[frame.pc]
+  const value=evaluate(term)
+  frame.status='yield'
+  return op==='yield'?{done:false,value}:finish(value)
+}
+export function stepGenerator(plan,snapshot,control){
+  admit(plan)
+  need(exact(snapshot,'format,frame,input,journal,observations,plan')&&snapshot.format===stateFormat&&
+    snapshot.plan===pin(plan)&&scalar(snapshot.input)&&Array.isArray(snapshot.journal)&&snapshot.journal.length<=5)
+  const state=initial(plan,snapshot.input)
+  for(const prior of snapshot.journal){
+    need(state.frame.status!=='done')
+    transition(plan,state,admitControl(prior,state.journal.length))
+  }
+  need(isDeepStrictEqual(state,snapshot))
+  return {result:transition(plan,state,admitControl(control,state.journal.length)),state}
+}

@@ -1,0 +1,45 @@
+import assert from 'node:assert/strict'
+import { test } from 'node:test'
+import { controlFormat, lowerGenerator, startGenerator, stepGenerator } from './portable-generator.mjs'
+
+const source='export function* run(cell){try{cell=yield cell; yield cell+1; return cell;}finally{observe(cell);}}'
+const clone=(x)=>JSON.parse(JSON.stringify(x))
+const control=(kind,value,state)=>({format:controlFormat,kind,step:state.journal.length,value})
+test('generator resumes scalar arguments and retains terminal done semantics',()=>{
+  const plan=clone(lowerGenerator(source))
+  const nativeTape=[]
+  function* native(cell){try{cell=yield cell;yield cell+1;return cell}finally{nativeTape.push(cell)}}
+  const nativeState=native(4)
+  let state=startGenerator(plan,4)
+  for(const [kind,value] of [['next',99],['next',8],['next',9],['next',10]]){
+    const expected=nativeState[kind](value)
+    if(expected.value===undefined)expected.value={kind:'undefined'}
+    const next=stepGenerator(plan,clone(state),control(kind,value,state))
+    assert.deepEqual(next.result,expected)
+    assert.deepEqual(next.state.observations,nativeTape)
+    if(next.state.frame.status==='yield'){
+      assert.throws(()=>stepGenerator(plan,clone(next.state),control('next',0,state)),/Outside/)
+      const bad=clone(next.state);bad.frame.cell++
+      assert.throws(()=>stepGenerator(plan,bad,control('next',0,bad)),/Outside/)
+    }
+    state=next.state
+  }
+})
+test('forced return runs finally only after entry and cannot resume stopped generator',()=>{
+  const plan=lowerGenerator(source)
+  for(const started of [false,true]){
+    const tape=[]
+    function* native(cell){try{cell=yield cell;yield cell+1;return cell}finally{tape.push(cell)}}
+    const n=native(4)
+    let state=startGenerator(plan,4)
+    if(started){n.next(0);state=stepGenerator(plan,state,control('next',0,state)).state}
+    const stopped=stepGenerator(plan,clone(state),control('return',7,state))
+    assert.deepEqual(stopped.result,n.return(7))
+    assert.deepEqual(stopped.state.observations,tape)
+    const repeat=stepGenerator(plan,clone(stopped.state),control('next',0,stopped.state))
+    assert.deepEqual(repeat.result,{done:true,value:{kind:'undefined'}})
+    assert.deepEqual(repeat.state,stopped.state)
+  }
+  for(const bad of [source.replace('yield cell','yield* cell'),source.replace('observe(cell)','pause(cell)')])
+    assert.throws(()=>lowerGenerator(bad),/Outside/)
+})
