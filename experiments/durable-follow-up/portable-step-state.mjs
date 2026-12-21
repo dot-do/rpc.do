@@ -1,5 +1,5 @@
 import { isDeepStrictEqual } from 'node:util'
-import { admitLoops, executionStepLimit, makeLoopPending, pauseOccurrence } from './portable-loop-shape.mjs'
+import { admitLoops, executionStepLimit, makeLoopPending, pauseOccurrence, reservedRaceStep } from './portable-loop-shape.mjs'
 import { admitRestRead, bindHelperParameters, helperCallShape, helperDefaultPrefix, helperOffset, isRestRead, readRest } from './portable-helper-location.mjs'
 import { afterCleanup, completion } from './portable-completion.mjs'
 import { observeScalar, finishFunction } from './portable-function-port.mjs'
@@ -27,6 +27,7 @@ function admit(plan) {
   let calls = 0
   let parameterCount
   let loops = false
+  let requestRaces = 0
   function block(rows, cleanup, helper = false) {
     need(Array.isArray(rows) && rows.length > 0 && rows.length <= 42)
     let depth = 0
@@ -41,6 +42,12 @@ function admit(plan) {
       const [op, arg] = row
       if (op === 'push' || op === 'await') {
         need(row.length === 2 && (op === 'push' ? integer(arg) || typeof arg === 'boolean' : validLabel(arg)))
+        depth++
+        continue
+      }
+      if (op === 'awaitRaceRequests') {
+        need(!helper && !cleanup && rows === plan.instructions && ++requestRaces === 1 &&
+          row.length === 2 && Array.isArray(arg) && arg.length === 2 && validLabel(arg[0]) && validLabel(arg[1]))
         depth++
         continue
       }
@@ -117,6 +124,7 @@ function admit(plan) {
     need(calls >= 1)
     block(plan.helper, false, true)
   }
+  if (loops) need(requestRaces === 0)
   if (loops) need([plan.instructions, plan.cleanup, plan.handler].every((rows) =>
     !rows || rows.every(([op]) => op !== 'callHelper')))
 }
@@ -194,6 +202,21 @@ function advance(plan, state, reply) {
     return null
   }
   const [op, arg] = rows[pc]
+  if (op === 'awaitRaceRequests') {
+    need(!state.requestRace)
+    const site = reservedRaceStep + 2*(offset + pc)
+    const requests = arg.map((label,i) => ({step:site+i,label}))
+    if (reply === undefined) return { kind:'pause', label:'race', step:site+1024, requests }
+    const winner = requests.find((request) => request.step === reply.step)
+    need(winner && exact(reply, 'kind,step,value') && (reply.kind === 'resolve' ? integer(reply.value) :
+      reply.kind === 'reject' && typeof reply.value === 'string' && reply.value.length <= 80))
+    state.replies.push({kind:reply.kind,step:reply.step,value:reply.value})
+    state.requestRace = { winner:reply.step, requests:requests.map((request) =>
+      ({...request,status:request.step === reply.step ? 'settled' : 'detached'})) }
+    state.frame.reaction = {kind:'resume-await',pc,settled:{kind:reply.kind,value:reply.value}}
+    state.steps++
+    return null
+  }
   if (op === 'await') {
     const step = pauseOccurrence(offset + pc, state.replies)
     if (reply === undefined) return { kind: 'pause', label: arg, step }
@@ -279,7 +302,8 @@ export function startExplicitState(plan, input) {
 // Reconstruct the entire prefix from the declared input and reply history.
 // State supplied by a transport never supplies trusted cells, frames or tape.
 function restore(plan, snapshot) {
-  need(exact(snapshot, 'caller,cells,format,frame,input,loopPending,outcome,pending,plan,replies,steps,tape') &&
+  need((exact(snapshot, 'caller,cells,format,frame,input,loopPending,outcome,pending,plan,replies,steps,tape') ||
+    exact(snapshot, 'caller,cells,format,frame,input,loopPending,outcome,pending,plan,replies,requestRace,steps,tape')) &&
     snapshot.format === tag && snapshot.plan === pin(plan) && integer(snapshot.input) &&
     Number.isInteger(snapshot.steps) && snapshot.steps >= 0 && snapshot.steps <= executionStepLimit &&
     Array.isArray(snapshot.replies) && snapshot.replies.length <= executionStepLimit)

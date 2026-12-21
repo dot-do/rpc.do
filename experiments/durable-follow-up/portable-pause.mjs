@@ -306,6 +306,19 @@ export function lowerPause(source, { functionPort = false, sync = false, settled
         return
       }
       if (settledAwait && settledIntrinsic(call, ['race','any'])) {
+        const [array] = call.arguments
+        if (call.expression.name.text === 'race' && ts.isArrayLiteralExpression(array) && array.elements.some((n) =>
+            ts.isCallExpression(n) && ts.isIdentifier(n.expression) && n.expression.text === 'pause')) {
+          need(array.elements.length === 2)
+          const labels = array.elements.map((n) => {
+            need(ts.isCallExpression(n) && !n.questionDotToken && !n.typeArguments && ts.isIdentifier(n.expression) &&
+              n.expression.text === 'pause' && n.arguments.length === 1 && ts.isStringLiteral(n.arguments[0]) &&
+              validLabel(n.arguments[0].text))
+            return n.arguments[0].text
+          })
+          instructions.push(['awaitRaceRequests', labels])
+          return
+        }
         emitAggregate(instructions, call, depth)
         return
       }
@@ -599,6 +612,10 @@ function validatePlan(plan, functionPort = false, settledAwait = false) {
       } else if (op === 'setCell') {
         need(row.length === 1 && (functionPort || plan.initial !== null) && depth >= 1)
         next(depth)
+      } else if (op === 'awaitRaceRequests') {
+        need(functionPort && settledAwait && row.length === 2 && Array.isArray(arg) && arg.length === 2 &&
+          validLabel(arg[0]) && validLabel(arg[1]))
+        next(depth+1)
       } else if (['awaitAllIndex','awaitRace','awaitAny','awaitAllSettledField'].includes(op)) {
         need(functionPort && settledAwait && depth >= 2)
         admitAggregate(row, need)

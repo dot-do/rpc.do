@@ -506,3 +506,13 @@ scalar contract. Both use the same transitions and once-only
 completion. The Function adapter preserves its existing job shape and
 projects only the selected result. Tests compare all ordered prefixes
 on the shared corpus and check the broader Function results natively.
+
+One body-level fixture race may expose two pending requests at once:
+`await Promise.race([pause('a'), pause('b')])`. Each child has a
+distinct reserved reply ID, separate from the parent edge and ordinary
+pauses. The first correlated reply becomes the winner and schedules
+an owned await-resume reaction. Replay retains the losing request as
+detached; its late reply is not needed for progress and cannot settle
+a second time or satisfy cleanup's next pause. This does not dispatch
+real effects, cancel losing work, or constitute a general live Promise
+scheduler. Races inside loops or helpers are not admitted.

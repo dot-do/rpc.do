@@ -97,11 +97,12 @@ export function admitLoops(rows, need) {
 
 // Every admitted static section and helper range fits below this stride.
 // Preserve the original static numeric ID for the first visit to a site.
+export const reservedRaceStep = 1 << 20
 const pauseStride = 256
 export function pauseOccurrence(site, replies, settled = replies.length) {
   needSite(site)
   let previous = 0
-  for (let i = 0; i < settled; i++) if (replies[i].step % pauseStride === site) previous++
+  for (let i = 0; i < settled; i++) if (replies[i].step < reservedRaceStep && replies[i].step % pauseStride === site) previous++
   return site + pauseStride * previous
 }
 function needSite(site) {

@@ -1680,3 +1680,37 @@ test('both aggregate admission profiles produce the same prefix transitions on t
   assert.deepEqual(reduceSettledAggregate(wider,2,{functionScalars:true}).completion,
     {fulfilled:false,payload:{name:'AggregateError',errors:[null,false]}})
 })
+
+test('fixture race exposes both request identities and detaches the loser without resettling', async () => {
+  const {startSteppedPauseFunction,resumeSteppedPauseFunction}=await import('./portable-step-state.mjs')
+  const source="export async function run(cell){try{return await Promise.race([pause('a'),pause('b')]);}finally{observe(await pause('cleanup'));}}"
+  const options={functionPort:true,settledAwait:true}
+  const plan=clone(lowerPause(source,options))
+  for(const [index,kind] of [[0,'resolve'],[1,'resolve'],[1,'reject']]){
+    const deferred=()=>{let resolve,reject;const promise=new Promise((a,b)=>{resolve=a;reject=b});return {promise,resolve,reject}}
+    const requests=[deferred(),deferred()]
+    const expected=Promise.race(requests.map(x=>x.promise)).then(value=>({kind:'return',value}),value=>({kind:'throw',value}))
+    const first=startSteppedPauseFunction(plan,0)
+    assert.deepEqual(first.requests.map(({label})=>label),['a','b'])
+    const value=kind==='resolve'?8:'failed'
+    requests[index][kind](value)
+    await Promise.resolve()
+    requests[1-index].resolve(99)
+    const reply={kind,value,step:first.requests[index].step}
+    assert.throws(()=>resumeSteppedPauseFunction(plan,clone(first.checkpoint),{...reply,step:first.step}),/Outside/)
+    const internal=stepExplicitState(plan,clone(first.checkpoint),reply).state
+    assert.equal(internal.frame.reaction.kind,'resume-await')
+    assert.throws(()=>stepExplicitState(plan,clone(internal),reply),/Outside/)
+    const cleanup=resumeSteppedPauseFunction(plan,clone(first.checkpoint),reply)
+    assert.equal(cleanup.label,'cleanup')
+    assert.deepEqual(cleanup.checkpoint.requestRace.requests.map(r=>r.status),index===0?['settled','detached']:['detached','settled'])
+    const loser={kind:'resolve',value:99,step:first.requests[1-index].step}
+    assert.throws(()=>resumeSteppedPauseFunction(plan,clone(cleanup.checkpoint),loser),/Outside/)
+    const next={kind:'resolve',value:3,step:cleanup.step}
+    const forged=clone(cleanup.checkpoint)
+    forged.requestRace.winner=loser.step
+    assert.throws(()=>resumeSteppedPauseFunction(plan,forged,next),/Outside/)
+    assert.deepEqual(resumeSteppedPauseFunction(plan,clone(cleanup.checkpoint),next),
+      {result:await expected,observations:[3]})
+  }
+})
