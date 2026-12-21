@@ -1391,3 +1391,14 @@ checkpoint mismatch, caller state, and attempts to export the iterator
 all refuse. Scalar and object-key Map readers coexist. The local
 runner reconstructs its validated checkpoint; this demonstrates
 neither persistence nor exactly-once delivery.
+
+### Composed catch and finally join
+
+Exact `90d82923` holds one cleanup source site (3) at runtime
+occurrence 2 when the body returns normally or occurrence 3 after
+the catch handler. It never publishes the terminal port or emits a
+closure-result write before entering cleanup. A genuine catch permit
+at (2,2) is not a cleanup permit at (2,3). Native Node confirms
+normal, source-throw and fixture recovery, catch and cleanup
+rejections, and authored cleanup override. The earlier catch and
+finally readers remain separate capabilities in the same batch.

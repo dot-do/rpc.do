@@ -10664,3 +10664,129 @@ test('owned Map iterator pause keeps live queue state and refuses foreign or sta
     assert.deepEqual(completed,['nine','seventeen'])
   }finally{globalThis.fetch=saved}
 })
+
+test('owned catch and finally share stable cleanup site without confusing runtime ordinals',async()=>{
+  const {execFileSync}=await import('node:child_process')
+  const {compileNamespaceSourceMapping:compile}=await load('closure-catch-finally-wire/linked-source-manifest.mjs')
+  const {createLinkedModuleStepper:stepper,requiredLinkedEnvelopeCapability:required}=await load('closure-catch-finally-wire/linked-module-envelope.mjs')
+  const dir='closure-catch-finally-wire/lexical-callable-fixtures/catch-finally'
+  const entry='./entry.mjs',producer='./producer.mjs'
+  const sources=path=>Object.fromEntries([entry,producer,'./barrel.mjs','./side.mjs'].map(name=>[name,readFileSync(resolve(root,path,name),'utf8')]))
+  const original=sources(dir),modes=['return','throw','fixture','catch-reject','cleanup-reject','override']
+  const cases=new Map(modes.map(mode=>{
+    const source=['return','override'].includes(mode)?{...original,[producer]:readFileSync(resolve(root,dir,'producer-'+mode+'.mjs'),'utf8')}:original
+    const {envelope:artifact,manifest}=compile(source,entry),reader=required(artifact)
+    assert.match(reader,/\+owned-catch\+owned-finally-join$/)
+    assert.deepEqual(manifest.sites.find(site=>site.kind==='factory-create').completion.sites,[[1,'reply'],[2,'transform'],[3,'cleanup']])
+    return [mode,{artifact,reader}]
+  }))
+  const exportRead={module:entry,export:'latest',type:'number',cell:entry+':latest'}
+  const fixtures=name=>(name==='return'?[1,3]:[1,2,3]).map((site,index)=>{
+    const fulfilled=!(name==='fixture'&&site===1||['catch-reject','override'].includes(name)&&site===2||name==='cleanup-reject'&&site===3)
+    return {owner:producer,site,occurrence:index+1,fulfilled,...(fulfilled?{value:[4,2,5][site-1]}:site===1?{value:7}:{})}
+  })
+  const legacy=[]
+  for(const [path,fixture] of [['closure-finally-wire','finally'],['closure-catch-wire','catch']]){
+    const compiler=await load(path+'/linked-source-manifest.mjs'),runner=await load(path+'/linked-module-envelope.mjs')
+    const artifact=compiler.compileNamespaceSourceMapping(sources(path+'/lexical-callable-fixtures/'+fixture),entry).envelope
+    legacy.push({artifact,reader:runner.requiredLinkedEnvelopeCapability(artifact),run:()=>runner.runLinkedModuleEnvelope(artifact,{
+      exportRead,fixtureReplies:fixtures('throw').slice(0,2),
+    })})
+  }
+  const oldSchedule=fixtures('return')
+  assert.throws(()=>stepper(cases.get('return').artifact,{exportRead,
+    fixtureReplies:[oldSchedule[0],{...oldSchedule[1],site:2}]}),/inactive or stale/)
+  const live=new Map(),published=[]
+  let requests=0
+  class Endpoint extends RpcTarget{
+    open(owner,reader,artifact,...extra){
+      const route=cases.get(owner)
+      assert.equal(extra.length,0,'no caller schedule or completion authority')
+      assert(route?.reader===reader&&!live.has(owner),'wrong catch finally reader or owner')
+      assert.deepEqual(artifact,route.artifact,'wrong catch finally artifact')
+      const receipt={owner,cursor:0,occurrence:0,site:0}
+      live.set(owner,{machine:stepper(artifact,{exportRead,fixtureReplies:fixtures(owner)}),receipt})
+      return receipt
+    }
+    advance(owner,receipt,...extra){
+      assert.equal(extra.length,0,'no caller schedule or completion authority')
+      const state=live.get(owner)
+      assert(state?.receipt,'no live catch finally permit')
+      assert.deepEqual(receipt,state.receipt,'foreign or stale catch finally permit')
+      const record=state.machine.step()
+      if(!record){state.receipt=null;return {done:true}}
+      const wait=record.after.suspendedAwaits[0],frame=record.after.asyncClosureFrames[0]
+      state.receipt={owner,cursor:receipt.cursor+1,occurrence:wait?.occurrence??0,site:wait?frame?.site??0:0}
+      return {receipt:state.receipt,job:record.job.kind,at:record.job.kind==='deliver-namespace-fixture'?[record.job.occurrence,record.job.site]:null,
+        port:record.after.cells.find(({id})=>id===exportRead.cell).contents.kind,
+        writes:record.signals.filter(({kind})=>kind==='write-async-closure-result').length,
+        cleanup:record.signals.some(({kind})=>kind==='enter-closure-finally'),
+        visible:record.signals.filter(({kind})=>kind==='observe').map(({value})=>value.value)}
+    }
+    result(owner){
+      const out=live.get(owner).machine.result()
+      if(out.output)published.push(owner)
+      return out
+    }
+    old(index,reader,artifact){
+      const route=legacy[index]
+      assert.equal(reader,route.reader)
+      assert.deepEqual(artifact,route.artifact)
+      return route.run()
+    }
+  }
+  const saved=globalThis.fetch,endpoint=new Endpoint()
+  globalThis.fetch=(url,init)=>{requests++;return newHttpBatchRpcResponse(new Request(url,init),endpoint)}
+  try{
+    const rpc=RPC(http('https://fixture.invalid/owned-catch-finally-join'))
+    const ret=cases.get('return'),thrown=cases.get('throw')
+    await assert.rejects(async()=>rpc.open('return',legacy[1].reader,ret.artifact),/wrong catch finally reader or owner/)
+    await assert.rejects(async()=>rpc.open('throw',thrown.reader,cases.get('override').artifact),/wrong catch finally artifact/)
+    await assert.rejects(async()=>rpc.open('return',ret.reader,ret.artifact,{fixtures:oldSchedule}),/no caller schedule or completion authority/)
+    const before=requests
+    const open=await Promise.all(modes.map(owner=>rpc.open(owner,cases.get(owner).reader,cases.get(owner).artifact))
+      .concat(legacy.map(({reader,artifact},i)=>rpc.old(i,reader,artifact))))
+    assert.equal(requests-before,1)
+    assert.deepEqual(open.splice(6).map(result=>result.output.value),[16,9])
+    let edges=open.map(receipt=>({receipt})),histories=modes.map(()=>[])
+    const tick=async(indices)=>{
+      await Promise.all(indices.map(async i=>{
+        edges[i]=await rpc.advance(modes[i],edges[i].receipt)
+        if(!edges[i].done)histories[i].push(edges[i])
+      }))
+    }
+    for(let n=0;n<3;n++)await tick([0,1,2,3,4,5])
+    const [skip,take]=edges
+    assert.deepEqual([skip.receipt.occurrence,skip.receipt.site,skip.cleanup],[2,3,true])
+    assert.deepEqual([take.receipt.occurrence,take.receipt.site,take.cleanup],[2,2,false])
+    await assert.rejects(async()=>rpc.advance('return',take.receipt),/foreign or stale catch finally permit/)
+    await assert.rejects(async()=>rpc.advance('return',{...skip.receipt,site:2}),/foreign or stale catch finally permit/)
+    await assert.rejects(async()=>rpc.advance('return',skip.receipt,{kind:'return',value:100}),/no caller schedule or completion authority/)
+    for(let n=0;n<2;n++)await tick([1,2,3,4,5])
+    for(const [i,edge] of edges.entries()){
+      assert(edge.cleanup)
+      assert.deepEqual([edge.receipt.site,edge.receipt.occurrence,edge.port],[3,i?3:2,'uninitialized'])
+      assert(histories[i].every(step=>step.writes===0))
+      await assert.rejects(async()=>rpc.result(modes[i]),/queued jobs/)
+    }
+    assert.deepEqual(published,[])
+    for(let n=0;n<8&&edges.some(edge=>!edge.done);n++)await tick(edges.flatMap((edge,i)=>edge.done?[]:[i]))
+    assert(edges.every(edge=>edge.done))
+    const terminals=await Promise.all(modes.map(owner=>rpc.result(owner)))
+    assert.deepEqual(terminals.map(out=>out.output?.value),[7,9,9,undefined,undefined,8])
+    assert.deepEqual(terminals.map(out=>out.completion?.site),[undefined,undefined,undefined,2,3,undefined])
+    assert.deepEqual(published,['return','throw','fixture','override'])
+    for(const [i,mode] of modes.entries()){
+      const trace=[],checkpoints=[],history=histories[i],result=terminals[i]
+      assert.deepEqual(history.filter(edge=>edge.at).map(edge=>edge.at),fixtures(mode).map(({site,occurrence})=>[occurrence,site]))
+      for(const edge of history){
+        if(edge.at)checkpoints.push([...trace])
+        trace.push(...edge.visible)
+      }
+      const native=JSON.parse(execFileSync('node',['--max-old-space-size=32',resolve(root,dir,'native.mjs'),mode],
+        {timeout:2000,maxBuffer:8192,env:{PATH:process.env.PATH}}))
+      assert.deepEqual({trace,checkpoints,awaits:checkpoints.length,...(result.output?{latest:result.output.value}:
+        {reason:result.completion.site===3?'cleanup-await':'catch-await'})},native)
+    }
+  }finally{globalThis.fetch=saved}
+})
