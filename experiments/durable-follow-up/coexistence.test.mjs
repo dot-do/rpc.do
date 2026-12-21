@@ -6179,3 +6179,74 @@ test('parallel namespace owners settle in either order and preserve a sibling wr
     assert.deepEqual(published.sort(),['forward','resolve','reverse'])
   }finally{globalThis.fetch=saved}
 })
+
+test('registered typed numeric artifacts preserve BigInt precision and exceptional Number tags on wire',async()=>{
+  const {lowerNumeric:lower,runNumeric:run}=await load('numeric-wire/portable-numeric.mjs')
+  const {emitTypeScriptModuleArtifact}=await load('numeric-wire/portable-ts.mjs')
+  const earlier=await load('generator-wire/portable-generator.mjs')
+  const old=earlier.lowerGenerator('export function* run(cell){try{yield cell;return cell;}finally{observe(cell);}}')
+  const typed=(expression,annotation='Numeric')=>{
+    const {entry,javascript}=emitTypeScriptModuleArtifact({'./state.ts':'export {};',
+      './types.ts':'export type Numeric = bigint | number;','./entry.ts':`import type {Numeric} from "./types.js";
+      export function run(): ${annotation} { return ${expression}; }`}).moduleArtifact
+    assert.deepEqual(Object.keys(javascript),[entry])
+    return javascript[entry]
+  }
+  const cases=[
+    ['exact','9007199254740993n + 4n',()=>9007199254740993n+4n],
+    ['divide','-7n / 2n',()=>-7n/2n],
+    ['negative-zero','-0',()=>-0],
+    ['nan','0 / 0',()=>0/0],
+    ['negative-infinity','1 / -0',()=>1/-0],
+    ['positive-infinity','1 / 0',()=>1/0],
+    ['mixed','1n + (2 as unknown as bigint)',()=>1n+2],
+    ['zero-divisor','1n / 0n',()=>1n/0n],
+  ]
+  const plans=new Map(cases.map(([name,expr])=>[name,lower(typed(expr))]))
+  const profile=plans.get('exact').format,observed=[]
+  const registry=createRegisteredArtifacts([...plans].map(([owner,artifact])=>({owner,profile,artifact,
+    run:(plan)=>{
+      const result=run(plan)
+      observed.push(owner)
+      return result
+    },
+  })))
+  let requests=0
+  class Endpoint extends RpcTarget{
+    numeric(owner,reader,artifact,...extras){
+      assert.equal(extras.length,0,'no caller operation extension')
+      return registry.run(owner,reader,artifact)
+    }
+    previous(){return earlier.stepGenerator(old,earlier.startGenerator(old,31),
+      {format:earlier.controlFormat,kind:'next',step:0,value:0}).result}
+  }
+  const asNative=(f)=>{
+    try{
+      const value=f()
+      return {kind:'normal',value:{type:typeof value,value:Object.is(value,-0)?'-0':String(value)}}
+    }catch(error){return {kind:'throw',name:error.name}}
+  }
+  const saved=globalThis.fetch,endpoint=new Endpoint()
+  globalThis.fetch=(url,init)=>{requests++;return newHttpBatchRpcResponse(new Request(url,init),endpoint)}
+  try{
+    const rpc=RPC(http('https://fixture.invalid/tagged-numeric'))
+    assert.throws(()=>typed('1n + 2'),(error)=>error.phase==='typecheck'&&error.codes.includes(2365))
+    assert.throws(()=>lower(typed('1n ** 200n')),/Outside/)
+    const forged={format:profile,code:['bigint','01']}
+    assert.throws(()=>run(forged),/Outside/)
+    assert.equal(requests,0)
+    await assert.rejects(async()=>rpc.numeric('exact',profile,forged),/artifact differs/)
+    await assert.rejects(async()=>rpc.numeric('exact',profile,plans.get('negative-zero')),/artifact differs/)
+    await assert.rejects(async()=>rpc.numeric('exact',old.format,plans.get('exact')),/unregistered artifact owner or profile/)
+    await assert.rejects(async()=>rpc.numeric('mixed',profile,plans.get('mixed'),{coerce:true}),/no caller operation extension/)
+    assert.deepEqual(observed,[])
+    const before=requests
+    const all=await Promise.all([...plans].map(([owner,plan])=>rpc.numeric(owner,profile,plan)).concat(rpc.previous()))
+    assert.equal(requests-before,1)
+    assert.deepEqual(all.pop(),{done:false,value:31})
+    assert.deepEqual(all,cases.map(([, ,native])=>asNative(native)))
+    assert.deepEqual(all.slice(0,6).map(({value})=>value.value),['9007199254740997','-3','-0','NaN','-Infinity','Infinity'])
+    assert.deepEqual(all.slice(6),[{kind:'throw',name:'TypeError'},{kind:'throw',name:'RangeError'}])
+    assert.deepEqual(observed,cases.map(([owner])=>owner))
+  }finally{globalThis.fetch=saved}
+})

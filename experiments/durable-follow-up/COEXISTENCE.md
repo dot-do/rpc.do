@@ -893,3 +893,11 @@ but has no later static observation, instance allocation, or class
 publication. Only the scalar result and diagnostic trace are returned.
 The receiver owns the fixture selector; caller selectors, callbacks
 and extra artifacts are refused, and external source calls do not lower.
+
+Exact numeric reader `a6c4f48` runs unchanged typed output from
+`0a8741f` as receiver-registered artifacts beside the prior generator.
+BigInt decimals preserve precision, and negative zero, NaN, and both
+infinities retain tagged strings through Cap’n Web. A mixed typed-asserted
+operation reports a language TypeError, zero BigInt divisor a RangeError;
+malformed decimal, unsupported exponent, wrong profile, and valid but
+different artifact are refused as admission or compilation failures.
