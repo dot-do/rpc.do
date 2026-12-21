@@ -31850,3 +31850,147 @@ test('registered eager and deferred roots share an active leaf without widening 
     assert(results.every(outcome=>['steps','queue','intrinsic','terminal','modules','namespaces','waiters','cells'].every(k=>!Object.hasOwn(outcome,k))))
   }finally{globalThis.fetch=saved}
 })
+
+test('optional structural and process diagnostics check already-registered DAG artifacts without granting admission', async () => {
+  const {fileURLToPath}=await import('node:url')
+  const {default:ts}=await import('typescript')
+  const entry='./entry.mjs',target='./target.mjs',unused='./unused.mjs',plainUrls=[entry,'./left.mjs','./right.mjs',target,unused]
+  const leaf='./leaf.mjs',relay='./relay.mjs',other='./other.mjs',cases=[]
+  function checkedSource(base,mode,urls=plainUrls){
+  const path=url=>fileURLToPath(new URL(mode+'/'+url,base))
+  const options={strict:true,checkJs:true,allowJs:true,noEmit:true,types:[],lib:['lib.es2022.d.ts'],
+    libReplacement:false,target:ts.ScriptTarget.ES2022,module:ts.ModuleKind.ESNext,moduleResolution:ts.ModuleResolutionKind.Bundler}
+  const host=ts.createCompilerHost(options),get=host.getSourceFile.bind(host),ambient=path('fixture.d.ts')
+  host.getSourceFile=(file,...args)=>file===ambient?ts.createSourceFile(file,'declare function observe(value:number|boolean):void;',args[0]):get(file,...args)
+  const program=ts.createProgram([ambient,...urls.map(path)],options,host)
+  assert.equal(ts.version,'5.9.3')
+  assert.deepEqual(ts.getPreEmitDiagnostics(program).map(d=>ts.flattenDiagnosticMessageText(d.messageText,' ')),[])
+  return Object.fromEntries(urls.map(url=>{
+    const code=readFileSync(path(url),'utf8')
+    assert.equal(program.getSourceFile(path(url)).text,code)
+    return [url,code]
+  }))
+}
+
+  async function lane(pin){
+    const {compileStaticGraph}=await load(pin+'/static-esm-graph.mjs')
+    const {lowerLinkedModuleEnvelope}=await load(pin+'/linked-module-envelope.mjs')
+    const {readDeferredImportCut:read,encodeDeferredImportCut:encode,runDeferredImportReference:ref}
+      =await load(pin+'/deferred-import-program-cut.mjs')
+    const {inspectDeferredImportCutAdapter}=await load(pin+'/deferred-import-program-cut-adapter.mjs')
+    return {pin,read,ref,compile:(source,dynamic,rootEntry=entry)=>encode(lowerLinkedModuleEnvelope(compileStaticGraph(source,rootEntry,{dynamic}))),
+      run:raw=>inspectDeferredImportCutAdapter(raw,{readDeferredImportCut:read})}
+  }
+
+  const structural=await lane('mixed-computed-structural-audit'),process=await lane('mixed-computed-process-audit')
+  const {deriveDeferredDagContract:priorDerive}=await load(structural.pin+'/deferred-dag-contract.mjs')
+  const {deriveDeferredDagContract:derive}=await load(process.pin+'/deferred-dag-contract.mjs')
+  const {deferredProcessModel,checkDeferredProcessModel,liftDeferredCheckpoints}
+    =await load(process.pin+'/deferred-process-refinement.mjs')
+  const assertLift=(checked,steps)=>assert.ok(liftDeferredCheckpoints(checked,steps)>0)
+  let canonicalAlternate
+  for(const [pin,folder,graph,extras,roots,order] of [
+    ['mixed-computed-deferred','intrinsic-branches','intrinsic-branches',[],[target],[target]],
+    ['mixed-computed-serial-dag','intrinsic-import-dag','intrinsic-dag-branches',[leaf,relay],[target],[leaf,relay,target]],
+    ['mixed-computed-shared-dag','shared-intrinsic-import-dag','shared-intrinsic-dag',[leaf,relay,other],[target,other],[leaf,relay,target,other]],
+  ]){
+    const old=await lane(pin),base=pathToFileURL(resolve(root,pin,'fixtures',folder)+'/')
+    for(const mode of ['success','failure']){
+      const source=checkedSource(base,mode,[...plainUrls,...extras])
+      const bytes=old.compile(source,graph),{program,limits}=old.read(bytes),baseline=old.run(bytes)
+      for(const newer of [structural,process]){
+        assert.deepEqual(newer.compile(source,graph),bytes)
+        assert.deepEqual(newer.run(bytes),baseline)
+        assert.deepEqual(newer.ref(bytes),baseline)
+      }
+      const contract=derive(program,limits)
+      assert.deepEqual(contract,priorDerive(program,limits))
+      assert.deepEqual(contract.staticOrder,['./left.mjs','./right.mjs',entry])
+      assert.deepEqual(contract.deferredRoots,roots)
+      assert.deepEqual(contract.deferredOrder,order)
+      const checked=checkDeferredProcessModel(deferredProcessModel(program,limits))
+      assert.ok(checked.counts.states>1 && checked.counts.transitions>1 && checked.counts.terminals>1)
+      assertLift(checked,process.ref(bytes).steps)
+      assertLift(checked,process.run(bytes).steps)
+      const id=folder+'-'+mode
+      cases.push({owner:id,bytes,format:old.read(bytes).format,baseline,
+        // Deliberately not dependent on audit code; this is the existing authorized lane.
+        run:raw=>old.run(raw).outcome,
+        verify:(witness={})=>{
+          const candidate=witness.bytes??bytes
+          const actual=process.read(candidate)
+          const lower=witness.program??actual.program, bounds=actual.limits
+          const diag=derive(lower,bounds)
+          assert.deepEqual(diag.staticOrder,contract.staticOrder,'structural diagnostic changed ordered graph')
+          const proof=checkDeferredProcessModel(deferredProcessModel(lower,bounds))
+          assertLift(proof,witness.steps??process.run(candidate).steps)
+          return candidate
+        },
+        program,limits})
+      if(extras.length===0&&mode==='success'){
+        const changed={...source,[unused]:source[unused].replace('observe(99)','observe(98)')}
+        canonicalAlternate=process.compile(changed,graph)
+        assert.notDeepEqual(canonicalAlternate,bytes)
+        assert.deepEqual(process.run(canonicalAlternate),baseline)
+      }
+    }
+  }
+  const ran=[],seen=[],pack=(format,bytes)=>({format,bytes})
+  const registry=createRegisteredArtifacts(cases.map(({owner,format,bytes,run})=>({
+    owner,profile:format,artifact:pack(format,bytes),run(artifact){
+      assert.deepEqual(artifact.bytes,bytes);ran.push(owner);return run(artifact.bytes)
+    },
+  })))
+  class Endpoint extends RpcTarget {
+    run(owner,format,bytes,...extra){
+      assert.equal(extra.length,0,'not a diagnostic wire command')
+      assert(bytes instanceof Uint8Array);seen.push([owner,bytes])
+      return registry.run(owner,format,pack(format,bytes))
+    }
+  }
+  const saved=globalThis.fetch,endpoint=new Endpoint();let requests=0
+  globalThis.fetch=(url,init)=>{requests++;return newHttpBatchRpcResponse(new Request(url,init),endpoint)}
+  try{
+    const rpc=RPC(http('https://fixture.invalid/local-audit-and-registered-dag'))
+    let submissions=0
+    // This guard exists only in the test harness. It has no endpoint, bypass, or production dependency.
+    const submit=(record,witness=undefined)=>{
+      const bytes=witness===undefined?record.bytes:record.verify(witness)
+      submissions++
+      return rpc.run(record.owner,record.format,bytes)
+    }
+    const [first]=cases,failed=cases.find(record=>record.owner==='intrinsic-import-dag-failure')
+    const wrongOrder=structuredClone(first.program)
+    wrongOrder.modules.find(m=>m.url===entry).requests.reverse()
+    assert.doesNotThrow(()=>derive(wrongOrder,first.limits))
+    assert.throws(()=>submit(first,{program:wrongOrder}),/structural diagnostic changed ordered graph/)
+    const outsideGraph=structuredClone(first.program)
+    outsideGraph.modules.find(m=>m.url===entry).aliases[0][1]=target+':value'
+    assert.throws(()=>submit(first,{program:outsideGraph}),/alias must reference a requested module export/)
+    const earlyRead=structuredClone(first.program),module=earlyRead.modules.find(m=>m.url===target)
+    ;[module.steps[2],module.steps[3]]=[module.steps[3],module.steps[2]]
+    assert.doesNotThrow(()=>derive(earlyRead,first.limits))
+    assert.throws(()=>submit(first,{program:earlyRead}),/uninitialized read/)
+    const counterfeit=structuredClone(first.baseline.steps)
+    counterfeit.find(s=>s.job[0]==='import-start').after.modules.find(m=>m[0]===target)[1]='ok'
+    assert.throws(()=>submit(first,{steps:counterfeit}),/no abstract path matching checkpoint/)
+    const failedPublish=structuredClone(failed.baseline.steps)
+    failedPublish.at(-1).after.cells.find(c=>c[0]===target+':value')[1]='number'
+    assert.throws(()=>submit(failed,{steps:failedPublish}),/no abstract path matching checkpoint/)
+    assert.equal(submissions,0);assert.equal(requests,0);assert.deepEqual(seen,[])
+
+    // Ordered accepted results intentionally include both audited and unaudited calls.
+    // A well-formed audited alternate still cannot replace the original bytes.
+    assert.deepEqual(first.verify({bytes:canonicalAlternate}),canonicalAlternate)
+    const [results]=await Promise.all([
+      Promise.all(cases.map((record,i)=>i%2===0?submit(record,{}):submit(record))),
+      assert.rejects(async()=>submit(first,{bytes:canonicalAlternate}),/artifact differs from receiver registration/),
+      assert.rejects(async()=>rpc.run(first.owner,first.format,first.bytes,{graph:'checked'}),/not a diagnostic wire command/),
+    ])
+    assert.equal(requests,1);assert.equal(submissions,cases.length+1)
+    assert.deepEqual(copy(results),cases.map(record=>record.baseline.outcome))
+    assert.deepEqual(ran,cases.map(record=>record.owner))
+    assert.deepEqual(seen,cases.map(({owner,bytes})=>[owner,bytes]).concat([[first.owner,canonicalAlternate]]))
+    assert(results.every(outcome=>['diagnostic','proof','checked','contract','nodes','steps'].every(k=>!Object.hasOwn(outcome,k))))
+  }finally{globalThis.fetch=saved}
+})
