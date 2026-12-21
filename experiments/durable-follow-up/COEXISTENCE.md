@@ -449,3 +449,8 @@ The fixed allSettled profile waits for both reactions and fulfills with
 ordered tagged outcomes even after two rejections. Values can project a
 present scalar field, including a null reason. Rewritten outcome records,
 wrong modes and external advancement are refused before publication.
+
+All four bounded aggregate modes coexist in one batch. Promise.any ignores
+an earlier rejection when a later input fulfills and preserves input-ordered
+AggregateError reasons when both reject. A reordered reason witness or
+checkpoint is rejected and no result is published.
