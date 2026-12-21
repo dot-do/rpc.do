@@ -900,3 +900,45 @@ test('an authored numeric throw is distinct from equal return and from both fixt
     }
   }
 })
+
+test('a scoped catch binds source-throw or numeric fixture-rejection payload and awaits its own reply', () => {
+  const files = new URL('./lexical-callable-fixtures/catch/', import.meta.url)
+  const entry = './entry.mjs', owner = './producer.mjs'
+  for (const mode of ['return', 'throw', 'fixture', 'reject']) {
+    const sources = Object.fromEntries(['entry', 'producer', 'barrel', 'side'].map(name => ['./' + name + '.mjs',
+      readFileSync(new URL(name + (name === 'producer' && mode === 'return' ? '-return' : '') + '.mjs', files), 'utf8')]))
+    const paired = compileNamespaceSourceMapping(sources, entry), { envelope } = paired
+    assert.match(requiredLinkedEnvelopeCapability(envelope), /\+owned-catch$/)
+    const site = verifyNamespaceSourceMapping(sources, entry, paired).sites.find(({ kind }) => kind === 'factory-create')
+    assert.deepEqual(site.completion.handler, ['catch-return', 'error', 'transform', ['add', ['read', 'caught'], ['read', 'reply']]])
+    const exportRead = { module: entry, export: 'latest', type: 'number', cell: entry + ':latest' }
+    const body = { owner, site: 1, occurrence: 1, fulfilled: mode !== 'fixture', value: mode === 'fixture' ? 7 : 4 }
+    const catcher = { owner, site: 2, occurrence: 2, fulfilled: mode !== 'reject', ...(mode !== 'reject' ? { value: 2 } : {}) }
+    const fixtureReplies = mode === 'return' ? [body] : [body, catcher]
+    const options = { exportRead, fixtureReplies }, machine = createLinkedModuleStepper(envelope, options), records = []
+    for (let r; (r = machine.step());) records.push(r)
+    const result = machine.result(), observations = [], checkpoints = []
+    for (const { job, signals } of records) {
+      if (job.kind === 'deliver-namespace-fixture') checkpoints.push([...observations])
+      observations.push(...signals.filter(({ kind }) => kind === 'observe').map(({ value }) => value.value))
+    }
+    const native = JSON.parse(execFileSync('node', ['--max-old-space-size=32',
+      fileURLToPath(new URL('native.mjs', files)), mode],
+    { timeout: 2000, maxBuffer: 8192, env: { PATH: process.env.PATH } }))
+    assert.deepEqual({ checkpoints, trace: result.trace.map(([, value]) => value), awaits: checkpoints.length,
+      ...(result.output ? { latest: result.output.value } : { reason: result.completion.site === 2 ? 'catch-await' : 'unknown' }) }, native)
+    assert.equal(records[2].after.cells.find(({ id }) => id === exportRead.cell).contents.kind, 'uninitialized')
+    if (mode !== 'return') {
+      const completion = records[2].after.asyncClosureFrames[0].bodyCompletion
+      assert.deepEqual(completion, mode === 'fixture' ? { kind: 'fixture-rejection', site: 1, value: 7 } :
+        { kind: 'throw', value: 7, origin: { kind: 'source', site: 1 } })
+      const witness = { format: linkedReplayWitnessFormat, envelope, prefix: records.slice(0, 3) }
+      const forged = structuredClone(witness)
+      forged.prefix[2].after.asyncClosureFrames[0].bodyCompletion.value = 8
+      assert.throws(() => replayLinkedModulePrefix(envelope, forged, options), /prefix mismatch/)
+    } else assert.throws(() => createLinkedModuleStepper(envelope, { exportRead, fixtureReplies: [body, catcher] }), /inactive or stale/)
+    assert.throws(() => createLinkedModuleStepper(envelope, { exportRead, fixtureReplies: [
+      { ...body, value: 'invalid' }, ...fixtureReplies.slice(1),
+    ] }), /inactive or stale/)
+  }
+})

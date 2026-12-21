@@ -270,3 +270,12 @@ can preserve it, explicit cleanup return can override it, and either
 a cleanup throw or fixture rejection changes the observable origin.
 The linked graph propagates `SourceThrow` without publishing a scalar.
 The runtime does not convert host faults or invalid inputs into it.
+
+A separate bounded source `try/catch` lowers a numeric return or throw
+from the protected body and one returned numeric expression from a
+handler with an owned await. Handler input is the actual typed caught
+payload: source throw and fixture rejection can carry the same scalar
+but retain different origins. A return bypasses the handler; catch's
+own rejected await propagates. Invalid options, malformed artifacts and
+runtime faults are not admitted language throws. A handler plus finally
+in the same source construct is not supported by this focused slice.

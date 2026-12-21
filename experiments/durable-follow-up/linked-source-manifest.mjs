@@ -28,6 +28,13 @@ export function compileNamespaceSourceMapping(sources, entry) {
       check(op?.[0] === 'async-closure-write', 'Source site lost linked async closure call')
       return { ...site, cell: op[1], closure: op[2], ...(op.length === 4 ? { argument: op[3] } : {}) }
     }
+    if (kind === 'factory-create' && op?.[2]?.[2]?.[0] === 'catch-return-program') {
+      const [, argument, body, local, [initializer, pending], , handler] = op[2][2]
+      return { ...site, cell: op[1], parameter: op[2][1], completion: {
+        argument, local, initializer: structuredClone(initializer), pending: structuredClone(pending),
+        handler: structuredClone(handler), sites: [[1, body], [2, handler[2]]],
+      } }
+    }
     if (kind === 'factory-create' && op?.[2]?.[2]?.[0] === 'return-cleanup-program') {
       const [, argument, body, local, [initializer, pending], , cleanup] = op[2][2]
       return { ...site, cell: op[1], parameter: op[2][1], completion: {
