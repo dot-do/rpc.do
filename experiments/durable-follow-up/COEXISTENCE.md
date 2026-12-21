@@ -483,3 +483,8 @@ Pending all preserves operand order despite reverse delivery: the Module
 retains its ordered fixture payload and Values projects either scalar. An
 early rejection drains the late Module reaction but detaches that fixture
 authority in Values. Forged input history or occurrence does not publish.
+
+All four pending modes now have negotiated fixture coverage. Pending
+allSettled waits for both reverse deliveries, fulfills after double
+rejection, and retains tagged input order. Values projects status only;
+rewritten indices and duplicate deliveries cannot publish.
