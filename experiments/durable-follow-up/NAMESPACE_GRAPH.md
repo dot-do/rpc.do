@@ -923,3 +923,20 @@ throw from the left getter, RHS getter, or setter, exposing which
 preceding effects survive and which stages must be skipped. No computed
 key execution, JavaScript coercion, arbitrary host RHS calls, or new
 transport commands.
+
+The /12 profile links one bounded base Class/Construct shape to this
+same heap and Reference model. A lexical class declaration defines
+one private prototype and one to three ordinary numeric methods.
+A local const `new Class(integer)` allocates a fresh receiver with that
+prototype, then runs the constructor via the shared one-argument
+receiver-write frame. For admitted primitive returns, the constructed
+object wins; on an abrupt constructor completion the receiver write is
+observable in the journal but the receiver is not bound or published.
+Method lookup uses the old prototype/MemberCall machinery, so distinct
+instances share a method target and still use the actual receiver.
+Verification includes bounded authored native controls and unchanged
+checked TypeScript 5.9.3 emit of the same scoped class grammar. No native
+constructor objects, arbitrary constructor results, derived classes,
+super/private/static class machinery, prototype mutation, host objects
+or new transport command. Construction must target a previously
+declared same-module class with one literal bounded numeric argument.

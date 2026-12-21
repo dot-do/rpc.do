@@ -3,6 +3,7 @@ import { ownedExpressionValue } from './owned-member-call.mjs'
 import { addOrdinaryNumbers, isBoundedExpressionBody, runBoundedOrdinaryCall } from './bounded-recursion.mjs'
 
 export const ownedRecordGraphFormat = 'portable-esm-owned-record/1'
+export const ownedRecordClassGraphFormat = 'portable-esm-owned-record/12'
 export const ownedRecordUpdateGraphFormat = 'portable-esm-owned-record/11'
 export const ownedRecordSetterGraphFormat = 'portable-esm-owned-record/10'
 export const ownedRecordAccessorGraphFormat = 'portable-esm-owned-record/9'
@@ -85,11 +86,18 @@ export function validOwnedSetter(body) {
     tuple(finish, 2) && finish[0] === 'throw-number' && expression(finish[1])) &&
     isBoundedExpressionBody(body, (key, op) => ['receiver-read', 'receiver-set'].includes(op) && ownedRecordKey(key), true)
 }
-export function runOwnedSetter(body, id, value, read, write) {
+export function runOwnedReceiverWriter(body, id, value, read, write) {
   if (!validOwnedSetter(body) || !validNumber(value)) throw Error('Invalid bounded owned setter call')
   return runBoundedOrdinaryCall(id, body, () => { throw Error('External call outside owned setter profile') },
     value, 1, { arity: 1, accessor: true, validActuals: validNumber,
       validKey: (key, op) => ['receiver-read', 'receiver-set'].includes(op) && ownedRecordKey(key), read, write })
+}
+export const runOwnedSetter = runOwnedReceiverWriter
+export const ownedClassPrototypeKey = id => id + '#owned-class-prototype'
+export function validOwnedClass(constructor, methods) {
+  return validOwnedSetter(constructor) && Array.isArray(methods) && methods.length >= 1 && methods.length <= 3 &&
+    Array.from(methods).every(row => tuple(row, 2) && ownedRecordKey(row[0]) && row[0] !== 'constructor' &&
+      validOwnedOrdinary(row[1], true)) && new Set(methods.map(([name]) => name)).size === methods.length
 }
 export function createOwnedMethodBindings() {
   const methods = new Map(), prototypes = new Map(), references = new Map()
@@ -370,8 +378,66 @@ function projection(node, nested = false, callable = false, ordinary = false, me
 
 // AST-only front end. This consumes ordinary emitted JS as-is. The subset
 // is an owned-record capability, not a recognizer for enum names or maps.
+function ownedReceiverProperty(node) {
+  if (!(ts.isPropertyAccessExpression(node) || ts.isElementAccessExpression(node)) ||
+      node.questionDotToken || node.expression.kind !== ts.SyntaxKind.ThisKeyword) return null
+  const field = ts.isPropertyAccessExpression(node) ? node.name.text : literal(node.argumentExpression)?.[1]
+  check(ownedRecordKey(field), 'Invalid owned receiver field')
+  return ['receiver-read', field]
+}
+
+function lowerOwnedReceiverWriter(declaration, stmts, name, property, lowerOrdinary) {
+  const p = declaration.parameters[0], param = identifier(p.name), assignment = stmts[0]
+  const expr = ts.isExpressionStatement(assignment) && assignment.expression
+  check(!p.initializer && !p.dotDotDotToken && !p.type && !p.questionToken && !p.modifiers?.length &&
+    expr && ts.isBinaryExpression(expr) && expr.operatorToken.kind === ts.SyntaxKind.EqualsToken,
+    'Expected exactly one bounded setter receiver write')
+  const target = property(expr.left)
+  check(target, 'Expected bounded setter own receiver write')
+  const lower = node => lowerOrdinary(node, [param], name, property)
+  let finish = ['number', 0] // Internal completion value; Set/Construct may discard it.
+  if (stmts.length === 2) {
+    const last = stmts[1]
+    check(ts.isReturnStatement(last) || ts.isThrowStatement(last), 'Expected bounded setter completion')
+    if (last.expression) finish = lower(last.expression)
+    if (ts.isThrowStatement(last)) finish = ['throw-number', finish]
+  }
+  const descriptor = ['bounded-ordinary-expression', ['block', ['receiver-set', target[1], lower(expr.right)], finish]]
+  check(validOwnedSetter(descriptor), 'Invalid owned setter body')
+  return descriptor
+}
+
+function lowerOwnedClass(node, name, lowerOrdinary) {
+  check(!node.heritageClauses?.length && !node.typeParameters && node.members.length >= 2 && node.members.length <= 4,
+    'Only bounded base class declarations are admitted')
+  let constructor
+  const methods = []
+  for (const member of node.members) {
+    check(!member.modifiers?.length && !member.typeParameters && !member.type && !member.asteriskToken &&
+      !member.questionToken && member.body && member.parameters?.length >= 1 && member.parameters.length <= 2 &&
+      member.parameters.every(param => !param.dotDotDotToken && !param.initializer && !param.questionToken &&
+        !param.type && !param.modifiers?.length), 'Invalid bounded class element')
+    const stmts = member.body.statements
+    if (ts.isConstructorDeclaration(member)) {
+      check(!constructor && member.parameters.length === 1 && stmts.length >= 1 && stmts.length <= 2,
+        'Expected one bounded base constructor')
+      constructor = lowerOwnedReceiverWriter(member, stmts, name, ownedReceiverProperty, lowerOrdinary)
+    } else {
+      check(ts.isMethodDeclaration(member) && (ts.isIdentifier(member.name) || ts.isStringLiteral(member.name)) &&
+        ownedRecordKey(member.name.text) && stmts.length === 1 && ts.isReturnStatement(stmts[0]) && stmts[0].expression,
+        'Expected bounded class prototype method')
+      const params = member.parameters.map(param => identifier(param.name))
+      check(new Set(params).size === params.length, 'Invalid class method parameters')
+      methods.push([member.name.text, ['bounded-ordinary-expression',
+        lowerOrdinary(stmts[0].expression, params, name, ownedReceiverProperty), ...(params.length === 2 ? [2] : [])]])
+    }
+  }
+  check(validOwnedClass(constructor, methods), 'Invalid bounded class descriptor')
+  return [constructor, methods]
+}
+
 export function compileOwnedRecordGraph(sources, entry, mode = false, lowerOrdinary = null) {
-  const updates = mode === 'compound', setters = updates || mode === 'setter', accessors = setters || mode === 'accessor', prototypes = accessors || mode === 'prototype', argumentTree = prototypes || mode === 'reference-arguments', method = argumentTree || mode === 'method', ordinary = method || mode === 'ordinary', callable = ordinary || mode === 'callable', nested = callable || mode === 'nested', aliases = nested || mode === 'aliases'
+  const classes = mode === 'class', updates = mode === 'compound', setters = classes || updates || mode === 'setter', accessors = setters || mode === 'accessor', prototypes = accessors || mode === 'prototype', argumentTree = prototypes || mode === 'reference-arguments', method = argumentTree || mode === 'method', ordinary = method || mode === 'ordinary', callable = ordinary || mode === 'callable', nested = callable || mode === 'nested', aliases = nested || mode === 'aliases'
   const entries = Object.entries(sources)
   check(path(entry) && entries.length > 0 && entries.length <= 8, 'Invalid owned record modules')
   const modules = entries.map(([url, source]) => {
@@ -379,7 +445,7 @@ export function compileOwnedRecordGraph(sources, entry, mode = false, lowerOrdin
     const file = ts.createSourceFile(url, source, ts.ScriptTarget.ESNext, true, ts.ScriptKind.JS)
     check(file.parseDiagnostics.length === 0 && file.statements.length <= 32, 'Invalid owned record source')
     const imports = [], bindings = [], steps = [], exports = [], requests = [], namespaceImports = [], effectImports = []
-    const methods = createOwnedMethodBindings(), functions = new Set()
+    const methods = createOwnedMethodBindings(), functions = new Set(), classesByName = new Map()
     const recordNames = new Set(callable ? file.statements.filter(ts.isFunctionDeclaration)
       .map(stmt => { const fn = identifier(stmt.name); functions.add(fn); return fn }) : [])
     for (const stmt of file.statements) {
@@ -395,6 +461,14 @@ export function compileOwnedRecordGraph(sources, entry, mode = false, lowerOrdin
           check(!namedImport.isTypeOnly)
           imports.push([target, identifier(namedImport.propertyName ?? namedImport.name), identifier(namedImport.name)])
         }
+      } else if (classes && ts.isClassDeclaration(stmt)) {
+        const name = identifier(stmt.name), mods = stmt.modifiers ?? []
+        check(mods.length === 0 || mods.length === 1 && mods[0].kind === ts.SyntaxKind.ExportKeyword,
+          'Unsupported bounded class declaration modifiers')
+        const [constructor, entries] = lowerOwnedClass(stmt, name, lowerOrdinary)
+        classesByName.set(name, entries)
+        bindings.push([name, true, mods.length === 1])
+        steps.push(['owned-class-def', name, constructor, entries])
       } else if (callable && ts.isFunctionDeclaration(stmt)) {
         const fn = identifier(stmt.name), mods = stmt.modifiers ?? [], params = stmt.parameters
         check(mods.length === 0 || mods.length === 1 && mods[0].kind === ts.SyntaxKind.ExportKeyword)
@@ -433,6 +507,15 @@ export function compileOwnedRecordGraph(sources, entry, mode = false, lowerOrdin
             check(!init, 'Owned var declarations do not accept inline initializers')
             recordNames.add(name)
             steps.push(['owned-record-def', name, 'var'])
+          } else if (classes && init && ts.isNewExpression(init)) {
+            const constructor = identifier(init.expression), args = init.arguments
+            check(flags === ts.NodeFlags.Const && !init.typeArguments && args?.length === 1 && numeric(args[0]) &&
+              classesByName.has(constructor), 'Expected prior local base class and one bounded constructor argument')
+            const proto = ownedClassPrototypeKey(constructor)
+            for (const [key, body] of classesByName.get(constructor)) methods.install(proto, key, ownedArity(body))
+            check(methods.prototype(name, proto), 'Invalid owned instance prototype')
+            recordNames.add(name)
+            steps.push(['owned-class-construct', name, constructor, Number(args[0].text)])
           } else if (emptyObject(init)) {
             check(flags === ts.NodeFlags.Const, 'Lexical record binding must be const')
             recordNames.add(name)
@@ -465,23 +548,7 @@ export function compileOwnedRecordGraph(sources, entry, mode = false, lowerOrdin
                 return ['receiver-read', field]
               }
               if (setter) {
-                const p = getter.parameters[0], param = identifier(p.name), assignment = stmts[0]
-                const expr = ts.isExpressionStatement(assignment) && assignment.expression
-                check(!p.initializer && !p.dotDotDotToken && !p.type && !p.questionToken && !p.modifiers?.length &&
-                  expr && ts.isBinaryExpression(expr) && expr.operatorToken.kind === ts.SyntaxKind.EqualsToken,
-                  'Expected exactly one bounded setter receiver write')
-                const target = property(expr.left)
-                check(target, 'Expected bounded setter own receiver write')
-                const lower = node => lowerOrdinary(node, [param], name, property)
-                let finish = ['number', 0] // Internal completion value; Set discards it.
-                if (stmts.length === 2) {
-                  const last = stmts[1]
-                  check(ts.isReturnStatement(last) || ts.isThrowStatement(last), 'Expected bounded setter completion')
-                  if (last.expression) finish = lower(last.expression)
-                  if (ts.isThrowStatement(last)) finish = ['throw-number', finish]
-                }
-                const descriptor = ['bounded-ordinary-expression', ['block', ['receiver-set', target[1], lower(expr.right)], finish]]
-                check(validOwnedSetter(descriptor), 'Invalid owned setter body')
+                const descriptor = lowerOwnedReceiverWriter(getter, stmts, name, property, lowerOrdinary)
                 names.add(slot)
                 steps.push(['owned-setter-install', name, key, descriptor])
                 continue
@@ -536,7 +603,7 @@ export function compileOwnedRecordGraph(sources, entry, mode = false, lowerOrdin
     }
     return { url, imports, bindings, steps, exports, requests, namespaceImports, effectImports }
   })
-  return { format: updates ? ownedRecordUpdateGraphFormat : setters ? ownedRecordSetterGraphFormat : accessors ? ownedRecordAccessorGraphFormat : prototypes ? ownedRecordPrototypeGraphFormat : argumentTree ? ownedRecordArgumentGraphFormat : method ? ownedRecordMethodGraphFormat : ordinary ? ownedRecordOrdinaryGraphFormat : callable ? ownedRecordCallableGraphFormat : nested ? ownedRecordNestedGraphFormat : aliases ? ownedRecordAliasGraphFormat : ownedRecordGraphFormat, entry, modules }
+  return { format: classes ? ownedRecordClassGraphFormat : updates ? ownedRecordUpdateGraphFormat : setters ? ownedRecordSetterGraphFormat : accessors ? ownedRecordAccessorGraphFormat : prototypes ? ownedRecordPrototypeGraphFormat : argumentTree ? ownedRecordArgumentGraphFormat : method ? ownedRecordMethodGraphFormat : ordinary ? ownedRecordOrdinaryGraphFormat : callable ? ownedRecordCallableGraphFormat : nested ? ownedRecordNestedGraphFormat : aliases ? ownedRecordAliasGraphFormat : ownedRecordGraphFormat, entry, modules }
 }
 
 export function createOwnedRecordHeap(invokeGetter = null, invokeSetter = null) {

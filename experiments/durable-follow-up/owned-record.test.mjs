@@ -678,3 +678,71 @@ test('compound member Reference evaluates Get once, RHS once, and Set once on th
     assert.throws(() => compile('const own={}; observe(own.x -= 1);'), /Expected bounded scalar or owned property projection/)
   } finally { globalThis.fetch = saved }
 })
+
+test('bounded base Construct initializes own instance data and reuses actual shared prototype method', async () => {
+  const base = new URL('./lexical-callable-fixtures/owned-record/', import.meta.url), entry = './entry.mjs'
+  const port = { exportRead: { module: entry, export: 'latest', type: 'number', cell: entry + ':latest' } }
+  const compile = sources => lowerLinkedModuleEnvelope(compileStaticGraph(sources, entry, { ownedRecords: 'class' }))
+  class Endpoint extends RpcTarget {
+    run(request, options) { return runLinkedModuleDispatch(request, options) }
+  }
+  const saved = globalThis.fetch
+  globalThis.fetch = (url, init) => {
+    assert.equal(String(url), 'https://fixture.invalid/owned-record')
+    return newHttpBatchRpcResponse(new Request(url, init), new Endpoint())
+  }
+  try {
+    for (const [fixture, mode, expected] of [
+      ['success', 'class', { trace: [10, 14, 19, 11], latest: 16 }],
+      ['abrupt', 'class', { trace: [7], error: 42 }],
+      ['typed', 'class-typed/emitted', { trace: [10, 14], latest: 16 }],
+    ]) {
+      const owners = fixture === 'typed' ? [entry, './state.mjs'] : [entry]
+      const sources = Object.fromEntries(owners.map(id => [id, readFileSync(new URL(mode + '/' +
+        (fixture === 'typed' ? id.slice(2) : fixture + '.mjs'), base), 'utf8')]))
+      const envelope = compile(sources), descriptor = describeLinkedModuleCapability(envelope)
+      assert.equal(descriptor.capability, 'portable-linked-module-owned-record/12')
+      const stepper = createLinkedModuleStepper(envelope, port), records = []
+      assert.equal(stepper.snapshot().cells.find(c => c.id === (owners[1] ?? entry) +
+        (fixture === 'abrupt' ? ':Boom' : ':Point')).contents.kind, 'uninitialized')
+      for (let step; (step = stepper.step());) records.push(step)
+      const actual = stepper.result(), signals = records.flatMap(r => r.signals)
+      const native = JSON.parse(execFileSync('node', ['--max-old-space-size=32',
+        fileURLToPath(new URL('native/class.mjs', base)), fixture],
+        { timeout: 2000, maxBuffer: 8192, env: { PATH: process.env.PATH } }))
+      assert.deepEqual(native, expected)
+      assert.deepEqual({ trace: actual.trace.map(([, v]) => v), ...(actual.output ? { latest: actual.output.value } :
+        { error: signals.find(s => s.kind === 'owned-constructor-throw').completion.value }) }, native)
+      const constructors = signals.filter(s => s.kind === 'owned-constructor-enter')
+      const bindings = signals.filter(s => s.kind === 'owned-constructor-bind')
+      if (fixture === 'abrupt') {
+        assert.equal(bindings.length, 0)
+        assert.equal(actual.output, undefined)
+        assert.equal(stepper.snapshot().cells.find(c => c.id === entry + ':child').contents.kind, 'uninitialized')
+        assert.deepEqual(signals.filter(s => s.kind.startsWith('owned-constructor-')).map(s => s.kind),
+          ['owned-constructor-enter', 'owned-constructor-write', 'owned-constructor-throw'])
+        assert.equal(signals.find(s => s.kind === 'owned-constructor-write').value.value, 9)
+      } else {
+        const refs = signals.filter(s => s.kind === 'owned-member-reference')
+        assert.deepEqual(constructors.map(s => s.receiver), bindings.map(s => s.receiver))
+        assert.notEqual(constructors[0].receiver, constructors[1].receiver)
+        assert.equal(constructors[0].prototype, constructors[1].prototype)
+        assert.equal(refs[0].target, refs[1].target)
+        assert.deepEqual(refs.slice(0, 2).map(r => r.receiver), constructors.map(s => s.receiver))
+      }
+      assert.deepEqual(replayLinkedModulePrefix(envelope, { format: linkedReplayWitnessFormat, envelope,
+        prefix: JSON.parse(JSON.stringify(records)) }, port).result, actual)
+      assert.deepEqual(await RPC(http('https://fixture.invalid/owned-record')).run({ descriptor, envelope }, port), actual)
+      const forged = structuredClone(envelope)
+      const construct = forged.modules.find(m => m.url === (owners[1] ?? entry)).steps.find(s => s[0] === 'owned-class-construct')
+      construct[2] = construct[1]
+      assert.throws(() => createLinkedModuleStepper(forged, port), /Invalid linked owned Construct operand/)
+    }
+    assert.throws(() => compile({ [entry]: 'class Child extends Parent { constructor(a){this.raw=a;} add(a){return a;} }' }),
+      /Only bounded base class/)
+    assert.throws(() => compile({ [entry]: 'const l=new Point(2); class Point { constructor(x){this.raw=x;} m(a){return a;} }' }),
+      /Expected prior local base class/)
+    assert.throws(() => compile({ [entry]: 'class Point { constructor(x){this.raw=x;} m(a){return a;} } observe(Point(1));' }),
+      /Invalid owned call operand/)
+  } finally { globalThis.fetch = saved }
+})
