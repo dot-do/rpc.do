@@ -505,3 +505,8 @@ Two sequential Values fixture groups reuse labels but allocate distinct
 child IDs. The first result feeds the final computation (12), and stale
 child replies or a rewritten historical winner cannot publish or advance
 the owner. Module remains on the prior bounded-count pin for this test.
+
+The sequential Module capability now runs alongside the Values groups.
+A late first-group loser drains without filling any second-group slot;
+the upstream parent remains blocked until final settlement. Premature or
+stale occurrence, and rewritten Values history, fail without publication.
