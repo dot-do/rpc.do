@@ -1,6 +1,7 @@
 import ts from 'typescript'
 
 export const ownedRecordGraphFormat = 'portable-esm-owned-record/1'
+export const ownedRecordAliasGraphFormat = 'portable-esm-owned-record/2'
 export const ownedRecordName = name => typeof name === 'string' && /^[A-Za-z][A-Za-z0-9]{0,23}$/.test(name) &&
   !['observe', 'pause', 'arguments', 'eval', 'undefined'].includes(name)
 const dangerous = new Set(['__proto__', 'prototype', 'constructor', 'toString', 'valueOf', 'hasOwnProperty',
@@ -112,7 +113,7 @@ function projection(node) {
 
 // AST-only front end. This consumes ordinary emitted JS as-is. The subset
 // is an owned-record capability, not a recognizer for enum names or maps.
-export function compileOwnedRecordGraph(sources, entry) {
+export function compileOwnedRecordGraph(sources, entry, aliases = false) {
   const entries = Object.entries(sources)
   check(path(entry) && entries.length > 0 && entries.length <= 8, 'Invalid owned record modules')
   const modules = entries.map(([url, source]) => {
@@ -120,6 +121,7 @@ export function compileOwnedRecordGraph(sources, entry) {
     const file = ts.createSourceFile(url, source, ts.ScriptTarget.ESNext, true, ts.ScriptKind.JS)
     check(file.parseDiagnostics.length === 0 && file.statements.length <= 32, 'Invalid owned record source')
     const imports = [], bindings = [], steps = [], exports = [], requests = [], namespaceImports = [], effectImports = []
+    const recordNames = new Set()
     for (const stmt of file.statements) {
       if (ts.isImportDeclaration(stmt)) {
         const item = stmt.importClause
@@ -144,10 +146,15 @@ export function compileOwnedRecordGraph(sources, entry) {
           bindings.push([name, flags !== ts.NodeFlags.Const, mods.length === 1])
           if (!flags) {
             check(!init, 'Owned var declarations do not accept inline initializers')
+            recordNames.add(name)
             steps.push(['owned-record-def', name, 'var'])
           } else if (emptyObject(init)) {
             check(flags === ts.NodeFlags.Const, 'Lexical record binding must be const')
+            recordNames.add(name)
             steps.push(['owned-record-def', name, 'empty'])
+          } else if (aliases && flags === ts.NodeFlags.Const && ts.isIdentifier(init ?? decl) && recordNames.has(init.text)) {
+            recordNames.add(name)
+            steps.push(['owned-record-alias', name, init.text])
           } else steps.push(['init', name, projection(init)])
         }
       } else {
@@ -165,7 +172,7 @@ export function compileOwnedRecordGraph(sources, entry) {
     }
     return { url, imports, bindings, steps, exports, requests, namespaceImports, effectImports }
   })
-  return { format: ownedRecordGraphFormat, entry, modules }
+  return { format: aliases ? ownedRecordAliasGraphFormat : ownedRecordGraphFormat, entry, modules }
 }
 
 export function createOwnedRecordHeap() {

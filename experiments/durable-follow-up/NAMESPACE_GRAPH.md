@@ -711,6 +711,24 @@ generated with TypeScript 5.9.3 program emit using the frontend at
 f0eec2223fef24ecba4c4e7d729d17e9a365402b and its explicit
 ts-5.9.3-program-emit/1 profile. The native comparator is hand-authored and
 does not evaluate emitted code as the portable runner. Both fixtures use the
-same linked Program runner over the existing Cap’n Web dispatch. Namespace
-merging, arbitrary var, ordinary object/array semantics and general IIFEs
-remain outside this subset.
+same linked Program runner over the existing Cap’n Web dispatch. Arbitrary var, ordinary object/array semantics and general IIFEs remain
+outside this subset.
+
+The explicit /2 successor adds private immutable lexical aliases
+(`const alias = owner`) after a preceding defining-module step has
+initialized a record reference. Allocation is still private; a step
+copies its existing handle, not fields. The same scoped IIFE can use
+either cell and unrelated records with equal fields stay independent.
+Neither the alias itself nor its handle can cross a module name table or
+leave through a scalar observation or typed export read. The receiver
+re-derives that each alias source is both local and ready; instruction
+order, cells, and scalar-only operands are still checked. /1 is unchanged.
+
+A flat TypeScript namespace merge is representable without alias /2:
+the checked emitter at the same pinned frontend emits a single var and
+two same-cell get-or-create IIFEs, each assigning a bounded field. The
+`merge/{typed,emitted}` fixture drives this unchanged output through /1
+and verifies both fields and the ordered writes. This does not implement
+nested namespaces (which would need bounded object-valued fields and
+nested allocation/reference paths), namespace/function/class merges, or
+the full TypeScript namespace grammar.

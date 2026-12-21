@@ -10,7 +10,7 @@ import { compileStaticGraph } from './static-esm-graph.mjs'
 import { createLinkedModuleStepper, describeLinkedModuleCapability, lowerLinkedModuleEnvelope, runLinkedModuleDispatch,
   linkedOwnedRecordFormat, linkedReplayWitnessFormat, replayLinkedModulePrefix } from './linked-module-envelope.mjs'
 
-test('one owned lexical record substrate executes a handwritten IIFE and byte-exact checked TypeScript enum output', async () => {
+test('one owned lexical record substrate executes a handwritten IIFE and exact TypeScript enum and namespace-merge output', async () => {
   const base = new URL('./lexical-callable-fixtures/owned-record/', import.meta.url)
   const entry = './entry.mjs', state = './state.mjs'
   const read = { exportRead: { module: entry, export: 'latest', type: 'number', cell: entry + ':latest' } }
@@ -27,6 +27,7 @@ test('one owned lexical record substrate executes a handwritten IIFE and byte-ex
     for (const [mode, control, binding, writes] of [
       ['handwritten', 'handwritten', 'rack', [['row', 2], ['2', 'spare'], ['row', 7]]],
       ['emitted', 'enum', 'Tier', [['Base', 7], ['7', 'Base'], ['Ready', 8], ['8', 'Ready']]],
+      ['merge/emitted', 'merge', 'Shelf', [['left', 7], ['right', 11]]],
     ]) {
       const sources = Object.fromEntries([entry, state].map(m => [m, readFileSync(new URL(mode + '/' + m.slice(2), base), 'utf8')]))
       if (mode === 'emitted') {
@@ -39,7 +40,7 @@ test('one owned lexical record substrate executes a handwritten IIFE and byte-ex
       assert.equal(descriptor.capability, linkedOwnedRecordFormat)
       const stepper = createLinkedModuleStepper(envelope, read), records = []
       const before = stepper.snapshot().cells.find(cell => cell.id === state + ':' + binding).contents
-      assert.equal(before.kind, mode === 'emitted' ? 'undefined' : 'uninitialized')
+      assert.equal(before.kind, mode !== 'handwritten' ? 'undefined' : 'uninitialized')
       for (let step; (step = stepper.step());) records.push(step)
       const actual = stepper.result()
       const native = JSON.parse(execFileSync('node', ['--max-old-space-size=32',
@@ -71,4 +72,49 @@ test('one owned lexical record substrate executes a handwritten IIFE and byte-ex
       [entry]: 'const table = {}; (function (owned) { owned[owned.missing] = 7; })(table);',
     }, entry, { ownedRecords: true }), /Invalid bounded owned record program/)
   } finally { globalThis.fetch = saved }
+})
+
+test('private lexical aliases share allocation across calls; independent records with equal fields do not', async () => {
+  const base = new URL('./lexical-callable-fixtures/owned-record/', import.meta.url)
+  const entry = './entry.mjs'
+  const source = readFileSync(new URL('aliases/entry.mjs', base), 'utf8')
+  const compile = text => lowerLinkedModuleEnvelope(compileStaticGraph({ [entry]: text }, entry, { ownedRecords: 'aliases' }))
+  const envelope = compile(source)
+  assert.equal(envelope.format, 'portable-linked-module-owned-record/2')
+  const descriptor = describeLinkedModuleCapability(envelope)
+  const read = { exportRead: { module: entry, export: 'latest', type: 'number', cell: entry + ':latest' } }
+  const stepper = createLinkedModuleStepper(envelope, read), records = []
+  for (let step; (step = stepper.step());) records.push(step)
+  const actual = stepper.result()
+  const native = JSON.parse(execFileSync('node', ['--max-old-space-size=32',
+    fileURLToPath(new URL('native/aliases.mjs', base))],
+    { timeout: 2000, maxBuffer: 8192, env: { PATH: process.env.PATH } }))
+  assert.deepEqual({ observed: actual.trace.map(([, v]) => v), latest: actual.output.value }, native)
+  assert.deepEqual(native, { observed: [7, 11, 7], latest: 11 })
+  assert.deepEqual(replayLinkedModulePrefix(envelope, { format: linkedReplayWitnessFormat, envelope,
+    prefix: JSON.parse(JSON.stringify(records)) }, read).result, actual)
+  class Endpoint extends RpcTarget {
+    run(request, options) { return runLinkedModuleDispatch(request, options) }
+  }
+  const saved = globalThis.fetch
+  globalThis.fetch = (url, init) => {
+    assert.equal(String(url), 'https://fixture.invalid/owned-record')
+    return newHttpBatchRpcResponse(new Request(url, init), new Endpoint())
+  }
+  try {
+    assert.deepEqual(await RPC(http('https://fixture.invalid/owned-record')).run({ descriptor, envelope }, read), actual)
+  } finally { globalThis.fetch = saved }
+  const forged = structuredClone(envelope)
+  forged.modules[0].steps.find(op => op[0] === 'owned-record-alias')[2] = entry + ':latest'
+  assert.throws(() => createLinkedModuleStepper(forged), /Invalid linked owned alias source/)
+  assert.throws(() => createLinkedModuleStepper({ ...envelope, format: linkedOwnedRecordFormat }), /Invalid linked private owned record alias/)
+  assert.throws(() => compile(source.replace('const alias', 'export const alias')), /private owned record alias/)
+  const withRemote = lowerLinkedModuleEnvelope(compileStaticGraph({
+    './app.mjs': 'import { latest } from "./entry.mjs"; observe(latest);',
+    [entry]: source,
+  }, './app.mjs', { ownedRecords: 'aliases' }))
+  withRemote.modules.find(m => m.url === './app.mjs').aliases[0][1] = entry + ':alias'
+  assert.throws(() => createLinkedModuleStepper(withRemote), /Private owned alias cannot enter a name table/)
+  assert.throws(() => compile(source + '\nobserve(alias)'), /Invalid module operand/)
+  assert.throws(() => compile(source.replace('const alias', 'let alias')), /Invalid module operand/)
 })

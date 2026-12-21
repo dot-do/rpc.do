@@ -1,0 +1,10 @@
+const original = {};
+const independent = {};
+const alias = original;
+const second = alias;
+(function (owner) { owner.flag = 7; })(original);
+(function (writer) { writer.flag = 7; })(independent);
+(function (writer) { observe(writer.flag); writer.flag = 11; })(second);
+(function (reader) { observe(reader.flag); })(original);
+observe(independent.flag);
+export const latest = alias.flag;
