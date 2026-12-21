@@ -578,3 +578,8 @@ projected numeric own reason 7 into its live Module cell at resume. That
 declared output, not a caller scalar, starts the Values array-hole Function.
 Wrong own field and premature cell write are refused by admission and
 frontier checks respectively; native results agree.
+
+Array trim and regrowth retain the same object ID and aliases across short
+and grown checkpoints. The truncated tail becomes holes rather than
+resurrected elements; a forged resurrected value cannot publish. The
+length and observation tape match the native bounded fixture.

@@ -3789,3 +3789,52 @@ test('declared aggregate projection feeds deletion and paused recreation without
     assert.equal(published.length,9)
   }finally{globalThis.fetch=saved}
 })
+
+test('array trim and regrowth preserve alias identity without resurrecting discarded slots',async()=>{
+  const {lowerPause}=await load('stepped-function/portable-pause.mjs')
+  const {startSteppedPauseFunction:start,resumeSteppedPauseFunction:resume}=
+    await load('stepped-function/portable-step-state.mjs')
+  const source="export async function run(cell){try{const a=[cell,null,8], b=a; observe(b.length=1); await pause('short'); b.length=3; observe(2 in a); await pause('grown'); return a.length;}finally{observe(cell);}}"
+  const plan=lowerPause(source,{functionPort:true,settledAwait:true})
+  const published=[]
+  let edge
+  class Endpoint extends RpcTarget{
+    start(){assert(!edge);edge=start(plan,4);return copy(edge)}
+    resume(snapshot,reply){
+      assert.equal(edge?.kind,'pause')
+      const result=resume(plan,snapshot,reply)
+      assert.deepEqual(snapshot,edge.checkpoint,'not the owned snapshot')
+      edge=result
+      if(result.kind!=='pause')published.push(result)
+      return copy(result)
+    }
+  }
+  const saved=globalThis.fetch,endpoint=new Endpoint()
+  globalThis.fetch=(url,init)=>newHttpBatchRpcResponse(new Request(url,init),endpoint)
+  try{
+    const rpc=RPC(http('https://fixture.invalid/array-trim-regrow'))
+    const short=await rpc.start()
+    const first={id:0,kind:'array',length:1,slots:[{present:true,value:4}]}
+    assert.equal(short.label,'short')
+    assert.deepEqual(short.checkpoint.heap,{bindings:[0,0],objects:[first]})
+    const grown=await rpc.resume(short.checkpoint,{kind:'resolve',step:short.step,value:1})
+    assert.equal(grown.label,'grown')
+    assert.deepEqual(grown.checkpoint.heap,{bindings:[0,0],objects:[
+      {...first,length:3,slots:[...first.slots,{present:false},{present:false}]},
+    ]})
+    const forged=copy(grown.checkpoint)
+    forged.heap.objects[0].slots[2]={present:true,value:8}
+    const reply={kind:'resolve',step:grown.step,value:1}
+    await assert.rejects(async()=>rpc.resume(forged,reply),/Outside/)
+    assert.deepEqual(published,[])
+    const observations=[]
+    const native=async(cell)=>{
+      try{const a=[cell,null,8],b=a;observations.push(b.length=1)
+        await Promise.resolve(1);b.length=3;observations.push(2 in a);await Promise.resolve(1);return a.length}
+      finally{observations.push(cell)}
+    }
+    const expected={result:{kind:'return',value:await native(4)},observations}
+    assert.deepEqual(await rpc.resume(grown.checkpoint,reply),expected)
+    assert.deepEqual(published,[expected])
+  }finally{globalThis.fetch=saved}
+})
