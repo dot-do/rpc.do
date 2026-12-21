@@ -817,3 +817,66 @@ test('typed private fields retain distinct runtime brands after assertion erasur
       error => error.phase === 'typecheck' && error.codes.includes(2345))
   }, 'portable-class.mjs')
 })
+
+test('typed super method retains derived receiver after override modifier erasure', async () => {
+  await withGenerator('e81354af0bed8c7f39745639c44ca34be348f0c5', async ({
+    lowerDerivedClass, beginDerivedClass, finishDerivedClass,
+  }) => {
+    const typed = `
+      import type { Count, Fields } from "./types.js";
+      declare function pause(label: "delta"): Promise<Count>;
+      export async function run(): Promise<Fields> {
+        class Base {
+          public base: Count = 3;
+          constructor(delta: Count) { this.base = this.base + delta; }
+          read(): Count { return this.base; }
+        }
+        class Derived extends Base {
+          public derived: Count = this.base + 7;
+          constructor(delta: Count) { super(delta + 2); this.derived = this.derived + 5; }
+          override read(): Count { return super.read() + this.derived; }
+        }
+        const obj = new Derived(await pause("delta"));
+        return [obj.base, obj.read()];
+      }`
+    const emit = source => {
+      const { entry, javascript } = clone(emitTypeScriptModuleArtifact({
+        './state.ts': 'export {};', './types.ts': 'export type Count = number; export type Fields = [Count, Count];',
+        './entry.ts': source,
+      }).moduleArtifact)
+      assert.deepEqual(Object.keys(javascript), ['./entry.js'])
+      assert.match(javascript[entry], /class Derived extends Base/)
+      assert.doesNotMatch(javascript[entry], /import|declare|public|override|Count|Fields/)
+      return javascript[entry]
+    }
+    const js = emit(typed)
+    assert.match(js, /return super\.read\(\) \+ this\.derived;/)
+    const plan = clone(lowerDerivedClass(js))
+    assert.deepEqual(beginDerivedClass(plan).heap, [])
+    for (const delta of [0, 6]) {
+      const trace = []
+      class Base {
+        base = 3
+        constructor(delta) { this.base += delta }
+        read() { trace.push('base-method'); return this.base }
+      }
+      class Derived extends Base {
+        derived = this.base + 7
+        constructor(delta) { super(delta + 2); this.derived += 5 }
+        read() { trace.push('derived-method'); return super.read() + this.derived }
+      }
+      const obj = new Derived(await Promise.resolve(delta))
+      const actual = finishDerivedClass(plan, { id: 0, value: delta })
+      assert.deepEqual(actual.result, [obj.base, obj.read()])
+      assert.deepEqual(actual.result, [delta + 5, 2 * delta + 22])
+      assert.deepEqual(actual.trace.slice(-2), trace)
+      assert.deepEqual(trace, ['derived-method', 'base-method'])
+      assert.deepEqual(actual.heap, [{ id: 0, fields: { base: obj.base, derived: obj.derived } }])
+    }
+    assert.throws(() => emit(typed.replace('override read(): Count', 'override other(): Count')),
+      error => error.phase === 'typecheck' && error.codes.includes(4113))
+    const outside = emit(typed.replace('super.read()', 'this.read()'))
+    assert.match(outside, /return this\.read\(\) \+ this\.derived;/)
+    assert.throws(() => lowerDerivedClass(outside), /Outside/)
+  }, 'portable-class.mjs')
+})
