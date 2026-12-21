@@ -17322,3 +17322,70 @@ test('shared do-while executes once from zero unlike the pre-test while',async()
     assert.deepEqual(published,['tuple','renamed','older-tuple','older-control','older-unary','older-async'])
   }finally{globalThis.fetch=saved}
 })
+
+test('closed lexical typeof separates initialized values, raw unresolved and raw TDZ on wire',async()=>{
+  const runtime=await load('typeof-binding-wire/portable-values.mjs')
+  const {emitTypeScriptModuleArtifact:emit}=await load('typeof-binding-wire/portable-ts.mjs')
+  const cases=new Map([
+    ['unresolved','return typeof portablemiss;'],
+    ['directRead','try { return portablemiss; } catch (e) { return "ReferenceError"; }'],
+    ['tdz','let n = 3; try { { let m = typeof (n); let n = 4; return m; } } catch (e) { return "ReferenceError:" + n; }'],
+  ])
+  const typedBody=body=>emit({
+    './entry.ts':`export function run(): string { ${body} }`,'./state.ts':'export {};',
+  }).moduleArtifact
+  for(const [owner,code] of [['unresolved',2304],['directRead',2304],['tdz',2448]])
+    assert.throws(()=>typedBody(cases.get(owner)),error=>error.phase==='typecheck'&&error.codes.includes(code))
+  const artifacts=new Map([...cases].map(([owner,body])=>[owner,runtime.lowerValues('export function run(){'+body+'}')]))
+  for(const [owner,body] of [['initialized','let n: null = null; return typeof n;'],['explicitUndefined','return typeof undefined;']]){
+    const {entry,javascript}=typedBody(body)
+    assert.deepEqual(Object.keys(javascript),['./entry.js'])
+    assert.match(javascript[entry],/return typeof (?:n|undefined);/)
+    artifacts.set(owner,runtime.lowerValues(javascript[entry]))
+  }
+  const old=await load('portable-values-v6.mjs')
+  const source='export function run(input){observe(input);return input===null;}'
+  const prior=old.lowerValues(source,{functionPort:true})
+  assert.equal(JSON.stringify(runtime.lowerValues(source,{functionPort:true})),JSON.stringify(prior))
+  artifacts.set('legacy',prior)
+  const ambient=runtime.lowerValues('export function run(){return typeof console;}')
+  assert.throws(()=>runtime.runValues(ambient),/Outside/)
+  assert.throws(()=>runtime.runValues(runtime.lowerValues('export function run(){return typeof host;}')),/Outside/)
+  const completed=[]
+  class Endpoint extends RpcTarget{
+    run(owner,profile,submitted,...extra){
+      assert.equal(extra.length,0,'no caller globals or bindings')
+      const artifact=artifacts.get(owner)
+      assert(artifact&&profile===artifact.format,'wrong lexical typeof reader')
+      assert.deepEqual(submitted,artifact,'wrong registered lexical artifact')
+      const result=owner==='legacy'?runtime.runValuesFunction(artifact,null):runtime.runValues(artifact)
+      if(owner==='legacy')assert.deepEqual(result,old.runValuesFunction(prior,null))
+      completed.push(owner)
+      return result
+    }
+  }
+  const {execFileSync}=await import('node:child_process')
+  const file=resolve(root,'typeof-binding-wire/typescript-typeof-native.control.mjs')
+  const opts={timeout:2000,maxBuffer:4096,encoding:'utf8',env:{PATH:process.env.PATH}}
+  const node=JSON.parse(execFileSync('node',['--max-old-space-size=32',file],opts))
+  const bun=JSON.parse(execFileSync('bun',[file],opts))
+  assert.deepEqual(node,bun)
+  assert.deepEqual(node,{ambientOwn:false,unresolved:'undefined',directRead:'ReferenceError',tdz:'ReferenceError:3',
+    initialized:'object',explicitUndefined:'undefined'})
+  const saved=globalThis.fetch,endpoint=new Endpoint();let requests=0
+  globalThis.fetch=(url,init)=>{requests++;return newHttpBatchRpcResponse(new Request(url,init),endpoint)}
+  try{
+    const rpc=RPC(http('https://fixture.invalid/closed-typeof-bindings'))
+    const plan=artifacts.get('unresolved')
+    await assert.rejects(async()=>rpc.run('unresolved',plan.format,ambient),/wrong registered lexical artifact/)
+    await assert.rejects(async()=>rpc.run('unresolved',prior.format,plan),/wrong lexical typeof reader/)
+    await assert.rejects(async()=>rpc.run('unresolved',plan.format,plan,{portablemiss:42}),/no caller globals or bindings/)
+    assert.deepEqual(completed,[])
+    const before=requests
+    const output=copy(await Promise.all([...artifacts].map(([owner,artifact])=>rpc.run(owner,artifact.format,artifact))))
+    assert.equal(requests-before,1)
+    assert.deepEqual(output,[...[...artifacts.keys()].slice(0,-1).map(owner=>({kind:'return',value:node[owner]})),
+      {result:{kind:'return',value:true},observations:[null]}])
+    assert.deepEqual(completed,[...artifacts.keys()])
+  }finally{globalThis.fetch=saved}
+})

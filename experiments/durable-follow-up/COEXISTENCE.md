@@ -2148,3 +2148,14 @@ control artifacts/maps and async loop results retain compatibility
 in the same local batch. Replacing the post-test opcode with the
 pre-test form violates source verification and registered artifact
 identity; callers cannot choose fuel.
+
+### Closed lexical typeof and actual TypeScript boundaries
+
+Pins `95d585130cb8d2979d296ef3e6559736ea8838cc` and `012c251`.
+Checked initialized null and undefined input lower unchanged. The
+separate authored JavaScript-only fixtures show unresolved typeof
+returning undefined as a string, direct unresolvable read throwing,
+and lexical TDZ throwing despite an outer binding. TypeScript rejects
+the latter source cases before emit; diagnostics are not wire behavior.
+Node and Bun agree on the fixed native fixture. Ambient/caller names
+and artifacts are refused; legacy Values projections remain unchanged.

@@ -2231,3 +2231,11 @@ rpc	6f8f509a66bf6787cb67cad9fbcb94a71c5c6b16	experiments/durable-follow-up/lexic
 rpc	6f8f509a66bf6787cb67cad9fbcb94a71c5c6b16	experiments/durable-follow-up/lexical-callable-fixtures/ordinary-do-while/side.mjs	ordinary-do-while-wire/lexical-callable-fixtures/ordinary-do-while/side.mjs
 rpc	6f8f509a66bf6787cb67cad9fbcb94a71c5c6b16	experiments/durable-follow-up/lexical-callable-fixtures/ordinary-do-while/native.mjs	ordinary-do-while-wire/lexical-callable-fixtures/ordinary-do-while/native.mjs
 rpc	6f8f509a66bf6787cb67cad9fbcb94a71c5c6b16	experiments/durable-follow-up/language-completion.mjs	ordinary-do-while-wire/language-completion.mjs
+rpc	95d585130cb8d2979d296ef3e6559736ea8838cc	experiments/durable-follow-up/portable-values.mjs	typeof-binding-wire/portable-values.mjs
+rpc	95d585130cb8d2979d296ef3e6559736ea8838cc	experiments/durable-follow-up/portable-eager-lowering.mjs	typeof-binding-wire/portable-eager-lowering.mjs
+rpc	95d585130cb8d2979d296ef3e6559736ea8838cc	experiments/durable-follow-up/portable-operators.mjs	typeof-binding-wire/portable-operators.mjs
+rpc	95d585130cb8d2979d296ef3e6559736ea8838cc	experiments/durable-follow-up/portable-completion.mjs	typeof-binding-wire/portable-completion.mjs
+rpc	95d585130cb8d2979d296ef3e6559736ea8838cc	experiments/durable-follow-up/portable-function-port.mjs	typeof-binding-wire/portable-function-port.mjs
+rpc	012c251e6ba5709c581284d315f99ebb6b770c70	experiments/durable-follow-up/portable-ts.mjs	typeof-binding-wire/portable-ts.mjs
+rpc	012c251e6ba5709c581284d315f99ebb6b770c70	experiments/durable-follow-up/portable-esm.mjs	typeof-binding-wire/portable-esm.mjs
+rpc	012c251e6ba5709c581284d315f99ebb6b770c70	experiments/durable-follow-up/typescript-typeof-native.control.mjs	typeof-binding-wire/typescript-typeof-native.control.mjs
