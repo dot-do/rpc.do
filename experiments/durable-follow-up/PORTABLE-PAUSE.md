@@ -590,3 +590,10 @@ the plan and replies, and rejects edited object IDs, alias bindings,
 or values. Objects cannot escape the frame or enter through runtime
 inputs. Accessors, prototype changes, proxies, computed/member methods,
 additional allocations, and general heap graphs remain unsupported.
+
+The two-object variant admits `const a = {field: scalar}, b = {field:
+scalar, link: a}, c = b`. The two stable IDs remain distinct even
+when their scalar fields agree. One fixed backward own reference can
+be followed for scalar reads/writes or binding-identity comparison.
+The reference itself cannot be reassigned, escape, point to an unseen
+object, or form a cycle. Replay reconstructs the edge and both IDs.

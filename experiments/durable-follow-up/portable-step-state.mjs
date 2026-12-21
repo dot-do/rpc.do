@@ -50,13 +50,17 @@ function admit(plan) {
         depth++
         continue
       }
-      if (['heapAlloc','heapRead','heapWrite','heapSame'].includes(op)) {
+      if (['heapGraphAlloc','heapAlloc','heapRead','heapWrite','heapSame'].includes(op)) {
         need(row.length === 2 && rows === plan.instructions)
-        const binding = (i) => i === 0 || i === 1
-        if (op === 'heapAlloc') {
-          need(!heap && index === 1 && depth === 1 && typeof arg === 'string' && /^[a-z][a-z0-9]{0,15}$/.test(arg))
-          heap = true
-          depth--
+        const field = (name) => typeof name === 'string' && /^[a-z][a-z0-9]{0,15}$/.test(name)
+        const binding = (i) => i === 0 || i === 1 || heap === 2 &&
+          (i === 2 || Array.isArray(i) && i.length === 2 && (i[0] === 1 || i[0] === 2) && i[1] === 1)
+        if (op === 'heapAlloc' || op === 'heapGraphAlloc') {
+          const count = op === 'heapAlloc' ? 1 : 2
+          need(!heap && index === count && depth === count &&
+            (count === 1 ? field(arg) : Array.isArray(arg) && arg.length === 2 && field(arg[0]) && field(arg[1]) && arg[0] !== arg[1]))
+          heap = count
+          depth -= count
         } else {
           need(heap && (op === 'heapSame' ? Array.isArray(arg) && arg.length === 2 && Array.from(arg).every(binding) : binding(arg)))
           if (op === 'heapWrite') need(depth >= 1)
@@ -330,16 +334,25 @@ function advance(plan, state, reply) {
       state.steps++
       return null
     }
-    if (op === 'heapAlloc') {
+    const objectId = (ref) => Array.isArray(ref) ?
+      state.heap.objects[state.heap.bindings[ref[0]]].reference.target : state.heap.bindings[ref]
+    if (op === 'heapGraphAlloc') {
+      const values = operands.splice(-2)
+      need(values.every((value) => value === null || typeof value === 'boolean' || integer(value)))
+      state.heap = {bindings:[0,1,1], objects:[
+        {id:0,field:arg[0],value:values[0]},
+        {id:1,field:arg[0],value:values[1],reference:{field:arg[1],target:0}},
+      ]}
+    } else if (op === 'heapAlloc') {
       const value = operands.pop()
       need(value === null || typeof value === 'boolean' || integer(value))
       state.heap = { bindings:[0,0], objects:[{id:0, field:arg, value}] }
-    } else if (op === 'heapSame') operands.push(state.heap.bindings[arg[0]] === state.heap.bindings[arg[1]])
-    else if (op === 'heapRead') operands.push(state.heap.objects[state.heap.bindings[arg]].value)
+    } else if (op === 'heapSame') operands.push(objectId(arg[0]) === objectId(arg[1]))
+    else if (op === 'heapRead') operands.push(state.heap.objects[objectId(arg)].value)
     else if (op === 'heapWrite') {
       const value = operands.at(-1)
       need(value === null || typeof value === 'boolean' || integer(value))
-      state.heap.objects[state.heap.bindings[arg]].value = value
+      state.heap.objects[objectId(arg)].value = value
     } else if (op === 'push') operands.push(arg)
     else if (op === 'pushNull') operands.push(null)
     else if (op === 'getCell') operands.push(state.cells.entry)

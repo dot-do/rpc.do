@@ -2053,3 +2053,33 @@ test('plain heap field writes survive pause and remain visible through an alias'
   ]) assert.throws(()=>lowerPause(bad,options),/Outside/)
   assert.throws(()=>startSteppedPauseFunction(plan,{score:4}),/Outside/)
 })
+
+test('equal scalar fields do not collapse distinct heap IDs or reference aliases', async () => {
+  const {startSteppedPauseFunction,resumeSteppedPauseFunction}=await import('./portable-step-state.mjs')
+  const options={functionPort:true,settledAwait:true}
+  const source="export async function run(cell){try{const a={score:cell}, b={score:cell,link:a}, c=b; observe(a.score === b.score); observe(a === b); observe(c===b); observe(c.link===a); c.link.score = a.score + await pause('delta'); return a.score + b.score;}finally{observe(cell);}}"
+  const plan=clone(lowerPause(source,options))
+  const tape=[]
+  const observe=v=>tape.push(v)
+  const pause=async()=>3
+  const native=async(cell)=>{
+    try{const a={score:cell},b={score:cell,link:a},c=b; observe(a.score===b.score);observe(a===b);observe(c===b)
+      observe(c.link===a);c.link.score=a.score+await pause();return a.score+b.score}
+    finally{observe(cell)}
+  }
+  const expected={result:{kind:'return',value:await native(4)},observations:tape}
+  const edge=startSteppedPauseFunction(plan,4)
+  assert.deepEqual(edge.checkpoint.heap,{bindings:[0,1,1],objects:[
+    {id:0,field:'score',value:4},{id:1,field:'score',value:4,reference:{field:'link',target:0}},
+  ]})
+  const reply={step:edge.step,kind:'resolve',value:3}
+  assert.deepEqual(resumeSteppedPauseFunction(plan,clone(edge.checkpoint),reply),expected)
+  for(const target of [1,2,-1]){
+    const forged=clone(edge.checkpoint)
+    forged.heap.objects[1].reference.target=target
+    assert.throws(()=>resumeSteppedPauseFunction(plan,forged,reply),/Outside/)
+  }
+  for(const bad of [source.replace('link:a','link:b'),source.replace('link:a','link:other'),
+    source.replace('c=b','c={score:cell}'),source.replace('c.link.score =','c.link =')])
+    assert.throws(()=>lowerPause(bad,options),/Outside/)
+})

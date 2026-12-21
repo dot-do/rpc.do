@@ -79,6 +79,7 @@ export function lowerPause(source, { functionPort = false, sync = false, settled
   let overlapNames = []
   let heapNames = []
   let heapField
+  let heapLink
   if (all.length === (functionPort ? 2 : 3)) {
     const decl = all[functionPort ? 0 : 1]
     need(ts.isVariableStatement(decl) && !decl.modifiers?.length &&
@@ -210,10 +211,19 @@ export function lowerPause(source, { functionPort = false, sync = false, settled
   }
 
   const heapBinding = (n) => ts.isIdentifier(n) ? heapNames.indexOf(n.text) : -1
+  function heapReference(n) {
+    const binding = heapBinding(n)
+    if (binding >= 0) return binding
+    if (!heapLink || !ts.isPropertyAccessExpression(n) || n.name.text !== heapLink) return null
+    const owner = heapBinding(n.expression)
+    if (owner < 0) return null
+    need(owner > 0 && !n.questionDotToken)
+    return [owner,1]
+  }
   function heapMember(n) {
-    if (!ts.isPropertyAccessExpression(n)) return -1
-    const binding = heapBinding(n.expression)
-    if (binding >= 0) need(!n.questionDotToken && n.name.text === heapField)
+    if (!ts.isPropertyAccessExpression(n) || n.name.text !== heapField) return null
+    const binding = heapReference(n.expression)
+    if (binding !== null) need(!n.questionDotToken)
     return binding
   }
 
@@ -225,7 +235,7 @@ export function lowerPause(source, { functionPort = false, sync = false, settled
       instructions.push(['push', Number(n.text)])
     } else if (n.kind === ts.SyntaxKind.TrueKeyword || n.kind === ts.SyntaxKind.FalseKeyword) {
       instructions.push(['push', n.kind === ts.SyntaxKind.TrueKeyword])
-    } else if (heapMember(n) >= 0) {
+    } else if (heapMember(n) !== null) {
       instructions.push(['heapRead',heapMember(n)])
     } else if (settledAwait && ts.isPropertyAccessExpression(n) && ts.isElementAccessExpression(n.expression) &&
         ts.isParenthesizedExpression(n.expression.expression) && ts.isAwaitExpression(n.expression.expression.expression)) {
@@ -274,12 +284,12 @@ export function lowerPause(source, { functionPort = false, sync = false, settled
       join[1] = instructions.length
     } else if (ts.isBinaryExpression(n)) {
       const op = n.operatorToken.getText()
-      const lhsObject = heapBinding(n.left), rhsObject = heapBinding(n.right)
-      if (op === '===' && lhsObject >= 0 && rhsObject >= 0) {
+      const lhsObject = heapReference(n.left), rhsObject = heapReference(n.right)
+      if (op === '===' && lhsObject !== null && rhsObject !== null) {
         instructions.push(['heapSame',[lhsObject,rhsObject]])
         return
       }
-      if (op === '=' && heapMember(n.left) >= 0) {
+      if (op === '=' && heapMember(n.left) !== null) {
         emit(instructions,n.right,depth+1)
         instructions.push(['heapWrite',heapMember(n.left)])
         return
@@ -532,8 +542,31 @@ export function lowerPause(source, { functionPort = false, sync = false, settled
     for (const [i, stmt] of items.entries()) {
       if (settledAwait && !isCleanup && !loweringHelper && i === 0 && ts.isVariableStatement(stmt)) {
         const list = stmt.declarationList
-        need(!stmt.modifiers?.length && (list.flags & ts.NodeFlags.BlockScoped) === ts.NodeFlags.Const && list.declarations.length === 2)
-        const [first, second] = list.declarations
+        need(!stmt.modifiers?.length && (list.flags & ts.NodeFlags.BlockScoped) === ts.NodeFlags.Const && [2,3].includes(list.declarations.length))
+        const [first, second, alias] = list.declarations
+        if (alias) {
+          for (const decl of [first,second,alias]) need(ts.isIdentifier(decl.name) && /^[abc]$/.test(decl.name.text) &&
+            !decl.type && !decl.exclamationToken)
+          const names = [first,second,alias].map((decl) => decl.name.text)
+          need(new Set(names).size === 3 && alias.initializer && ts.isIdentifier(alias.initializer) &&
+            alias.initializer.text === names[1] && first.initializer && ts.isObjectLiteralExpression(first.initializer) &&
+            first.initializer.properties.length === 1 && second.initializer && ts.isObjectLiteralExpression(second.initializer) &&
+            second.initializer.properties.length === 2)
+          const [left] = first.initializer.properties
+          const [right, link] = second.initializer.properties
+          for (const property of [left,right,link]) need(ts.isPropertyAssignment(property) && ts.isIdentifier(property.name) &&
+            /^[a-z][a-z0-9]{0,15}$/.test(property.name.text))
+          need(left.name.text === right.name.text && link.name.text !== left.name.text &&
+            ts.isIdentifier(link.initializer) && link.initializer.text === names[0])
+          emit(code,left.initializer,0)
+          emit(code,right.initializer,0)
+          need(code.length === 2 && code.every(([op]) => ['push','pushNull','getCell'].includes(op)))
+          heapField = left.name.text
+          heapLink = link.name.text
+          heapNames = names
+          code.push(['heapGraphAlloc',[heapField,heapLink]])
+          continue
+        }
         if (first.initializer && ts.isObjectLiteralExpression(first.initializer)) {
           for (const decl of [first, second]) need(ts.isIdentifier(decl.name) && /^[ab]$/.test(decl.name.text) &&
             !decl.type && !decl.exclamationToken)
@@ -572,6 +605,7 @@ export function lowerPause(source, { functionPort = false, sync = false, settled
     overlapNames = []
     heapNames = []
     heapField = undefined
+    heapLink = undefined
     return code
   }
   const last = all.at(-1)
@@ -681,10 +715,10 @@ function validatePlan(plan, functionPort = false, settledAwait = false) {
       } else if (op === 'setCell') {
         need(row.length === 1 && (functionPort || plan.initial !== null) && depth >= 1)
         next(depth)
-      } else if (['heapAlloc','heapRead','heapWrite','heapSame'].includes(op)) {
+      } else if (['heapGraphAlloc','heapAlloc','heapRead','heapWrite','heapSame'].includes(op)) {
         need(functionPort && settledAwait && row.length === 2 &&
-          (['heapAlloc','heapWrite'].includes(op) ? depth >= 1 : true))
-        next(depth + (op === 'heapAlloc' ? -1 : op === 'heapWrite' ? 0 : 1))
+          (op === 'heapGraphAlloc' ? depth >= 2 : ['heapAlloc','heapWrite'].includes(op) ? depth >= 1 : true))
+        next(depth + (op === 'heapGraphAlloc' ? -2 : op === 'heapAlloc' ? -1 : op === 'heapWrite' ? 0 : 1))
       } else if (op === 'initOverlap' || op === 'awaitOverlap') {
         need(functionPort && settledAwait && row.length === 2)
         next(depth + (op === 'awaitOverlap' ? 1 : 0))
