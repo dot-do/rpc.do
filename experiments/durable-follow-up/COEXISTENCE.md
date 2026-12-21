@@ -2306,3 +2306,7 @@ Exact `64473a119b8204fa468c9af74fbf3fc7b59c9f19` and checked emit `1472c16990ef8
 ### Catch and reinvoke the same private helper
 
 The exact `3c17baf094e95bd2be3afe7258fb41e0942d42ee` runner instantiates one private helper per outer activation. The first invocation throws on a captured lexical binding; the catch observes the caller's argument, the cell initializes and changes, and the same helper returns only on its second invocation. The native trace and local Cap’n Web output agree. Internal instantiate/throw/catch/write/return and replay are verified separately, with no usable callable or cell crossing the wire. Earlier uncaught and live-capture cases retain their exact artifacts and outcomes in the same batch.
+
+### Independent translation diagnostic and receiver admission
+
+The exact `e3366ce141567bc5decc9bd49286b5acb36fc0ff` checker verifies one bounded source declaration against the same callable artifact later sent over the local Cap’n Web path. Invalid witness spans, changed source/immediates or a changed target stop the explicit diagnostic before any submission. A separately valid witness for a different artifact still cannot pass the receiver's pre-existing registration. A witness is not an input authority, and the receiver also accepts the exact authorized fixture without one, so default enforcement is not claimed. The native result is trace [9,7] and export 12; the earlier capture-recovery artifact runs unchanged in that batch. This is bounded structural evidence, not semantic compiler proof or source provenance.

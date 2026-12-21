@@ -20153,3 +20153,86 @@ test('caught capture TDZ allows the same private helper to return after initiali
     assert.deepEqual(published,['entry','live'])
   }finally{globalThis.fetch=saved}
 })
+
+test('independent translation diagnostics are distinct from actual local wire admission',async()=>{
+  const {compileNamespaceSourceMapping:compile}=await load('ordinary-witness-wire/linked-source-manifest.mjs')
+  const reader=await load('ordinary-witness-wire/linked-module-envelope.mjs')
+  const {createOrdinaryTranslationWitness:derive,verifyOrdinaryTranslationWitness:verify}=
+    await load('ordinary-witness-wire/ordinary-translation-witness.mjs')
+  const entry='./entry.mjs',selector={module:entry,binding:'f'},dir='ordinary-witness-wire/lexical-callable-fixtures/ordinary-witness'
+  const read=path=>Object.fromEntries([entry,'./side.mjs'].map(name=>[name,readFileSync(resolve(root,path,name),'utf8')]))
+  const source=read(dir),paired=compile(source,entry),witness=copy(derive(source[entry],paired.envelope,selector))
+  const changedSource={...source,[entry]:source[entry].replace('pivot + 7','pivot + 8')}
+  const changed=compile(changedSource,entry)
+  const changedWitness=copy(derive(changedSource[entry],changed.envelope,selector))
+  assert.notDeepEqual(changed.envelope,paired.envelope)
+  assert.equal(changed.manifest.capability,paired.manifest.capability)
+  const previous=await load('function-recovery-wire/linked-source-manifest.mjs')
+  const priorSources=read('function-recovery-wire/lexical-callable-fixtures/function-capture-recovery')
+  const prior=previous.compileNamespaceSourceMapping(priorSources,entry)
+  assert.equal(JSON.stringify(compile(priorSources,entry)),JSON.stringify(prior))
+  const options={exportRead:{module:entry,export:'latest',cell:entry+':latest',type:'number'}}
+  const events=[]
+  const records=new Map([['ordinary',paired],['prior-recovery',prior]])
+  const registry=createRegisteredArtifacts([...records].map(([owner,record])=>({
+    owner,artifact:record.envelope,profile:record.envelope.format,run(artifact){
+      events.push('run:'+owner)
+      const result=reader.runLinkedModuleEnvelope(artifact,options)
+      return {trace:result.trace.map(([,value])=>value),latest:result.output.value}
+    },
+  })))
+  const check=(body,artifact,reported)=>{
+    const outcome=verify(body,artifact,selector,reported)
+    events.push('checked')
+    return outcome
+  }
+  class Endpoint extends RpcTarget{
+    run(owner,profile,plan,...extra){
+      assert.equal(extra.length,0,'witness is not wire authority')
+      const canonical=records.get(owner)
+      assert(canonical?.manifest.capability===profile,'wrong registered declaration capability')
+      return registry.run(owner,plan.format,plan)
+    }
+  }
+  const saved=globalThis.fetch,endpoint=new Endpoint();let requests=0
+  globalThis.fetch=(url,init)=>{requests++;events.push('wire');return newHttpBatchRpcResponse(new Request(url,init),endpoint)}
+  try{
+    const rpc=RPC(http('https://fixture.invalid/ordinary-translation-diagnostic'))
+    const submitChecked=(owner,body,plan,capability,reported)=>{
+      assert.deepEqual(check(body,plan,reported),reported)
+      return rpc.run(owner,capability,plan)
+    }
+    const badWitness=copy(witness)
+    badWitness.rows[4].span=[0,0]
+    const wrongTarget=copy(paired.envelope)
+    const tree=wrongTarget.modules.find(module=>module.url===entry).steps[witness.instruction][2][1][3]
+    ;[tree[2],tree[3]]=[tree[3],tree[2]]
+    assert.throws(()=>submitChecked('ordinary',source[entry],paired.envelope,paired.manifest.capability,badWitness),/witness mismatch/)
+    assert.throws(()=>submitChecked('ordinary',source[entry],wrongTarget,paired.manifest.capability,witness),/target relation mismatch/)
+    assert.throws(()=>submitChecked('ordinary',changedSource[entry],changed.envelope,changed.manifest.capability,witness),/witness mismatch/)
+    assert.equal(requests,0)
+    assert.deepEqual(events,[])
+    const jobs=[
+      submitChecked('ordinary',source[entry],paired.envelope,paired.manifest.capability,witness),
+      rpc.run('prior-recovery',prior.manifest.capability,prior.envelope),
+    ]
+    assert.deepEqual(events,['checked'])
+    const rejected=[
+      assert.rejects(async()=>submitChecked('ordinary',changedSource[entry],changed.envelope,changed.manifest.capability,changedWitness),
+        /artifact differs from receiver registration/),
+      assert.rejects(async()=>rpc.run('ordinary',paired.manifest.capability,paired.envelope,witness),/not wire authority/),
+    ]
+    const [wire]=await Promise.all([Promise.all(jobs),Promise.all(rejected)])
+    assert.equal(requests,1)
+    assert.deepEqual(events,['checked','checked','wire','run:ordinary','run:prior-recovery'])
+    const {execFileSync}=await import('node:child_process')
+    const result=JSON.parse(execFileSync('node',['--max-old-space-size=32',resolve(root,dir,'native.mjs'),'entry'],
+      {timeout:2000,maxBuffer:8192,env:{PATH:process.env.PATH}}))
+    assert.deepEqual(copy(wire),[result,{trace:[9,0,3,8,3,6],latest:11}])
+    assert.deepEqual(result,{trace:[9,7],latest:12})
+    // Same receiver reads the exact registered plan without a witness. The
+    // diagnostic is explicit and out-of-band, not a default wire check.
+    assert.deepEqual(copy(await rpc.run('ordinary',paired.manifest.capability,paired.envelope)),result)
+    assert.deepEqual(events.slice(-2),['wire','run:ordinary'])
+  }finally{globalThis.fetch=saved}
+})
