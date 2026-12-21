@@ -429,3 +429,48 @@ test('nested owned resolution locks outer resolver, runs inner Get synchronously
     }
   }finally{globalThis.fetch=saved}
 })
+
+test('Promise.all consumes actual intrinsic computations in reaction order but projects values in input order',async()=>{
+  const base=new URL('./lexical-callable-fixtures/computed-all/',import.meta.url), entry='./entry.mjs'
+  const port={exportRead:{module:entry,export:'latest',type:'number',cell:entry+':latest'}}
+  const compile=source=>lowerLinkedModuleEnvelope(compileStaticGraph(source,entry,{asyncDag:'computed-all-dag'}))
+  class Endpoint extends RpcTarget {run(request,options){return runLinkedModuleDispatch(request,options)}}
+  const saved=globalThis.fetch
+  globalThis.fetch=(url,init)=>{
+    assert.equal(String(url),'https://fixture.invalid/computed-all')
+    return newHttpBatchRpcResponse(new Request(url,init),new Endpoint())
+  }
+  try{
+    for(const [mode,value] of [['left',13],['right',21],['rejection',42]]){
+      const source=Object.fromEntries(['entry','owner','sibling'].map(id=>['./'+id+'.mjs',readFileSync(new URL(mode+'/'+id+'.mjs',base),'utf8')]))
+      const envelope=compile(source),descriptor=describeLinkedModuleCapability(envelope)
+      assert.equal(descriptor.capability,'portable-linked-module-computed-all-dag/1')
+      const machine=createLinkedModuleStepper(envelope,port),steps=[]
+      for(let step;(step=machine.step());)steps.push(step)
+      const result=machine.result(), failed=mode==='rejection'
+      assert.deepEqual(steps[0].after.queue.map(job=>job.kind),['computed-all-then','computed-all-then','then'])
+      const arrivals=steps.filter(step=>step.job.kind==='computed-all-input')
+      assert.deepEqual(arrivals.map(step=>step.job.inputIndex),[1,0])
+      const first=arrivals[0].after.records.find(r=>r.id==='./owner.mjs').computedAll
+      assert.deepEqual(first,{slots:[null,{fulfilled:!failed,payload:failed?42:21}],arrived:[1],settled:failed})
+      const second=arrivals[1].after.records.find(r=>r.id==='./owner.mjs').computedAll
+      assert.deepEqual(second,{slots:[{fulfilled:!failed,payload:failed?43:13},{fulfilled:!failed,payload:failed?42:21}],
+        arrived:[1,0],settled:true})
+      assert.equal(arrivals[0].after.cells.find(c=>c.id==='./owner.mjs:result').contents.kind,'uninitialized')
+      assert.equal(steps.filter(s=>s.job.kind==='resume'&&s.job.url==='./owner.mjs').length,1)
+      const native=JSON.parse(execFileSync('node',['--max-old-space-size=32',fileURLToPath(new URL('native.mjs',base)),mode],
+        {timeout:2000,maxBuffer:8192,env:{PATH:process.env.PATH}}))
+      assert.deepEqual(native,failed?{trace:[1,2,11,21,12,4,13],reason:42}:
+        {trace:[1,2,11,21,12,4,13,value,value],latest:value})
+      assert.deepEqual({trace:result.trace.map(([,v])=>v),...(result.output?{latest:result.output.value}:{reason:result.rejection})},native)
+      assert.equal(result.output?.value??result.rejection,value)
+      if(failed)assert.equal(result.rejectionOrigin,'./owner.mjs')
+      assert.deepEqual(await RPC(http('https://fixture.invalid/computed-all')).run({descriptor,envelope},port),result)
+      assert.deepEqual(replayLinkedModulePrefix(envelope,{format:linkedReplayWitnessFormat,envelope,
+        prefix:JSON.parse(JSON.stringify(steps))},port).result,result)
+      assert.throws(()=>createLinkedModuleStepper(envelope,{fixtureReplies:[]}),/does not admit fixture replies/)
+      assert.throws(()=>compile({...source,'./owner.mjs':source['./owner.mjs'].replace('observe(11)','unmodeled(11)')}),
+        /Expected one bounded computation observation/)
+    }
+  }finally{globalThis.fetch=saved}
+})

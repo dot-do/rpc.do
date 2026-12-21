@@ -1503,3 +1503,19 @@ Neither private receiver nor resolver crosses the wire. Scope is a
 fresh inline acyclic literal, one nesting edge, an inner scalar
 completion or numeric throw, and no generalized Promise adoption,
 self-resolution, escaping callbacks, or host thenables.
+
+### Intrinsic Promise.all with independently progressing inputs
+
+`asyncDag: 'computed-all-dag'` admits two source-authored bounded scalar
+Promise chains in an actual `(await Promise.all([...]))[0|1]` initializer,
+plus one ordinary intrinsic sibling. Each input starts from a pristine
+resolve/reject and has its own selected handler and stage jobs on the
+shared module FIFO. The scheduler delegates scalar effects to the same
+intrinsic reaction transition, and delegates aggregate settlement to the
+same indexed accumulator used for pending inputs. Input reactions are
+scheduled only when their individual chains finish; this lane accepts no
+outside replies. A fast input can settle first while the final success
+payload remains ordered by original index. A first rejection persists,
+but the already active losing chain still runs and records its reaction.
+Only the selected integer projection is bound on successful await resume;
+there is no outward array object, arbitrary iterable, or host Promise access.

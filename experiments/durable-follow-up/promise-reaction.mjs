@@ -58,20 +58,45 @@ export function transitionIntrinsicPromiseJob({ kind, fulfilled, scalar, handler
     fulfilled: outcome, scalar: value, action }
 }
 
+// Descriptors for independent scalar computations consumed by an internal
+// aggregate. Marker observations are interpreted only on the selected arm.
+export const computedAllHandler = recipe => recipe?.[0]==='mark' ? recipe[2] : recipe
+const validComputedHandler = recipe => isScalarReaction(recipe) ||
+  Array.isArray(recipe)&&recipe.length===3&&recipe[0]==='mark'&&boundedPromiseInteger(recipe[1])&&
+    recipe[2]!==null&&isScalarReaction(recipe[2])
+export function validComputedAll(inputs){
+  return Array.isArray(inputs)&&inputs.length===2&&Array.from(inputs).every(input=>{
+    if(!Array.isArray(input)||input.length!==3||typeof input[0]!=='boolean'||!boundedPromiseInteger(input[1]))return false
+    const stages=input[2]
+    if(!Array.isArray(stages)||stages.length<1||stages.length>maxIntrinsicReactionStages||
+        !Array.from(stages).every(pair=>Array.isArray(pair)&&pair.length===2&&Array.from(pair).every(validComputedHandler)))return false
+    let [ok,value]=input
+    for(const handlers of stages){
+      [ok,value]=runScalarReaction(ok,value,...handlers.map(computedAllHandler))
+      if(!boundedPromiseInteger(value))return false
+    }
+    return true
+  })
+}
+function computedInputRejected([ok,value,stages]){
+  for(const handlers of stages)[ok,value]=runScalarReaction(ok,value,...handlers.map(computedAllHandler))
+  return !ok
+}
+
 // Derive a transport-neutral readiness shape from bounded static
 // dependencies and admitted Promise chain instructions. This does not run
 // the modules, predict job ordering, or accept a sender's ready set.
-export function describeIntrinsicDependencyGraph(entry, modules, { closedPair = false, ownedThenable = false, ownedThenProperty = false, ownedNestedThenable=false } = {}) {
+export function describeIntrinsicDependencyGraph(entry, modules, { closedPair = false, ownedThenable = false, ownedThenProperty = false, ownedNestedThenable=false, computedAll=false } = {}) {
   if (!Array.isArray(modules) || modules.length < 3 || modules.length > 5) return null
   const byId = new Map(modules.map(m => [m?.url, m]))
   if (byId.size !== modules.length || !byId.has(entry)) return null
   const owners = [], initiallyReady = [], active = new Set(), waits = new Map()
-  let edges = 0, rejections = 0, thenableCount = 0
+  let edges = 0, rejections = 0, thenableCount = 0, computedCount = 0
   for (const m of modules) {
     if (typeof m?.url !== 'string' || !Array.isArray(m.requests) || m.requests.length > 3 ||
         new Set(m.requests).size !== m.requests.length || m.requests.some(dep => !byId.has(dep)) ||
         !Array.isArray(m.steps) || m.steps.length > 16 ||
-        Array.from(m.steps).some(op => !Array.isArray(op) || !['observe', 'init', 'write', 'promise-chain-await'].includes(op[0]) && !(ownedThenable && op[0]==='promise-owned-thenable-await'))) return null
+        Array.from(m.steps).some(op => !Array.isArray(op) || !['observe', 'init', 'write', 'promise-chain-await'].includes(op[0]) && !(ownedThenable && op[0]==='promise-owned-thenable-await') && !(computedAll&&op[0]==='promise-computed-all-bind'))) return null
     edges += m.requests.length
   }
   if (edges > 8 || modules.some(m => m.requests.includes(m.url))) return null
@@ -109,7 +134,7 @@ export function describeIntrinsicDependencyGraph(entry, modules, { closedPair = 
       if (pending === null) return null
       dependsOnAsync ||= pending || Boolean(component?.includes(dep) && !internal)
     }
-    const chains = steps.filter(op => op[0] === 'promise-chain-await'||op[0]==='promise-owned-thenable-await')
+    const chains = steps.filter(op => op[0] === 'promise-chain-await'||op[0]==='promise-owned-thenable-await'||op[0]==='promise-computed-all-bind')
     if (chains.length > 1) return null
     if (chains.length) {
       const [op] = chains, [, fulfilled, seed, stages] = op
@@ -117,6 +142,10 @@ export function describeIntrinsicDependencyGraph(entry, modules, { closedPair = 
         if(op.length!==3||!validOwnedThenable(seed,ownedThenProperty,ownedNestedThenable))return null
         thenableCount++
         if(ownedThenableRejection(seed))rejections++
+      }else if(op[0]==='promise-computed-all-bind'){
+        if(op.length!==4||!validComputedAll(seed)||![0,1].includes(stages))return null
+        computedCount++
+        if(seed.some(computedInputRejected))rejections++
       }else{
         if (op.length !== 4 || typeof fulfilled !== 'boolean' || !boundedPromiseInteger(seed) ||
             !isBoundedScalarChain(stages) && !isAdoptingScalarChain(stages, true)) return null
@@ -133,7 +162,7 @@ export function describeIntrinsicDependencyGraph(entry, modules, { closedPair = 
     return asynchronous
   }
   if (visit(entry) !== true || waits.size !== byId.size || owners.length !== 2 ||
-      owners.includes(entry) || initiallyReady.length === 0 || ownedThenable && thenableCount!==1) return null
+      owners.includes(entry) || initiallyReady.length === 0 || ownedThenable && thenableCount!==1 || computedAll&&computedCount!==1) return null
   const inside = closedPair ? owners.filter(url => component.includes(url)) : []
   if (closedPair && (inside.length !== 1 || !initiallyReady.includes(inside[0]))) return null
   return { owners, initiallyReady, terminalRejections: rejections,

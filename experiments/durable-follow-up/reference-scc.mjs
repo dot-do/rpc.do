@@ -1,6 +1,6 @@
 import { validOwnedThenable, resolveOwnedThenable, invokeOwnedThenable, hasOwnedNestedResolution } from './owned-thenable.mjs'
 import { reduceSettledAggregate, reducePendingAggregate, pendingAggregateSpec, pendingGroupSites, settledAggregateMode } from './settled-aggregate.mjs'
-import { boundedPromiseInteger, isScalarReaction, isBoundedScalarChain, isAdoptingScalarChain, isScalarFinalizer, isTwoSettledScalarInputs, transitionIntrinsicPromiseJob } from './promise-reaction.mjs'
+import { boundedPromiseInteger, isScalarReaction, isBoundedScalarChain, isAdoptingScalarChain, isScalarFinalizer, isTwoSettledScalarInputs, transitionIntrinsicPromiseJob, validComputedAll, computedAllHandler } from './promise-reaction.mjs'
 
 // Experimental scheduler oracle, not a wire admission/execution path.
 // Closed inert operations only: observe scalar, and at most one modeled await.
@@ -54,6 +54,11 @@ export function createSccTransitionStepper(entry, records, execute, splitReactio
         awaits++
         continue
       }
+      if(Array.isArray(op)&&op[0]==='promise-computed-all-bind'&&op.length===3&&execute&&splitReactions&&
+          !manualReplies&&validComputedAll(op[1])&&Number.isInteger(op[2])&&op[2]>=0&&op[2]<body.length){
+        awaits++
+        continue
+      }
       if(Array.isArray(op)&&op[0]==='promise-owned-thenable-await'&&op.length===3&&execute&&splitReactions&&
           !manualReplies&&validOwnedThenable(op[1],true,hasOwnedNestedResolution(op[1]))&&Number.isInteger(op[2])&&op[2]>=0&&op[2]<body.length){
         awaits++
@@ -100,7 +105,7 @@ export function createSccTransitionStepper(entry, records, execute, splitReactio
       if (op[0] === 'await' && typeof op[1] === 'boolean') awaits++
       else if (!(execute && op[0] === 'step' && Number.isSafeInteger(op[1])) && !(op[0] === 'observe' && Number.isSafeInteger(op[1]))) throw Error('Invalid reference operation')
     }
-    map.set(id, { id, requests: [...requests], body: structuredClone(body), hasTla: body.some(([op]) => op === 'promise-bind-projection-await' || op === 'promise-bind-chain-await' || op === 'promise-bind-await' || op === 'pending-group-await' || op === 'promise-pending-bounded-await' || op === 'await' || op === 'promise-await' || op === 'promise-then-await' || op === 'promise-branch-await' || op === 'promise-chain-await' || op === 'promise-owned-thenable-await' || op === 'promise-finally-await' || op === 'promise-all-await' || op === 'promise-race-await' || op === 'promise-all-settled-await' || op === 'promise-any-await' || op === 'promise-pending-race-await' || op === 'promise-pending-any-await' || op === 'promise-pending-all-await' || op === 'promise-pending-all-settled-await'),
+    map.set(id, { id, requests: [...requests], body: structuredClone(body), hasTla: body.some(([op]) => op === 'promise-bind-projection-await' || op === 'promise-bind-chain-await' || op === 'promise-bind-await' || op === 'pending-group-await' || op === 'promise-pending-bounded-await' || op === 'await' || op === 'promise-await' || op === 'promise-then-await' || op === 'promise-branch-await' || op === 'promise-chain-await' || op === 'promise-owned-thenable-await' || op === 'promise-computed-all-bind' || op === 'promise-finally-await' || op === 'promise-all-await' || op === 'promise-race-await' || op === 'promise-all-settled-await' || op === 'promise-any-await' || op === 'promise-pending-race-await' || op === 'promise-pending-any-await' || op === 'promise-pending-all-await' || op === 'promise-pending-all-settled-await'),
       phase: 'new', occurrences: 0,
       ...((groups.length || body.filter(pendingAggregateSpec).length === 2) ? { pendingSequence: [] } : {}), index: null, low: null, root: null, pending: 0, parents: [], order: null, pc: 0 })
   }
@@ -146,6 +151,12 @@ export function createSccTransitionStepper(entry, records, execute, splitReactio
         return
       } else if (op === 'promise-finally-await') {
         jobs.push([m, value, 'finally', undefined, scalar, increment])
+        return
+      } else if(op==='promise-computed-all-bind'){
+        m.computedAll={binding:scalar,reactions:[]}
+        for(const [input,[fulfilled,seed,chain]] of value.entries()){
+          jobs.push([m,fulfilled,'computed-all-then',undefined,seed,input,chain[0],chain,0])
+        }
         return
       } else if(op==='promise-owned-thenable-await'){
         transitions.push(['get-owned-then',m.id,m.pc-1])
@@ -269,6 +280,7 @@ export function createSccTransitionStepper(entry, records, execute, splitReactio
     ...(m.pendingSequence ? { pendingSequence: structuredClone(m.pendingSequence) } : {}),
     ...(m.pendingRace ? { pendingRace: structuredClone(m.pendingRace) } : {}),
     ...(m.aggregate ? { aggregate: structuredClone(m.aggregate) } : {}),
+    ...(m.computedAll ? { computedAll: reducePendingAggregate('all',m.computedAll.reactions).state } : {}),
     ...(m.cleanupCompletion ? { cleanupCompletion: { ...m.cleanupCompletion } } : {}),
     ...(m.failure ? { failure: { origin: m.failure.origin,
       ...(m.failure.value !== undefined ? { value: structuredClone(m.failure.value) } : {}) } } : {}),
@@ -277,7 +289,7 @@ export function createSccTransitionStepper(entry, records, execute, splitReactio
   const describeJob = ([m, outcome, kind = 'settle', occurrence, scalar, increment, handlers, chain, stage, binding]) => ({
     kind, url: m.id, outcome, ...(manualReplies && kind === 'resume' ? { occurrence } : {}),
     ...(Array.isArray(scalar) ? { payload: structuredClone(scalar) } : scalar !== undefined ? { scalar: structuredClone(scalar) } : {}),
-    ...(['aggregate-input', 'pending-input-reaction'].includes(kind) ? { inputIndex: increment } :
+    ...(['aggregate-input', 'pending-input-reaction','computed-all-then','computed-all-input'].includes(kind) ? { inputIndex: increment } :
       (kind === 'resume' || kind === 'resolve-owned-thenable') && increment !== undefined ? { bindingInstruction: increment } :
       increment !== undefined ? { increment: structuredClone(increment) } : {}),
     ...(kind === 'pending-input-reaction' || kind==='resolve-owned-thenable'&&occurrence!==undefined ? { occurrence } : {}),
@@ -363,6 +375,21 @@ export function createSccTransitionStepper(entry, records, execute, splitReactio
         if (completion && m.aggregateBinding !== undefined) {
           jobs.push([m, completion.fulfilled, 'resume', ++m.occurrences, completion.payload, m.aggregateBinding])
         } else if (completion) downstream(completion.fulfilled, completion.payload)
+      } else if(job.kind==='computed-all-then'){
+        const selected=handlers[ok?0:1]
+        if(selected?.[0]==='mark')execute(m.id,null,selected[1],'computed-observe')
+        const result=transitionIntrinsicPromiseJob({kind:'then',fulfilled:ok,scalar,handlers:handlers.map(computedAllHandler)})
+        if(stage+1<chain.length){
+          jobs.push([m,result.fulfilled,'computed-all-then',undefined,result.scalar,increment,chain[stage+1],chain,stage+1])
+        }else jobs.push([m,result.fulfilled,'computed-all-input',undefined,result.scalar,increment])
+      } else if(job.kind==='computed-all-input'){
+        const aggregate=m.computedAll
+        if(!aggregate)throw Error('Computed aggregate reaction missing owner')
+        const reactions=[...aggregate.reactions,[increment,ok,scalar]]
+        const {completion}=reducePendingAggregate('all',reactions)
+        aggregate.reactions=reactions
+        transitions.push(['computed-all-input',m.id,increment,ok,scalar])
+        if(completion)jobs.push([m,completion.fulfilled,'resume',++m.occurrences,completion.payload,aggregate.binding])
       } else if(job.kind==='resolve-owned-thenable'){
         const reference=m.ownedThenReference
         if(!reference)throw Error('Owned thenable job lost its reference')
