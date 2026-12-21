@@ -478,3 +478,8 @@ Pending any accepts the earlier reversed-slot rejection without settling,
 then matches native recovery or slot-ordered aggregate rejection. Duplicate
 delivery, stale first replies and forged occurrence history are rejected;
 the existing optional terminal race audit lane remains separate.
+
+Pending all preserves operand order despite reverse delivery: the Module
+retains its ordered fixture payload and Values projects either scalar. An
+early rejection drains the late Module reaction but detaches that fixture
+authority in Values. Forged input history or occurrence does not publish.
