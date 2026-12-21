@@ -2425,3 +2425,33 @@ test('typed scalar owned reply distinguishes null from unsettled and preserves o
       {result:{kind:'return',value:assigned},observations:[native.length,assigned]})
   }
 })
+
+test('nullish coalescing preserves false zero and empty string and only pauses on null', async () => {
+  const {scalarReplyFormat,startSteppedPauseFunction,resumeSteppedPauseFunction}=await import('./portable-step-state.mjs')
+  const options={functionPort:true,settledAwait:true}
+  const source="export async function run(cell){try {cell = (await pauseScalar('left')) ?? await pause('rhs'); return cell;}finally{observe(cell);}}"
+  const plan=clone(lowerPause(source,options))
+  for(const [type,value] of [['boolean',false],['string','0'],['string',''],['null',null]]){
+    const nativeTape=[],labels=[]
+    const pause=async(label)=>{labels.push(label);return label==='left'?value:7}
+    const native=async(cell)=>{try{cell=(await pause('left'))??await pause('rhs');return cell}finally{nativeTape.push(cell)}}
+    const expected={result:{kind:'return',value:await native(0)},observations:nativeTape}
+    const first=startSteppedPauseFunction(plan,0)
+    const typed={format:scalarReplyFormat,kind:'resolve',step:first.step,type,value}
+    let next=resumeSteppedPauseFunction(plan,clone(first.checkpoint),typed)
+    assert.deepEqual([first.label,...(next.kind==='pause'?[next.label]:[])],labels)
+    if(value===null){
+      assert.equal(next.label,'rhs')
+      const bad=clone(next.checkpoint);bad.replies[0]={...typed,type:'boolean',value:false}
+      assert.throws(()=>resumeSteppedPauseFunction(plan,bad,{kind:'resolve',step:next.step,value:7}),/Outside/)
+      next=resumeSteppedPauseFunction(plan,clone(next.checkpoint),{kind:'resolve',step:next.step,value:7})
+    }
+    assert.deepEqual(next,expected)
+  }
+  const numeric=lowerPause('export async function run(cell){return 0 ?? await pause("no");}',options)
+  assert.deepEqual(startSteppedPauseFunction(numeric,0),{result:{kind:'return',value:0},observations:[]})
+  for(const expr of ['cell ?? 1 || 2','cell && 1 ?? 2','cell ?? 1 && 2','cell || 1 ?? 2'])
+    assert.throws(()=>lowerPause('export async function run(cell){return '+expr+';}',options),/Outside/)
+  const legal=lowerPause('export async function run(cell){return (cell || 1) ?? 2;}',options)
+  assert.equal(startSteppedPauseFunction(legal,0).result.value,1)
+})

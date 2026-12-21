@@ -58,7 +58,7 @@ export function admitLoops(rows, need) {
   for (const [i, row] of rows.entries()) {
     const [op, target] = Array.isArray(row) ? row : []
     const scope = owners[i]
-    if (['&&', '||', 'ifFalse', 'jump'].includes(op))
+    if (['&&', '||', '??', 'ifFalse', 'jump'].includes(op))
       need(!scope && regions.every(({ start, exit }) => target <= start || target >= exit))
     if (!scope) continue
     const { guard: index, exit } = scope
@@ -76,7 +76,7 @@ export function admitLoops(rows, need) {
           owners[last] === scope && ['loopResume', 'loopReturn', 'loopThrow'].includes(rows[last]?.[0]) && rows[last].length === 1)
         for (const cleanup of rows.slice(i + 2, last))
           need(!cleanup?.[0]?.startsWith('loop') &&
-            !['&&', '||', 'ifFalse', 'jump', 'callHelper', 'return', 'throw'].includes(cleanup?.[0]))
+            !['&&', '||', '??', 'ifFalse', 'jump', 'callHelper', 'return', 'throw'].includes(cleanup?.[0]))
         localJumps.add(last)
       } else {
         need(target === i + 2 && ['loopBreak', 'loopContinue'].includes(next?.[0]))

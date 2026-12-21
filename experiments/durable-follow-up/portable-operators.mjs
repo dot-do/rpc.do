@@ -20,3 +20,6 @@ export function applyEagerOperator(op, x, y, need) {
     case '>=': return x >= y
   }
 }
+
+export const skipLazyRight = (op, value) => op === '??' ? value !== null && value !== undefined :
+  op === '&&' ? !value : Boolean(value)

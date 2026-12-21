@@ -2,7 +2,7 @@ import ts from 'typescript'
 import { admitLoops, executionStepLimit, loopNestingLimit, makeLoopPending, pauseOccurrence, validLoopLabel } from './portable-loop-shape.mjs'
 import { admitRestRead, bindHelperParameters, helperCallShape, helperDefaultPrefix, helperOffset, helperRestLimit, isHelperDefaultOperator, isRestRead, readRest } from './portable-helper-location.mjs'
 import { lowerEagerTerm } from './portable-eager-lowering.mjs'
-import { isEagerOperator, applyEagerOperator } from './portable-operators.mjs'
+import { isEagerOperator, applyEagerOperator, skipLazyRight } from './portable-operators.mjs'
 import { completion, handlerAccepts, afterCleanup } from './portable-completion.mjs'
 import { observeScalar, finishFunction } from './portable-function-port.mjs'
 import { admitAggregate, admitSettledAwait, isSettledAwait, settledChainLimit } from './portable-promise-reaction.mjs'
@@ -18,7 +18,7 @@ export const isBoundedArrayLengthString = (value) => typeof value === 'string' &
   (value === '' || /^(?:0|[1-9][0-9]{0,9})(?![\s\S])/.test(value))
 export const isOwnHeapField = (name) => typeof name === 'string' &&
   /^[a-z][a-z0-9]{0,15}$/.test(name) && !['constructor','prototype'].includes(name)
-const shortCircuit = new Set(['&&', '||'])
+const shortCircuit = new Set(['&&', '||', '??'])
 
 export function lowerPause(source, { functionPort = false, sync = false, settledAwait = false } = {}) {
   need((!sync || functionPort) && (!settledAwait || functionPort && !sync))
@@ -427,7 +427,10 @@ export function lowerPause(source, { functionPort = false, sync = false, settled
         instructions.push([eager.operator])
         return
       }
-      need(shortCircuit.has(op))
+      need(shortCircuit.has(op) && (op !== '??' || functionPort))
+      const conflicts = (child) => ts.isBinaryExpression(child) &&
+        (op === '??' ? ['&&','||'].includes(child.operatorToken.getText()) : child.operatorToken.getText() === '??')
+      need(!conflicts(n.left) && !conflicts(n.right))
       emit(instructions, n.left, depth + 1)
       const branch = [op, -1]
       instructions.push(branch)
@@ -815,7 +818,7 @@ function validatePlan(plan, functionPort = false, settledAwait = false) {
         need(row.length === 2 && (op === 'push' ? numeric(arg) || typeof arg === 'boolean' : validLabel(arg)))
         next(depth + 1)
       } else if (shortCircuit.has(op) || functionPort && op === 'ifFalse') {
-        need(depth >= 1)
+        need(depth >= 1 && (op !== '??' || functionPort))
         target(op === 'ifFalse' ? depth - 1 : depth)
         next(depth - 1)
       } else if (functionPort && op === 'loopFalse') {
@@ -969,7 +972,7 @@ function drive(plan, replies, input, tape) {
       else if (op === 'ifFalse' || op === 'loopFalse' || op === 'loopIfFalse') { if (!stack.pop()) pc = arg - 1 }
       else if (shortCircuit.has(op)) {
         const lhs = stack.at(-1)
-        if (op === '&&' ? !lhs : lhs) pc = arg - 1
+        if (skipLazyRight(op, lhs)) pc = arg - 1
         else stack.pop()
       } else if (isBinary(op, plan.format === pauseFunctionFormat)) {
         const right = stack.pop()

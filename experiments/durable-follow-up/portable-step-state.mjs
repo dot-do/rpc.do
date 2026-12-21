@@ -4,7 +4,7 @@ import { admitLoops, executionStepLimit, makeLoopPending, pauseOccurrence, reser
 import { admitRestRead, bindHelperParameters, helperCallShape, helperDefaultPrefix, helperOffset, isRestRead, readRest } from './portable-helper-location.mjs'
 import { afterCleanup, completion } from './portable-completion.mjs'
 import { observeScalar, finishFunction } from './portable-function-port.mjs'
-import { applyEagerOperator } from './portable-operators.mjs'
+import { applyEagerOperator, skipLazyRight } from './portable-operators.mjs'
 import { isBoundedArrayLengthString, isOwnHeapField, pauseFunctionFormat } from './portable-pause.mjs'
 import { admitAggregate, admitSettledAwait, isSettledAwait, makeAggregateReaction, makeAwaitReaction, runAggregateReaction, runThenReaction } from './portable-promise-reaction.mjs'
 
@@ -15,7 +15,7 @@ const need = (ok) => { if (!ok) throw Error('Outside the explicit stack-state pr
 const exact = (v, keys) => v && typeof v === 'object' && Object.keys(v).sort().join() === keys
 const integer = (v) => Number.isSafeInteger(v) && Math.abs(v) <= 1_000_000 && !Object.is(v, -0)
 const binary = new Set(['+', '-', '*', '%', '<', '==='])
-const shortCircuit = new Set(['&&', '||'])
+const shortCircuit = new Set(['&&', '||', '??'])
 const pendingRequestOps = new Set(['awaitRaceRequests','awaitAnyRequests','awaitAllRequests','awaitAllSettledRequests'])
 const validLabel = (v) => typeof v === 'string' && /^[a-z][a-z0-9-]{0,15}$/.test(v)
 const pin = (plan) => JSON.stringify([plan.format, plan.initial, plan.instructions, plan.cleanup, plan.helper,
@@ -551,7 +551,7 @@ function advance(plan, state, reply) {
     else if (op === 'loopFalse' || op === 'loopIfFalse') { if (!operands.pop()) state.frame.pc = arg - 1 }
     else if (shortCircuit.has(op)) {
       const lhs = operands.at(-1)
-      if (op === '&&' ? !lhs : lhs) state.frame.pc = arg - 1
+      if (skipLazyRight(op, lhs)) state.frame.pc = arg - 1
       else operands.pop()
     } else if (binary.has(op)) {
       const right = operands.pop()

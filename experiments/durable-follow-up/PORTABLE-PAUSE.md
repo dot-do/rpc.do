@@ -671,3 +671,10 @@ accepted value, not an unanswered request. Its raw value is retained
 in the frozen reply journal and in the assignment result. Numeric
 legacy and Boolean-only reply formats are unchanged. No transport
 reader change is included here.
+
+Function plans admit `??` with an explicit forward short-circuit
+edge. Only nullish input evaluates the RHS; false, zero, and empty
+string are preserved. Both admitted arms are checked before execution,
+and reachable pauses are reconstructed on replay. Unparenthesized
+mixing with `&&` or `||` is rejected. Optional chaining and
+optional receiver/undefined heap values are not modeled here.
