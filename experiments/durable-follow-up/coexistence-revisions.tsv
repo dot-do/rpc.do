@@ -1787,3 +1787,17 @@ rpc	619bd35cb147caf984c1d41422af900a078049c3	experiments/durable-follow-up/lexic
 rpc	42a5a66918a061ddaffdf81ce118e79783808fe3	experiments/durable-follow-up/portable-accessor.mjs	destructure-source-wire/portable-accessor.mjs
 rpc	31d633878e482dd204828aecde97f086dde90e54	experiments/durable-follow-up/portable-ts.mjs	destructure-source-wire/portable-ts.mjs
 rpc	31d633878e482dd204828aecde97f086dde90e54	experiments/durable-follow-up/portable-esm.mjs	destructure-source-wire/portable-esm.mjs
+rpc	3f77277e8ee74640a6bdc37a706f97f1c18c6451	experiments/durable-follow-up/import-meta.mjs	caught-const-wire/import-meta.mjs
+rpc	3f77277e8ee74640a6bdc37a706f97f1c18c6451	experiments/durable-follow-up/json-import.mjs	caught-const-wire/json-import.mjs
+rpc	3f77277e8ee74640a6bdc37a706f97f1c18c6451	experiments/durable-follow-up/static-esm-graph.mjs	caught-const-wire/static-esm-graph.mjs
+rpc	3f77277e8ee74640a6bdc37a706f97f1c18c6451	experiments/durable-follow-up/linked-module-envelope.mjs	caught-const-wire/linked-module-envelope.mjs
+rpc	3f77277e8ee74640a6bdc37a706f97f1c18c6451	experiments/durable-follow-up/linked-source-manifest.mjs	caught-const-wire/linked-source-manifest.mjs
+rpc	3f77277e8ee74640a6bdc37a706f97f1c18c6451	experiments/durable-follow-up/module-scalar.mjs	caught-const-wire/module-scalar.mjs
+rpc	3f77277e8ee74640a6bdc37a706f97f1c18c6451	experiments/durable-follow-up/promise-reaction.mjs	caught-const-wire/promise-reaction.mjs
+rpc	3f77277e8ee74640a6bdc37a706f97f1c18c6451	experiments/durable-follow-up/settled-aggregate.mjs	caught-const-wire/settled-aggregate.mjs
+rpc	3f77277e8ee74640a6bdc37a706f97f1c18c6451	experiments/durable-follow-up/reference-scc.mjs	caught-const-wire/reference-scc.mjs
+rpc	3f77277e8ee74640a6bdc37a706f97f1c18c6451	experiments/durable-follow-up/closure-transition.mjs	caught-const-wire/closure-transition.mjs
+rpc	3f77277e8ee74640a6bdc37a706f97f1c18c6451	experiments/durable-follow-up/bounded-recursion.mjs	caught-const-wire/bounded-recursion.mjs
+rpc	3f77277e8ee74640a6bdc37a706f97f1c18c6451	experiments/durable-follow-up/lexical-callable-fixtures/caught-const/entry.mjs	caught-const-wire/lexical-callable-fixtures/caught-const/entry.mjs
+rpc	3f77277e8ee74640a6bdc37a706f97f1c18c6451	experiments/durable-follow-up/lexical-callable-fixtures/caught-const/side.mjs	caught-const-wire/lexical-callable-fixtures/caught-const/side.mjs
+rpc	3f77277e8ee74640a6bdc37a706f97f1c18c6451	experiments/durable-follow-up/lexical-callable-fixtures/caught-const/native.mjs	caught-const-wire/lexical-callable-fixtures/caught-const/native.mjs

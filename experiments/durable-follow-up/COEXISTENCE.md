@@ -1793,3 +1793,12 @@ without source execution, with output compared to a separate native
 control. Earlier frozen accessor and object spread readers coexist;
 only ground result/trace snapshots travel. Caller-selected sources and
 valid but unregistered alternate artifacts are refused.
+
+### Caught immutable write versus caught TDZ
+
+Pin `3f77277e8ee74640a6bdc37a706f97f1c18c6451`. The same Cap’n Web
+batch runs the new caught immutable assignment and earlier caught TDZ
+read. Native controls agree that an immutable write runs the RHS before
+TypeError, whereas TDZ in the callee's argument prevents that call.
+Both catches leave the initial binding intact. Malformed mutability
+remains an admission failure, not a catchable runtime exception.
