@@ -7,10 +7,21 @@ export const isBoundedRecursiveBody = body => Array.isArray(body) && body.length
 
 // Evaluate the two admitted operand orders using ordinary call/return frames.
 // The decreasing argument proves fuel before any frame is entered.
+function callStack() {
+  const frames = []
+  return {
+    get length() { return frames.length },
+    push(frame) {
+      if (frames.length >= 3) throw Error('Bounded callable stack exhausted')
+      frames.push(frame)
+    },
+    pop() { return frames.pop() },
+  }
+}
 export function runBoundedRecursiveCall(body, argument) {
   if (!isBoundedRecursiveBody(body) || !boundedRecursiveArgument(argument)) throw Error('Invalid bounded recursive call')
   const [, base, literal, order] = body
-  const frames = [], events = []
+  const frames = callStack(), events = []
   for (let n = argument;; --n) {
     events.push(['enter', n])
     if (n === 0) break
@@ -25,5 +36,34 @@ export function runBoundedRecursiveCall(body, argument) {
     result = left === undefined ? result + literal : left + result
     events.push(['return', n, result])
   }
+  return { result, events }
+}
+
+export const isBoundedOrdinaryLeaf = b => Array.isArray(b) && b.length === 2 && b[0] === 'bounded-ordinary-leaf' && closureNumber(b[1])
+export const isBoundedOrdinaryCaller = b => Array.isArray(b) && b.length === 5 && b[0] === 'bounded-ordinary-caller' &&
+  typeof b[1] === 'string' && closureNumber(b[2]) && closureNumber(b[3]) && ['before', 'after'].includes(b[4])
+export const boundedNumericCallable = kind => kind === 'bounded-recursion' || kind === 'bounded-ordinary-leaf' || kind === 'bounded-ordinary-caller'
+
+export function runBoundedOrdinaryCall(id, body, target, argument) {
+  if (!boundedRecursiveArgument(argument)) throw Error('Invalid bounded ordinary call')
+  const stack = callStack(), events = [['enter', id, argument]]
+  if (isBoundedOrdinaryLeaf(body)) {
+    const result = argument + body[1]
+    events.push(['return', id, result])
+    return { result, events }
+  }
+  if (!isBoundedOrdinaryCaller(body) || !isBoundedOrdinaryLeaf(target)) throw Error('Invalid bounded ordinary body')
+  const [, callee, adjustment, literal, order] = body
+  if (order === 'before') events.push(['literal', id, literal])
+  const actual = argument + adjustment
+  events.push(['argument', callee, actual])
+  stack.push({ id, left: order === 'before' ? literal : undefined })
+  events.push(['enter', callee, actual])
+  const child = actual + target[1]
+  events.push(['return', callee, child])
+  const caller = stack.pop()
+  if (order === 'after') events.push(['literal', caller.id, literal])
+  const result = caller.left === undefined ? child + literal : caller.left + child
+  events.push(['return', caller.id, result])
   return { result, events }
 }

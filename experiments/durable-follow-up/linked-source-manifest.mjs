@@ -55,7 +55,7 @@ export function compileNamespaceSourceMapping(sources, entry) {
       const [_, argument, reply, nested, nextReply] = op[2][2]
       return { ...site, cell: op[1], parameter: op[2][1], captureWrite: { operation: 'add', nested, captures: reply, argument, ...(nextReply ? { nextReply } : {}) } }
     }
-    if (kind === 'bounded-recursion') return { ...site, cell: op[1], body: op[2] }
+    if (kind === 'bounded-recursion' || kind === 'ordinary-callable') return { ...site, cell: op[1], body: op[2] }
     if (kind === 'closure-choice') {
       const [_, selector, threshold, whenTrue, whenFalse] = op[2]
       return { ...site, cell: op[1], selector, threshold, whenTrue, whenFalse }
