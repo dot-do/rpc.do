@@ -880,3 +880,62 @@ test('typed super method retains derived receiver after override modifier erasur
     assert.throws(() => lowerDerivedClass(outside), /Outside/)
   }, 'portable-class.mjs')
 })
+
+test('typed private inheritance retains both lexical slots on the super receiver', async () => {
+  await withGenerator('35a91e60e7fdd4eff7fb3211e97b5081ea9ac26a', ({
+    lowerPrivateInheritance, runPrivateInheritance,
+  }) => {
+    const typed = input => `
+      import type { Count, Pair } from "./types.js";
+      export function run(): Pair {
+        class A {
+          #x: Count = 3;
+          constructor(n: Count) { this.#x = this.#x + n; }
+          read(): Count | Pair { return this.#x; }
+        }
+        class B extends A {
+          #x: Count = 7;
+          constructor(n: Count) { super(n + 2); this.#x = this.#x + n; }
+          override read(): Pair { return [super.read() as Count, this.#x]; }
+        }
+        const o = new B(${input});
+        return o.read();
+      }`
+    const emit = source => {
+      const { entry, javascript } = clone(emitTypeScriptModuleArtifact({
+        './state.ts': 'export {};', './types.ts': 'export type Count = number; export type Pair = [Count, Count];',
+        './entry.ts': source,
+      }).moduleArtifact)
+      assert.deepEqual(Object.keys(javascript), ['./entry.js'])
+      assert.match(javascript[entry], /return \[super\.read\(\), this\.#x\];/)
+      assert.doesNotMatch(javascript[entry], /import|declare|Count|Pair|override| as /)
+      return javascript[entry]
+    }
+    for (const input of [0, 4]) {
+      const tape = []
+      class A {
+        #x = (tape.push(['initialize', 0]), 3)
+        constructor(n) { this.#x += n; tape.push(['write', 0, this.#x]) }
+        read() { tape.push(['read', 0]); return this.#x }
+      }
+      class B extends A {
+        #x = (tape.push(['initialize', 1]), 7)
+        constructor(n) { super(n + 2); this.#x += n; tape.push(['write', 1, this.#x]) }
+        read() { const base = super.read(); tape.push(['read', 1]); return [base, this.#x] }
+      }
+      const plan = clone(lowerPrivateInheritance(emit(typed(input))))
+      const actual = runPrivateInheritance(plan)
+      assert.deepEqual(actual.result, new B(input).read())
+      assert.deepEqual(actual.result, [input + 5, input + 7])
+      assert.deepEqual(actual.trace, tape)
+      assert.deepEqual(actual.heap, [{ id: 0, slots: [
+        { brand: 0, value: input + 5 }, { brand: 1, value: input + 7 },
+      ] }])
+      assert.throws(() => runPrivateInheritance({ ...plan, brands: [0, 0] }), /Outside/)
+    }
+    assert.throws(() => emit(typed(4).replace('read(): Count | Pair', 'read(): Count')),
+      error => error.phase === 'typecheck' && error.codes.includes(2416))
+    assert.throws(() => emit(typed(4).replace('super.read() as Count', 'super.read()')),
+      error => error.phase === 'typecheck' && error.codes.includes(2322))
+  }, 'portable-class.mjs')
+})
