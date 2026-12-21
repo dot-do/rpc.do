@@ -2577,3 +2577,29 @@ test('same-name CaseBlock binding shadows case tests and bodies, but not discrim
     }
   }
 })
+
+test('a labeled break crosses the switch to its lexical block, while a plain break resumes the block', () => {
+  const entry = './entry.mjs', files = new URL('./lexical-callable-fixtures/switch-label/', import.meta.url)
+  const sources = Object.fromEntries([entry, './side.mjs'].map(name => [name, readFileSync(new URL(name, files), 'utf8')]))
+  const paired = compileNamespaceSourceMapping(sources, entry), { envelope } = paired
+  assert.match(verifyNamespaceSourceMapping(sources, entry, paired).capability, /\+bounded-switch-label\+/)
+  const options = { exportRead: { module: entry, export: 'latest', type: 'number', cell: entry + ':latest' } }
+  const machine = createLinkedModuleStepper(envelope, options), records = []
+  for (let r; (r = machine.step());) records.push(r)
+  const result = machine.result()
+  const native = JSON.parse(execFileSync('node', ['--max-old-space-size=32',
+    fileURLToPath(new URL('native.mjs', files)), 'entry'], { timeout: 2000, maxBuffer: 8192, env: { PATH: process.env.PATH } }))
+  assert.deepEqual({ trace: result.trace.map(([, v]) => v), latest: result.output.value }, native)
+  assert.deepEqual(native, { trace: [9, 1, 6, 11, 2, 17, 22, 27, 3, 18, 23], latest: 28 })
+  const calls = records.flatMap(r => r.signals.filter(s => s.kind === 'bounded-ordinary-call'))
+  assert.deepEqual(calls.map(c => c.events.filter(([op]) => op === 'consume-label-break' || op === 'switch-break')),
+    [[['consume-label-break', entry + ':f', 'outer']], [['switch-break', entry + ':f', 1]], []])
+  assert.deepEqual(replayLinkedModulePrefix(envelope, { format: linkedReplayWitnessFormat, envelope,
+    prefix: JSON.parse(JSON.stringify(records)) }, options).result, result)
+  const forged = structuredClone(envelope)
+  const [, , [, tree]] = forged.modules.find(({ url }) => url === entry).steps.find(op => op[1] === entry + ':f')
+  tree[3][1][3][0][2] = 'nonexistent'
+  assert.throws(() => createLinkedModuleStepper(forged), /linked defining callable declaration/)
+  assert.throws(() => compileNamespaceSourceMapping({ ...sources, [entry]: sources[entry].replace('break outer', 'break absent') }, entry),
+    /Invalid bounded break target/)
+})

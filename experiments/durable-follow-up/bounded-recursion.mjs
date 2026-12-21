@@ -159,6 +159,15 @@ export function isBoundedExpressionBody(b) {
         check(c, depth + 1, locals, null, 'finally') === 'number') return 'number'
     if (op === 'catch-parameter-reference' && node.length === 3 && !caught && Array.isArray(a) && a[0] === 'call-tuple' &&
         child(a) === 'number' && child(c) === 'number') return 'number'
+    if (op === 'switch-label' && node.length === 5 && !loop && !caught && caseScope === null &&
+        ++writes === 1 && locals.get(a) === true && Array.isArray(e) && e.length === 2 &&
+        closureArgumentName(e[0]) && Array.isArray(d) && d.length === 3 &&
+        Array.from(d).every(arm => Array.isArray(arm) && arm.length === 3)) {
+      maximum = Math.max(maximum, 40)
+      if (closureNumber(d[0][0]) && closureNumber(d[1][0]) && d[0][0] !== d[1][0] && d[2][0] === null &&
+          d[0][2] === e[0] && d[1][2] === true && d[2][2] === false && child(c) === 'number' &&
+          d.every(arm => child(arm[1]) === 'number') && child(e[1]) === 'number') return 'number'
+    }
     if (['switch-case-scope', 'switch-case-shadow'].includes(op) && node.length === 5 && !loop && !caught &&
         caseScope === null && ++writes === 1 && locals.get(a) === true && child(c) === 'number' &&
         closureArgumentName(e) && e !== a && locals.has(e) === (op === 'switch-case-shadow') &&
@@ -286,6 +295,7 @@ export const usesOrdinaryConstCatch = body => isBoundedExpressionBody(body) && h
 export const usesOrdinaryTdzCatch = body => isBoundedExpressionBody(body) && hasLocalOp(body[1], 'catch-tdz')
 export const usesOrdinaryShadow = body => isBoundedExpressionBody(body) && hasLocalOp(body[1], 'let-shadow')
 export const usesOrdinarySwitchScope = body => isBoundedExpressionBody(body) && (hasLocalOp(body[1], 'switch-case-scope') || hasLocalOp(body[1], 'switch-case-shadow'))
+export const usesOrdinarySwitchLabel = body => isBoundedExpressionBody(body) && hasLocalOp(body[1], 'switch-label')
 export const usesOrdinarySwitchShadow = body => isBoundedExpressionBody(body) && hasLocalOp(body[1], 'switch-case-shadow')
 export const usesOrdinarySwitchTests = body => isBoundedExpressionBody(body) && hasLocalOp(body[1], 'switch-number-tests')
 export const usesOrdinarySwitch = body => isBoundedExpressionBody(body) &&
@@ -326,6 +336,8 @@ function ordinarySummary(tree, callWeight, choice) {
   if (['let', 'let-mutable', 'let-shadow', 'set', 'catch-number'].includes(op)) return ordinarySummary(b, callWeight, choice) + ordinarySummary(c, callWeight, choice)
   if (op === 'choose') return ordinarySummary(a, callWeight, choice) +
     choice(ordinarySummary(b, callWeight, choice), ordinarySummary(c, callWeight, choice))
+  if (op === 'switch-label') return ordinarySummary(b, callWeight, choice) +
+    c.reduce((sum, [, rhs]) => sum + ordinarySummary(rhs, callWeight, choice), 0) + ordinarySummary(tree[4][1], callWeight, choice)
   if (['switch-number', 'switch-number-tests', 'switch-case-scope', 'switch-case-shadow'].includes(op)) {
     const discriminant = ordinarySummary(b, callWeight, choice)
     const tests = op === 'switch-number-tests' || op === 'switch-case-shadow' && Array.isArray(c[0][0]) ? c.reduce((sum, [test]) =>
@@ -497,6 +509,7 @@ export function runBoundedOrdinaryCall(id, body, resolveEarlier, argument, deriv
           }
           return cell.value
         }
+        case 'switch-label':
         case 'switch-case-shadow':
         case 'switch-case-scope':
         case 'switch-number-tests':
@@ -531,12 +544,20 @@ export function runBoundedOrdinaryCall(id, body, resolveEarlier, argument, deriv
                 events.push(['initialize-case-local', id, d, initial])
               }
               writeLocal(a, rhs)
-              const completion = breaks ? controlCompletion('break') : normalCompletion()
+              const completion = breaks ? controlCompletion('break', typeof breaks === 'string' ? breaks : undefined) : normalCompletion()
+              // An unlabeled break stops the switch. Only the enclosing label
+              // consumes a labeled break and skips its remaining statements.
+              if (completion.target !== undefined) {
+                if (op !== 'switch-label' || completion.target !== d[0]) throw Error('Invalid bounded control target')
+                events.push(['consume-label-break', id, completion.target])
+                return 0
+              }
               if (completion.kind === 'break') {
                 events.push(['switch-break', id, key])
                 break
               }
             }
+            if (op === 'switch-label') writeLocal(a, d[1])
             return 0
           } finally {
             if (scoped) {

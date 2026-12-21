@@ -488,6 +488,9 @@ function lowerOrdinaryTree([op, a, b, c, d], map) {
   if (op === 'switch-case-scope' || op === 'switch-case-shadow') return [op, a, lowerOrdinaryTree(b, map),
     c.map(([label, rhs, breaks, initializer]) => [Array.isArray(label) ? lowerOrdinaryTree(label, map) : label, lowerOrdinaryTree(rhs, map), breaks,
       ...(initializer ? [lowerOrdinaryTree(initializer, map)] : [])]), d]
+  if (op === 'switch-label') return [op, a, lowerOrdinaryTree(b, map),
+    c.map(([test, rhs, target]) => [test, lowerOrdinaryTree(rhs, map), target]),
+    [d[0], lowerOrdinaryTree(d[1], map)]]
   if (op === 'switch-number' || op === 'switch-number-tests') return [op, a, lowerOrdinaryTree(b, map),
     c.map(([label, rhs, breaks]) => [op === 'switch-number-tests' && label !== null ? lowerOrdinaryTree(label, map) : label,
       lowerOrdinaryTree(rhs, map), breaks])]
@@ -1002,6 +1005,27 @@ export function compileStaticGraph(sources, entry, { asyncDag = false, reexports
                     steps.push(['catch-tdz', null, stmt])
                     continue
                   }
+                  if (ts.isLabeledStatement(stmt)) {
+                    const block = stmt.statement
+                    const [select, continuation] = ts.isBlock(block) ? block.statements : []
+                    const following = localAssignment(continuation)
+                    const label = stmt.label.text
+                    check(ts.isBlock(block) && block.statements.length === 2 && select && ts.isSwitchStatement(select) &&
+                      following && closureArgumentName(label), 'Expected bounded labeled switch block')
+                    const clauses = select.caseBlock.clauses
+                    check(clauses.length === 3 && ts.isCaseClause(clauses[0]) && ts.isCaseClause(clauses[1]) &&
+                      ts.isDefaultClause(clauses[2]), 'Expected bounded labeled switch clauses')
+                    const arms = clauses.map((arm, i) => {
+                      const [head, tail] = arm.statements, assignment = localAssignment(head)
+                      check(assignment && assignment.left.text === following.left.text &&
+                        arm.statements.length === (i < 2 ? 2 : 1) &&
+                        (i === 2 || ts.isNumericLiteral(arm.expression) && ts.isBreakStatement(tail) &&
+                          (i === 0 ? tail.label?.text === label : !tail.label)), 'Invalid bounded break target or switch arm')
+                      return [i < 2 ? value(arm.expression)[1] : null, assignment.right, i === 0 ? label : i === 1 ? true : false]
+                    })
+                    steps.push(['switch-set', following.left.text, select.expression, { arms, targetLabel: label, following: following.right }])
+                    continue
+                  }
                   if (ts.isSwitchStatement(stmt)) {
                     const clauses = stmt.caseBlock.clauses
                     const tested = clauses.length === 3 && ts.isDefaultClause(clauses[1])
@@ -1161,7 +1185,12 @@ export function compileStaticGraph(sources, entry, { asyncDag = false, reexports
                 for (const [op, name, expr, condition] of steps) {
                   if (op === 'switch-set') {
                     check(live.has(name), 'Expected initialized switch accumulator')
-                    const { tested, arms, caseLocal } = condition
+                    const { tested, arms, caseLocal, targetLabel, following } = condition
+                    if (targetLabel) {
+                      lowered.push(['block', null, ['switch-label', name, lower(expr),
+                        arms.map(([test, rhs, target]) => [test, lower(rhs), target]), [targetLabel, lower(following)]]])
+                      continue
+                    }
                     const shadow = caseLocal && names.has(caseLocal)
                     check(!caseLocal || caseLocal !== name && (!shadow || live.has(caseLocal)), 'Expected distinct initialized CaseBlock shadow')
                     const phase = shadow ? 'switch-case-shadow' : caseLocal ? 'switch-case-scope' :

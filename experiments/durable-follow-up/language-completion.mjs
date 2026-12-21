@@ -15,4 +15,4 @@ export function selectCatchValue(completion, accepts) {
     ? { value: completion.value } : undefined
 }
 
-export const controlCompletion = kind => ({ kind })
+export const controlCompletion = (kind, target) => target === undefined ? { kind } : { kind, target }

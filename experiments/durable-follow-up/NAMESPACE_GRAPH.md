@@ -431,3 +431,11 @@ independently of the scalar. Ready undefined is inspected as
 produce that output. The same tag is used for trace observations and recorded
 return values before JSON serialization. The admitted bare identifier is
 limited to an unshadowed `undefined`, or use the equivalent `void 0` spelling.
+
+The bounded ordinary labeled-block profile admits one authored outer label, a
+nested two-case numeric switch with a terminal default, and an accumulator
+write after the switch but still inside the label. Receiver validation checks
+the lowered target matches that lexical declaration. The labeled break skips
+the rest of the block; the untagged break only exits the switch. The target is
+language data, not an effect grant. Labelled loops, nested labels, and labelled
+continue are outside this profile.
