@@ -1801,3 +1801,28 @@ test('pending all joins reverse fulfillments by slot and detaches on first rejec
       {result:await expected,observations:[8]})
   }
 })
+
+test('pending allSettled projects status by slot after reversed mixed or rejected receipts', async () => {
+  const {startSteppedPauseFunction,resumeSteppedPauseFunction}=await import('./portable-step-state.mjs')
+  const options={functionPort:true,settledAwait:true}
+  for(const index of [0,1]) for(const bothReject of [false,true]){
+    const source="export async function run(cell){return (await Promise.allSettled([pause('a'),pause('b')]))["+index+"].status;}"
+    const plan=lowerPause(source,options)
+    let left,right
+    const a=new Promise((resolve,reject)=>{left=bothReject?reject:resolve})
+    const b=new Promise((_,reject)=>{right=reject})
+    const expected=Promise.allSettled([a,b]).then(results=>results[index].status)
+    const first=startSteppedPauseFunction(plan,0)
+    const early={step:first.requests[1].step,kind:'reject',value:'right'}
+    right('right')
+    const second=resumeSteppedPauseFunction(plan,clone(first.checkpoint),early)
+    assert.deepEqual(second.requests,[first.requests[0]])
+    assert.throws(()=>resumeSteppedPauseFunction(plan,clone(second.checkpoint),early),/Outside/)
+    const late={step:second.requests[0].step,kind:bothReject?'reject':'resolve',value:bothReject?'left':3}
+    left(late.value)
+    assert.deepEqual(resumeSteppedPauseFunction(plan,clone(second.checkpoint),late),
+      {result:{kind:'return',value:await expected},observations:[]})
+    for(const field of ['value','reason','unknown'])
+      assert.throws(()=>lowerPause(source.replace('.status','.'+field),options),/Outside/)
+  }
+})

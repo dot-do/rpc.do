@@ -539,3 +539,9 @@ from the completed pair. The first fulfillment keeps the other request
 active, and projection uses operand order even for reverse replies.
 The first rejection resumes abruptly and detaches the unfulfilled
 request for the optional terminal diagnostic drain, not cancellation.
+
+Pending `Promise.allSettled` waits for both correlated receipts and
+projects only a literal slot's `.status`. Receipt order does not
+alter the slot order. Unlike the statically settled form, compile time
+cannot know whether `.value` or `.reason` will be present; both are
+rejected in this profile rather than coercing absence.

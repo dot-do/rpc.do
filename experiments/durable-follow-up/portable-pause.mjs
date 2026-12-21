@@ -221,7 +221,12 @@ export function lowerPause(source, { functionPort = false, sync = false, settled
       need(!n.questionDotToken && !item.questionDotToken && ts.isNumericLiteral(item.argumentExpression) &&
         /^[01]$/.test(item.argumentExpression.getText()) && settledIntrinsic(call, ['allSettled']) &&
         ['status','value','reason'].includes(n.name.text))
-      emitAggregate(instructions, call, depth, Number(item.argumentExpression.text), n.name.text)
+      const index = Number(item.argumentExpression.text)
+      const labels = fixtureRequestLabels(call)
+      if (labels) {
+        need(n.name.text === 'status')
+        instructions.push(['awaitAllSettledRequests',labels,index])
+      } else emitAggregate(instructions, call, depth, index, n.name.text)
     } else if (settledAwait && ts.isElementAccessExpression(n) &&
         ts.isParenthesizedExpression(n.expression) && ts.isAwaitExpression(n.expression.expression)) {
       const call = n.expression.expression.expression
@@ -568,7 +573,7 @@ function validatePlan(plan, functionPort = false, settledAwait = false) {
     }
     for (const [i, row] of rows.entries()) {
       if (i < prefix) continue
-      need(depths.has(i) && Array.isArray(row) && (row.length === 1 || row.length === 2 || row.length === 3 && ['loopFalse', 'loopBreak', 'loopContinue', 'callHelper', 'awaitThenSettled', 'awaitSettledChain', 'awaitAllIndex', 'awaitAllRequests'].includes(row[0]) || row[0] === 'loopProtect' && (row.length === 4 || row.length === 5) || row[0] === 'callHelper' && (row.length === 4 || row.length === 5) || ['awaitThenSettled','awaitAllSettledField'].includes(row[0]) && row.length === 4))
+      need(depths.has(i) && Array.isArray(row) && (row.length === 1 || row.length === 2 || row.length === 3 && ['loopFalse', 'loopBreak', 'loopContinue', 'callHelper', 'awaitThenSettled', 'awaitSettledChain', 'awaitAllIndex', 'awaitAllRequests','awaitAllSettledRequests'].includes(row[0]) || row[0] === 'loopProtect' && (row.length === 4 || row.length === 5) || row[0] === 'callHelper' && (row.length === 4 || row.length === 5) || ['awaitThenSettled','awaitAllSettledField'].includes(row[0]) && row.length === 4))
       const depth = depths.get(i)
       const [op, arg] = row
       const next = (d) => edge(i + 1, d)
@@ -620,8 +625,8 @@ function validatePlan(plan, functionPort = false, settledAwait = false) {
       } else if (op === 'setCell') {
         need(row.length === 1 && (functionPort || plan.initial !== null) && depth >= 1)
         next(depth)
-      } else if (['awaitRaceRequests','awaitAnyRequests','awaitAllRequests'].includes(op)) {
-        need(functionPort && settledAwait && (op === 'awaitAllRequests' ? row.length === 3 && (row[2] === 0 || row[2] === 1) : row.length === 2) &&
+      } else if (['awaitRaceRequests','awaitAnyRequests','awaitAllRequests','awaitAllSettledRequests'].includes(op)) {
+        need(functionPort && settledAwait && ((op === 'awaitAllRequests' || op === 'awaitAllSettledRequests') ? row.length === 3 && (row[2] === 0 || row[2] === 1) : row.length === 2) &&
           Array.isArray(arg) && arg.length === 2 && validLabel(arg[0]) && validLabel(arg[1]))
         next(depth+1)
       } else if (['awaitAllIndex','awaitRace','awaitAny','awaitAllSettledField'].includes(op)) {

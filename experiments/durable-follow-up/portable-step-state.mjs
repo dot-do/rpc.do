@@ -45,9 +45,9 @@ function admit(plan) {
         depth++
         continue
       }
-      if (['awaitRaceRequests','awaitAnyRequests','awaitAllRequests'].includes(op)) {
+      if (['awaitRaceRequests','awaitAnyRequests','awaitAllRequests','awaitAllSettledRequests'].includes(op)) {
         need(!helper && !cleanup && rows === plan.instructions && ++requestRaces === 1 &&
-          (op === 'awaitAllRequests' ? row.length === 3 && (row[2] === 0 || row[2] === 1) : row.length === 2) &&
+          ((op === 'awaitAllRequests' || op === 'awaitAllSettledRequests') ? row.length === 3 && (row[2] === 0 || row[2] === 1) : row.length === 2) &&
           Array.isArray(arg) && arg.length === 2 && validLabel(arg[0]) && validLabel(arg[1]))
         depth++
         continue
@@ -205,33 +205,36 @@ function advance(plan, state, reply) {
     return null
   }
   const [op, arg] = rows[pc]
-  if (['awaitRaceRequests','awaitAnyRequests','awaitAllRequests'].includes(op)) {
+  if (['awaitRaceRequests','awaitAnyRequests','awaitAllRequests','awaitAllSettledRequests'].includes(op)) {
     const any = op === 'awaitAnyRequests'
     const all = op === 'awaitAllRequests'
+    const allSettled = op === 'awaitAllSettledRequests'
     const prior = state.requestRace
-    need(!prior || (any || all) && prior.winner === null)
+    need(!prior || (any || all || allSettled) && prior.winner === null)
     const site = reservedRaceStep + 2*(offset + pc)
     const requests = arg.map((label,i) => ({step:site+i,label}))
     const active = requests.filter(({step}) => !prior?.received.some((delivery) => delivery.step === step))
-    if (reply === undefined) return {kind:'pause',label:any ? 'any' : all ? 'all' : 'race',step:site+1024,requests:active}
+    if (reply === undefined) return {kind:'pause',label:any ? 'any' : all ? 'all' : allSettled ? 'allSettled' : 'race',step:site+1024,requests:active}
     need(exact(reply,'kind,step,value') && active.some(({step}) => step === reply.step) &&
       (reply.kind === 'resolve' ? integer(reply.value) : reply.kind === 'reject' &&
        typeof reply.value === 'string' && reply.value.length <= 80))
     const accepted = {kind:reply.kind,step:reply.step,value:reply.value}
     state.replies.push(accepted)
     const received = [...(prior?.received ?? []), accepted]
-    const partial = received.length < 2 && (any && reply.kind === 'reject' || all && reply.kind === 'resolve')
+    const partial = received.length < 2 && (allSettled || any && reply.kind === 'reject' || all && reply.kind === 'resolve')
     const rejected = any && reply.kind === 'reject' && !partial
-    const winner = partial || rejected || all && reply.kind === 'resolve' ? null : reply.step
+    const winner = partial || rejected || allSettled || all && reply.kind === 'resolve' ? null : reply.step
     state.requestRace = {winner, requests:requests.map((request) => ({
       ...request, status:received.some((delivery) => delivery.step === request.step) ? 'settled' :
         partial ? 'active' : 'detached',
-    })), ...(any || all ? {mode:any ? 'any' : 'all',received} : {})}
+    })), ...(any || all || allSettled ? {mode:any ? 'any' : all ? 'all' : 'allSettled',received} : {})}
     if (!partial) {
-      const settled = rejected ? {kind:'reject',value:null,error:'AggregateError',
+      const indexed = all || allSettled ? received.find(({step}) => step === requests[rows[pc][2]].step) : null
+      const settled = allSettled ? {kind:'resolve',value:indexed.kind === 'resolve' ? 'fulfilled' : 'rejected'} :
+        rejected ? {kind:'reject',value:null,error:'AggregateError',
         errors:requests.map(({step}) => received.find((delivery) => delivery.step === step).value)} :
         {kind:reply.kind,value:all && reply.kind === 'resolve' ?
-          received.find(({step}) => step === requests[rows[pc][2]].step).value : reply.value}
+          indexed.value : reply.value}
       state.frame.reaction = {kind:'resume-await',pc,settled}
     }
     state.steps++
