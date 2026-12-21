@@ -589,3 +589,8 @@ port. The existing synchronous Values scalar port consumes the actual
 string and compares it exactly, without coercion or caller input. A
 numeric port and the prior projection reader refuse the status plan.
 The paused integer-input Function and numeric readers remain unchanged.
+
+Boolean live exports feed the existing Values scalar port without coercion
+to integer or string; older numeric and string cases still pass. Array
+length -1 is caught as a language RangeError, while valid JavaScript
+length 4 exceeds this fixture profile and cannot publish.
