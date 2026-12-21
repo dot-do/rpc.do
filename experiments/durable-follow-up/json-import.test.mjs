@@ -1,3 +1,4 @@
+import { lowerLinkedModuleEnvelope, createLinkedModuleStepper, runLinkedModuleEnvelope, requiredLinkedEnvelopeCapability, describeLinkedModuleCapability, linkedJsonHostFormat, linkedJsonPolicy, linkedEnvelopeFormat, replayLinkedModulePrefix, linkedReplayWitnessFormat } from './linked-module-envelope.mjs'
 import { execFileSync } from 'node:child_process'
 import { readFileSync } from 'node:fs'
 import { fileURLToPath } from 'node:url'
@@ -27,11 +28,30 @@ test('static JSON attribute gates exact in-memory bytes and reuses namespace and
   assert.deepEqual(runJsonImportBundle(plan), expected)
   const forged = structuredClone(plan)
   forged.imports[1][1] = 'javascript'
+  const envelope = lowerLinkedModuleEnvelope(plan)
+  assert.equal(requiredLinkedEnvelopeCapability(envelope), linkedJsonHostFormat)
+  assert.equal(describeLinkedModuleCapability(envelope).hostPolicy, linkedJsonPolicy)
+  assert.equal(describeLinkedModuleCapability(envelope).deferredImports, 0)
+  assert.deepEqual(runLinkedModuleEnvelope(envelope), expected)
+  const machine = createLinkedModuleStepper(envelope), first = machine.step()
+  assert.deepEqual(first.signals.filter(({ kind }) => kind === 'observe').map(({ value }) => value.value),
+    expected.trace.map(([, value]) => value))
+  assert.deepEqual(replayLinkedModulePrefix(envelope, { format: linkedReplayWitnessFormat, envelope, prefix: [] }).next, first)
+  assert.throws(() => createLinkedModuleStepper({ ...envelope, format: linkedEnvelopeFormat }), /Invalid linked envelope/)
+  const wrongPolicy = structuredClone(envelope)
+  wrongPolicy.host.policy = 'ambient-loader'
+  assert.throws(() => createLinkedModuleStepper(wrongPolicy), /closed JSON host policy/)
+  const wrongAttribute = structuredClone(envelope)
+  wrongAttribute.host.imports[0][1] = 'javascript'
+  assert.throws(() => createLinkedModuleStepper(wrongAttribute), /JSON import\/attribute/)
+  const wrongOperand = structuredClone(envelope)
+  wrongOperand.modules[0].steps[0][1][1] = ['count', 'foreign']
+  assert.throws(() => createLinkedModuleStepper(wrongOperand), /JSON scalar observation/)
   const published = []
   class Endpoint extends RpcTarget {
-    capabilities() { return [jsonImportFormat] }
+    capabilities() { return [jsonImportFormat, linkedJsonHostFormat] }
     run(data) {
-      const result = runJsonImportBundle(data)
+      const result = data.format === linkedJsonHostFormat ? runLinkedModuleEnvelope(data) : runJsonImportBundle(data)
       published.push(...result.trace)
       return result
     }
@@ -43,9 +63,11 @@ test('static JSON attribute gates exact in-memory bytes and reuses namespace and
   }
   try {
     const rpc = RPC(http('https://fixture.invalid/json-bundle'))
-    assert.deepEqual(await rpc.capabilities(), [jsonImportFormat])
+    assert.deepEqual(await rpc.capabilities(), [jsonImportFormat, linkedJsonHostFormat])
     await assert.rejects(async () => rpc.run(forged), /JSON import\/attribute/)
+    await assert.rejects(async () => rpc.run(wrongAttribute), /JSON import\/attribute/)
     assert.deepEqual(published, [])
     assert.deepEqual(await rpc.run(plan), expected)
+    assert.deepEqual(await rpc.run(envelope), expected)
   } finally { globalThis.fetch = saved }
 })

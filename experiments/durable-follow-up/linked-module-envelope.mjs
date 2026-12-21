@@ -1,3 +1,4 @@
+import { jsonImportFormat, prepareJsonImportHost } from './json-import.mjs'
 import { createImportMetaRegistry } from './import-meta.mjs'
 import { moduleScalarType, describeModuleScalar } from './module-scalar.mjs'
 import { bindingProjectionType, bindingProjectionMode, pendingAggregateSpec, pendingGroupSites, reducePendingAggregate } from './settled-aggregate.mjs'
@@ -45,6 +46,8 @@ export const linkedAsyncOpenDagFormat = 'portable-linked-module-open-scc-async-d
 export const linkedAsyncOpenSiblingFormat = 'portable-linked-module-two-await-open-sibling/1'
 export const linkedAsyncOpenTwoFormat = 'portable-linked-module-two-await-open-scc/1'
 export const linkedAsyncOpenFormat = 'portable-linked-module-one-await-open-scc/1'
+export const linkedJsonHostFormat = 'portable-linked-module-json-attributes/1'
+export const linkedJsonPolicy = 'closed-json-fixture-bundle/1'
 export const linkedImportMetaFormat = 'portable-linked-module-logical-import-meta/1'
 export const linkedDynamicBranchFormat = 'portable-linked-module-two-importers/1'
 export const linkedDynamicJoinFormat = 'portable-linked-module-joined-import/1'
@@ -69,6 +72,19 @@ const assert = (ok, why) => { if (!ok) throw Error(why) }
 const ordered = (list, key) => list.every((item, i) => i === 0 || key(list[i - 1]) < key(item))
 
 export function lowerLinkedModuleEnvelope(plan, { syncOpen = false } = {}) {
+  if (plan?.format === jsonImportFormat) {
+    prepareJsonImportHost(plan)
+    const envelope = {
+      format: linkedJsonHostFormat, entry: plan.entry,
+      host: { policy: linkedJsonPolicy, modules: structuredClone(plan.modules), imports: structuredClone(plan.imports) },
+      modules: [{
+        url: plan.entry, requests: [], cells: [], aliases: [], namespaces: [], exports: [],
+        steps: plan.observations.map((op) => ['observe', ['json-host-scalar', structuredClone(op)]]),
+      }],
+    }
+    admit(envelope)
+    return envelope
+  }
   const modules = describeLinkedModuleOverlap(plan, { syncOpen })
   const awaits = modules.reduce((n, m) => n + m.steps.filter(([tag]) => tag === 'pause').length, 0)
   const format = plan.format === importMetaGraphFormat ? linkedImportMetaFormat : plan.format === dynamicBranchGraphFormat ? linkedDynamicBranchFormat : plan.format === dynamicJoinGraphFormat ? linkedDynamicJoinFormat : plan.format === dynamicCatchGraphFormat ? linkedDynamicCatchFormat : plan.format === asyncOpenDependentSccGraphFormat ? linkedAsyncOpenDependentFormat : plan.format === asyncOpenDagSccGraphFormat ? linkedAsyncOpenDagFormat : plan.format === asyncOpenSiblingSccGraphFormat ? linkedAsyncOpenSiblingFormat : plan.format === asyncOpenTwoSccGraphFormat ? linkedAsyncOpenTwoFormat : plan.format === asyncOpenSccGraphFormat ? linkedAsyncOpenFormat : plan.format === namespaceGraphFormat ? linkedSyncOpenFormat : plan.format === intrinsicBindStatusGraphFormat ? linkedIntrinsicBindStatusFormat : plan.format === intrinsicBindProjectionGraphFormat ? linkedIntrinsicBindProjectionFormat : plan.format === intrinsicBindAdoptionGraphFormat ? linkedIntrinsicBindAdoptionFormat : plan.format === intrinsicBindChainGraphFormat ? linkedIntrinsicBindChainFormat : plan.format === intrinsicBindNullGraphFormat ? linkedIntrinsicBindNullFormat : plan.format === intrinsicBindGraphFormat ? linkedIntrinsicBindFormat : plan.format === pendingOverlapRejectionGraphFormat ? linkedPendingOverlapRejectionFormat : plan.format === pendingGroupsGraphFormat ? linkedPendingGroupsFormat : plan.format === pendingSequenceGraphFormat ? linkedPendingSequenceFormat : plan.format === pendingBoundedGraphFormat ? linkedPendingBoundedFormat : plan.format === pendingAllSettledGraphFormat ? linkedPendingAllSettledFormat : plan.format === pendingAllGraphFormat ? linkedPendingAllFormat : plan.format === pendingAnyGraphFormat ? linkedPendingAnyFormat : plan.format === pendingRaceGraphFormat ? linkedPendingRaceFormat : plan.format === intrinsicAnyGraphFormat ? linkedIntrinsicAnyFormat : plan.format === intrinsicAllSettledGraphFormat ? linkedIntrinsicAllSettledFormat : plan.format === intrinsicRaceGraphFormat ? linkedIntrinsicRaceFormat : plan.format === intrinsicAllGraphFormat ? linkedIntrinsicAllFormat : plan.format === intrinsicFinallyGraphFormat ? linkedIntrinsicFinallyFormat : plan.format === adoptingOutcomeGraphFormat ? linkedAdoptingOutcomeFormat : plan.format === adoptingChainGraphFormat ? linkedAdoptingChainFormat : plan.format === boundedChainGraphFormat ? linkedBoundedChainFormat : plan.format === intrinsicChainGraphFormat ? linkedIntrinsicChainFormat : plan.format === intrinsicBranchGraphFormat ? linkedIntrinsicBranchFormat : plan.format === intrinsicThenGraphFormat ? linkedIntrinsicThenFormat : plan.format === intrinsicPromiseGraphFormat ? linkedIntrinsicPromiseFormat : plan.format === structuralSccGraphFormat
@@ -81,6 +97,7 @@ export function lowerLinkedModuleEnvelope(plan, { syncOpen = false } = {}) {
 }
 
 function admit(envelope) {
+  const jsonHostProfile = envelope?.format === linkedJsonHostFormat
   const logicalMeta = envelope?.format === linkedImportMetaFormat
   const branchImports = envelope?.format === linkedDynamicBranchFormat
   const joinedImport = envelope?.format === linkedDynamicJoinFormat
@@ -129,8 +146,24 @@ function admit(envelope) {
   const intrinsicBindProjection = intrinsicBindStatus || envelope?.format === linkedIntrinsicBindProjectionFormat
   const structural = intrinsicBindProjection || intrinsicBindAdoption || intrinsicBindChain || intrinsicBind || pendingGroups || pendingSequence || pendingBounded || pendingAllSettled || pendingAll || pendingAny || pendingRace || intrinsicAny || intrinsicAllSettled || intrinsicRace || intrinsicAll || intrinsicFinally || adopting || boundedChain || intrinsicChain || intrinsicBranch || intrinsicThen || intrinsicPromise || unifiedTwo || sequential || structuralTwo || envelope?.format === linkedStructuralSccFormat
   const chord = asyncOpen || structural || figureEight || twoChords || two || envelope?.format === linkedChordFormat
-  assert(shape(envelope, 'entry,format,modules') && (envelope.format === linkedEnvelopeFormat || chord || syncOpen || caughtImport || joinedImport || branchImports || logicalMeta) &&
+  assert(shape(envelope, jsonHostProfile ? 'entry,format,host,modules' : 'entry,format,modules') &&
+    (jsonHostProfile || envelope.format === linkedEnvelopeFormat || chord || syncOpen || caughtImport || joinedImport || branchImports || logicalMeta) &&
     moduleId(envelope.entry) && bounded(envelope.modules, 16) && envelope.modules.length, 'Invalid linked envelope')
+  let jsonHost
+  if (jsonHostProfile) {
+    assert(shape(envelope.host, 'imports,modules,policy') && envelope.host.policy === linkedJsonPolicy &&
+      envelope.modules.length === 1, 'Invalid closed JSON host policy')
+    const [importer] = envelope.modules
+    assert(shape(importer, 'aliases,cells,exports,namespaces,requests,steps,url') && importer.url === envelope.entry &&
+      ['aliases','cells','exports','namespaces','requests'].every((field) => tuple(importer[field], 0)) &&
+      bounded(importer.steps, 16) && importer.steps.every((op) =>
+        tuple(op, 2) && op[0] === 'observe' && tuple(op[1], 2) && op[1][0] === 'json-host-scalar'),
+    'JSON host supports one closed source-text importer')
+    jsonHost = prepareJsonImportHost({
+      format: jsonImportFormat, entry: envelope.entry, modules: envelope.host.modules,
+      imports: envelope.host.imports, observations: importer.steps.map((op) => op[1][1]),
+    })
+  }
   const modules = new Map(), cells = new Map()
   for (const m of envelope.modules) {
     assert(shape(m, 'aliases,cells,exports,namespaces,requests,steps,url') && moduleId(m.url) &&
@@ -422,7 +455,9 @@ function admit(envelope) {
       }
       else if (tag === 'observe') {
         assert(tuple(op, 2), 'Invalid observe')
-        if (['import-meta-url', 'import-meta-same'].includes(dest?.[0])) {
+        if (dest?.[0] === 'json-host-scalar') {
+          assert(jsonHost && tuple(dest, 2), 'Invalid linked JSON host operand')
+        } else if (['import-meta-url', 'import-meta-same'].includes(dest?.[0])) {
           assert(logicalMeta && tuple(dest, 1), 'Invalid linked import.meta observation')
         } else validateValue(dest)
       } else {
@@ -548,7 +583,7 @@ function admit(envelope) {
       assert(!m.requests.includes(envelope.entry), 'Deferred profile forbids static dependencies on entry')
     }
   }
-  return { modules, cells, scope: lineage(envelope.entry), joinTarget, imports, pauses, scheduled, chordTopology, awaitPlan, pendingPlan, pendingSites, pendingCount, pendingOwner: pendingGroups || pendingSequence || pendingBounded || pendingAllSettled || pendingAll || pendingAny || pendingRace ? [...pausedModules][0] : null, sccSize: ring.size, cycleRoot: new Map([...modules.keys()].map((url) => [url, ring.has(url) ? root : url])) }
+  return { modules, cells, scope: lineage(envelope.entry), joinTarget, jsonHost, imports, pauses, scheduled, chordTopology, awaitPlan, pendingPlan, pendingSites, pendingCount, pendingOwner: pendingGroups || pendingSequence || pendingBounded || pendingAllSettled || pendingAll || pendingAny || pendingRace ? [...pausedModules][0] : null, sccSize: ring.size, cycleRoot: new Map([...modules.keys()].map((url) => [url, ring.has(url) ? root : url])) }
 }
 
 export function requiredLinkedEnvelopeCapability(envelope) {
@@ -557,7 +592,7 @@ export function requiredLinkedEnvelopeCapability(envelope) {
 }
 
 function capabilityFor(format, { imports, pauses, sccSize }) {
-  if (format === linkedImportMetaFormat || format === linkedDynamicBranchFormat || format === linkedDynamicJoinFormat || format === linkedDynamicCatchFormat || format === linkedSyncOpenFormat || Object.hasOwn(chordModes, format)) return format
+  if (format === linkedJsonHostFormat || format === linkedImportMetaFormat || format === linkedDynamicBranchFormat || format === linkedDynamicJoinFormat || format === linkedDynamicCatchFormat || format === linkedSyncOpenFormat || Object.hasOwn(chordModes, format)) return format
   if (sccSize >= 4) return linkedEnvelopeBoundedRingCapability
   if (sccSize === 3) return linkedEnvelopeRingCapability
   if (sccSize === 2) return linkedEnvelopePairedCapability
@@ -567,7 +602,7 @@ function capabilityFor(format, { imports, pauses, sccSize }) {
 
 export function createLinkedModuleStepper(envelope, options = undefined) {
   if (Object.hasOwn(chordModes, envelope?.format)) return createChordStepper(envelope, options)
-  const { modules, cells, scope, scheduled, cycleRoot, joinTarget } = admit(envelope)
+  const { modules, cells, scope, scheduled, cycleRoot, joinTarget, jsonHost } = admit(envelope)
   const entry = envelope.entry
   // Do not retain arrays owned by the caller across step boundaries. Only
   // admitted, bounded module records are copied into machine-owned state.
@@ -621,6 +656,7 @@ export function createLinkedModuleStepper(envelope, options = undefined) {
   }
   const meta = createImportMetaRegistry()
   const evalOperand = (url, [kind, value, property]) => {
+    if (kind === 'json-host-scalar') return jsonHost.readObservation(value)
     if (kind === 'import-meta-url') return meta.readUrl(url)
     if (kind === 'import-meta-same') return meta.same(url, url)
     if (kind === 'cell') return read(value)
@@ -1117,7 +1153,8 @@ export function describeLinkedModuleCapability(envelope) {
   return {
     format: linkedModuleDispatchFormat,
     capability,
-    family: capability === linkedSyncOpenFormat ? 'sync-open-scc' : mode ? (mode.family ?? 'chord-scc') : sccSize ? 'closed-ring-scc' : imports ? 'bundle-import' : 'static-dag',
+    ...(capability === linkedJsonHostFormat ? { hostPolicy: linkedJsonPolicy } : {}),
+    family: capability === linkedJsonHostFormat ? 'static-with-module-provider' : capability === linkedSyncOpenFormat ? 'sync-open-scc' : mode ? (mode.family ?? 'chord-scc') : sccSize ? 'closed-ring-scc' : imports ? 'bundle-import' : 'static-dag',
     topology: capability === linkedSyncOpenFormat ? 'bounded-open-sync-scc' : mode ? chordTopology : sccSize ? 'closed-directed-ring' : imports ? 'deferred-bundle' : 'acyclic-static',
     reactions: mode?.reactions ?? (imports || pauses > 1 ? 'queued' : pauses ? 'single' : 'none'),
     awaits: pauses,

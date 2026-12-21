@@ -112,13 +112,23 @@ function admitJsonBundle(plan) {
   return { records, bindings }
 }
 
-export function runJsonImportBundle(plan) {
-  // Validate the complete graph before making any observations.
+// Shared static host admission and scalar reads. The linked evaluator owns
+// execution order and observation effects; the provider resolves only the
+// predeclared JSON fixture bindings and cannot load an external module.
+export function prepareJsonImportHost(plan) {
   const { records, bindings } = admitJsonBundle(plan)
   const read = ([kind, name]) => {
     const ref = bindings.get(name), module = records.get(ref.module)
     return kind === 'default' || ref.kind === 'default' ? module.object : module.namespace
   }
-  return { status: 'ok', trace: plan.observations.map(([op, lhs, rhs]) =>
-    [plan.entry, op === 'same' ? read(lhs) === read(rhs) : read(['alias', lhs]).count]) }
+  return {
+    readObservation([op, lhs, rhs]) {
+      return op === 'same' ? read(lhs) === read(rhs) : read(['alias', lhs]).count
+    },
+  }
+}
+
+export function runJsonImportBundle(plan) {
+  const host = prepareJsonImportHost(plan)
+  return { status: 'ok', trace: plan.observations.map((observation) => [plan.entry, host.readObservation(observation)]) }
 }
