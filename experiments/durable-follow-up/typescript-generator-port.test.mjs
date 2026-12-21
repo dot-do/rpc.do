@@ -488,3 +488,83 @@ test('unchanged typed async catch yields to the request that owns the abrupt com
     }
   }, 'portable-async-generator.mjs')
 })
+
+test('unchanged typed for-await demands next before each body and awaits close on break only', async () => {
+  await withGenerator('19f646e931d1ee2f6ca267335d9d383e1f3af82e', async ({
+    lowerForAwait, replayForAwait,
+  }) => {
+    const typed = `
+      import type { Count } from "./types.js";
+      declare function fixture(): AsyncIterable<Count>;
+      declare function pause(item: Count): Promise<Count>;
+      export async function run(): Promise<Count> {
+        let sum: Count = 0;
+        for await (const item of fixture()) {
+          const reply: Count = await pause(item);
+          if (reply === 0) break;
+          sum = sum + reply;
+        }
+        return sum;
+      }`
+    const emit = source => {
+      const { entry, javascript } = clone(emitTypeScriptModuleArtifact({
+        './state.ts': 'export {};', './types.ts': 'export type Count = number;', './entry.ts': source,
+      }).moduleArtifact)
+      assert.deepEqual(Object.keys(javascript), ['./entry.js'])
+      assert.match(javascript[entry], /for await \(const item of fixture\(\)\)/)
+      assert.doesNotMatch(javascript[entry], /import|declare|Count|AsyncIterable/)
+      return javascript[entry]
+    }
+    assert.throws(() => emit(typed.replace('AsyncIterable<Count>', 'Count')),
+      error => error.phase === 'typecheck' && error.codes.includes(2504))
+    const unsupported = emit(typed.replace('const reply: Count = await pause(item);',
+      'const reply: Count = await pause(item + 1);'))
+    assert.throws(() => lowerForAwait(unsupported), /Outside/)
+    const plan = clone(lowerForAwait(emit(typed)))
+    for (const values of [[0], [5, 0], [5, 8]]) {
+      const trace = []
+      let index = 0, closeAck, closeStarted, nativeResult
+      const ack = new Promise(resolve => { closeAck = resolve })
+      const started = new Promise(resolve => { closeStarted = resolve })
+      const fixture = () => ({
+        [Symbol.asyncIterator]() { return this },
+        async next() { trace.push('next'); return index < 2 ? { done: false, value: ++index } : { done: true } },
+        async return() { trace.push('close'); closeStarted(); await ack; return { done: true } },
+      })
+      const pause = async item => { trace.push(['body', item]); return values[item - 1] }
+      async function reference() {
+        let sum = 0
+        for await (const item of fixture()) {
+          const reply = await pause(item)
+          if (reply === 0) break
+          sum += reply
+        }
+        return sum
+      }
+      const native = reference().then(value => { nativeResult = value })
+      const journal = []
+      let state = replayForAwait(plan, journal)
+      const requests = []
+      for (let i = 0; state.request && i < 8; i++) {
+        const { id, kind, item } = state.request
+        requests.push(kind)
+        assert.equal(state.result, null)
+        if (kind === 'close') {
+          await started
+          assert.equal(nativeResult, undefined)
+          assert.throws(() => replayForAwait(plan, [...journal, { id: id - 1, value: null }]), /Outside/)
+          closeAck()
+        }
+        journal.push({ id, value: kind === 'body' ? values[item - 1] : null })
+        state = replayForAwait(plan, journal)
+      }
+      assert.equal(state.request, null)
+      if (!values.includes(0)) closeAck()
+      await native
+      assert.deepEqual(requests, values.length === 1 ? ['next', 'body', 'close']
+        : values.includes(0) ? ['next', 'body', 'next', 'body', 'close']
+          : ['next', 'body', 'next', 'body', 'next'])
+      assert.deepEqual({ result: state.result, trace: state.trace }, { result: nativeResult, trace })
+    }
+  }, 'portable-for-await.mjs')
+})
