@@ -48,3 +48,23 @@ test('legacy artifact remains readable without admitting v2-only operators or op
   assert.throws(()=>runNumeric({format:'portable-numeric/1',code:['<',['number','2'],['bigint','3']]}),/Outside/)
   assert.throws(()=>runNumeric({format:'portable-numeric/2',code:['==',['+',['string','2'],['number','3']],['number','5']]}),/Outside/)
 })
+
+test('explicit Number and String calls coerce primitive arguments without losing tagged distinctions',()=>{
+ const nativeCases=[
+  ['Number(null)',Number(null)],['Number(undefined)',Number(undefined)],['Number(true)',Number(true)],
+  ['Number(false)',Number(false)],['Number(" \u00a0 0x10 ")',Number(" \u00a0 0x10 ")],
+  ['Number("-0")',Number("-0")],['Number("invalid")',Number("invalid")],
+  ['Number(9007199254740993n)',Number(9007199254740993n)],
+  ['String(-0)',String(-0)],['String(9007199254740993n)',String(9007199254740993n)],
+  ['String(false)',String(false)],['String(null)',String(null)],['String(undefined)',String(undefined)],
+  ['String(0/0)',String(0/0)],['String((-7n)/2n)',String((-7n)/2n)],
+ ]
+ const encode=value=>typeof value==='number'&&Object.is(value,-0)?'-0':
+   typeof value==='number'&&!Number.isFinite(value)?String(value):value
+ for(const [expr,value] of nativeCases)assert.deepEqual(model(expr),normal({type:typeof value,value:encode(value)}),expr)
+ assert.deepEqual(model('Number(1n+2)'),{kind:'throw',name:'TypeError'})
+ for(const expr of ['Number({})','String([])','new Number(0)','Number()','Number(String(2))','Number(true+2)'])
+   assert.throws(()=>model(expr),/Outside/)
+ assert.throws(()=>runNumeric({format:'portable-numeric/2',code:['Number',['literal',null]]}),/Outside/)
+ assert.throws(()=>runNumeric({format:'portable-numeric/3',code:['Number',['literal',{valueOf(){throw Error('must not call')}}]]}),/Outside/)
+})

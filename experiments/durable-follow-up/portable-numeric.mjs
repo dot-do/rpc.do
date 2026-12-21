@@ -3,6 +3,8 @@ import {types} from 'node:util'
 
 const legacyFormat='portable-numeric/1'
 const format='portable-numeric/2'
+const conversionFormat='portable-numeric/3'
+const conversionOps=new Set(['Number','String'])
 const need=(ok)=>{if(!ok)throw Error('Outside the portable numeric profile')}
 const smallDecimal=s=>typeof s==='string'&&/^(0|[1-9][0-9]{0,23})$/.test(s)
 const decimal=s=>typeof s==='string'&&/^(0|[1-9][0-9]{0,23})(\.[0-9]{1,24})?$/.test(s)
@@ -21,10 +23,21 @@ export function lowerNumeric(source){
     !fn.asteriskToken&&!fn.type&&!fn.typeParameters&&!fn.parameters.length&&fn.body?.statements.length===1)
   const [stmt]=fn.body.statements
   need(ts.isReturnStatement(stmt))
-  function lower(n,depth=0,isRoot=true,allowText=false){
+  function lower(n,depth=0,isRoot=true,allowText=false,allowPrimitive=false){
     need(n&&depth<=8)
     const child=e=>lower(e,depth+1,false)
-    if(ts.isParenthesizedExpression(n))return lower(n.expression,depth+1,isRoot,allowText)
+    if(ts.isParenthesizedExpression(n))return lower(n.expression,depth+1,isRoot,allowText,allowPrimitive)
+    if(ts.isCallExpression(n)){
+      need(isRoot&&!n.questionDotToken&&!n.typeArguments&&ts.isIdentifier(n.expression)&&
+        conversionOps.has(n.expression.text)&&n.arguments.length===1)
+      return [n.expression.text,lower(n.arguments[0],depth+1,false,true,true)]
+    }
+    if(allowPrimitive){
+      if(n.kind===ts.SyntaxKind.NullKeyword)return ['literal',null]
+      if(n.kind===ts.SyntaxKind.TrueKeyword)return ['literal',true]
+      if(n.kind===ts.SyntaxKind.FalseKeyword)return ['literal',false]
+      if(ts.isIdentifier(n)&&n.text==='undefined')return ['undefined',null]
+    }
     if(ts.isStringLiteral(n)){need(allowText&&shortText(n.text));return ['string',n.text]}
     if(ts.isBigIntLiteral(n)){
       const spelling=n.getText().slice(0,-1)
@@ -43,7 +56,8 @@ export function lowerNumeric(source){
     need(!comparison||isRoot)
     return [op,lower(n.left,depth+1,false,comparison),lower(n.right,depth+1,false,comparison)]
   }
-  return {format,code:lower(stmt.expression)}
+  const code=lower(stmt.expression)
+  return {format:conversionOps.has(code[0])?conversionFormat:format,code}
 }
 
 function data(value,keys){
@@ -56,14 +70,22 @@ function data(value,keys){
 export function runNumeric(artifact){
   need(artifact&&!types.isProxy(artifact)&&[Object.prototype,null].includes(Object.getPrototypeOf(artifact)))
   const [version,raw]=data(artifact,['format','code'])
-  need(version===format||version===legacyFormat)
-  const modern=version===format
+  need([format,legacyFormat,conversionFormat].includes(version))
+  const modern=version!==legacyFormat
   let nodes=0
-  function admit(node,depth=0,allowText=false){
+  function admit(node,depth=0,allowText=false,allowPrimitive=false){
     need(depth<=8&&++nodes<=63&&Array.isArray(node)&&!types.isProxy(node)&&[2,3].includes(node.length))
     const [length,op,a,b]=data(node,node.length===2?['length','0','1']:['length','0','1','2'])
     if(op==='bigint'||op==='number'){need(length===2&&(modern&&op==='number'?decimal(a):smallDecimal(a)));return [op,a]}
     if(op==='string'){need(modern&&allowText&&length===2&&shortText(a));return [op,a]}
+    if(conversionOps.has(op)){
+      need(version===conversionFormat&&depth===0&&length===2)
+      return [op,admit(a,depth+1,true,true)]
+    }
+    if(op==='literal'||op==='undefined'){
+      need(allowPrimitive&&length===2&&(op==='undefined'?a===null:a===null||typeof a==='boolean'))
+      return [op,a]
+    }
     if(op==='neg'){need(length===2);return [op,admit(a,depth+1)]}
     const comparison=compareOps.has(op)
     need(length===3&&[...ops.values()].includes(op)&&(!comparison||depth===0&&(modern||op==='===')))
@@ -74,10 +96,15 @@ export function runNumeric(artifact){
   function evaluate([op,a,b]){
     if(op==='bigint')return normal(BigInt(a))
     if(op==='number')return normal(Number(a))
-    if(op==='string')return normal(a)
+    if(op==='string'||op==='literal')return normal(a)
+    if(op==='undefined')return normal(undefined)
     const lhs=evaluate(a)
     if(lhs.kind==='throw')return lhs
     const x=lhs.value
+    // Fixed ECMAScript intrinsics on data-only primitive operands, not an
+    // invocation of a source-defined method or object coercion.
+    if(op==='Number')return normal(Number(x))
+    if(op==='String')return normal(String(x))
     if(op==='neg')return normal(-x)
     const rhs=evaluate(b)
     if(rhs.kind==='throw')return rhs
@@ -95,7 +122,9 @@ export function runNumeric(artifact){
     need(typeof result!=='bigint'||(result>-(1n<<256n)&&result<(1n<<256n)))
     return normal(result)
   }
-  const result=evaluate(admit(raw))
+  const code=admit(raw)
+  need((version===conversionFormat)===conversionOps.has(code[0]))
+  const result=evaluate(code)
   if(result.kind==='throw')return result
   const v=result.value
   return normal({type:typeof v,value:typeof v==='bigint'?String(v):
