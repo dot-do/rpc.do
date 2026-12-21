@@ -6,10 +6,10 @@ import assert from 'node:assert/strict'
 import { RpcTarget, newHttpBatchRpcResponse } from 'capnweb'
 import { RPC } from '../../src/index.ts'
 import { http } from '../../src/transports.ts'
-import { compileStaticGraph, namespaceAsyncGraphFormat } from './static-esm-graph.mjs'
+import { compileStaticGraph, namespaceAsyncGraphFormat, namespaceGraphFormatV2 } from './static-esm-graph.mjs'
 import { lowerLinkedModuleEnvelope, createLinkedModuleStepper, runLinkedModuleEnvelope, requiredLinkedEnvelopeCapability, describeLinkedModuleCapability, runLinkedModuleDispatch,
   replayLinkedModulePrefix, linkedReplayWitnessFormat, linkedNamespaceAsyncFormat, linkedQuotedNamespaceExportsFormat,
-  linkedEnvelopeFormat } from './linked-module-envelope.mjs'
+  linkedEnvelopeFormat, linkedNamespaceGraphFormat } from './linked-module-envelope.mjs'
 
 test('owned top-level async producer updates live namespace data before downstream publication', async () => {
   const root = new URL('./namespace-async-fixtures/', import.meta.url)
@@ -151,5 +151,66 @@ test('async namespace fanout reaches two distinct consumers and preserves native
     const rpc = RPC(http('https://fixture.invalid/namespace-fanout'))
     assert.deepEqual(await rpc.capabilities(), [linkedNamespaceAsyncFormat])
     for (const { plan, port, expected } of results) assert.deepEqual(await rpc.run(plan, port), expected)
+  } finally { globalThis.fetch = saved }
+})
+
+
+test('one namespace graph contract composes two writers, exact UTF-16 keys, and optional suspension', async () => {
+  const root = new URL('./namespace-async-fixtures/', import.meta.url)
+  const input = Object.fromEntries(['entry', 'barrel', 'priced', 'rated', 'side'].map((name) => [
+    './' + name + '.mjs', readFileSync(new URL('typed/' + name + '.mjs', root), 'utf8'),
+  ]))
+  const compile = (src) => compileStaticGraph(src, './entry.mjs', { namespaceGraph: true })
+  const src = compile(input)
+  const asyncPlan = lowerLinkedModuleEnvelope(src)
+  assert.equal(src.format, namespaceGraphFormatV2)
+  const info = describeLinkedModuleCapability(asyncPlan)
+  assert.equal(info.capability, linkedNamespaceGraphFormat)
+  assert.deepEqual(info.namespaceFeatures, { names: 'utf16-well-formed', ownKeys: true, suspension: 'owned-single-await' })
+  assert.deepEqual(info.namespaceConsumers, [
+    { consumer: './entry.mjs', producer: './priced.mjs', cell: './priced.mjs:price' },
+  ])
+  const keys = ['é', 'é', '🌍', '']
+  assert.deepEqual(asyncPlan.modules.find(({ url }) => url === './barrel.mjs').exports.map(([n]) => n), keys)
+  const port = { exportRead: { module: './entry.mjs', export: 'latest-price', cell: './priced.mjs:price', type: 'number' } }
+  const machine = createLinkedModuleStepper(asyncPlan, port), first = machine.step()
+  assert.equal(first.after.modules.find(({ url }) => url === './entry.mjs').status, 'waiting')
+  assert.deepEqual(first.after.cells.find(({ id }) => id === './priced.mjs:price').contents, { kind: 'number', value: 1 })
+  assert.deepEqual(first.after.cells.find(({ id }) => id === './rated.mjs:rating').contents, { kind: 'number', value: 6 })
+  assert.throws(() => machine.result(), /queued jobs/)
+  const final = machine.step()
+  assert.deepEqual(replayLinkedModulePrefix(asyncPlan, { format: linkedReplayWitnessFormat, envelope: asyncPlan, prefix: [first] }, port).next, final)
+  const { trace, output } = machine.result()
+  const pending = first.signals.filter(({ kind }) => kind === 'observe').map(({ value }) => value.value)
+  const native = JSON.parse(execFileSync('node', ['--max-old-space-size=32',
+    fileURLToPath(new URL('native.mjs', root)), 'resolve', 'typed'],
+  { timeout: 2000, maxBuffer: 8192, env: { PATH: process.env.PATH } }))
+  assert.deepEqual(native, { pending: [1, 6, 3], trace: [1, 6, 3, 8, 8, 6, keys.join(',')], latest: 8 })
+  assert.deepEqual({ pending, trace: trace.map(([, n]) => n), latest: output.value }, native)
+
+  const syncPlan = lowerLinkedModuleEnvelope(compile({ ...input,
+    './priced.mjs': input['./priced.mjs'].replace('await pause(1);', '') }))
+  const sync = describeLinkedModuleCapability(syncPlan)
+  assert.equal(sync.capability, info.capability)
+  assert.deepEqual(sync.namespaceFeatures, { names: 'utf16-well-formed', ownKeys: true, suspension: 'none' })
+  assert.equal(runLinkedModuleEnvelope(syncPlan, port).output.value, 8)
+  assert.deepEqual(sync.namespaceConsumers, [])
+  assert.throws(() => runLinkedModuleDispatch({ descriptor: info, envelope: syncPlan }, port), /descriptor mismatch/)
+  assert.throws(() => createLinkedModuleStepper({ ...asyncPlan, format: linkedNamespaceAsyncFormat }), /Unknown or unreachable/)
+
+  class Endpoint extends RpcTarget {
+    capabilities() { return [linkedNamespaceGraphFormat] }
+    run(data, opts) { return runLinkedModuleEnvelope(data, opts) }
+  }
+  const saved = globalThis.fetch, endpoint = new Endpoint()
+  globalThis.fetch = (url, init) => {
+    assert.equal(String(url), 'https://fixture.invalid/typed-namespace-graph')
+    return newHttpBatchRpcResponse(new Request(url, init), endpoint)
+  }
+  try {
+    const rpc = RPC(http('https://fixture.invalid/typed-namespace-graph'))
+    assert.deepEqual(await rpc.capabilities(), [linkedNamespaceGraphFormat])
+    assert.deepEqual(await rpc.run(asyncPlan, port), machine.result())
+    assert.deepEqual(await rpc.run(syncPlan, port), runLinkedModuleEnvelope(syncPlan, port))
   } finally { globalThis.fetch = saved }
 })
