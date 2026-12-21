@@ -874,3 +874,17 @@ rpc	4b038cc5043d8150f4e3d4c36dbe02e958d1e230	experiments/durable-follow-up/quote
 rpc	4b038cc5043d8150f4e3d4c36dbe02e958d1e230	experiments/durable-follow-up/quoted-export-fixtures/valid/barrel.mjs	unicode-ns/quoted-export-fixtures/valid/barrel.mjs
 rpc	4b038cc5043d8150f4e3d4c36dbe02e958d1e230	experiments/durable-follow-up/quoted-export-fixtures/valid/core.mjs	unicode-ns/quoted-export-fixtures/valid/core.mjs
 rpc	4b038cc5043d8150f4e3d4c36dbe02e958d1e230	experiments/durable-follow-up/quoted-export-fixtures/valid/entry.mjs	unicode-ns/quoted-export-fixtures/valid/entry.mjs
+rpc	3e79c79f4a425496b6138fe37ef32bdf9612e086	experiments/durable-follow-up/import-meta.mjs	composed-ns/import-meta.mjs
+rpc	3e79c79f4a425496b6138fe37ef32bdf9612e086	experiments/durable-follow-up/json-import.mjs	composed-ns/json-import.mjs
+rpc	3e79c79f4a425496b6138fe37ef32bdf9612e086	experiments/durable-follow-up/static-esm-graph.mjs	composed-ns/static-esm-graph.mjs
+rpc	3e79c79f4a425496b6138fe37ef32bdf9612e086	experiments/durable-follow-up/linked-module-envelope.mjs	composed-ns/linked-module-envelope.mjs
+rpc	3e79c79f4a425496b6138fe37ef32bdf9612e086	experiments/durable-follow-up/module-scalar.mjs	composed-ns/module-scalar.mjs
+rpc	3e79c79f4a425496b6138fe37ef32bdf9612e086	experiments/durable-follow-up/promise-reaction.mjs	composed-ns/promise-reaction.mjs
+rpc	3e79c79f4a425496b6138fe37ef32bdf9612e086	experiments/durable-follow-up/settled-aggregate.mjs	composed-ns/settled-aggregate.mjs
+rpc	3e79c79f4a425496b6138fe37ef32bdf9612e086	experiments/durable-follow-up/reference-scc.mjs	composed-ns/reference-scc.mjs
+rpc	3e79c79f4a425496b6138fe37ef32bdf9612e086	experiments/durable-follow-up/namespace-callable-fixtures/barrel.mjs	composed-ns/namespace-callable-fixtures/barrel.mjs
+rpc	3e79c79f4a425496b6138fe37ef32bdf9612e086	experiments/durable-follow-up/namespace-callable-fixtures/early.mjs	composed-ns/namespace-callable-fixtures/early.mjs
+rpc	3e79c79f4a425496b6138fe37ef32bdf9612e086	experiments/durable-follow-up/namespace-callable-fixtures/entry.mjs	composed-ns/namespace-callable-fixtures/entry.mjs
+rpc	3e79c79f4a425496b6138fe37ef32bdf9612e086	experiments/durable-follow-up/namespace-callable-fixtures/mirror.mjs	composed-ns/namespace-callable-fixtures/mirror.mjs
+rpc	3e79c79f4a425496b6138fe37ef32bdf9612e086	experiments/durable-follow-up/namespace-callable-fixtures/native.mjs	composed-ns/namespace-callable-fixtures/native.mjs
+rpc	3e79c79f4a425496b6138fe37ef32bdf9612e086	experiments/durable-follow-up/namespace-callable-fixtures/owner.mjs	composed-ns/namespace-callable-fixtures/owner.mjs

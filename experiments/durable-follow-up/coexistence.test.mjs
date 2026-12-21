@@ -5202,3 +5202,80 @@ test('Unicode quoted namespace keeps code units, legacy profiles and exact recei
     assert.equal(published.length,4)
   }finally{globalThis.fetch=saved}
 })
+
+test('one receiver-owned graph combines namespace identity and live callable rebinding on local wire',async()=>{
+  const {execFileSync}=await import('node:child_process')
+  const {compileStaticGraph:compile,runStaticGraph:run,namespaceCallableGraphFormat:standalone}=await load('composed-ns/static-esm-graph.mjs')
+  const {lowerLinkedModuleEnvelope:lower,createLinkedModuleStepper:stepper,requiredLinkedEnvelopeCapability:required,
+    linkedNamespaceCallableFormat:composed}=await load('composed-ns/linked-module-envelope.mjs')
+  const oldCallCompiler=await load('linked-callable/static-esm-graph.mjs'),oldCall=await load('linked-callable/linked-module-envelope.mjs')
+  const oldNsCompiler=await load('linked-ns-export/static-esm-graph.mjs'),oldNs=await load('linked-ns-export/linked-module-envelope.mjs')
+  const source=(dir,names,ext)=>Object.fromEntries(names.map((n)=>['./'+n+ext,readFileSync(resolve(root,dir,n+ext),'utf8')]))
+  const dir='composed-ns/namespace-callable-fixtures'
+  const authored=compile(source(dir,['entry','owner','early','barrel','mirror'],'.mjs'),'./entry.mjs',{namespaceCallable:true})
+  const plan=lower(authored)
+  const plainCall=oldCall.lowerLinkedModuleEnvelope(oldCallCompiler.compileStaticGraph(
+    source('default-callable/default-callable-fixtures/hoisted',['entry','consumer','barrel'],'.mjs'),
+    './entry.mjs',{defaultCallable:true}))
+  const plainNamespace=oldNs.lowerLinkedModuleEnvelope(oldNsCompiler.compileStaticGraph(
+    source('linked-ns-export/exported-namespace-fixtures',['core','barrel','forward','entry','mirror'],'.js'),
+    './entry.js',{namespaceExports:true}))
+  const observe=(actual)=>{
+    const machine=stepper(actual), initial=machine.snapshot()
+    const cell='./owner.mjs:work'
+    const ready={cell,kind:initial.cells.find(({id})=>id===cell).contents.kind,
+      owner:initial.modules.find(({url})=>url==='./owner.mjs').status}
+    const writes=[]
+    for(let edge;(edge=machine.step());){
+      for(const event of edge.signals)if(event.kind==='write-default-callable')writes.push(event)
+    }
+    assert.equal(writes.length,1)
+    return {ready,result:machine.result()}
+  }
+  const registration=createRegisteredArtifacts([{owner:'graph-owner',profile:composed,artifact:plan,run:observe}])
+  const other=new Map([[standalone,run],[plainCall.format,oldCall.runLinkedModuleEnvelope],
+    [plainNamespace.format,oldNs.runLinkedModuleEnvelope]])
+  const published=[]
+  let requests=0
+  class Endpoint extends RpcTarget{
+    check(reader,data){
+      assert(other.has(reader)&&reader===data.format,'wrong legacy composed graph reader')
+      const outcome=other.get(reader)(data)
+      published.push(reader)
+      return outcome
+    }
+    registered(owner,reader,data){
+      const outcome=registration.run(owner,reader,data)
+      published.push(reader)
+      return outcome
+    }
+  }
+  const saved=globalThis.fetch,endpoint=new Endpoint()
+  globalThis.fetch=(url,init)=>{requests++;return newHttpBatchRpcResponse(new Request(url,init),endpoint)}
+  try{
+    const rpc=RPC(http('https://fixture.invalid/composed-namespace'))
+    assert.equal(required(plan),composed)
+    const forged=copy(plan)
+    forged.modules.find(({url})=>url==='./early.mjs').steps.push(['write-default-callable','./owner.mjs:work',12])
+    assert.throws(()=>stepper(forged),/Invalid defining-module callable write/)
+    await assert.rejects(async()=>rpc.registered('graph-owner',composed,forged),/artifact differs/)
+    await assert.rejects(async()=>rpc.registered('other-owner',composed,plan),/unregistered artifact owner/)
+    await assert.rejects(async()=>rpc.check(plainNamespace.format,plan),/wrong legacy composed graph reader/)
+    await assert.rejects(async()=>rpc.check(plainCall.format,{...plan,format:plainCall.format}))
+    assert.deepEqual(published,[])
+    const before=requests
+    const [c,s,f,n]=await Promise.all([rpc.registered('graph-owner',composed,plan),rpc.check(standalone,authored),
+      rpc.check(plainCall.format,plainCall),rpc.check(plainNamespace.format,plainNamespace)])
+    assert.equal(requests-before,1)
+    const expected={status:'ok',trace:[['./early.mjs',7],['./owner.mjs',7],['./owner.mjs',11],['./entry.mjs',true],
+      ['./entry.mjs',false],['./entry.mjs',11],['./entry.mjs',11]]}
+    assert.deepEqual(c,{ready:{cell:'./owner.mjs:work',kind:'default-callable',owner:'unstarted'},result:expected})
+    assert.deepEqual(s,expected)
+    assert.deepEqual(f,oldCall.runLinkedModuleEnvelope(plainCall))
+    assert.deepEqual(n,oldNs.runLinkedModuleEnvelope(plainNamespace))
+    const native=JSON.parse(execFileSync('node',['--max-old-space-size=32',resolve(root,dir,'native.mjs')],
+      {timeout:2000,maxBuffer:8192,env:{PATH:process.env.PATH}}))
+    assert.deepEqual(native,c.result.trace.map(([,value])=>value))
+    assert.deepEqual(published.sort(),[composed,standalone,plainCall.format,plainNamespace.format].sort())
+  }finally{globalThis.fetch=saved}
+})

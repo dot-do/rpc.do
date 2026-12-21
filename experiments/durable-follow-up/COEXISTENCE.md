@@ -776,3 +776,12 @@ compiles to the exact registered artifact, whereas normalization to
 another existing explicit name is a distinct operation, refused by the
 registered route but observable on the unpinned route. A lone surrogate
 fails at source admission before wire encoding or observations.
+
+Exact `3e79c79f` tests both behaviors in one registered canonical graph.
+The owner is unstarted while its hoisted callable is ready; the early
+route returns 7, then one owner-only write changes subsequent calls via
+both routes to 11. Namespace identity is shared across re-export paths
+but differs for the mirror. The same batch retains the standalone joined
+profile and both earlier canonical readers. No callable or namespace
+reference crosses the transport; wrong owner, altered graph, and
+incompatible readers publish nothing.
