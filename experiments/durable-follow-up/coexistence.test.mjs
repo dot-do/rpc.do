@@ -29292,3 +29292,101 @@ test('certified GraphDL Program bytes agree in separate interpreters without cha
     assert.deepEqual(received,[bytes,variant,reordered,badBytes])
   }finally{globalThis.fetch=saved}
 })
+
+test('certified abrupt Program bytes keep equal public output and distinct private throws',async()=>{
+  const pin='abrupt-cut80-wire',prior='ordinary-cut79-wire'
+  const {deriveInlineOrdinaryDiagnostic:derivePure,deriveInlineAbruptDiagnostic:derive,verifyInlineAbruptDiagnostic:verify}=
+    await load(pin+'/inline-graphdl-certificate.mjs')
+  const {ordinaryProgramCutFormat,abruptProgramCutFormat,readOrdinaryProgramCut,encodeOrdinaryProgramCut,
+    interpretOrdinaryProgramCut,inspectOrdinaryProgramCut}=await load(pin+'/ordinary-program-cut.mjs')
+  const {runOrdinaryProgramCut,inspectOrdinaryProgramCutAdapter}=await load(pin+'/ordinary-program-cut-adapter.mjs')
+  const old=await load(prior+'/ordinary-program-cut.mjs')
+  const oldAuthoring=await load(prior+'/inline-graphdl-certificate.mjs')
+  const {readSource}=await load('inline-graphdl78-wire/contract.mjs')
+  const yamlRoot=process.env.COEXISTENCE_YAML_ROOT??resolve(import.meta.dirname,'../../node_modules/.pnpm/yaml@2.8.2/node_modules/yaml')
+  assert.equal(JSON.parse(readFileSync(resolve(yamlRoot,'package.json'),'utf8')).version,'2.8.2')
+  const {parse}=await import(pathToFileURL(resolve(yamlRoot,'dist/index.js')))
+  const entry='./entry.mjs',selection={entry,functionName:'choose'},parser={parse,readSource}
+  const yaml=name=>readFileSync(resolve(root,pin,'inline-ordinary-fixtures',name+'.yaml'),'utf8')
+  const chosen=entry+':choose',latest=entry+':latest',expected={result:12,effects:[['observe',7]]}
+  const pureYaml=yaml('choose'),pure=derivePure(pureYaml,selection,parser)
+  const oldPure=oldAuthoring.deriveInlineOrdinaryDiagnostic(pureYaml,selection,parser)
+  assert.equal(JSON.stringify(pure),JSON.stringify(oldPure))
+  const pureBytes=encodeOrdinaryProgramCut(pure.envelope)
+  assert.deepEqual(pureBytes,old.encodeOrdinaryProgramCut(oldPure.envelope))
+  assert.deepEqual(interpretOrdinaryProgramCut(pureBytes),old.interpretOrdinaryProgramCut(pureBytes))
+  const controls=new Map()
+  for(const [name,increment] of [['a',10],['b',20]]){
+    const text=yaml('abrupt-'+name),diagnostic=derive(text,selection,parser)
+    const relation=verify(text,selection,parser,diagnostic)
+    assert.deepEqual(relation.completions.public,{kind:'return',selected:'cleanup'})
+    const bytes=encodeOrdinaryProgramCut(diagnostic.envelope,abruptProgramCutFormat)
+    assert.deepEqual(readOrdinaryProgramCut(bytes).program,diagnostic.envelope)
+    const reference=inspectOrdinaryProgramCut(bytes)
+    const actual=inspectOrdinaryProgramCutAdapter(bytes,{readOrdinaryProgramCut})
+    assert.deepEqual(reference,actual)
+    assert.deepEqual(reference.outcome,expected)
+    const call=(n,result)=>[
+      ['enter',chosen,n],['initialize-local',chosen,'pivot',n+2],
+      ['throw-number',chosen,n+2+increment],['enter-finally',chosen,{kind:'throw',reason:'number',value:n+2+increment}],
+      ['branch',chosen,n<3],['return-finally',chosen,result],['return',chosen,result],
+    ]
+    assert.deepEqual(reference.internal,[...call(0,7),['caller-observe',entry,7],...call(3,12),['caller-publish',latest,12]])
+    assert.throws(()=>encodeOrdinaryProgramCut(diagnostic.envelope),/Invalid closed ordinary Program/)
+    controls.set(name,{text,diagnostic,bytes,reference})
+  }
+  const a=controls.get('a'),b=controls.get('b')
+  assert.notDeepEqual(a.bytes,b.bytes)
+  assert.notDeepEqual(a.reference.internal,b.reference.internal)
+  const forged=readOrdinaryProgramCut(a.bytes)
+  forged.effects.push(['throw-number','number',1])
+  const invalid=new TextEncoder().encode(JSON.stringify(forged))
+  assert.throws(()=>inspectOrdinaryProgramCut(invalid),/Invalid closed ordinary Program/)
+  assert.throws(()=>runOrdinaryProgramCut(invalid,{readOrdinaryProgramCut}),/Invalid closed ordinary Program/)
+  const reached=[],received=[]
+  const packet=(format,bytes)=>({format,bytes})
+  const registry=createRegisteredArtifacts([
+    ['pure',ordinaryProgramCutFormat,pureBytes],
+    ...[...controls].map(([name,{bytes}])=>[name,abruptProgramCutFormat,bytes]),
+  ].map(([owner,profile,bytes])=>({
+    owner,profile,artifact:packet(profile,bytes),run(artifact){
+      reached.push(owner)
+      assert.deepEqual(artifact.bytes,bytes)
+      return runOrdinaryProgramCut(artifact.bytes,{readOrdinaryProgramCut})
+    },
+  })))
+  class Endpoint extends RpcTarget{
+    run(owner,profile,payload,...extra){
+      assert.equal(extra.length,0,'certificate is not wire registration')
+      assert(payload instanceof Uint8Array)
+      received.push([owner,payload])
+      return registry.run(owner,profile,packet(profile,payload))
+    }
+  }
+  const saved=globalThis.fetch,endpoint=new Endpoint();let requests=0
+  globalThis.fetch=(url,init)=>{requests++;return newHttpBatchRpcResponse(new Request(url,init),endpoint)}
+  try{
+    const rpc=RPC(http('https://fixture.invalid/certified-abrupt-program-cut'))
+    const submit=(owner,lane,diagnostic=lane.diagnostic)=>{
+      verify(lane.text,selection,parser,diagnostic)
+      assert.deepEqual(lane.bytes,encodeOrdinaryProgramCut(diagnostic.envelope,abruptProgramCutFormat))
+      return rpc.run(owner,abruptProgramCutFormat,lane.bytes)
+    }
+    assert.throws(()=>submit('b',b,{...b.diagnostic,certificate:a.diagnostic.certificate}),/certificate/)
+    assert.equal(requests,0)
+    const [first,second,ordinary]=await Promise.all([
+      submit('a',a),
+      submit('b',b),
+      rpc.run('pure',ordinaryProgramCutFormat,pureBytes),
+      assert.rejects(async()=>submit('a',b),/artifact differs from receiver registration/),
+      assert.rejects(async()=>rpc.run('b',abruptProgramCutFormat,a.bytes),/artifact differs from receiver registration/),
+      assert.rejects(async()=>rpc.run('a',abruptProgramCutFormat,invalid),/artifact differs from receiver registration/),
+      assert.rejects(async()=>rpc.run('a',abruptProgramCutFormat,a.bytes,a.diagnostic.certificate),/not wire registration/),
+    ])
+    assert.equal(requests,1)
+    assert.deepEqual(copy([first,second,ordinary]),[expected,expected,expected])
+    for(const result of [first,second,ordinary])assert.deepEqual(Object.keys(result).sort(),['effects','result'])
+    assert.deepEqual(reached,['a','b','pure'])
+    assert.deepEqual(received,[['a',a.bytes],['b',b.bytes],['pure',pureBytes],['a',b.bytes],['b',a.bytes],['a',invalid]])
+  }finally{globalThis.fetch=saved}
+})
