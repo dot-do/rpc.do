@@ -33228,3 +33228,102 @@ test('optional counted control and labeled switch evidence checks existing regis
     assert(replies.every(result=>Object.keys(result).sort().join(',')==='latest,trace'))
   }finally{globalThis.fetch=saved}
 })
+
+test('optional retained completion-owner and iteration-cell checks preserve existing private Linked routes',async()=>{
+  const encode=plan=>new TextEncoder().encode(JSON.stringify(plan))
+  const decode=bytes=>JSON.parse(new TextDecoder('utf-8',{fatal:true}).decode(bytes))
+  const entry='./entry.mjs',producer='./producer.mjs',files=[entry,producer,'./barrel.mjs','./side.mjs']
+  const exportRead={module:entry,export:'latest',type:'number',cell:entry+':latest'}
+  const read=(lane,folder)=>Object.fromEntries(files.map(name=>[name,readFileSync(resolve(root,lane,'lexical-callable-fixtures',folder,name),'utf8')]))
+  const named=[
+    ['nested-success','nested','nested-async-wire','nested-async-labels','NestedLabelFinally',true],
+    ['nested-cleanup-reject','nested','nested-async-wire','nested-async-labels','NestedLabelFinally',false],
+    ...['pair','var'].flatMap(kind=>[true,false].map(success=>[kind+(success?'-success':'-reject'),'capture',
+      kind==='pair'?'iteration-pair-wire':'iteration-var-wire','iteration-'+kind+'-await','IterationCapture',success])),
+  ],records=[]
+  const {execFileSync}=await import('node:child_process')
+  for(const [owner,kind,prior,folder,api,success] of named){
+    const lane=kind+'-diagnostic',base=kind==='nested'?'nested-label-finally-cut':'iteration-capture-cut'
+    const [{compileNamespaceSourceMapping:compile},{compileNamespaceSourceMapping:older},reader,oldReader,reference]=await Promise.all(
+      [lane+'/linked-source-manifest.mjs',prior+'/linked-source-manifest.mjs',lane+'/linked-module-envelope.mjs',
+        prior+'/linked-module-envelope.mjs',lane+'/'+base+'.mjs'].map(load))
+    const source=read(lane,folder)
+    assert.deepEqual(source,read(prior,folder))
+    const artifact=compile(source,entry),old=older(source,entry),bytes=encode(artifact.envelope),format=artifact.manifest.capability
+    assert.deepEqual(bytes,encode(old.envelope));assert.deepEqual(artifact.manifest,old.manifest)
+    const replies=(kind==='nested'?[1,3,5,4,3,6]:[2]).map((value,i)=>{
+      const fulfilled=success||(kind==='nested'&&i!==5)
+      return {owner:producer,occurrence:i+1,site:i%2+1,fulfilled,...(fulfilled?{value}:{})}
+    })
+    const run=(engine,program)=>{
+      const machine=engine.createLinkedModuleStepper(program,{exportRead,fixtureReplies:replies}),records=[]
+      for(let step;(step=machine.step());)records.push(step)
+      return {records,result:machine.result()}
+    }
+    const project=result=>({trace:result.trace.map(([,n])=>n),...(result.output?{latest:result.output.value}:
+      {reason:kind==='nested'?'cleanup':'fixture'})})
+    const check=(payload,claimed=undefined)=>{
+      const {program}=reference['read'+api+'Cut'](payload),model=reference['run'+api+'Reference'](payload,replies)
+      const actual=run(reader,program)
+      assert.deepEqual(project(actual.result),project(run(oldReader,program).result))
+      const witness=claimed??actual
+      assert.deepEqual(project(witness.result),project(actual.result))
+      reference['lift'+api+'Trace'](model,witness)
+      return actual
+    }
+    const evidence=check(bytes),alternate=encode(Object.fromEntries(Object.entries(decode(bytes)).reverse()))
+    assert.notDeepEqual(alternate,bytes)
+    assert.deepEqual(project(check(alternate).result),project(evidence.result))
+    const wrong=structuredClone(evidence)
+    if(kind==='nested'){
+      const step=wrong.records.find(r=>r.job.kind==='deliver-namespace-fixture'&&r.after.asyncClosureFrames[0]?.bodyCompletion?.target==='inner')
+      assert(step)
+      step.after.asyncClosureFrames[0].bodyCompletion.target='outer'
+    }else{
+      const step=wrong.records.find(r=>r.job.kind==='deliver-namespace-fixture')
+      step.after.asyncClosureFrames[0].nestedPair[1].scope=folder.includes('-var-')?'iteration':'function'
+    }
+    const nativeMode=success?'success':kind==='nested'?'cleanup-reject':'reject'
+    const {checkpoints,awaits,...outcome}=JSON.parse(execFileSync('node',['--max-old-space-size=32',
+      resolve(root,lane,'lexical-callable-fixtures',folder,'native.mjs'),nativeMode],
+      {timeout:2000,maxBuffer:8192,env:{PATH:process.env.PATH}}))
+    assert.deepEqual(project(evidence.result),outcome)
+    records.push({owner,bytes,format,check,evidence,alternate,wrong,outcome,run,project,oldReader})
+  }
+  const ran=[],seen=[]
+  const registry=createRegisteredArtifacts(records.map(item=>({
+    owner:item.owner,profile:item.format,artifact:{format:item.format,bytes:item.bytes},run(payload){
+      assert.deepEqual(payload.bytes,item.bytes);ran.push(item.owner)
+      return item.project(item.run(item.oldReader,decode(payload.bytes)).result)
+    },
+  })))
+  class Endpoint extends RpcTarget{
+    run(owner,format,bytes,...extra){
+      assert.equal(extra.length,0);assert(bytes instanceof Uint8Array);seen.push([owner,bytes])
+      return registry.run(owner,format,{format,bytes})
+    }
+  }
+  const saved=globalThis.fetch,endpoint=new Endpoint();let requests=0,submissions=0
+  globalThis.fetch=(url,init)=>{requests++;return newHttpBatchRpcResponse(new Request(url,init),endpoint)}
+  try{
+    const client=RPC(http('https://fixture.invalid/optional-owner-capture'))
+    const submit=(r,diagnostic=undefined)=>{
+      const bytes=diagnostic?.bytes??r.bytes
+      if(diagnostic)r.check(bytes,diagnostic.witness)
+      submissions++;return client.run(r.owner,r.format,bytes)
+    }
+    for(const r of records){
+      assert.deepEqual(r.project(r.wrong.result),r.outcome)
+      assert.throws(()=>submit(r,{witness:r.wrong}),/pending owner, guard or retained frame|capture cells changed/)
+    }
+    assert.equal(requests,0);assert.equal(submissions,0);assert.deepEqual(seen,[])
+    const [accepted]=await Promise.all([
+      Promise.all(records.flatMap(r=>[submit(r,{witness:r.evidence}),submit(r)])),
+      ...records.map(r=>assert.rejects(async()=>submit(r,{bytes:r.alternate}),/artifact differs from receiver registration/)),
+    ])
+    assert.equal(requests,1)
+    assert.deepEqual(copy(accepted),records.flatMap(r=>[r.outcome,r.outcome]))
+    assert.deepEqual(ran,records.flatMap(r=>[r.owner,r.owner]))
+    assert.deepEqual(seen,records.flatMap(r=>[[r.owner,r.bytes],[r.owner,r.bytes]]).concat(records.map(r=>[r.owner,r.alternate])))
+  }finally{globalThis.fetch=saved}
+})
