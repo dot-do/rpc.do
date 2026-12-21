@@ -2737,3 +2737,55 @@ test('owned labeled loop control retains the lexical target through awaited clea
       fixtureReplies: [...fixtureReplies, { owner, occurrence: 5, site: 1, fulfilled: true, value: 5 }] }), /inactive or stale/)
   }
 })
+
+test('two owned async loop targets diverge only after their shared awaited cleanup', () => {
+  const files = new URL('./lexical-callable-fixtures/nested-async-labels/', import.meta.url)
+  const entry = './entry.mjs', owner = './producer.mjs'
+  const sources = Object.fromEntries(['entry', 'producer', 'barrel', 'side'].map(name => ['./' + name + '.mjs',
+    readFileSync(new URL(name + '.mjs', files), 'utf8')]))
+  const paired = compileNamespaceSourceMapping(sources, entry), { envelope } = paired
+  assert.match(verifyNamespaceSourceMapping(sources, entry, paired).capability, /\+owned-loop-label\+outer-loop-target$/)
+  const delta = envelope.modules.find(({ url }) => url === owner).steps.find(([, , op]) => op?.[0] === 'factory-create')[2][2]
+  assert.deepEqual(closureContinuationGraph(delta).outerLoop, { target: 'outer', iterations: 2 })
+  assert.equal(closureContinuationGraph(delta).budget, 8)
+  for (const mode of ['success', 'body-reject', 'cleanup-reject', 'exhaust']) {
+    const exportRead = { module: entry, export: 'latest', type: 'number', cell: entry + ':latest' }
+    const fixtureReplies = (mode === 'exhaust' ? [5, 1, 5, 1, 5, 1, 5, 1] : [1, 3, 5, 4, 3, 6]).map((value, index) => {
+      const fulfilled = !(mode === 'body-reject' && index === 4 || mode === 'cleanup-reject' && index === 5)
+      return { owner, occurrence: index + 1, site: index % 2 + 1, fulfilled, ...(fulfilled ? { value } : {}) }
+    })
+    const options = { exportRead, fixtureReplies }, machine = createLinkedModuleStepper(envelope, options), records = []
+    for (let r; (r = machine.step());) records.push(r)
+    const result = machine.result(), observations = [], checkpoints = []
+    for (const { job, signals } of records) {
+      if (job.kind === 'deliver-namespace-fixture') checkpoints.push([...observations])
+      observations.push(...signals.filter(({ kind }) => kind === 'observe').map(({ value }) => value.value))
+    }
+    const native = JSON.parse(execFileSync('node', ['--max-old-space-size=32',
+      fileURLToPath(new URL('native.mjs', files)), mode],
+      { timeout: 2000, maxBuffer: 8192, env: { PATH: process.env.PATH } }))
+    assert.deepEqual({ checkpoints, trace: result.trace.map(([, value]) => value), awaits: checkpoints.length,
+      ...(result.output ? { latest: result.output.value } : { reason: result.completion.site === 1 ? 'body' : 'cleanup' }) }, native)
+    const controls = records.flatMap(r => r.signals.filter(s => s.kind === 'enter-loop-finally'))
+    const expected = mode === 'exhaust' ? [
+      [2, 2, 1, 1, 'normal', undefined], [2, 4, 1, 2, 'normal', undefined],
+      [2, 6, 2, 1, 'normal', undefined], [2, 8, 2, 2, 'normal', undefined],
+    ] : [
+      [2, 2, 1, 1, 'continue', 'inner'], [2, 4, 1, 2, 'normal', undefined],
+      [2, 6, 2, 1, mode === 'body-reject' ? 'fixture-rejection' : 'break', mode === 'body-reject' ? undefined : 'outer'],
+    ]
+    assert.deepEqual(controls.map(s => [s.site, s.occurrence, s.outerIteration, s.iteration, s.pending.kind, s.pending.target]), expected)
+    const replay = replayLinkedModulePrefix(envelope, { format: linkedReplayWitnessFormat, envelope,
+      prefix: JSON.parse(JSON.stringify(records.slice(0, 17))) }, options)
+    if (records.length > 17) assert.deepEqual(replay.next, records[17])
+    else assert.deepEqual(replay.result, result)
+    const index = records.findIndex(r => r.signals.some(s => s.kind === 'enter-loop-finally' && s.occurrence === 2))
+    const forged = { format: linkedReplayWitnessFormat, envelope, prefix: structuredClone(records.slice(0, index + 1)) }
+    forged.prefix[index].after.asyncClosureFrames[0].bodyCompletion.target = 'outer'
+    assert.throws(() => replayLinkedModulePrefix(envelope, forged, options), /prefix mismatch/)
+    assert.throws(() => createLinkedModuleStepper(envelope, { exportRead,
+      fixtureReplies: [...fixtureReplies, { owner, occurrence: fixtureReplies.length + 1, site: 1, fulfilled: true, value: 5 }] }), mode === 'exhaust' ? /Invalid owned namespace fixture replies/ : /inactive or stale/)
+  }
+  assert.throws(() => compileNamespaceSourceMapping({ ...sources, [owner]: sources[owner].replace('break outer', 'break inner') }, entry),
+    /bounded|closure|program/i)
+})

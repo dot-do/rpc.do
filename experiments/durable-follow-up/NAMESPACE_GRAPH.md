@@ -469,3 +469,12 @@ cleanup validates and consumes it before any backedge is available. Cleanup
 rejection replaces the pending completion. Neither the label nor an inspected
 checkpoint grants the right to settle a fixture. Prior unlabeled descriptors
 remain unchanged.
+
+The two-target async specialization admits two distinct counted loop labels
+with product cap four and one shared inner cleanup. An inner continue is
+consumed only after cleanup and moves to the next inner iteration (or resets
+the inner index at outer advancement); an outer break waits for that same
+cleanup and terminates both loops. The owned ordinal is checked against both
+loop indices and the current body/cleanup site. No other nested control shape
+is admitted. The unchanged replay protocol checks up to 17 prefix jobs; the
+eight-delivery fixture also validates the next reconstructed job at that cap.
