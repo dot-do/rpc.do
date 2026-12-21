@@ -2019,3 +2019,52 @@ test('typed local prototype replacement handles lookup, own shadow, cycles and u
     assert.throws(() => lowerPrototypeChange(outside), /Outside/)
   }, 'portable-accessor.mjs')
 })
+
+test('typed Map emit preserves SameValueZero, absence, and reinsertion order', async () => {
+  await withGenerator('a20d5544062690cb88540cf7e9aa11a0c9c14b4b', ({ lowerMap, runMap }) => {
+    const typed = `
+      import type { Key } from "./types.js";
+      export function run(): unknown[] {
+        const m = new Map<Key, string>();
+        m.set(NaN, "first");
+        m.set(-0, "zero");
+        m.set("0", "string");
+        m.set(7, "tail");
+        m.set(0, "updated");
+        m.set(NaN, "second");
+        m.delete("0");
+        m.set("0", "reinserted");
+        return [m.size, m.get(-0), m.get(NaN), m.has("0"), m.get("missing"), Array.from(m.keys())];
+      }`
+    const emit = source => {
+      const { entry, javascript } = clone(emitTypeScriptModuleArtifact({
+        './state.ts': 'export {};', './types.ts': 'export type Key = number | string;',
+        './entry.ts': source,
+      }).moduleArtifact)
+      assert.deepEqual(Object.keys(javascript), ['./entry.js'])
+      assert.match(javascript[entry], /new Map\(\)/)
+      assert.doesNotMatch(javascript[entry], /import|Map</)
+      return javascript[entry]
+    }
+    const plan = clone(lowerMap(emit(typed)))
+    const map = new Map()
+    for (const [key, value] of [
+      [NaN, 'first'], [-0, 'zero'], ['0', 'string'], [7, 'tail'], [0, 'updated'], [NaN, 'second'],
+    ]) map.set(key, value)
+    map.delete('0')
+    map.set('0', 'reinserted')
+    const tag = value => Number.isNaN(value) ? { kind: 'nan' } : value === undefined ? { kind: 'undefined' } : value
+    const keys = Array.from(map.keys())
+    assert.equal(Object.is(keys[1], 0), true)
+    const actual = runMap(plan)
+    assert.deepEqual(actual, [map.size, map.get(-0), map.get(NaN), map.has('0'), tag(map.get('missing')), keys.map(tag)])
+    assert.deepEqual(actual, [4, 'updated', 'second', true, { kind: 'undefined' }, [{ kind: 'nan' }, 0, 7, '0']])
+    const bad = clone(plan)
+    bad.writes[0][1] = ['number', NaN]
+    assert.throws(() => runMap(bad), /Outside/)
+    assert.throws(() => emit(typed.replace('m.set(NaN, "first")', 'm.set({}, "first")')),
+      error => error.phase === 'typecheck' && error.codes.includes(2345))
+    const negative = 'export function run() { const m = new Map<object, string>(); m.set({}, "first"); return [m.size]; }'
+    assert.throws(() => lowerMap(emit(negative)), /Outside/)
+  }, 'portable-map.mjs')
+})
