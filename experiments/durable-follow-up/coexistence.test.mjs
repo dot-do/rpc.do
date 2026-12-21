@@ -13125,3 +13125,82 @@ test('admitted ordinary scalar observations match native operand and call order 
     assert.deepEqual(recorded,['ordinary','alternate'])
   }finally{globalThis.fetch=saved}
 })
+
+test('four-frame call DAG projects native scalar order and rejects a fifth frame before effects',async()=>{
+  const {execFileSync}=await import('node:child_process')
+  const {compileNamespaceSourceMapping:compile}=await load('call-dag-wire/linked-source-manifest.mjs')
+  const {createLinkedModuleStepper:stepper,requiredLinkedEnvelopeCapability:required}=await load('call-dag-wire/linked-module-envelope.mjs')
+  const dir='call-dag-wire/lexical-callable-fixtures/call-dag',entry='./entry.mjs'
+  const exportRead={module:entry,export:'latest',type:'number',cell:entry+':latest'}
+  const sources=(path,names)=>Object.fromEntries(names.map(name=>['./'+name+'.mjs',readFileSync(resolve(root,path,name+'.mjs'),'utf8')]))
+  const original=sources(dir,['entry','side']),{envelope:artifact,manifest}=compile(original,entry),profile=required(artifact)
+  assert.equal(manifest.capability,profile)
+  assert.match(profile,/\+bounded-ordinary-dag\+call-observations\+bounded-ordinary-call\+/)
+  const alternate=compile({...original,[entry]:original[entry].replace('observe(80)','observe(81)')},entry).envelope
+  assert.notDeepEqual(artifact,alternate);assert.equal(required(alternate),profile)
+  const forged=structuredClone(artifact)
+  forged.modules.find(module=>module.url===entry).steps.find(op=>op[1]===entry+':g')[2][1]=entry+':top'
+  assert.throws(()=>stepper(forged,{exportRead}),/linked ordinary callee within depth 4/)
+  assert.throws(()=>compile({...original,[entry]:original[entry].replace('observe(top(1))',
+    'const extra = (n) => 3 + top(n + 1)\nobserve(extra(1))')},entry),/callee within depth 4/)
+  const previous=[]
+  for(const [prefix,fixture] of [['effect-call-wire','effect-call'],['ordinary-call-wire','ordinary']]){
+    const earlierCompiler=await load(prefix+'/linked-source-manifest.mjs')
+    const earlierReader=await load(prefix+'/linked-module-envelope.mjs')
+    const source=sources(prefix+'/lexical-callable-fixtures/'+fixture,['entry','side'])
+    const old=earlierCompiler.compileNamespaceSourceMapping(source,entry)
+    assert.equal(JSON.stringify(compile(source,entry)),JSON.stringify(old))
+    previous.push({old:old.envelope,options:{exportRead},reader:earlierReader.requiredLinkedEnvelopeCapability(old.envelope),earlierReader})
+  }
+  let requests=0
+  const recorded=[]
+  class Endpoint extends RpcTarget{
+    run(owner,reader,submitted,...args){
+      assert.equal(args.length,0,'no caller observation or host operation')
+      assert(['ordinary','alternate'].includes(owner)&&reader===profile,'wrong observation reader or owner')
+      const allowed=owner==='ordinary'?artifact:alternate
+      assert.deepEqual(submitted,allowed,'wrong observation artifact')
+      const machine=stepper(allowed,{exportRead}),frames=[]
+      assert(machine.snapshot().cells.every(({contents})=>contents.kind==='uninitialized'))
+      for(let record;(record=machine.step());)
+        for(const {kind,closure,events} of record.signals)if(kind==='bounded-ordinary-call')frames.push({closure,events})
+      const result=machine.result()
+      recorded.push(owner)
+      return {trace:result.trace.map(([,value])=>value),latest:result.output.value,frames}
+    }
+    older(index,reader,plan){
+      const {old,options,reader:expected,earlierReader}=previous[index]
+      assert.equal(reader,expected);assert.deepEqual(plan,old)
+      const active=stepper(plan,options);while(active.step()){}
+      return {old:earlierReader.runLinkedModuleEnvelope(plan,options),current:active.result()}
+    }
+  }
+  const saved=globalThis.fetch,endpoint=new Endpoint()
+  globalThis.fetch=(url,init)=>{requests++;return newHttpBatchRpcResponse(new Request(url,init),endpoint)}
+  try{
+    const rpc=RPC(http('https://fixture.invalid/bounded-four-frame-call-dag'))
+    await assert.rejects(async()=>rpc.run('ordinary',profile,forged),/wrong observation artifact/)
+    await assert.rejects(async()=>rpc.run('ordinary',profile,alternate),/wrong observation artifact/)
+    await assert.rejects(async()=>rpc.run('ordinary',previous[0].reader,artifact),/wrong observation reader or owner/)
+    await assert.rejects(async()=>rpc.run('ordinary',profile,artifact,{operation:'other',value:50}),/no caller observation or host operation/)
+    assert.deepEqual(recorded,[])
+    const before=requests
+    const [full,short,...prior]=await Promise.all([rpc.run('ordinary',profile,artifact),rpc.run('alternate',profile,alternate)]
+      .concat(previous.map(({old,reader},i)=>rpc.older(i,reader,old))))
+    assert.equal(requests-before,1)
+    for(const [i,value] of prior.entries()){
+      assert.deepEqual(copy(value.old),copy(value.current));assert.equal(value.current.output.value,[13,13][i])
+    }
+    const opts={timeout:2000,maxBuffer:8192,env:{PATH:process.env.PATH}}
+    const native=JSON.parse(execFileSync('node',['--max-old-space-size=32',resolve(root,dir,'native.mjs')],opts))
+    const otherNative=JSON.parse(execFileSync('node',['--max-old-space-size=32','--input-type=module','-e',
+      "const trace=[9],observe=x=>trace.push(x),leaf=n=>{observe(n);return n+5},g=n=>leaf((observe(60),n+3))+(observe(70),9),f=n=>(observe(40),4)+g((observe(50),n+2)),top=n=>f((observe(81),n+1))+(observe(90),2);observe(top(1));observe(g(0));const latest=f(2);console.log(JSON.stringify({trace,latest}))"],opts))
+    assert.deepEqual(copy({trace:full.trace,latest:full.latest}),native)
+    assert.deepEqual(copy({trace:short.trace,latest:short.latest}),otherNative)
+    assert.deepEqual(copy(full.trace),[9,80,40,50,60,7,70,90,27,60,3,70,17,40,50,60,7,70])
+    assert.deepEqual(copy(short.trace),[9,81,40,50,60,7,70,90,27,60,3,70,17,40,50,60,7,70])
+    assert.deepEqual(full.frames[0].events.filter(([kind])=>kind==='enter').map(([,id])=>id),['top','f','g','leaf'].map(name=>entry+':'+name))
+    assert.equal(full.latest,25);assert.equal(short.latest,25)
+    assert.deepEqual(recorded,['ordinary','alternate'])
+  }finally{globalThis.fetch=saved}
+})

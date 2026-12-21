@@ -1660,3 +1660,17 @@ rpc	f80eb9eb4d94331ef9d8b6a34701de484897c0c1	experiments/durable-follow-up/bound
 rpc	f80eb9eb4d94331ef9d8b6a34701de484897c0c1	experiments/durable-follow-up/lexical-callable-fixtures/effect-call/entry.mjs	effect-call-wire/lexical-callable-fixtures/effect-call/entry.mjs
 rpc	f80eb9eb4d94331ef9d8b6a34701de484897c0c1	experiments/durable-follow-up/lexical-callable-fixtures/effect-call/side.mjs	effect-call-wire/lexical-callable-fixtures/effect-call/side.mjs
 rpc	f80eb9eb4d94331ef9d8b6a34701de484897c0c1	experiments/durable-follow-up/lexical-callable-fixtures/effect-call/native.mjs	effect-call-wire/lexical-callable-fixtures/effect-call/native.mjs
+rpc	29fbf9bce81f900c58d17396442a5318696556fd	experiments/durable-follow-up/import-meta.mjs	call-dag-wire/import-meta.mjs
+rpc	29fbf9bce81f900c58d17396442a5318696556fd	experiments/durable-follow-up/json-import.mjs	call-dag-wire/json-import.mjs
+rpc	29fbf9bce81f900c58d17396442a5318696556fd	experiments/durable-follow-up/static-esm-graph.mjs	call-dag-wire/static-esm-graph.mjs
+rpc	29fbf9bce81f900c58d17396442a5318696556fd	experiments/durable-follow-up/linked-module-envelope.mjs	call-dag-wire/linked-module-envelope.mjs
+rpc	29fbf9bce81f900c58d17396442a5318696556fd	experiments/durable-follow-up/linked-source-manifest.mjs	call-dag-wire/linked-source-manifest.mjs
+rpc	29fbf9bce81f900c58d17396442a5318696556fd	experiments/durable-follow-up/module-scalar.mjs	call-dag-wire/module-scalar.mjs
+rpc	29fbf9bce81f900c58d17396442a5318696556fd	experiments/durable-follow-up/promise-reaction.mjs	call-dag-wire/promise-reaction.mjs
+rpc	29fbf9bce81f900c58d17396442a5318696556fd	experiments/durable-follow-up/settled-aggregate.mjs	call-dag-wire/settled-aggregate.mjs
+rpc	29fbf9bce81f900c58d17396442a5318696556fd	experiments/durable-follow-up/reference-scc.mjs	call-dag-wire/reference-scc.mjs
+rpc	29fbf9bce81f900c58d17396442a5318696556fd	experiments/durable-follow-up/closure-transition.mjs	call-dag-wire/closure-transition.mjs
+rpc	29fbf9bce81f900c58d17396442a5318696556fd	experiments/durable-follow-up/bounded-recursion.mjs	call-dag-wire/bounded-recursion.mjs
+rpc	29fbf9bce81f900c58d17396442a5318696556fd	experiments/durable-follow-up/lexical-callable-fixtures/call-dag/entry.mjs	call-dag-wire/lexical-callable-fixtures/call-dag/entry.mjs
+rpc	29fbf9bce81f900c58d17396442a5318696556fd	experiments/durable-follow-up/lexical-callable-fixtures/call-dag/side.mjs	call-dag-wire/lexical-callable-fixtures/call-dag/side.mjs
+rpc	29fbf9bce81f900c58d17396442a5318696556fd	experiments/durable-follow-up/lexical-callable-fixtures/call-dag/native.mjs	call-dag-wire/lexical-callable-fixtures/call-dag/native.mjs

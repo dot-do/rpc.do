@@ -1668,3 +1668,15 @@ and cannot substitute for each other. Synthetic host calls and
 mutated observation data fail before any output. The earlier
 pure ordinary and bounded-recursion readers remain byte-identical
 and retain their results in the same batch.
+
+### Four-frame call DAG
+
+Exact `29fbf9bc` runs top→f→g→leaf and a separate direct g
+call under the same bounded, source-owned reader. Node confirms
+the complete scalar trace and final value 25 for both authored
+markers, while the model frame projection identifies the four
+ordered call entries separately. A fifth frame, non-prior callee,
+crossed reader, or valid alternate artifact cannot authorize a
+run; the caller cannot supply observations. Earlier ordinary and
+observable-call reader contracts remain byte-identical and run
+unchanged in the same batch.
