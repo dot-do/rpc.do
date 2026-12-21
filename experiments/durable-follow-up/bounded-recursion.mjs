@@ -118,7 +118,7 @@ export function isBoundedExpressionBody(b, ownedCondition = null) {
         closureArgumentName(a) && Array.isArray(c) && c.length === 2 && Array.from(c).every(closureArgumentName) &&
         new Set([a, ...c]).size === 3 && typeof d === 'string' && typeof e === 'string') return 'number'
     if (op === 'argument' && node.length === 1 && arity === 1 || op === 'number' && node.length === 2 && closureNumber(a)) return 'number'
-    if (op === 'owned-read' && node.length === 2 && ownedCondition?.(a)) return 'number'
+    if (['owned-read', 'receiver-read'].includes(op) && node.length === 2 && ownedCondition?.(a, op)) return 'number'
     if (op === 'arguments-length' && node.length === 1 && strictArguments) return 'number'
     if (strictArguments && node.length === 2 && [0, 1, 2].includes(a)) {
       if (op === 'arguments-index') return a === 0 ? 'number' : 'rest-scalar'
@@ -531,11 +531,12 @@ export function runBoundedOrdinaryCall(id, body, resolveEarlier, argument, deriv
           const value = frame.raw[a + 1]
           return value === explicitUndefined ? undefined : value
         }
+        case 'receiver-read':
         case 'owned-read': {
-          if (!owned?.validKey(a)) throw Error('Invalid ordinary owned read')
-          const value = owned.read(a)
+          if (!owned?.validKey(a, op)) throw Error('Invalid ordinary owned read')
+          const value = owned.read(a, op)
           if (!closureNumber(value)) throw new TypeError('Ordinary owned property is not a bounded number')
-          events.push(['owned-read', id, a, value])
+          events.push([op, id, a, value])
           return value
         }
         case 'parameter':

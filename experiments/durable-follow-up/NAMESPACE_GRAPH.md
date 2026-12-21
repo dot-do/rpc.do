@@ -798,3 +798,25 @@ later private property updates. Checked TypeScript 5.9.3 emits the
 `ordinary-typed/emitted` function/namespace merge unchanged; the caller
 uses its two-argument ordinary public interface and the branch reads
 the runtime-initialized own field only when needed.
+
+The /6 successor distinguishes a call through an owned member Reference
+from a call using an extracted function value. A scoped installation
+writes a private callable reference to one literal slot of a ready
+defining-module record. A member call reads the binding and resolves
+the method slot exactly once, then invokes the existing ordinary
+machine with that receiver and a separate callable target. An
+extraction copies the callable only; the subsequent direct call has
+the strict-mode undefined receiver. The new ordinary `receiver-read`
+port reads a bounded numeric own field of the actual receiver (not the
+function's lexical self). Evaluating that read without a receiver
+reports a modeled uncaught TypeError and suppresses output. A legitimate
+branch that does not read `this` can still run when extracted.
+
+Two receivers can call the same method and return different field
+values. Installing a replacement in one recorded slot does not change
+another receiver's slot or rebind an already extracted function.
+Reference journals use inert receiver/target allocation numbers;
+portable input cannot supply these as authority. This is a bounded
+local data-slot model, not generic JS object/class method syntax:
+no arbitrary receiver expressions, method argument effects, foreign
+writes, prototype lookup, call/apply/bind, or primitive boxing.

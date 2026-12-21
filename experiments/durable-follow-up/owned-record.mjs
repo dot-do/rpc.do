@@ -2,6 +2,7 @@ import ts from 'typescript'
 import { isBoundedExpressionBody, runBoundedOrdinaryCall } from './bounded-recursion.mjs'
 
 export const ownedRecordGraphFormat = 'portable-esm-owned-record/1'
+export const ownedRecordMethodGraphFormat = 'portable-esm-owned-record/6'
 export const ownedRecordOrdinaryGraphFormat = 'portable-esm-owned-record/5'
 export const ownedRecordCallableGraphFormat = 'portable-esm-owned-record/4'
 export const ownedRecordNestedGraphFormat = 'portable-esm-owned-record/3'
@@ -15,7 +16,7 @@ const validNumber = value => Number.isInteger(value) && value >= 0 && value <= 9
 export const ownedRecordKey = value => validNumber(value) || validString(value)
 export const validOwnedActuals = args => Array.isArray(args) && args.length >= 1 && args.length <= 2 &&
   Array.from(args).every(validNumber)
-export function validOwnedOrdinary(body) {
+export function validOwnedOrdinary(body, method = false) {
   if (!Array.isArray(body) || !(body.length === 2 || body.length === 3 && body[2] === 2)) return false
   let count = 0
   function permitted(node, depth = 0) {
@@ -23,12 +24,20 @@ export function validOwnedOrdinary(body) {
     const [tag, a, b, c] = node
     if (tag === 'argument') return node.length === 1
     if (tag === 'parameter' || tag === 'number') return node.length === 2 && validNumber(a)
-    if (tag === 'owned-read') return node.length === 2 && ownedRecordKey(a)
+    if (tag === 'owned-read' || method && tag === 'receiver-read') return node.length === 2 && ownedRecordKey(a)
     if (tag === 'add' || tag === 'less') return node.length === 3 && permitted(a, depth + 1) && permitted(b, depth + 1)
     if (tag === 'choose') return node.length === 4 && [a, b, c].every(child => permitted(child, depth + 1))
     return false
   }
-  return permitted(body[1]) && isBoundedExpressionBody(body, ownedRecordKey)
+  return permitted(body[1]) && isBoundedExpressionBody(body, (key, op) => (op === 'owned-read' || method) && ownedRecordKey(key))
+}
+export function createOwnedMethodBindings() {
+  const methods = new Map()
+  const slot = (owner, key) => JSON.stringify([owner, String(key)])
+  return {
+    install: (owner, key, arity) => methods.set(slot(owner, key), arity),
+    arity: (owner, key) => methods.get(slot(owner, key)),
+  }
 }
 export const ownedArity = body => body?.[2] === 2 ? 2 : 1
 const check = (ok, reason = 'Unsupported owned record syntax') => { if (!ok) throw Error(reason) }
@@ -167,12 +176,18 @@ function lowerIife(expression, nested = false, parent = null, depth = 0) {
 export const ownedRecordPath = steps => Array.isArray(steps) && (tuple(steps, 2) || tuple(steps, 3)) &&
   steps.every(ownedRecordKey)
 
-function projection(node, nested = false, callable = false, ordinary = false) {
+function literalMember(node) {
+  const ref = member(node)
+  const key = ref && (Array.isArray(ref[1]) ? ref[1][1] : literal(ref[1])?.[1])
+  return ref && ownedRecordKey(key) ? [ref[0], key] : null
+}
+function projection(node, nested = false, callable = false, ordinary = false, method = false) {
   if (callable && plainCall(node)) {
     if (ordinary) {
       const args = node.arguments.map(n => numeric(n) ? Number(n.text) : null)
       check(validOwnedActuals(args), 'Expected bounded numeric ordinary argument tuple')
-      return ['owned-call', identifier(node.expression), args]
+      const ref = method && literalMember(node.expression)
+      return ref ? ['owned-member-call', ...ref, args] : ['owned-call', identifier(node.expression), args]
     }
     const arg = node.arguments.length === 1 && literal(node.arguments[0])
     check(arg?.[0] === 'number', 'Expected single bounded numeric callable argument')
@@ -202,7 +217,7 @@ function projection(node, nested = false, callable = false, ordinary = false) {
 // AST-only front end. This consumes ordinary emitted JS as-is. The subset
 // is an owned-record capability, not a recognizer for enum names or maps.
 export function compileOwnedRecordGraph(sources, entry, mode = false, lowerOrdinary = null) {
-  const ordinary = mode === 'ordinary', callable = ordinary || mode === 'callable', nested = callable || mode === 'nested', aliases = nested || mode === 'aliases'
+  const method = mode === 'method', ordinary = method || mode === 'ordinary', callable = ordinary || mode === 'callable', nested = callable || mode === 'nested', aliases = nested || mode === 'aliases'
   const entries = Object.entries(sources)
   check(path(entry) && entries.length > 0 && entries.length <= 8, 'Invalid owned record modules')
   const modules = entries.map(([url, source]) => {
@@ -210,8 +225,9 @@ export function compileOwnedRecordGraph(sources, entry, mode = false, lowerOrdin
     const file = ts.createSourceFile(url, source, ts.ScriptTarget.ESNext, true, ts.ScriptKind.JS)
     check(file.parseDiagnostics.length === 0 && file.statements.length <= 32, 'Invalid owned record source')
     const imports = [], bindings = [], steps = [], exports = [], requests = [], namespaceImports = [], effectImports = []
+    const methods = createOwnedMethodBindings(), functions = new Set()
     const recordNames = new Set(callable ? file.statements.filter(ts.isFunctionDeclaration)
-      .map(stmt => identifier(stmt.name)) : [])
+      .map(stmt => { const fn = identifier(stmt.name); functions.add(fn); return fn }) : [])
     for (const stmt of file.statements) {
       if (ts.isImportDeclaration(stmt)) {
         const item = stmt.importClause
@@ -238,14 +254,15 @@ export function compileOwnedRecordGraph(sources, entry, mode = false, lowerOrdin
         let descriptor
         if (ordinary) {
           const property = node => {
-            if (!(ts.isPropertyAccessExpression(node) || ts.isElementAccessExpression(node)) || !named(node.expression, fn)) return null
-            const [owner, key] = member(node) ?? []
-            const literalKey = Array.isArray(key) ? key[1] : literal(key)?.[1]
-            check(owner === fn && ownedRecordKey(literalKey), 'Invalid lexical callable data reference')
-            return ['owned-read', literalKey]
+            if (!(ts.isPropertyAccessExpression(node) || ts.isElementAccessExpression(node)) || node.questionDotToken) return null
+            const receiver = method && node.expression.kind === ts.SyntaxKind.ThisKeyword
+            if (!receiver && !named(node.expression, fn)) return null
+            const literalKey = ts.isPropertyAccessExpression(node) ? node.name.text : literal(node.argumentExpression)?.[1]
+            check(ownedRecordKey(literalKey), 'Invalid lexical callable data reference')
+            return [receiver ? 'receiver-read' : 'owned-read', literalKey]
           }
           descriptor = ['bounded-ordinary-expression', lowerOrdinary(result, names, fn, property), ...(names.length === 2 ? [2] : [])]
-          check(validOwnedOrdinary(descriptor), 'Unsupported ordinary owned function operations')
+          check(validOwnedOrdinary(descriptor, method), 'Unsupported ordinary owned function operations')
         } else check(named(result, names[0]), 'Expected bounded ordinary identity declaration')
         bindings.push([fn, true, mods.length === 1])
         steps.push(['owned-record-def', fn, ordinary ? 'ordinary' : 'callable', ...(ordinary ? [descriptor] : [])])
@@ -269,7 +286,14 @@ export function compileOwnedRecordGraph(sources, entry, mode = false, lowerOrdin
           } else if (aliases && flags === ts.NodeFlags.Const && ts.isIdentifier(init ?? decl) && recordNames.has(init.text)) {
             recordNames.add(name)
             steps.push(['owned-record-alias', name, init.text])
-          } else steps.push(['init', name, projection(init, nested, callable, ordinary)])
+          } else {
+            const ref = method && flags === ts.NodeFlags.Const && init &&
+              (ts.isPropertyAccessExpression(init) || ts.isElementAccessExpression(init)) && literalMember(init)
+            if (ref && methods.arity(...ref)) {
+              recordNames.add(name)
+              steps.push(['owned-method-extract', name, ...ref])
+            } else steps.push(['init', name, projection(init, nested, callable, ordinary, method)])
+          }
         }
       } else {
         check(ts.isExpressionStatement(stmt), 'Unsupported owned record module statement')
@@ -277,16 +301,20 @@ export function compileOwnedRecordGraph(sources, entry, mode = false, lowerOrdin
         const iife = lowerIife(expr, nested)
         if (iife) steps.push(iife)
         else if (plainCall(expr) && named(expr.expression, 'observe') && expr.arguments.length === 1)
-          steps.push(['observe', projection(expr.arguments[0], nested, callable, ordinary)])
+          steps.push(['observe', projection(expr.arguments[0], nested, callable, ordinary, method)])
         else {
           check(ts.isBinaryExpression(expr) && expr.operatorToken.kind === ts.SyntaxKind.EqualsToken)
-          steps.push(['write', identifier(expr.left), projection(expr.right, nested, callable, ordinary)])
+          const ref = method && literalMember(expr.left)
+          if (ref && ts.isIdentifier(expr.right) && functions.has(expr.right.text)) {
+            methods.install(...ref, 1)
+            steps.push(['owned-method-install', ...ref, identifier(expr.right)])
+          } else steps.push(['write', identifier(expr.left), projection(expr.right, nested, callable, ordinary, method)])
         }
       }
     }
     return { url, imports, bindings, steps, exports, requests, namespaceImports, effectImports }
   })
-  return { format: ordinary ? ownedRecordOrdinaryGraphFormat : callable ? ownedRecordCallableGraphFormat : nested ? ownedRecordNestedGraphFormat : aliases ? ownedRecordAliasGraphFormat : ownedRecordGraphFormat, entry, modules }
+  return { format: method ? ownedRecordMethodGraphFormat : ordinary ? ownedRecordOrdinaryGraphFormat : callable ? ownedRecordCallableGraphFormat : nested ? ownedRecordNestedGraphFormat : aliases ? ownedRecordAliasGraphFormat : ownedRecordGraphFormat, entry, modules }
 }
 
 export function createOwnedRecordHeap() {
@@ -297,15 +325,19 @@ export function createOwnedRecordHeap() {
   const callTargets = new WeakMap()
   const callableProperties = new Set(['name', 'length', 'prototype', 'arguments', 'caller', 'call', 'apply', 'bind'])
   const makeCallable = (body = 'numeric-identity', id) => { const ref = make(); callTargets.set(ref, { body, id }); return ref }
-  function call(ref, argument, journal) {
+  function call(ref, argument, journal, receiver = undefined, method = false) {
     const { body, id } = callTargets.get(ref) ?? {}
     if (body === 'numeric-identity' && validNumber(argument)) return argument
-    if (!validOwnedOrdinary(body) || !validOwnedActuals(argument) || ownedArity(body) !== argument.length)
+    if (!validOwnedOrdinary(body, method) || !validOwnedActuals(argument) || ownedArity(body) !== argument.length)
       throw new TypeError('Invalid owned call target or argument')
     const run = runBoundedOrdinaryCall(id, body, () => { throw Error('External call outside owned ordinary profile') },
       argument.length === 1 ? argument[0] : argument, 1, {
         validActuals: a => Array.isArray(a) ? validOwnedActuals(a) : validNumber(a),
-        arity: ownedArity(body), validKey: ownedRecordKey, read: key => read(ref, key),
+        arity: ownedArity(body), validKey: (key, op) => (op === 'owned-read' || method) && ownedRecordKey(key),
+        read: (key, op) => {
+          if (op === 'receiver-read' && !isHandle(receiver)) throw new TypeError('Missing owned method receiver')
+          return read(op === 'receiver-read' ? receiver : ref, key)
+        },
       })
     if (!validNumber(run.result)) throw new TypeError('Owned ordinary result outside numeric profile')
     for (const event of run.events) journal(event)
@@ -374,10 +406,23 @@ export function createOwnedRecordHeap() {
     }
     run(ref, body, [])
   }
+  function installMethod(ref, key, method) {
+    if (!ownedRecordKey(key) || !callTargets.has(method)) throw new TypeError('Invalid owned method installation')
+    guardCallableProperty(ref, key)
+    const record = fields(ref), name = String(key)
+    if (record.size >= 24 && !record.has(name)) throw Error('Owned record limit exceeded')
+    record.set(name, method)
+  }
+  function methodRef(ref, key) {
+    const target = lookup(ref, key)
+    if (!callTargets.has(target)) throw new TypeError('Owned member is not callable')
+    return target
+  }
+  const idOf = ref => identity.get(ref)
   function inspect(ref) {
-    return [...fields(ref)].map(([key, value]) => [key, isHandle(value)
+    return [...fields(ref)].map(([key, value]) => [key, callTargets.has(value) ? { kind: 'owned-method-ref', id: idOf(value) } : isHandle(value)
       ? { kind: 'owned-child', id: identity.get(value), fields: inspect(value) }
       : value === undefined ? { kind: 'undefined' } : { kind: typeof value, value }])
   }
-  return { make, makeCallable, isHandle, read, path, call, execute, inspect }
+  return { make, makeCallable, isHandle, read, path, call, installMethod, methodRef, idOf, execute, inspect }
 }
