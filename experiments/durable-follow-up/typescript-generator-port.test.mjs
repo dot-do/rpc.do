@@ -1706,3 +1706,57 @@ test('typed frozen computed accessor updates captured state only after successfu
     }
   }, 'portable-accessor.mjs')
 })
+
+test('unchanged typed descriptor redefinition uses SameValue and distinguishes Object from Reflect', async () => {
+  await withGenerator('0e5b06d6fed0813a49bb331d5d37c4570b10bacd', ({ lowerRedefinition, runRedefinition }) => {
+    const typed = (first, next, writable) => `
+      import type { Result } from "./types.js";
+      export function run(): Result {
+        const o: object = {};
+        Object.defineProperty(o, "p", { value: ${first}, writable: ${writable}, configurable: false });
+        let threw: boolean = false;
+        try { Object.defineProperty(o, "p", { value: ${next} }); }
+        catch (error: unknown) { threw = error instanceof TypeError; }
+        const locked: boolean = Reflect.defineProperty(o, "p", { writable: false });
+        const unlocked: boolean = Reflect.defineProperty(o, "p", { writable: true });
+        const d = Object.getOwnPropertyDescriptor(o, "p")!;
+        return [threw, locked, unlocked, Object.is(d.value, NaN), Object.is(d.value, -0), d.writable];
+      }`
+    const emit = source => {
+      const { entry, javascript } = clone(emitTypeScriptModuleArtifact({
+        './state.ts': 'export {};', './types.ts': 'export type Result = (boolean | undefined)[];',
+        './entry.ts': source,
+      }).moduleArtifact)
+      assert.deepEqual(Object.keys(javascript), ['./entry.js'])
+      assert.match(javascript[entry], /Object\.is\(d\.value, -0\)/)
+      assert.doesNotMatch(javascript[entry], /import|Result|: boolean|: unknown|!/)
+      return javascript[entry]
+    }
+    const reference = (first, next, writable) => {
+      const o = {}
+      Object.defineProperty(o, 'p', { value: first, writable, configurable: false })
+      let threw = false
+      try { Object.defineProperty(o, 'p', { value: next }) }
+      catch (error) { threw = error instanceof TypeError }
+      const locked = Reflect.defineProperty(o, 'p', { writable: false })
+      const unlocked = Reflect.defineProperty(o, 'p', { writable: true })
+      const d = Object.getOwnPropertyDescriptor(o, 'p')
+      return [threw, locked, unlocked, Object.is(d.value, NaN), Object.is(d.value, -0), d.writable]
+    }
+    for (const [initial, next, writable, expected] of [
+      ['NaN', 'NaN', false, [false, true, false, true, false, false]],
+      ['0', '-0', false, [true, true, false, false, false, false]],
+      ['-0', '0', false, [true, true, false, false, true, false]],
+      ['0', '-0', true, [false, true, false, false, true, false]],
+      ['-0', '-0', false, [false, true, false, false, true, false]],
+    ]) {
+      const plan = clone(lowerRedefinition(emit(typed(initial, next, writable))))
+      assert.deepEqual(runRedefinition(plan), reference(Number(initial), Number(next), writable))
+      assert.deepEqual(runRedefinition(plan), expected)
+      assert.throws(() => runRedefinition({ ...plan, initial: NaN }), /Outside/)
+    }
+    assert.throws(() => emit(typed('0', '-0', false).replace('writable: false', 'writable: "false"')),
+      error => error.phase === 'typecheck' && error.codes.includes(2322))
+    assert.throws(() => lowerRedefinition(emit(typed('undefined', '-0', true))), /Outside/)
+  }, 'portable-accessor.mjs')
+})
