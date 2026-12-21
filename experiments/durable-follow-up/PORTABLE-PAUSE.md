@@ -717,3 +717,11 @@ successful reply updates that captured cell. The alias shares identity
 and mutation, while the second allocation is independent. General
 closure source bodies, arbitrary captures/escape/recursion, and host
 callable values are not modeled.
+
+A second bounded closure form recognizes an empty local collection and
+exactly `for (let i = 0; i < 2; i++)` appending the same restricted
+async closure body with `i` as its capture. Each iteration allocates an
+independent environment and copies the current numeric binding; invocation
+is delayed until after the loop, by literal slot index. A native var
+control differs, but var lowering, arbitrary loop bounds, and general
+function-valued arrays are unsupported.

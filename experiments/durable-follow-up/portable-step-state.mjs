@@ -45,6 +45,7 @@ function admit(plan) {
   let optionalOps = false
   let closures = false
   let closureCalls = 0
+  let iterationClosureAllocs = 0
   const field = isOwnHeapField
   const binding = (i) => i === 0 || i === 1 || heap === 2 &&
     (i === 2 || Array.isArray(i) && i.length === 2 && [0,1,2].includes(i[0]) && [1,2].includes(i[1]) &&
@@ -68,17 +69,26 @@ function admit(plan) {
         depth++
         continue
       }
+      if (op === 'closureIterationInit' || op === 'closureIterationAllocate') {
+        need(rows === plan.instructions && depth === 0)
+        if (op === 'closureIterationInit') {
+          need(!closures && index === 0 && row.length === 2 && validLabel(arg))
+          closures = 'iterations'
+        } else need(closures === 'iterations' && row.length === 1 && index === ++iterationClosureAllocs && index <= 2)
+        continue
+      }
       if (['closureAllocate','closureSame','closureCall'].includes(op)) {
         need(rows === plan.instructions && row.length === 2)
         if (op === 'closureAllocate') {
           need(!closures && index === 2 && depth === 2 && validLabel(arg))
           closures=true;depth-=2
         } else {
-          need(closures)
+          need(closures && (closures !== 'iterations' || iterationClosureAllocs === 2))
+          const validBinding=(i)=>i===0 || i===1 || i===2 && closures !== 'iterations'
           if (op === 'closureSame') {
-            need(Array.isArray(arg) && arg.length === 2 && Array.from(arg).every(i=>[0,1,2].includes(i)))
+            need(Array.isArray(arg) && arg.length === 2 && Array.from(arg).every(validBinding))
             depth++
-          } else need([0,1,2].includes(arg) && depth >= 1 && ++closureCalls <= 3)
+          } else need(validBinding(arg) && depth >= 1 && ++closureCalls <= 3)
         }
         continue
       }
@@ -528,7 +538,16 @@ function advance(plan, state, reply) {
       for(let i=0;i<depth;i++) id = state.heap.objects[id].reference.target
       return id
     }
-    if (op === 'closureAllocate') {
+    if (op === 'closureIterationInit') {
+      state.closures={label:arg,iteration:0,bindings:[],records:[],cells:[]}
+    } else if (op === 'closureIterationAllocate') {
+      const table=state.closures
+      const id=table.records.length
+      table.records.push({id,environment:id,cell:id})
+      table.cells.push({id,value:table.iteration})
+      table.bindings.push(id)
+      table.iteration++
+    } else if (op === 'closureAllocate') {
       const values=operands.splice(-2)
       need(values.every(integer))
       state.closures={label:arg,bindings:[0,1,0],records:[{id:0,environment:0,cell:0},{id:1,environment:1,cell:1}],

@@ -82,6 +82,7 @@ export function lowerPause(source, { functionPort = false, sync = false, settled
   let loweringHelper = false
   let overlapNames = []
   let closureNames = []
+  let iterationClosures = false
   let heapNames = []
   let heapField
   let heapLink
@@ -290,6 +291,35 @@ export function lowerPause(source, { functionPort = false, sync = false, settled
     return [receiver,first.name.text,node.name.text,grouped]
   }
 
+  const named = (node,name) => node && ts.isIdentifier(node) && node.text === name
+  const closureParameter = (arrow,name) => arrow.parameters.length === 1 && named(arrow.parameters[0].name,name) &&
+    !arrow.parameters[0].initializer && !arrow.parameters[0].type && !arrow.parameters[0].dotDotDotToken &&
+    !arrow.parameters[0].questionToken && !arrow.parameters[0].modifiers?.length && !arrow.type && !arrow.typeParameters
+
+  function closureBodyLabel(inner,capture) {
+    need(ts.isArrowFunction(inner) && inner.modifiers?.length === 1 && inner.modifiers[0].kind === ts.SyntaxKind.AsyncKeyword &&
+      closureParameter(inner,'v') && ts.isBlock(inner.body) && inner.body.statements.length === 2)
+    const [write,ret]=inner.body.statements
+    need(ts.isExpressionStatement(write) && ts.isBinaryExpression(write.expression) &&
+      named(write.expression.left,capture) && write.expression.operatorToken.kind === ts.SyntaxKind.EqualsToken &&
+      ts.isReturnStatement(ret) && named(ret.expression,capture))
+    const add=write.expression.right
+    need(ts.isBinaryExpression(add) && add.operatorToken.kind === ts.SyntaxKind.PlusToken &&
+      ts.isBinaryExpression(add.left) && add.left.operatorToken.kind === ts.SyntaxKind.PlusToken &&
+      named(add.left.left,capture) && named(add.left.right,'v') && ts.isAwaitExpression(add.right))
+    const wait=add.right.expression
+    need(ts.isCallExpression(wait) && named(wait.expression,'pause') && !wait.questionDotToken && !wait.typeArguments &&
+      wait.arguments.length === 1 && ts.isStringLiteral(wait.arguments[0]) && validLabel(wait.arguments[0].text))
+    return wait.arguments[0].text
+  }
+
+  function closureBinding(node) {
+    if (ts.isIdentifier(node)) return closureNames.indexOf(node.text)
+    if (!iterationClosures || !ts.isElementAccessExpression(node) || !named(node.expression,'f')) return -1
+    need(!node.questionDotToken && ts.isNumericLiteral(node.argumentExpression) && /^[01]$/.test(node.argumentExpression.getText()))
+    return Number(node.argumentExpression.text)
+  }
+
   function emit(instructions, n, depth) {
     need(n && depth <= 16 && instructions.length < 40)
     if (ts.isParenthesizedExpression(n)) return emit(instructions, n.expression, depth + 1)
@@ -400,8 +430,8 @@ export function lowerPause(source, { functionPort = false, sync = false, settled
         }
       }
 
-      const lhsClosure = ts.isIdentifier(n.left) ? closureNames.indexOf(n.left.text) : -1
-      const rhsClosure = ts.isIdentifier(n.right) ? closureNames.indexOf(n.right.text) : -1
+      const lhsClosure = closureBinding(n.left)
+      const rhsClosure = closureBinding(n.right)
       if (op === '===' && lhsClosure >= 0 && rhsClosure >= 0) {
         instructions.push(['closureSame',[lhsClosure,rhsClosure]])
         return
@@ -496,7 +526,7 @@ export function lowerPause(source, { functionPort = false, sync = false, settled
     } else if (ts.isAwaitExpression(n)) {
       need(!sync)
       const call = n.expression
-      const binding = ts.isCallExpression(call) && ts.isIdentifier(call.expression) ? closureNames.indexOf(call.expression.text) : -1
+      const binding = ts.isCallExpression(call) ? closureBinding(call.expression) : -1
       if (binding >= 0) {
         need(!call.questionDotToken && !call.typeArguments && call.arguments.length === 1)
         emit(instructions,call.arguments[0],depth+1)
@@ -750,32 +780,23 @@ export function lowerPause(source, { functionPort = false, sync = false, settled
     for (const [i, stmt] of items.entries()) {
       if (settledAwait && !isCleanup && !loweringHelper && i === 0 && ts.isVariableStatement(stmt)) {
         const list = stmt.declarationList
-        need(!stmt.modifiers?.length && (list.flags & ts.NodeFlags.BlockScoped) === ts.NodeFlags.Const && [2,3,4].includes(list.declarations.length))
+        need(!stmt.modifiers?.length && (list.flags & ts.NodeFlags.BlockScoped) === ts.NodeFlags.Const)
+        if (list.declarations.length === 1) {
+          const [decl]=list.declarations
+          need(named(decl.name,'f') && !decl.type && !decl.exclamationToken && decl.initializer &&
+            ts.isArrayLiteralExpression(decl.initializer) && decl.initializer.elements.length === 0)
+          iterationClosures=true
+          continue
+        }
+        need([2,3,4].includes(list.declarations.length))
         if (list.declarations.length === 4) {
           const [factory,one,two,alias] = list.declarations
-          const named = (node,name) => node && ts.isIdentifier(node) && node.text === name
-          const parameter = (arrow,name) => arrow.parameters.length === 1 && named(arrow.parameters[0].name,name) &&
-            !arrow.parameters[0].initializer && !arrow.parameters[0].type && !arrow.parameters[0].dotDotDotToken &&
-            !arrow.parameters[0].questionToken && !arrow.parameters[0].modifiers?.length && !arrow.type && !arrow.typeParameters
           for (const decl of list.declarations) need(!decl.type && !decl.exclamationToken)
           need(named(factory.name,'make') && named(one.name,'a') && named(two.name,'b') && named(alias.name,'c') &&
             named(alias.initializer,'a') && factory.initializer && ts.isArrowFunction(factory.initializer))
           const outer=factory.initializer
-          need(!outer.modifiers?.length && parameter(outer,'x') && ts.isArrowFunction(outer.body))
-          const inner=outer.body
-          need(inner.modifiers?.length === 1 && inner.modifiers[0].kind === ts.SyntaxKind.AsyncKeyword &&
-            parameter(inner,'v') && ts.isBlock(inner.body) && inner.body.statements.length === 2)
-          const [write,ret]=inner.body.statements
-          need(ts.isExpressionStatement(write) && ts.isBinaryExpression(write.expression) &&
-            named(write.expression.left,'x') && write.expression.operatorToken.kind === ts.SyntaxKind.EqualsToken &&
-            ts.isReturnStatement(ret) && named(ret.expression,'x'))
-          const addition=write.expression.right
-          need(ts.isBinaryExpression(addition) && addition.operatorToken.kind === ts.SyntaxKind.PlusToken &&
-            ts.isBinaryExpression(addition.left) && addition.left.operatorToken.kind === ts.SyntaxKind.PlusToken &&
-            named(addition.left.left,'x') && named(addition.left.right,'v') && ts.isAwaitExpression(addition.right))
-          const wait=addition.right.expression
-          need(ts.isCallExpression(wait) && named(wait.expression,'pause') && !wait.questionDotToken && !wait.typeArguments &&
-            wait.arguments.length === 1 && ts.isStringLiteral(wait.arguments[0]) && validLabel(wait.arguments[0].text))
+          need(!outer.modifiers?.length && closureParameter(outer,'x'))
+          const label=closureBodyLabel(outer.body,'x')
           for (const decl of [one,two]) {
             const call=decl.initializer
             need(call && ts.isCallExpression(call) && !call.questionDotToken && !call.typeArguments &&
@@ -783,7 +804,7 @@ export function lowerPause(source, { functionPort = false, sync = false, settled
             emit(code,call.arguments[0],0)
           }
           need(code.length === 2 && code.every(([op]) => op === 'push' || op === 'getCell'))
-          code.push(['closureAllocate',wait.arguments[0].text])
+          code.push(['closureAllocate',label])
           closureNames=['a','b','c']
           continue
         }
@@ -851,6 +872,24 @@ export function lowerPause(source, { functionPort = false, sync = false, settled
         overlapNames = pairs.map(([name]) => name)
         need(overlapNames[0] !== overlapNames[1])
         code.push(['initOverlap',pairs.map(([,labels]) => labels)])
+      } else if (iterationClosures && i === 1) {
+        need(ts.isForStatement(stmt) && stmt.initializer && ts.isVariableDeclarationList(stmt.initializer) &&
+          (stmt.initializer.flags & ts.NodeFlags.BlockScoped) === ts.NodeFlags.Let && stmt.initializer.declarations.length === 1)
+        const [iteration]=stmt.initializer.declarations
+        const number=(node,value)=>node && ts.isNumericLiteral(node) && node.getText()===String(value)
+        need(named(iteration.name,'i') && !iteration.type && !iteration.exclamationToken && number(iteration.initializer,0) &&
+          stmt.condition && ts.isBinaryExpression(stmt.condition) && named(stmt.condition.left,'i') &&
+          stmt.condition.operatorToken.kind === ts.SyntaxKind.LessThanToken && number(stmt.condition.right,2) &&
+          stmt.incrementor && ts.isPostfixUnaryExpression(stmt.incrementor) && stmt.incrementor.operator === ts.SyntaxKind.PlusPlusToken &&
+          named(stmt.incrementor.operand,'i') && ts.isBlock(stmt.statement) && stmt.statement.statements.length === 1)
+        const [append]=stmt.statement.statements
+        need(ts.isExpressionStatement(append) && ts.isCallExpression(append.expression))
+        const call=append.expression
+        need(!call.questionDotToken && !call.typeArguments && ts.isPropertyAccessExpression(call.expression) &&
+          !call.expression.questionDotToken && named(call.expression.expression,'f') && named(call.expression.name,'push') &&
+          call.arguments.length === 1)
+        const label=closureBodyLabel(call.arguments[0],'i')
+        code.push(['closureIterationInit',label],['closureIterationAllocate'],['closureIterationAllocate'])
       } else if (functionPort && (ts.isWhileStatement(stmt) || ts.isLabeledStatement(stmt))) {
         need(i < items.length - 1)
         loop(stmt, [])
@@ -864,6 +903,7 @@ export function lowerPause(source, { functionPort = false, sync = false, settled
     }
     overlapNames = []
     closureNames = []
+    iterationClosures = false
     heapNames = []
     heapField = undefined
     heapLink = undefined
@@ -982,6 +1022,9 @@ function validatePlan(plan, functionPort = false, settledAwait = false) {
       } else if (op === 'setCell') {
         need(row.length === 1 && (functionPort || plan.initial !== null) && depth >= 1)
         next(depth)
+      } else if (op === 'closureIterationInit' || op === 'closureIterationAllocate') {
+        need(functionPort && settledAwait && row.length === (op === 'closureIterationInit' ? 2 : 1) && depth === 0)
+        next(0)
       } else if (['closureAllocate','closureSame','closureCall'].includes(op)) {
         need(functionPort && settledAwait && row.length === 2 &&
           (op === 'closureAllocate' ? depth >= 2 : op === 'closureCall' ? depth >= 1 : true))

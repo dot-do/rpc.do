@@ -2628,3 +2628,38 @@ test('two escaped closures have independent captures and one aliased identity ac
   for(const bad of [source.replace('return x','return v'),source.replace('c=a','c=make(cell)'),source.replace('return await b(3)','return a')])
     assert.throws(()=>lowerPause(bad,options),/Outside/)
 })
+
+test('two bounded for-let captures remain independent after the loop', async () => {
+  const {startSteppedPauseFunction,resumeSteppedPauseFunction}=await import('./portable-step-state.mjs')
+  const options={functionPort:true,settledAwait:true}
+  const source="export async function run(cell){try{const f=[]; for(let i=0;i<2;i++){f.push(async v=>{i=i+v+await pause('delta');return i;});} observe(await f[0](1)); return await f[1](0);}finally{observe(cell);}}"
+  const plan=clone(lowerPause(source,options))
+  const tape=[],values=[2,3]
+  const observe=v=>tape.push(v)
+  let n=0
+  const pause=async()=>values[n++]
+  const native=async(cell)=>{
+    try{const f=[];for(let i=0;i<2;i++){f.push(async v=>{i=i+v+await pause();return i})}
+      observe(await f[0](1));return await f[1](0)}
+    finally{observe(cell)}
+  }
+  const expected={result:{kind:'return',value:await native(4)},observations:tape}
+  const shared=async()=>{
+    const f=[];let n=0
+    for(var i=0;i<2;i++){f.push(async v=>{i=i+v+await Promise.resolve(values[n++]);return i})}
+    return [await f[0](1),await f[1](0)]
+  }
+  assert.notDeepEqual(await shared(),[expected.observations[0],expected.result.value])
+  let edge=startSteppedPauseFunction(plan,4)
+  for(const [i,value] of values.entries()){
+    assert.deepEqual(edge.checkpoint.closures.cells.map(x=>x.value),i===0?[0,1]:[3,1])
+    assert.equal(edge.checkpoint.frame.closureCall.environment,i)
+    const reply={step:edge.step,kind:'resolve',value}
+    const bad=clone(edge.checkpoint);bad.closures.bindings[1]=0
+    assert.throws(()=>resumeSteppedPauseFunction(plan,bad,reply),/Outside/)
+    edge=resumeSteppedPauseFunction(plan,clone(edge.checkpoint),reply)
+  }
+  assert.deepEqual(edge,expected)
+  for(const bad of [source.replace('let i','var i'),source.replace('i<2','i<3'),source.replace('f[1](0)','f[2](0)')])
+    assert.throws(()=>lowerPause(bad,options),/Outside/)
+})
