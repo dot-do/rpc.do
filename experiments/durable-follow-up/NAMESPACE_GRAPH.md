@@ -1773,3 +1773,13 @@ can replace that break again. The journal distinguishes inner, outer, and
 body ownership, one live cursor and ordered cleanup. No awaited inner
 cleanup, arbitrary nesting, separate host effect authority or new wire
 command is admitted.
+
+The /6 reader uses that same region stack when both nested cleanup regions
+contain one intrinsic await. Three independently derived region sites share
+the live cursor and a cumulative budget of three reactions per bounded
+Array item. Inner rejection replaces the protected completion before outer
+cleanup starts; outer rejection can replace it again, with exact journaled
+origins. Normal cleanup preserves pending break/continue/rejection.
+Native fixtures distinguish each region's prefix and suffix and reject
+replayed region or occurrence substitutions. This does not admit a third
+handler, multiple awaits in a region, catch, host resolution or raw frames.

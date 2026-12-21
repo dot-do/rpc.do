@@ -110,9 +110,9 @@ export function createSccTransitionStepper(entry, records, execute, splitReactio
         awaits++
         continue
       }
-      if(Array.isArray(op)&&op[0]==='continue-owned-body'&&(op.length===3||op.length===4&&op[3]===true||op.length===5&&op[3]===true&&op[4]===true)&&execute&&splitReactions&&!manualReplies&&
+      if(Array.isArray(op)&&op[0]==='continue-owned-body'&&(op.length===3||op.length===4&&op[3]===true||op.length===5&&op[3]===true&&op[4]===true||op.length===6&&op[3]===true&&op[4]===true&&op[5]===3)&&execute&&splitReactions&&!manualReplies&&
         Number.isSafeInteger(op[1])&&Number.isSafeInteger(op[2])&&
-        (op.length===5?op[2]>=4&&op[2]<=8&&op[2]%2===0:op[2]>=2&&op[2]<=4)&&!continuationBudget){
+        (op.length===6?op[2]>=6&&op[2]<=12&&op[2]%3===0:op.length===5?op[2]>=4&&op[2]<=8&&op[2]%2===0:op[2]>=2&&op[2]<=4)&&!continuationBudget){
         continuationBudget=op[2]
         continue
       }
@@ -262,7 +262,8 @@ export function createSccTransitionStepper(entry, records, execute, splitReactio
           if(onRejected===true){
             if(!['body','cleanup'].includes(result.phase)||!Number.isSafeInteger(result.bodySite)||result.bodySite<0||result.bodySite>=8)
               throw Error('Invalid private body await subsite')
-            if(result.region!==undefined&&result.region!==(result.phase==='body'?'body':'outer-cleanup'))
+            if(result.region!==undefined&&result.region!==(result.phase==='body'?'body':'outer-cleanup')&&
+              !(instruction[5]===3&&result.phase==='cleanup'&&result.region==='inner-cleanup'))
               throw Error('Invalid nested private body region')
             subsite={phase:result.phase,bodySite:result.bodySite,...(result.region?{region:result.region}:{})}
           }

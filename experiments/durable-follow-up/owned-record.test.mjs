@@ -2537,3 +2537,88 @@ test('nested loop cleanup stack hands inner completion to the awaited outer regi
     }
   }finally{globalThis.fetch=saved}
 })
+
+test('both nested cleanup regions await independently and preserve actual rejection precedence',async()=>{
+  const base=new URL('./lexical-callable-fixtures/owned-record/array-for-of-double-finally/',import.meta.url),entry='./entry.mjs'
+  const compile=code=>lowerLinkedModuleEnvelope(compileStaticGraph({[entry]:code},entry,{ownedRecords:'array-for-of-resume'}))
+  class Endpoint extends RpcTarget {run(request,options){return runLinkedModuleDispatch(request,options)}}
+  const saved=globalThis.fetch
+  globalThis.fetch=(url,init)=>{
+    assert.equal(String(url),'https://fixture.invalid/owned-array-double-finally')
+    return newHttpBatchRpcResponse(new Request(url,init),new Endpoint())
+  }
+  try{
+    const prefix=[5,'pulse-1',60,69,'pulse-2',73,70,'pulse-3',71,9,'pulse-4']
+    for(const [fixture,suffix,innerValue,outerValue,reason,origin] of [
+      ['success',[60,69,'pulse-5',73,70,'pulse-6',71,9],undefined,undefined,undefined,undefined],
+      ['body-reject',[69,'pulse-5',73,70,'pulse-6',71],42,42,42,'body'],
+      ['inner-reject',[69,'pulse-5',70,'pulse-6',71],42,77,77,'inner-cleanup'],
+      ['both-cleanup-reject',[69,'pulse-5',70,'pulse-6'],42,77,99,'outer-cleanup'],
+    ]){
+      const code=readFileSync(new URL(fixture+'/emitted/entry.mjs',base),'utf8')
+      const options={strict:true,types:[],lib:['lib.es2022.d.ts'],libReplacement:false,target:ts.ScriptTarget.ES2022,
+        module:ts.ModuleKind.ESNext,moduleResolution:ts.ModuleResolutionKind.Bundler,verbatimModuleSyntax:true,erasableSyntaxOnly:true,
+        isolatedModules:true,sourceMap:true,inlineSources:true,noEmitOnError:true}
+      const program=ts.createProgram([fileURLToPath(new URL(fixture+'/typed/entry.mts',base))],options)
+      assert.equal(ts.version,'5.9.3')
+      assert.deepEqual(ts.getPreEmitDiagnostics(program),[])
+      let js
+      assert.equal(program.emit(undefined,(file,data)=>{if(file.endsWith('.mjs'))js=data}).emitSkipped,false)
+      assert.equal(js,code)
+      const envelope=compile(code),descriptor=describeLinkedModuleCapability(envelope),shape=descriptor.ownedComposition
+      assert.equal(descriptor.capability,'portable-linked-module-owned-array-continuation/6')
+      assert.equal(descriptor.awaits,3)
+      assert.equal(shape.reactionLimit,shape.arrayLength*3)
+      assert.equal(shape.innerCleanupSite,shape.bodySite)
+      assert.equal(shape.cleanupSite,shape.bodySite)
+      const native=JSON.parse(execFileSync('node',['--max-old-space-size=32',fileURLToPath(new URL('native.mjs',base)),fixture],
+        {timeout:2000,maxBuffer:8192,env:{PATH:process.env.PATH}}))
+      assert.deepEqual(native.trace,[...prefix,...suffix])
+      const port={exportRead:{module:entry,export:'latest',cell:entry+':latest',type:'number'}}
+      const machine=createLinkedModuleStepper(envelope,port),steps=[]
+      for(let step;(step=machine.step());){
+        steps.push(step)
+        if(step.after.intrinsicDependency.queue.length)assert.throws(()=>machine.result(),/still has queued/)
+      }
+      const result=machine.result(),all=steps.flatMap(s=>s.signals)
+      assert.equal(steps.length,8)
+      const regions=['body','inner-cleanup','outer-cleanup','body','inner-cleanup','outer-cleanup']
+      const owners=regions.map((region,i)=>({module:entry,site:shape.loopIndex,occurrence:i+1,bodySite:shape.bodySite,
+        phase:region==='body'?'body':'cleanup',region}))
+      assert.deepEqual(steps.flatMap(s=>s.after.ownedSuspension?[s.after.ownedSuspension]:[]),owners)
+      assert.deepEqual(steps.slice(0,6).map(s=>s.after.ownedLoop.index),[1,1,1,2,2,2])
+      assert.deepEqual(steps.slice(0,6).map(s=>s.after.ownedLoop.cleanup?.pending.kind),
+        [undefined,'continue','continue',undefined,innerValue===undefined?'break':'throw',outerValue===undefined?'break':'throw'])
+      assert.deepEqual(steps.slice(4,6).map(s=>s.after.ownedLoop.cleanup.pending.value),[innerValue,outerValue])
+      assert.deepEqual(all.filter(s=>s.kind==='resume-owned-module'),
+        owners.map((o,i)=>({kind:'resume-owned-module',...o,fulfilled:i<3||i===3&&innerValue===undefined||
+          i===4&&outerValue!==77||i===5&&reason!==99})))
+      assert.deepEqual(all.filter(s=>s.kind==='owned-loop-finally').map(s=>s.region),regions.filter(r=>r!=='body'))
+      assert.deepEqual(all.filter(s=>s.kind==='owned-for-of-next').map(s=>[s.index,s.value.value]),[[0,5],[1,9]])
+      assert.equal(all.filter(s=>s.kind==='owned-array-allocation').length,1)
+      if(origin){
+        const thrown=all.find(s=>s.kind==='owned-loop-propagate-rejection')
+        assert.equal(thrown.origin.region,origin)
+        assert.equal(thrown.origin.occurrence,origin==='body'?4:origin==='inner-cleanup'?5:6)
+        assert.equal(thrown.value,reason)
+      }
+      assert.deepEqual(result.trace.map(([,v])=>v),native.trace.filter(v=>typeof v==='number'))
+      assert.equal(result.output?.value,native.output)
+      assert.equal(result.rejection,reason)
+      assert.equal(result.rejection,native.reason)
+      assert.deepEqual(await RPC(http('https://fixture.invalid/owned-array-double-finally')).run({descriptor,envelope},port),result)
+      const replay={format:linkedReplayWitnessFormat,envelope,prefix:JSON.parse(JSON.stringify(steps))}
+      assert.deepEqual(replayLinkedModulePrefix(envelope,replay,port).result,result)
+      const index=5
+      for(const forged of [{region:'inner-cleanup'},{occurrence:5}]){
+        const altered=structuredClone(replay)
+        Object.assign(altered.prefix[index].after.ownedSuspension,forged)
+        assert.throws(()=>replayLinkedModulePrefix(envelope,altered,port),/mismatch/i)
+      }
+      const wrong=structuredClone(envelope)
+      wrong.modules[0].steps[shape.loopIndex][5]--
+      assert.throws(()=>createLinkedModuleStepper(wrong),/Invalid linked bounded owned async/)
+      assert.throws(()=>compile(code.replace('observe(73);','await Promise.resolve(73);')), /Invalid bounded owned async/)
+    }
+  }finally{globalThis.fetch=saved}
+})
