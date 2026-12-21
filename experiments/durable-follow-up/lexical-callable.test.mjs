@@ -1914,3 +1914,29 @@ test('the tuple frame defaults an omitted or void-zero second argument, never a 
   missingDefault.modules.find(({ url }) => url === entry).steps.find(op => op[1] === entry + ':pair')[2].pop()
   assert.throws(() => createLinkedModuleStepper(missingDefault, options), /linked ordinary callee within depth 4/)
 })
+
+test('first parameter initialization cannot read a later binding, even with its argument already evaluated', () => {
+  const files = new URL('./lexical-callable-fixtures/parameter-tdz/', import.meta.url), entry = './entry.mjs'
+  const sources = Object.fromEntries(['entry', 'side'].map(name => ['./' + name + '.mjs',
+    readFileSync(new URL(name + '.mjs', files), 'utf8')]))
+  const paired = compileNamespaceSourceMapping(sources, entry), { envelope } = paired
+  assert.match(verifyNamespaceSourceMapping(sources, entry, paired).capability, /\+bounded-parameter-tdz\+bounded-parameter-default\+/)
+  const options = { exportRead: { module: entry, export: 'latest', type: 'number', cell: entry + ':latest' } }
+  const machine = createLinkedModuleStepper(envelope, options), records = []
+  for (let r; (r = machine.step());) records.push(r)
+  const result = machine.result(), trace = result.trace.map(([, value]) => value)
+  const native = JSON.parse(execFileSync('node', ['--max-old-space-size=32', fileURLToPath(new URL('native.mjs', files))],
+    { timeout: 2000, maxBuffer: 8192, env: { PATH: process.env.PATH } }))
+  assert.deepEqual({ trace, latest: result.output.value }, native)
+  assert.deepEqual(trace, [9, 32, 37, 3, 11, 11, 12, 42, 47, 2, 10])
+  const [missing, supplied, hole] = records.flatMap(r => r.signals.filter(s => s.kind === 'bounded-ordinary-call'))
+  const scope = events => events.filter(([kind]) => kind === 'argument-tuple' || kind.includes('parameter'))
+  assert.deepEqual(scope(missing.events), [['argument-tuple', entry + ':pair', []],
+    ['throw-parameter-reference-error', entry + ':pair', 1], ['catch-parameter-reference-error', entry + ':missing', 1]])
+  assert.deepEqual(scope(supplied.events), [['argument-tuple', entry + ':pair', [8]], ['default-parameter', entry + ':pair', 1, 3]])
+  assert.deepEqual(scope(hole.events), [['argument-tuple', entry + ':pair', [null, 17]],
+    ['throw-parameter-reference-error', entry + ':pair', 1], ['catch-parameter-reference-error', entry + ':hole', 1]])
+  const forged = structuredClone(envelope)
+  forged.modules.find(({ url }) => url === entry).steps.find(op => op[1] === entry + ':pair')[2].pop()
+  assert.throws(() => createLinkedModuleStepper(forged, options), /linked ordinary callee within depth 4/)
+})
