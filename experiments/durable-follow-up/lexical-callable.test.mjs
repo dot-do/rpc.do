@@ -322,3 +322,44 @@ test('one lowering carries distinct scalar operands through suspended call frame
   malformed.modules.find(({ url }) => url === './left.mjs').steps.find(([tag]) => tag === 'async-closure-write')[3] = -1
   assert.throws(() => createLinkedModuleStepper(malformed), /linked awaited closure/)
 })
+
+test('bounded async frame joins scalar reply with its immutable argument, without mutation on rejected reply', () => {
+  const files = new URL('./lexical-callable-fixtures/reply/', import.meta.url)
+  const sources = Object.fromEntries(['entry', 'left', 'right'].map(name => ['./' + name + '.mjs',
+    readFileSync(new URL(name + '.mjs', files), 'utf8')]))
+  const entry = './entry.mjs', paired = compileNamespaceSourceMapping(sources, entry), { envelope } = paired
+  assert.match(requiredLinkedEnvelopeCapability(envelope), /\+scalar-fixture-reply$/)
+  const sourceMap = verifyNamespaceSourceMapping(sources, entry, paired)
+  assert.deepEqual(sourceMap.sites.filter(({ kind }) => kind === 'factory-create').map(({ captureWrite }) => captureWrite),
+    Array(2).fill({ operation: 'add', fromArgument: 'delta', fromAwaitBinding: 'reply' }))
+  const exportRead = { module: entry, export: 'latest', type: 'number', cell: entry + ':latest' }
+  const left = { owner: './left.mjs', occurrence: 1, fulfilled: true, value: 4 }
+  const right = { owner: './right.mjs', occurrence: 1, fulfilled: true, value: 9 }
+  for (const reject of [false, true]) {
+    const options = { exportRead, fixtureReplyBatch: [
+      reject ? { owner: right.owner, occurrence: 1, fulfilled: false } : right, left,
+    ] }
+    const machine = createLinkedModuleStepper(envelope, options), records = []
+    for (let rec; (rec = machine.step());) records.push(rec)
+    const result = machine.result()
+    const native = JSON.parse(execFileSync('node', ['--max-old-space-size=32',
+      fileURLToPath(new URL('native.mjs', files)), reject ? 'reject-right' : 'reverse', 'same-turn'],
+    { timeout: 2000, maxBuffer: 8192, env: { PATH: process.env.PATH } }))
+    assert.deepEqual({ trace: result.trace.map(([, value]) => value),
+      ...(result.output ? { latest: result.output.value } : { reason: 'fixture' }) },
+    { trace: native.trace, ...(native.latest !== undefined ? { latest: native.latest } : { reason: native.reason }) })
+    assert.deepEqual(records[4].after.capturedParameters.map(({ value }) => value), reject ? [13, 11] : [13, 25])
+    assert.deepEqual(records.slice(3, 5).map(({ job }) => job.value), [reject ? undefined : 9, 4])
+    const witness = { format: linkedReplayWitnessFormat, envelope, prefix: records.slice(0, 3) }
+    assert.deepEqual(replayLinkedModulePrefix(envelope, witness, options).next, records[3])
+    const forged = structuredClone(witness)
+    forged.prefix[2].job.value = 9
+    assert.throws(() => replayLinkedModulePrefix(envelope, forged, options), /prefix mismatch/)
+  }
+  for (const invalid of [null, '4', Infinity, 10000]) assert.throws(() => createLinkedModuleStepper(envelope,
+    { exportRead, fixtureReplyBatch: [right, { ...left, value: invalid }] }), /inactive or stale/)
+  assert.throws(() => createLinkedModuleStepper(envelope,
+    { exportRead, fixtureReplyBatch: [right, { ...left, fulfilled: false }] }), /inactive or stale/)
+  assert.throws(() => compileNamespaceSourceMapping({ ...sources,
+    './left.mjs': sources['./left.mjs'].replace('const reply', 'let reply') }, entry), /bounded lexical factory/)
+})

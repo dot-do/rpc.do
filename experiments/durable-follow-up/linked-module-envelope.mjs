@@ -204,7 +204,7 @@ function admit(envelope) {
       const cell = cells.get(op[1])
       const factory = namespaceGraph && op[0] === 'eval-default-callable' &&
         ((tuple(op[2], 2) || (tuple(op[2], 3) && closureNumber(op[2][2]) || tuple(op[2], 4) && !['pause', 'eval', 'arguments'].includes(op[2][1]) &&
-          [0, 1].includes(op[2][3]) && isClosureDelta(op[2][2]) && op[2][2]?.[1] !== op[2][1])) &&
+          [0, 1].includes(op[2][3]) && isClosureDelta(op[2][2]) && op[2][2]?.[1] !== op[2][1] && op[2][2]?.[2] !== op[2][1])) &&
           op[2][0] === 'factory-create' && name(op[2][1]) ||
          tuple(op[2], 3) && op[2][0] === 'factory-call' && own.has(op[2][1]) &&
          Number.isInteger(op[2][2]) && op[2][2] >= 0 && op[2][2] <= 9999)
@@ -223,6 +223,7 @@ function admit(envelope) {
         tag === 'eval-default-callable' && cell === op[2][1] && descriptor?.[0] === 'factory-create' && descriptor.length === 4)
       cell.asyncClosure = Boolean(asyncFactory)
       cell.parameterizedClosure = Boolean(asyncFactory && Array.isArray(asyncFactory[2][2]))
+      cell.replyClosure = Boolean(asyncFactory && asyncFactory[2][2]?.[0] === 'argument-reply')
     }
     assert(ordered(m.cells, ([id]) => id), 'Noncanonical cells')
   }
@@ -642,6 +643,8 @@ function admit(envelope) {
   const asyncClosureSites = [...modules].flatMap(([owner, { m }]) => m.steps.flatMap(([tag, output, closure]) =>
     tag === 'async-closure-write' ? [{ owner, closure, output, occurrence: 1 }] : []))
   const parallelAsyncClosures = asyncClosureSites.length === 2
+  const scalarReplyOwners = new Set(asyncClosureSites.filter(({ closure }) => cells.get(closure).replyClosure).map(({ owner }) => owner))
+  assert(!scalarReplyOwners.size || parallelAsyncClosures, 'Scalar fixture reply requires an independently owned async closure pair')
   if (asyncClosureSites.length) {
     assert(pauses === asyncClosureSites.length && (!parallelAsyncClosures ||
       new Set(asyncClosureSites.map(({ owner }) => owner)).size === 2 && asyncClosureSites.every(({ closure }) => {
@@ -770,7 +773,7 @@ function admit(envelope) {
       assert(!m.requests.includes(envelope.entry), 'Deferred profile forbids static dependencies on entry')
     }
   }
-  return { modules, cells, scope: lineage(envelope.entry), callableRoutes, asyncClosureSites, parallelAsyncClosures,
+  return { modules, cells, scope: lineage(envelope.entry), callableRoutes, asyncClosureSites, parallelAsyncClosures, scalarReplyOwners,
     namespaceClosureArgumentUsed: namespaceGraph && [...cells.values()].some((cell) => cell.parameterizedClosure),
     namespaceAsyncClosureUsed: namespaceGraph && [...cells.values()].some((cell) => cell.factory === 'factory-create' && cell.literal.length === 4),
     namespaceMutableFactoryUsed: namespaceGraph && [...cells.values()].some((cell) => cell.factory === 'factory-create' && cell.literal.length >= 3),
@@ -783,9 +786,9 @@ export function requiredLinkedEnvelopeCapability(envelope) {
   return capabilityFor(envelope.format, admission)
 }
 
-function capabilityFor(format, { imports, pauses, sccSize, namespaceJson, namespaceCallableUsed, namespaceCaptureUsed, namespaceFactoryUsed, namespaceMutableFactoryUsed, namespaceAsyncClosureUsed, parallelAsyncClosures, namespaceClosureArgumentUsed }) {
+function capabilityFor(format, { imports, pauses, sccSize, namespaceJson, namespaceCallableUsed, namespaceCaptureUsed, namespaceFactoryUsed, namespaceMutableFactoryUsed, namespaceAsyncClosureUsed, parallelAsyncClosures, namespaceClosureArgumentUsed, scalarReplyOwners }) {
   if (format === linkedNamespaceGraphFormat && (namespaceJson || namespaceCallableUsed)) {
-    return format + (namespaceJson ? '+closed-json' : '') + (namespaceMutableFactoryUsed ? '+mutable-parameter-factory' + (pauses ? '+capture-checkpoint' : '') + (namespaceAsyncClosureUsed ? '+async-closure' + (parallelAsyncClosures ? '+parallel-owned' : '') + (namespaceClosureArgumentUsed ? '+scalar-call-frame' : '') : '') : namespaceFactoryUsed ? '+parameter-factory' : namespaceCaptureUsed ? '+lexical-callable' : namespaceCallableUsed ? '+literal-callable' : '')
+    return format + (namespaceJson ? '+closed-json' : '') + (namespaceMutableFactoryUsed ? '+mutable-parameter-factory' + (pauses ? '+capture-checkpoint' : '') + (namespaceAsyncClosureUsed ? '+async-closure' + (parallelAsyncClosures ? '+parallel-owned' : '') + (namespaceClosureArgumentUsed ? '+scalar-call-frame' : '') + (scalarReplyOwners.size ? '+scalar-fixture-reply' : '') : '') : namespaceFactoryUsed ? '+parameter-factory' : namespaceCaptureUsed ? '+lexical-callable' : namespaceCallableUsed ? '+literal-callable' : '')
   }
   if (format === linkedNamespaceGraphFormat || format === linkedNamespaceAsyncFormat || format === linkedNamespaceCallableFormat || format === linkedUnicodeNamespaceExportsFormat || format === linkedQuotedNamespaceExportsFormat || format === linkedNamespaceExportsFormat || format === linkedDefaultCallableFormat || format === linkedDynamicBlockedFormat || format === linkedJsonHostFormat || format === linkedImportMetaFormat || format === linkedDynamicBranchFormat || format === linkedDynamicJoinFormat || format === linkedDynamicCatchFormat || format === linkedSyncOpenFormat || Object.hasOwn(chordModes, format)) return format
   if (sccSize >= 4) return linkedEnvelopeBoundedRingCapability
@@ -797,7 +800,7 @@ function capabilityFor(format, { imports, pauses, sccSize, namespaceJson, namesp
 
 export function createLinkedModuleStepper(envelope, options = undefined) {
   if (Object.hasOwn(chordModes, envelope?.format)) return createChordStepper(envelope, options)
-  const { modules, cells, scope, scheduled, cycleRoot, namespaceRoute, joinTarget, jsonHost, namespaceJson, namespaceAwaitOwners, namespaceAwaitDependency, namespaceMutableFactoryUsed, namespaceAsyncClosureUsed, parallelAsyncClosures, pauses } = admit(envelope)
+  const { modules, cells, scope, scheduled, cycleRoot, namespaceRoute, joinTarget, jsonHost, namespaceJson, namespaceAwaitOwners, namespaceAwaitDependency, namespaceMutableFactoryUsed, namespaceAsyncClosureUsed, parallelAsyncClosures, scalarReplyOwners, pauses } = admit(envelope)
   const entry = envelope.entry
   // Do not retain arrays owned by the caller across step boundaries. Only
   // admitted, bounded module records are copied into machine-owned state.
@@ -818,7 +821,9 @@ export function createLinkedModuleStepper(envelope, options = undefined) {
     // delivery also checks the machine's live suspension occurrence.
     const eligible = new Set(namespaceAwaitOwners.filter((owner) => namespaceAwaitDependency?.owner !== owner))
     namespaceReplies = replies.map((reply) => {
-      assert(shape(reply, 'fulfilled,occurrence,owner') && reply.occurrence === 1 &&
+      const expectsScalar = reply?.fulfilled === true && scalarReplyOwners.has(reply.owner)
+      assert(shape(reply, expectsScalar ? 'fulfilled,occurrence,owner,value' : 'fulfilled,occurrence,owner') &&
+        (!expectsScalar || closureNumber(reply.value)) && reply.occurrence === 1 &&
         typeof reply.fulfilled === 'boolean' && eligible.delete(reply.owner),
       'Invalid owned namespace fixture replies: inactive or stale owner')
       if (reply.owner === namespaceAwaitDependency?.after && reply.fulfilled) eligible.add(namespaceAwaitDependency.owner)
@@ -859,11 +864,11 @@ export function createLinkedModuleStepper(envelope, options = undefined) {
     callableBodies.set(callable, body)
     return callable
   }
-  function invokeCallable(callable, caller, resuming = false, argument, fulfilled = true) {
+  function invokeCallable(callable, caller, resuming = false, argument, fulfilled = true, reply) {
     const body = callableBodies.get(callable)
     assert(body && (body.awaitedOutcome === undefined || resuming), 'Invalid modeled callable identity')
     if (body.delta !== undefined) {
-      const completion = stepClosureAddition(body.delta, body.activation.value, argument, fulfilled ? 'fulfill' : 'reject')
+      const completion = stepClosureAddition(body.delta, body.activation.value, argument, fulfilled ? 'fulfill' : 'reject', reply)
       if (completion.kind === 'reject') return undefined
       const { before, after } = completion.write
       body.activation.value = after
@@ -1148,7 +1153,7 @@ export function createLinkedModuleStepper(envelope, options = undefined) {
     let job = pending.shift()
     if (!job && namespaceReplies && namespaceReplyIndex < namespaceReplies.length) {
       const toDelivery = (reply) => ({ kind: 'deliver-namespace-fixture', url: reply.owner,
-        occurrence: reply.occurrence, fulfilled: reply.fulfilled })
+        occurrence: reply.occurrence, fulfilled: reply.fulfilled, ...(Object.hasOwn(reply, 'value') ? { value: reply.value } : {}) })
       if (sameFixtureTurn) {
         // Take a snapshot of live ownership before staging either delivery.
         // Both host callbacks enter FIFO before either body reaction.
@@ -1171,7 +1176,7 @@ export function createLinkedModuleStepper(envelope, options = undefined) {
       if (parallelAsyncClosures) {
         const frame = asyncFrames.get(url)
         assert(frame?.phase === 'waiting-body', 'Inactive parallel async closure frame')
-        enqueue({ kind: 'resume-async-closure', url, closure: frame.cell, occurrence: job.occurrence, fulfilled: job.fulfilled })
+        enqueue({ kind: 'resume-async-closure', url, closure: frame.cell, occurrence: job.occurrence, fulfilled: job.fulfilled, ...(Object.hasOwn(job, 'value') ? { value: job.value } : {}) })
       } else enqueue({ kind: 'pause', url, occurrence: job.occurrence, fulfilled: job.fulfilled })
     } else if (job.kind === 'fixture-delivery') {
       assert(fixtureReply?.module === url && states.get(url).phase === 'paused', 'Inactive joined await owner')
@@ -1184,7 +1189,7 @@ export function createLinkedModuleStepper(envelope, options = undefined) {
       const frame = asyncFrames.get(url)
       assert(frame?.phase === 'waiting-body' && states.get(url).phase === 'paused' &&
         (!parallelAsyncClosures || job.closure === frame.cell && job.occurrence === 1), 'Inactive async closure frame')
-      frame.value = invokeCallable(frame.callable, url, true, frame.argument, job.fulfilled)
+      frame.value = invokeCallable(frame.callable, url, true, frame.argument, job.fulfilled, job.value)
       frame.phase = job.fulfilled ? 'fulfilled' : 'rejected'
       enqueue({ kind: 'resume-async-closure-caller', url,
         ...(parallelAsyncClosures ? { closure: frame.cell, occurrence: job.occurrence } : {}) })

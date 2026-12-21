@@ -135,3 +135,14 @@ an admitted frame the transition changes only its resolved capture by
 the selected delta and returns the new scalar; rejection returns no
 write. Receiver-side ownership/commit and replay are separate. Native
 comparisons are conformance evidence, not a mechanized proof.
+
+A parallel-owned async closure can additionally bind a bounded fixture
+fulfillment as `const reply = await pause(1)` and return
+`capture += argument + reply`. The AST lowerer requires these exact
+operands, distinct lexical names, and derives `+scalar-fixture-reply`.
+The receiver validates the full delivery script before starting; only a
+fulfilled reply to a matching payload-bearing owner has a bounded integer
+`value`, and rejection carries none. Both the immutable call argument
+and authorized scalar payload feed the same pure transition. Old
+payload-free plans retain their options and capability names. This is
+still a fixture-only ABI, not general host value delivery.

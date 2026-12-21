@@ -520,8 +520,14 @@ export function compileStaticGraph(sources, entry, { asyncDag = false, reexports
                 inner.modifiers[0].kind === ts.SyntaxKind.AsyncKeyword && ts.isBlock(inner.body) &&
                 inner.body.statements.length === 2
               const [awaitStatement, returnStatement] = asyncBody ? inner.body.statements : []
-              const pause = awaitStatement && ts.isExpressionStatement(awaitStatement) &&
-                ts.isAwaitExpression(awaitStatement.expression) && awaitStatement.expression.expression
+              const decl = awaitStatement && ts.isVariableStatement(awaitStatement) && !awaitStatement.modifiers?.length &&
+                awaitStatement.declarationList.flags & ts.NodeFlags.Const && awaitStatement.declarationList.declarations.length === 1 &&
+                awaitStatement.declarationList.declarations[0]
+              const replyName = decl && ts.isIdentifier(decl.name) && !decl.type && !decl.exclamationToken &&
+                closureArgumentName(decl.name.text) && decl.name.text
+              const awaited = awaitStatement && (ts.isExpressionStatement(awaitStatement) ? awaitStatement.expression :
+                replyName && decl.initializer)
+              const pause = awaited && ts.isAwaitExpression(awaited) && awaited.expression
               const outcome = pause && ts.isCallExpression(pause) && !pause.questionDotToken && !pause.typeArguments &&
                 ts.isIdentifier(pause.expression) && pause.expression.text === 'pause' && pause.arguments.length === 1 &&
                 ts.isNumericLiteral(pause.arguments[0]) && [0, 1].includes(Number(pause.arguments[0].text)) ?
@@ -531,10 +537,14 @@ export function compileStaticGraph(sources, entry, { asyncDag = false, reexports
               const argumentDelta = asyncBody && formal && ts.isIdentifier(formal.name) && closureArgumentName(formal.name.text) &&
                 !formal.dotDotDotToken && !formal.type && !formal.questionToken && !formal.initializer && !formal.modifiers?.length &&
                 formal.name.text !== parameter?.name.text && result && ts.isBinaryExpression(result) &&
-                ts.isIdentifier(result.right) && result.right.text === formal.name.text
+                (!replyName ? ts.isIdentifier(result.right) && result.right.text === formal.name.text :
+                  replyName !== formal.name.text && replyName !== parameter.name.text && ts.isBinaryExpression(result.right) &&
+                  result.right.operatorToken.kind === ts.SyntaxKind.PlusToken &&
+                  ts.isIdentifier(result.right.left) && result.right.left.text === formal.name.text &&
+                  ts.isIdentifier(result.right.right) && result.right.right.text === replyName)
               const addition = result && ts.isBinaryExpression(result) &&
                 result.operatorToken.kind === ts.SyntaxKind.PlusEqualsToken &&
-                ts.isIdentifier(result.left) && result.left.text === parameter?.name.text && (ts.isNumericLiteral(result.right) || argumentDelta)
+                ts.isIdentifier(result.left) && result.left.text === parameter?.name.text && (!replyName && ts.isNumericLiteral(result.right) || argumentDelta)
               const plain = (arrow) => !arrow.modifiers?.length && !arrow.type && !arrow.typeParameters
               check(plain(initializer) && !modifiers.length && initializer.parameters.length === 1 &&
                 !parameter.dotDotDotToken && !parameter.type && !parameter.questionToken && !parameter.initializer &&
@@ -544,7 +554,7 @@ export function compileStaticGraph(sources, entry, { asyncDag = false, reexports
               factories.add(n)
               bindings.push([n, false, false])
               emit(['eval-default-callable', addition ?
-                ['factory-create', id(parameter.name), argumentDelta ? ['argument', formal.name.text] : value(result.right)[1], ...(asyncBody ? [outcome] : [])] :
+                ['factory-create', id(parameter.name), argumentDelta ? (replyName ? ['argument-reply', formal.name.text, replyName] : ['argument', formal.name.text]) : value(result.right)[1], ...(asyncBody ? [outcome] : [])] :
                 ['factory-create', id(parameter.name)], n])
               continue
             }
@@ -781,7 +791,7 @@ function link(plan) {
       const capture = namespaceGraph && step[0] === 'eval-default-callable' && tuple(step[1], 2) && step[1][0] === 'capture' && name(step[1][1])
       const factory = namespaceGraph && step[0] === 'eval-default-callable' && tuple(step, 3) && name(target) &&
         ((tuple(step[1], 2) || (tuple(step[1], 3) && number(step[1][2]) || tuple(step[1], 4) && !['pause', 'eval', 'arguments'].includes(step[1][1]) &&
-          [0, 1].includes(step[1][3]) && isClosureDelta(step[1][2]) && step[1][2]?.[1] !== step[1][1])) && step[1][0] === 'factory-create' && name(step[1][1]) ||
+          [0, 1].includes(step[1][3]) && isClosureDelta(step[1][2]) && step[1][2]?.[1] !== step[1][1] && step[1][2]?.[2] !== step[1][1])) && step[1][0] === 'factory-create' && name(step[1][1]) ||
          tuple(step[1], 3) && step[1][0] === 'factory-call' && name(step[1][1]) && number(step[1][2]))
       check((factory || (named || tuple(step, 2)) && (number(step[1]) || capture)) && def && !def.callable &&
         (factory ? !def.mutable && (step[1][0] !== 'factory-create' || !def.exported) : named ? !def.exported && bounded(m.exports) && m.exports.some((item) =>
