@@ -20490,3 +20490,67 @@ test('optional async translation witness cannot grant either owned same-site wir
     assert.deepEqual(published,['lt','ge'])
   }finally{globalThis.fetch=saved}
 })
+
+test('two-owner intrinsic reference evidence cannot be substituted for linked wire admission',async()=>{
+  const {compileStaticGraph,lowerReferenceIntrinsicBody}=await load('intrinsic-interleave-wire/static-esm-graph.mjs')
+  const reader=await load('intrinsic-interleave-wire/linked-module-envelope.mjs')
+  const {createSccTransitionStepper}=await load('intrinsic-interleave-wire/reference-scc.mjs')
+  const dir='intrinsic-interleave-wire/lexical-callable-fixtures/intrinsic-interleave'
+  const entry='./entry.mjs',left='./left.mjs',right='./right.mjs'
+  const source=Object.fromEntries([entry,left,right].map(name=>[name,readFileSync(resolve(root,dir,name),'utf8')]))
+  const [leftRequest,rightRequest,entryBody]=source[entry].trimEnd().split('\n')
+  assert.deepEqual([leftRequest,rightRequest],["import './left.mjs'","import './right.mjs'"])
+  const records=[{id:'entry',requests:['left','right'],body:lowerReferenceIntrinsicBody(entryBody)},
+    {id:'left',requests:[],body:lowerReferenceIntrinsicBody(source[left],{adoption:true})},
+    {id:'right',requests:[],body:lowerReferenceIntrinsicBody(source[right])}]
+  const direct=createSccTransitionStepper('entry',records,undefined,true),reference=[]
+  assert.equal(direct.step().job.kind,'start')
+  assert.throws(()=>direct.step({owner:'left',occurrence:1,fulfilled:true}),/Fixture reply is not currently admissible/)
+  for(let step;(step=direct.step());)reference.push(step.job)
+  assert.deepEqual(reference.map(({url,kind})=>[url,kind]),[
+    ['left','then'],['right','then'],['left','then'],['right','then'],['left','adopt'],['right','resume'],
+    ['left','forward'],['right','settle'],['left','then'],['left','resume'],['left','settle']])
+  const {execFileSync}=await import('node:child_process')
+  const native=JSON.parse(execFileSync('node',['--max-old-space-size=32',resolve(root,dir,'native.mjs')],
+    {timeout:2000,maxBuffer:8192,env:{PATH:process.env.PATH}}))
+  assert.deepEqual(direct.result().trace.map(([,value])=>value),native)
+  assert.deepEqual(native,[1,2,22,11,99])
+  for(const asyncDag of ['intrinsic-adoption-scc','intrinsic-adoption-outcome-scc']){
+    assert.throws(()=>reader.lowerLinkedModuleEnvelope(compileStaticGraph(source,entry,{namespaces:true,asyncDag})),
+      /^Error: Unsupported syntax$/)
+  }
+  const oldDir='two-chord/ring-esm-fixtures/adopt-ok'
+  const legacyEntry='./c.js'
+  const legacySources=Object.fromEntries(['c','watch','sibling','m0','m1','m2','m3'].map(name=>['./'+name+'.js',
+    readFileSync(resolve(root,oldDir,name+'.js'),'utf8')]))
+  const oldGraph=await load('two-chord/static-esm-graph.mjs'),oldReader=await load('two-chord/linked-module-envelope.mjs')
+  const profileOptions={namespaces:true,asyncDag:'intrinsic-adoption-scc'}
+  const old=oldReader.lowerLinkedModuleEnvelope(oldGraph.compileStaticGraph(legacySources,legacyEntry,profileOptions))
+  const current=reader.lowerLinkedModuleEnvelope(compileStaticGraph(legacySources,legacyEntry,profileOptions))
+  assert.equal(JSON.stringify(current),JSON.stringify(old))
+  const capability=reader.requiredLinkedEnvelopeCapability(current),published=[]
+  class Endpoint extends RpcTarget{
+    run(name,profile,artifact,...extra){
+      assert.equal(extra.length,0,'no caller internal scheduler or host reply')
+      assert(name==='prior'&&profile===capability,'no registered two-owner intrinsic wire profile')
+      assert.deepEqual(artifact,current,'not a registered linked artifact')
+      const output=reader.runLinkedModuleEnvelope(artifact)
+      published.push(name)
+      return output
+    }
+  }
+  const saved=globalThis.fetch,endpoint=new Endpoint();let requests=0
+  globalThis.fetch=(url,init)=>{requests++;return newHttpBatchRpcResponse(new Request(url,init),endpoint)}
+  try{
+    const rpc=RPC(http('https://fixture.invalid/intrinsic-interleave-admission'))
+    const success=rpc.run('prior',capability,current)
+    const rejected=[
+      assert.rejects(async()=>rpc.run('interleave',capability,records),/no registered two-owner intrinsic wire profile/),
+      assert.rejects(async()=>rpc.run('prior',capability,records),/not a registered linked artifact/),
+      assert.rejects(async()=>rpc.run('prior',capability,current,{owner:'left',occurrence:1}),/no caller internal scheduler/)]
+    const [out]=await Promise.all([success,Promise.all(rejected)])
+    assert.equal(requests,1)
+    assert.deepEqual(copy(out),oldReader.runLinkedModuleEnvelope(old))
+    assert.deepEqual(published,['prior'])
+  }finally{globalThis.fetch=saved}
+})
