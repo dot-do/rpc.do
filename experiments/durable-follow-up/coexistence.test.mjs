@@ -32728,3 +32728,140 @@ test('optional exact and finite mixed loop diagnostics preserve private cause an
     assert(results.every(outcome=>['proof','path','cursor','pending','origin','steps'].every(k=>!Object.hasOwn(outcome,k))))
   }finally{globalThis.fetch=saved}
 })
+
+test('optional Promise scheduler diagnostic binds indexed FIFO and late effects without admission', async () => {
+  const entry='./entry.mjs',owner='./owner.mjs',urls=[entry,owner,'./sibling.mjs'],cases=[]
+  const {fileURLToPath}=await import('node:url')
+  const {execFileSync}=await import('node:child_process')
+  const {default:ts}=await import('typescript')
+  function checkedSource(base, mode){
+  const path=url=>fileURLToPath(new URL(mode+'/'+url,base))
+  const options={strict:true,checkJs:true,allowJs:true,noEmit:true,types:[],lib:['lib.es2022.d.ts'],
+    libReplacement:false,target:ts.ScriptTarget.ES2022,module:ts.ModuleKind.ESNext,
+    moduleResolution:ts.ModuleResolutionKind.Bundler,verbatimModuleSyntax:true}
+  const host=ts.createCompilerHost(options),get=host.getSourceFile.bind(host)
+  const ambient=path('./ambient.d.ts')
+  host.getSourceFile=(file,...args)=>file===ambient?ts.createSourceFile(file,'declare function observe(value: number | boolean): void;',ts.ScriptTarget.ES2022):get(file,...args)
+  const program=ts.createProgram([ambient,...urls.map(path)],options,host)
+  assert.equal(ts.version,'5.9.3')
+  assert.deepEqual(ts.getPreEmitDiagnostics(program).map(d=>ts.flattenDiagnosticMessageText(d.messageText,' ')),[])
+  return Object.fromEntries(urls.map(url=>{
+    const code=readFileSync(path(url),'utf8')
+    assert.equal(program.getSourceFile(path(url)).text,code)
+    return [url,code]
+  }))
+}
+
+  async function computed(pin){
+    const {compileStaticGraph}=await load(pin+'/static-esm-graph.mjs')
+    const {lowerLinkedModuleEnvelope}=await load(pin+'/linked-module-envelope.mjs')
+    const {readComputedAggregateCut:read,encodeComputedAggregateCut:encode,runComputedAggregateReference:ref}
+      =await load(pin+'/computed-aggregate-program-cut.mjs')
+    const {inspectComputedAggregateCutAdapter:inspect}=await load(pin+'/computed-aggregate-program-cut-adapter.mjs')
+    return {pin,read,ref,compile:(source,asyncDag)=>encode(lowerLinkedModuleEnvelope(compileStaticGraph(source,entry,{asyncDag}))),
+      lower:(source,opts)=>lowerLinkedModuleEnvelope(compileStaticGraph(source,entry,opts)),
+      run:raw=>inspect(raw,{readComputedAggregateCut:read})}
+  }
+  const scheduler=await computed('mixed-computed-scheduler')
+  const {checkAggregateScheduler,liftAggregateScheduler,checkIndexedPolicyGraph}
+    =await load(scheduler.pin+'/aggregate-scheduler-refinement.mjs')
+  const counts=['all','race','allSettled','any'].map(mode=>checkIndexedPolicyGraph(mode))
+  assert.deepEqual(counts.map(x=>[x.states,x.transitions,x.terminals,x.early]),
+    [[10,12,5,2],[13,12,8,4],[9,12,4,0],[10,12,5,2]])
+  const verify=(bytes,trace=scheduler.run(bytes))=>liftAggregateScheduler(checkAggregateScheduler(bytes),trace)
+  let lateMarks=0,alternate
+  for(const [mode,folder,pin,early] of [
+    ['left','computed-all','mixed-computed-prior',false],['right','computed-all','mixed-computed-prior',false],
+    ['rejection','computed-all','mixed-computed-prior',true],['settled','computed-aggregate','mixed-computed-prior',false],
+    ['racefirst','computed-aggregate','mixed-computed-prior',true],['racefail','computed-aggregate','mixed-computed-prior',true],
+    ['recover','computed-any','mixed-computed-any',false],['orderedleft','computed-any','mixed-computed-any',false],
+    ['orderedright','computed-any','mixed-computed-any',false],['brand','computed-any','mixed-computed-any',false],
+  ]){
+    const old=await computed(pin),base=pathToFileURL(resolve(root,pin,'fixtures',folder)+'/')
+    const source=checkedSource(base,mode),graph=folder==='computed-all'?'computed-all-dag':'computed-aggregate-dag'
+    const bytes=old.compile(source,graph),baseline=old.run(bytes)
+    assert.deepEqual(scheduler.compile(source,graph),bytes)
+    assert.deepEqual(scheduler.run(bytes),baseline)
+    assert.deepEqual(scheduler.ref(bytes),baseline)
+    const verified=verify(bytes,baseline)
+    assert.deepEqual(verified,verify(bytes,scheduler.ref(bytes)))
+    assert.equal(verified.lateArrivals,early?1:0)
+    assert.deepEqual(verified.arrivals.map(record=>record.index),[1,0])
+    lateMarks+=verified.lateEffects
+    const native=JSON.parse(execFileSync('node',['--max-old-space-size=32',fileURLToPath(new URL('native.mjs',base)),mode],
+      {timeout:2000,maxBuffer:8192,env:{PATH:process.env.PATH}}))
+    assert.deepEqual(baseline.outcome.effects.map(([,v])=>v),native.trace)
+    assert.equal(baseline.outcome.rejection?.[1]??baseline.outcome.result?.[1],native.reason??native.latest)
+    if(mode==='brand'){
+      const changed={...source,[owner]:source[owner].replace('throw 42','throw 41')}
+      alternate=scheduler.compile(changed,graph)
+      assert.notDeepEqual(alternate,bytes)
+      assert.deepEqual(scheduler.run(alternate).outcome,baseline.outcome)
+      assert.notDeepEqual(verify(alternate).arrivals,verified.arrivals)
+    }
+    cases.push({owner:mode,format:old.read(bytes).format,bytes,baseline,canAudit:true,run:raw=>old.run(raw).outcome})
+  }
+  assert.ok(lateMarks>0)
+  // This registered executor vector is outside the deliberately narrow audit.
+  // Keeping it in the same batch shows that audit scope is not admission.
+  const executor=await computed('mixed-computed-executor')
+  const execSource=Object.fromEntries(urls.map(url=>[url,readFileSync(resolve(root,executor.pin,'fixtures','computed-executor','fulfilled',url),'utf8')]))
+  const execBytes=executor.compile(execSource,'computed-aggregate-dag')
+  assert.deepEqual(scheduler.compile(execSource,'computed-aggregate-dag'),execBytes)
+  const execBaseline=executor.run(execBytes)
+  assert.deepEqual(scheduler.run(execBytes),execBaseline)
+  cases.push({owner:'registered-executor',format:executor.read(execBytes).format,bytes:execBytes,baseline:execBaseline,
+    canAudit:false,run:raw=>executor.run(raw).outcome})
+
+  const ran=[],seen=[],pack=(format,bytes)=>({format,bytes})
+  const registry=createRegisteredArtifacts(cases.map(({owner,format,bytes,run})=>({
+    owner,profile:format,artifact:pack(format,bytes),run(artifact){
+      assert.deepEqual(artifact.bytes,bytes);ran.push(owner);return run(artifact.bytes)
+    },
+  })))
+  class Endpoint extends RpcTarget {
+    run(owner,format,bytes,...extra){
+      assert.equal(extra.length,0,'not an aggregate scheduler wire command')
+      assert(bytes instanceof Uint8Array);seen.push([owner,bytes])
+      return registry.run(owner,format,pack(format,bytes))
+    }
+  }
+  const saved=globalThis.fetch,endpoint=new Endpoint();let requests=0
+  globalThis.fetch=(url,init)=>{requests++;return newHttpBatchRpcResponse(new Request(url,init),endpoint)}
+  try{
+    const rpc=RPC(http('https://fixture.invalid/optional-promise-scheduler'))
+    let submissions=0
+    const submit=(record,diagnostic=undefined)=>{
+      const bytes=diagnostic?.bytes??record.bytes
+      if(diagnostic)verify(bytes,diagnostic.trace)
+      submissions++
+      return rpc.run(record.owner,record.format,bytes)
+    }
+    const race=cases.find(record=>record.owner==='racefirst'),brand=cases.find(record=>record.owner==='brand')
+    const committed=race.baseline.steps.findIndex(record=>record.group.settled)
+    const late=race.baseline.steps.findIndex((step,i)=>i>committed&&step.job[0]==='reaction'&&step.effects.length)
+    assert.ok(late>committed)
+    for(const mutate of [
+      x=>x.steps.find(s=>s.job[0]==='arrival').group.slots.reverse(),
+      x=>x.steps[0].queue.reverse(),
+      x=>{x.steps[0].latest=x.outcome.result},
+      x=>{x.steps[late].effects=[]},
+    ]){
+      const wrong=structuredClone(race.baseline);mutate(wrong)
+      assert.deepEqual(wrong.outcome,race.baseline.outcome)
+      assert.throws(()=>submit(race,{trace:wrong}),/wrong FIFO.slot.effects.publication/)
+    }
+    assert.throws(()=>submit(cases.at(-1),{}),/outside intrinsic scalar reaction profile/)
+    assert.equal(submissions,0);assert.equal(requests,0);assert.deepEqual(seen,[])
+    const [results]=await Promise.all([
+      Promise.all(cases.map((record,i)=>record.canAudit&&i%2===0?submit(record,{trace:record.baseline}):submit(record))),
+      assert.rejects(async()=>submit(brand,{bytes:alternate}),/artifact differs from receiver registration/),
+      assert.rejects(async()=>rpc.run(race.owner,race.format,race.bytes,{slot:0}),/not an aggregate scheduler wire command/),
+    ])
+    assert.equal(requests,1);assert.equal(submissions,cases.length+1)
+    assert.deepEqual(copy(results),cases.map(record=>record.baseline.outcome))
+    assert.deepEqual(ran,cases.map(record=>record.owner))
+    assert.deepEqual(seen,cases.map(({owner,bytes})=>[owner,bytes]).concat([[brand.owner,alternate]]))
+    assert(results.every(outcome=>['slots','queue','group','steps','lateEffects','proof','policy'].every(k=>!Object.hasOwn(outcome,k))))
+  }finally{globalThis.fetch=saved}
+})
