@@ -2816,3 +2816,59 @@ test('typed standalone lexical destructuring reaches the pinned evaluator unchan
     assert.throws(() => emit(invalid), error => error.phase === 'typecheck' && error.codes.includes(2448))
   }, 'portable-array-spread.mjs', ['portable-array-cursor.mjs', 'portable-helper-location.mjs', 'portable-completion.mjs'])
 })
+
+test('typed ArraySetLength preserves partial deletions and optional locking after truncation fails', async () => {
+  await withGenerator('d992ea7adbf00aa110f0f82f77976dc764734689', ({
+    lowerProtectedArrayLength, runProtectedArrayLength,
+  }) => {
+    const typed = `
+      import type { Flags } from "./types.js";
+      export function run(reflect: boolean, writable: boolean): unknown[] {
+        const a: number[] = [1, 2, 3, 4];
+        Object.defineProperty(a, "1", { configurable: false });
+        let outcome: Flags = null, threw: boolean = false;
+        if (reflect) outcome = Reflect.defineProperty(a, "length", { value: 0, writable: writable });
+        else try { Object.defineProperty(a, "length", { value: 0, writable: writable }); }
+        catch (e: unknown) { threw = e instanceof TypeError; }
+        const stopped = [a.length, 1 in a, 2 in a, 3 in a, Object.getOwnPropertyDescriptor(a, "length")!.writable];
+        let blocked: boolean = false;
+        try { a.length = 3; } catch (e: unknown) { blocked = e instanceof TypeError; }
+        return [outcome, threw, stopped, blocked, a.length, 2 in a, a[1]];
+      }`
+    const emit = source => {
+      const { entry, javascript } = clone(emitTypeScriptModuleArtifact({
+        './state.ts': 'export {};', './types.ts': 'export type Flags = boolean | null;',
+        './entry.ts': source,
+      }).moduleArtifact)
+      assert.deepEqual(Object.keys(javascript), ['./entry.js'])
+      assert.match(javascript[entry], /Object\.getOwnPropertyDescriptor\(a, "length"\)\.writable/)
+      assert.doesNotMatch(javascript[entry], /import|Flags|: boolean|: unknown|!/)
+      return javascript[entry]
+    }
+    const js = emit(typed)
+    assert.match(js, /Reflect\.defineProperty\(a, "length"/)
+    const plan = clone(lowerProtectedArrayLength(js))
+    const reference = (reflect, writable) => {
+      const a = [1, 2, 3, 4]
+      Object.defineProperty(a, '1', { configurable: false })
+      let outcome = null, threw = false
+      if (reflect) outcome = Reflect.defineProperty(a, 'length', { value: 0, writable })
+      else try { Object.defineProperty(a, 'length', { value: 0, writable }) }
+      catch (e) { threw = e instanceof TypeError }
+      const stopped = [a.length, 1 in a, 2 in a, 3 in a, Object.getOwnPropertyDescriptor(a, 'length').writable]
+      let blocked = false
+      try { a.length = 3 } catch (e) { blocked = e instanceof TypeError }
+      return [outcome, threw, stopped, blocked, a.length, 2 in a, a[1]]
+    }
+    for (const reflect of [false, true]) for (const writable of [false, true]) {
+      const result = runProtectedArrayLength(plan, reflect, writable)
+      assert.deepEqual(result, reference(reflect, writable))
+      assert.deepEqual(result, [reflect ? false : null, !reflect,
+        [2, true, false, false, writable], !writable, writable ? 3 : 2, false, 2])
+    }
+    assert.throws(() => runProtectedArrayLength(plan, true, 0), /Outside/)
+    assert.throws(() => emit(typed.replace('"length")!.writable', '"length").writable')),
+      error => error.phase === 'typecheck' && error.codes.includes(2532))
+    assert.throws(() => lowerProtectedArrayLength(emit(typed.replace('configurable: false', 'configurable: true'))), /Outside/)
+  }, 'portable-array-spread.mjs', ['portable-array-cursor.mjs', 'portable-helper-location.mjs', 'portable-completion.mjs'])
+})
