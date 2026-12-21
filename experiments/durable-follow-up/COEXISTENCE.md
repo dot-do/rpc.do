@@ -2496,3 +2496,6 @@ Exact `7e79cfafa27efaa5a3a7996bb3e34d6242980ef5` coexists with byte-identical co
 
 ### Owned async return adoption
 Exact `5092cbf8b3b3d20b3d9d059a40bd60e50c034aa9` coexists with byte-identical private executor in one socketless Cap’n Web batch. Native four-way traces match a synchronous function prefix and getter, queued invocation of the saved method before caller continuation, and fulfillment, rejection, recovery or getter throw. Getter throw never invokes the saved callable. Admitted getter-throw and callable rejection can project the same reason 42 while retaining different diagnostic histories; substitution fails. External reply, wrong reader and distinct foreign proof are refused.
+
+### Owned return await vs bare return
+Exact `fd35124214051ba758ef4d41fa00bcbe1313bc72` coexists with byte-identical prior async-return artifact, result and full replay in one socketless Cap’n Web batch. Native and modeled histories keep the original catch frame only for return await. Bare and awaited fulfillment both yield 8 but take distinct continuation paths; rejection invokes the local catch only in the await case. Getter throw and callback rejection differ in adoption, and a controlled same caught-result 44 does not make their histories interchangeable. Wrong scope, cross-artifact or substituted replay, and external reply are refused.
