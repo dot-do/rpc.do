@@ -2117,3 +2117,13 @@ iterations. Zero/early-break/completion share one source and finite
 budget. Earlier async control and synchronous counted readers retain
 byte-identical envelopes/maps in the same local batch. A labeled
 control request, forged return and caller fuel are outside the profile.
+
+### Primitive truthiness and typeof
+
+Pins `1cf3a0796f6df02a3ee78e99cbe998b775f23bdc` and `eee0d7c`.
+Checked TypeScript lowers unchanged. Native truthiness distinguishes
+empty/nonempty strings, zero/negative zero, NaN, BigInt zero, null and
+undefined; typeof null is the string object without authorizing object
+operands. Type-valid object inputs still fail the narrowed portable
+admission. Earlier numeric v1, v2 and v3 remain readable with unchanged
+projected outcomes in the same local batch; no caller hooks are accepted.

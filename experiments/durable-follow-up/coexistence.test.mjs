@@ -17052,3 +17052,78 @@ test('synchronous loop control skips updates on continue and break while respect
     assert.deepEqual(published,['tuple','renamed','older-tuple','older-write','older-unary','older-async'])
   }finally{globalThis.fetch=saved}
 })
+
+test('typed primitive truthiness and typeof match native alongside prior numeric versions',async()=>{
+  const newer=await load('primitive-truth-wire/portable-numeric.mjs')
+  const prior1=await load('numeric-wire/portable-numeric.mjs')
+  const prior2=await load('comparison-wire/portable-numeric.mjs')
+  const prior3=await load('primitive-coercion-wire/portable-numeric.mjs')
+  const {emitTypeScriptModuleArtifact:emit}=await load('primitive-truth-wire/portable-ts.mjs')
+  const compiled=(expression,output='Coerced')=>{
+    const {entry,javascript}=emit({
+      './state.ts':'export {};','./types.ts':'export type Coerced = boolean | string;',
+      './entry.ts':`import type { Coerced } from "./types.js"; export function run(): ${output} { return ${expression}; }`,
+    }).moduleArtifact
+    assert.deepEqual(Object.keys(javascript),['./entry.js'])
+    return javascript[entry]
+  }
+  const expressions=['Boolean(undefined)','Boolean(null)','Boolean(-0)','Boolean(0 / 0)','Boolean("")',
+    'Boolean("0")','Boolean(0n)','Boolean(-1n)','!-0','!0','typeof null','typeof undefined','typeof 0n','typeof (0 / 0)']
+  const lanes=new Map()
+  for(const [i,expr] of expressions.entries())lanes.set(String(i),newer.lowerNumeric(compiled(expr)))
+  const profile='portable-numeric/4'
+  assert([...lanes.values()].every(artifact=>artifact.format===profile))
+  assert.throws(()=>compiled('!undefined'),error=>error.phase==='typecheck'&&error.codes.includes(2873))
+  assert.throws(()=>compiled('typeof null','boolean'),error=>error.phase==='typecheck'&&error.codes.includes(2322))
+  for(const expr of ['Boolean({})','typeof {}'])assert.throws(()=>newer.lowerNumeric(compiled(expr)),/Outside/)
+  assert.throws(()=>newer.runNumeric({format:'portable-numeric/3',code:['Boolean',['literal',null]]}),/Outside/)
+  const raw1='export function run(){return -0;}'
+  const raw2='export function run(){return 9007199254740993n > 9007199254740993;}'
+  const old1=prior1.lowerNumeric(raw1),old2=prior2.lowerNumeric(raw2)
+  // The latest writer chooses v2 for plain arithmetic; the v1 reader remains compatible.
+  assert.deepEqual(newer.lowerNumeric(raw1),{...old1,format:'portable-numeric/2'})
+  assert.equal(JSON.stringify(newer.lowerNumeric(raw2)),JSON.stringify(old2))
+  const old3=prior3.lowerNumeric('export function run(){return Number("-0");}')
+  assert.equal(JSON.stringify(newer.lowerNumeric('export function run(){return Number("-0");}')),JSON.stringify(old3))
+  lanes.set('old1',old1);lanes.set('old2',old2);lanes.set('old3',old3)
+  const completed=[]
+  class Endpoint extends RpcTarget{
+    run(owner,format,plan,...extra){
+      const expected=lanes.get(owner)
+      assert.equal(extra.length,0,'no caller conversion object or hooks')
+      assert(expected&&expected.format===format,'wrong primitive conversion reader')
+      assert.deepEqual(plan,expected,'wrong registered conversion artifact')
+      const result=newer.runNumeric(plan)
+      if(owner==='old1')assert.deepEqual(result,prior1.runNumeric(plan))
+      if(owner==='old2')assert.deepEqual(result,prior2.runNumeric(plan))
+      if(owner==='old3')assert.deepEqual(result,prior3.runNumeric(plan))
+      completed.push(owner)
+      return result
+    }
+  }
+  const native=()=>[Boolean(undefined),Boolean(null),Boolean(-0),Boolean(0/0),Boolean(''),Boolean('0'),
+    Boolean(0n),Boolean(-1n),!-0,!0,typeof null,typeof undefined,typeof 0n,typeof(0/0)]
+    .map(value=>({kind:'normal',value:{type:typeof value,value}}))
+  const {execFileSync}=await import('node:child_process')
+  const expected=JSON.parse(execFileSync('node',['--max-old-space-size=32','--input-type=module','-e',
+    'console.log(JSON.stringify(('+native.toString()+')()))'],{timeout:2000,maxBuffer:8192,env:{PATH:process.env.PATH}}))
+  const saved=globalThis.fetch,endpoint=new Endpoint();let requests=0
+  globalThis.fetch=(url,init)=>{requests++;return newHttpBatchRpcResponse(new Request(url,init),endpoint)}
+  try{
+    const rpc=RPC(http('https://fixture.invalid/primitive-truth'))
+    await assert.rejects(async()=>rpc.run('0',old2.format,lanes.get('0')),/wrong primitive conversion reader/)
+    await assert.rejects(async()=>rpc.run('0',profile,lanes.get('1')),/wrong registered conversion artifact/)
+    await assert.rejects(async()=>rpc.run('0',profile,lanes.get('0'),{}),/no caller conversion object or hooks/)
+    assert.deepEqual(completed,[])
+    const before=requests
+    const results=copy(await Promise.all([...lanes].map(([name,plan])=>rpc.run(name,plan.format,plan))))
+    assert.equal(requests-before,1)
+    assert.deepEqual(results.slice(0,expressions.length),expected)
+    assert.deepEqual(results.slice(expressions.length),[
+      {kind:'normal',value:{type:'number',value:'-0'}},
+      {kind:'normal',value:{type:'boolean',value:true}},
+      {kind:'normal',value:{type:'number',value:'-0'}},
+    ])
+    assert.deepEqual(completed,[...lanes.keys()])
+  }finally{globalThis.fetch=saved}
+})
