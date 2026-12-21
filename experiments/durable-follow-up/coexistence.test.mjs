@@ -27370,3 +27370,127 @@ test('owned array lexical catch binds numeric rejection before awaited cleanup o
     assert.equal(status,latest.result.status);assert.deepEqual(ran,[...lanes.keys()])
   }finally{globalThis.fetch=saved}
 })
+
+test('owned array awaited catch retains the lexical reason across a separate owned await over mixed wire',async()=>{
+  const reader=await load('owned-awaitcatch63-wire/linked-module-envelope.mjs')
+  const {compileStaticGraph:compile}=await load('owned-awaitcatch63-wire/static-esm-graph.mjs')
+  const {default:ts}=await import('typescript')
+  const oldReader=await load('owned-catch62-wire/linked-module-envelope.mjs')
+  const {compileStaticGraph:compileOld}=await load('owned-catch62-wire/static-esm-graph.mjs')
+  const entry='./entry.mjs',dir='owned-awaitcatch63-wire/lexical-callable-fixtures/owned-record/array-for-of-await-catch'
+  const read=(path,names)=>Object.fromEntries(names.map(name=>[name,readFileSync(resolve(root,path,name),'utf8')]))
+  const port=name=>({exportRead:{module:entry,export:name,cell:entry+':'+name,type:'number'}})
+  const options={ownedRecords:'array-for-of-resume'}
+  const capture=(runtime,compiler,source,options,selected)=>{
+    const envelope=runtime.lowerLinkedModuleEnvelope(compiler(source,entry,options))
+    const machine=runtime.createLinkedModuleStepper(envelope,selected),prefix=[]
+    for(let step;(step=machine.step());)prefix.push(step)
+    return {plan:{descriptor:runtime.describeLinkedModuleCapability(envelope),envelope},result:machine.result(),selected,
+      witness:{format:runtime.linkedReplayWitnessFormat,envelope,prefix:copy(prefix)}}
+  }
+  const priorSource=read('owned-catch62-wire/lexical-callable-fixtures/owned-record/array-for-of-catch-finally/success/emitted',[entry])
+  const previous=options
+  const prior=capture(reader,compile,priorSource,previous,port('latest'))
+  assert.equal(JSON.stringify(prior),JSON.stringify(capture(oldReader,compileOld,priorSource,previous,port('latest'))))
+  assert.equal(ts.version,'5.9.3')
+  const tsOptions={strict:true,types:[],lib:['lib.es2022.d.ts'],libReplacement:false,target:ts.ScriptTarget.ES2022,
+    module:ts.ModuleKind.ESNext,moduleResolution:ts.ModuleResolutionKind.Bundler,verbatimModuleSyntax:true,erasableSyntaxOnly:true,
+    isolatedModules:true,sourceMap:true,inlineSources:true,noEmitOnError:true}
+  const {execFileSync}=await import('node:child_process')
+  const lanes=new Map()
+  const startTrace=[5,'pulse-1',60,70,'pulse-2',71,9,'pulse-3']
+  const sources=new Map()
+  for(const [mode,suffix,bound,reason,originSite] of [
+    ['success',[60,70,'pulse-4',71,9],undefined,undefined,undefined],
+    ['continue',[42,'pulse-4',42,70,'pulse-5',71,99,60,70,71,9],42,undefined,undefined],
+    ['rethrow',[43,'pulse-4',43,70,'pulse-5',71],43,43,4],
+    ['catch-reject',[43,'pulse-4',70,'pulse-5',71],43,77,1],
+  ]){
+    const timeline=[...startTrace,...suffix]
+    const program=ts.createProgram([resolve(root,dir,mode,'typed/entry.mts')],tsOptions)
+    assert.deepEqual(ts.getPreEmitDiagnostics(program),[])
+    const source={}
+    assert.equal(program.emit(undefined,(file,data)=>{if(file.endsWith('.mjs'))source[entry]=data}).emitSkipped,false)
+    assert.deepEqual(source,read(dir+'/'+mode+'/emitted',[entry]))
+    sources.set(mode,source)
+    const native=JSON.parse(execFileSync('node',['--max-old-space-size=32',resolve(root,dir,'native.mjs'),mode],
+      {timeout:2000,maxBuffer:8192,env:{PATH:process.env.PATH}}))
+    assert.deepEqual(native.trace,timeline)
+    const lane=capture(reader,compile,source,options,port('latest')),prefix=lane.witness.prefix
+    assert.equal(lane.plan.descriptor.capability,'portable-linked-module-owned-array-continuation/8')
+    assert.equal(lane.plan.descriptor.awaits,3)
+    const shape=lane.plan.descriptor.ownedComposition,signals=prefix.flatMap(step=>step.signals)
+    assert.equal(shape.reactionLimit,shape.arrayLength*3)
+    const regions=['body','outer-cleanup','body',...(bound===undefined?[]:['catch']),'outer-cleanup',
+      ...(mode==='continue'?['body','outer-cleanup']:[])]
+    assert.equal(prefix.length,regions.length+2)
+    const owners=regions.map((region,i)=>({module:entry,site:shape.loopIndex,occurrence:i+1,
+      bodySite:region==='body'?shape.bodySite:region==='catch'?shape.catchSite:shape.cleanupSite,
+      phase:region==='outer-cleanup'?'cleanup':region,region}))
+    assert.deepEqual(prefix.flatMap(step=>step.after.ownedSuspension?[step.after.ownedSuspension]:[]),owners)
+    assert.deepEqual(signals.filter(signal=>signal.kind==='owned-loop-catch').map(signal=>[signal.index,signal.value,signal.origin.region,signal.origin.occurrence]),
+      bound===undefined?[]:[[1,bound,'body',3]])
+    if(bound!==undefined){
+      assert.equal(prefix[3].after.ownedLoop.index,2)
+      assert.deepEqual(prefix[3].after.ownedLoop.catcher,{pc:shape.catchSite+1,bound,
+        origin:{pc:shape.loopIndex,occurrence:3,phase:'body',region:'body',bodySite:shape.bodySite}})
+      assert.equal(prefix[4].after.ownedLoop.index,2)
+      assert.equal(prefix[4].after.ownedLoop.catcher,undefined)
+      assert.deepEqual(prefix[4].after.ownedLoop.cleanup.pending,reason===undefined?{kind:'continue'}:{
+        kind:'throw',value:reason,origin:{pc:shape.loopIndex,occurrence:4,phase:'catch',region:'catch',bodySite:originSite}})
+    }
+    assert.deepEqual(signals.filter(signal=>signal.kind==='owned-for-of-next').map(signal=>signal.value.value),mode==='continue'?[5,9,99]:[5,9])
+    assert.throws(()=>compile({[entry]:source[entry].replace('observe(reason);','await Promise.resolve(88);')},entry,options),/Invalid bounded owned async/)
+    assert.deepEqual(lane.result.trace.map(([,v])=>v),timeline.filter(v=>typeof v==='number'))
+    assert.equal(lane.result.output?.value,native.output)
+    assert.equal(lane.result.rejection,native.reason)
+    assert.equal(prefix.at(-1).after.cells.find(cell=>cell.id===lane.selected.exportRead.cell).contents.kind,reason!==undefined?'uninitialized':'number')
+    lanes.set(mode,lane)
+  }
+  lanes.set('prior',prior)
+  const latest=lanes.get('success'),failed=lanes.get('catch-reject')
+  const body=sources.get('catch-reject')
+  const same=capture(reader,compile,{[entry]:body[entry].replace('Promise.reject(77)','Promise.reject(43)')},options,port('latest'))
+  lanes.set('same-reason',same)
+  assert.equal(lanes.get('rethrow').result.rejection,same.result.rejection)
+  assert.notDeepEqual(lanes.get('rethrow').result.trace,same.result.trace)
+  const forged=copy(latest.plan)
+  forged.envelope.format='portable-linked-module-owned-array-continuation/7'
+  assert.throws(()=>reader.createLinkedModuleStepper(forged.envelope),/Invalid linked bounded owned async/)
+  const host={...latest.selected,fixtureReply:{module:entry,fulfilled:true}}
+  const changed=copy(failed.witness);changed.prefix[3].after.ownedLoop.catcher.bound=77
+  const retargeted=copy(lanes.get('rethrow').witness);retargeted.prefix=copy(same.witness.prefix)
+  const wrongSite=copy(latest.witness);wrongSite.prefix[3].after.ownedSuspension.occurrence=3
+  const ran=[]
+  function bind(name,plan){
+    const lane=lanes.get(name);assert(lane)
+    assert.deepEqual(plan,lane.plan,'wrong registered composed artifact');return lane
+  }
+  class Endpoint extends RpcTarget{
+    run(name,plan,selected){
+      const lane=bind(name,plan);assert.deepEqual(selected,lane.selected,'wrong scalar composition port')
+      const value=reader.runLinkedModuleDispatch(plan,selected);ran.push(name);return value
+    }
+    inspect(name,plan,witness){
+      const lane=bind(name,plan),accepted=reader.replayLinkedModulePrefix(plan.envelope,witness,lane.selected)
+      assert.deepEqual(accepted.result,lane.result);return accepted.result.status
+    }
+  }
+  const saved=globalThis.fetch,endpoint=new Endpoint();let requests=0
+  globalThis.fetch=(url,init)=>{requests++;return newHttpBatchRpcResponse(new Request(url,init),endpoint)}
+  try{
+    const rpc=RPC(http('https://fixture.invalid/owned-for-of-await-catch-mixed'))
+    const [results,status]=await Promise.all([
+      Promise.all([...lanes].map(([name,lane])=>rpc.run(name,lane.plan,lane.selected))),
+      rpc.inspect('success',latest.plan,latest.witness),
+      assert.rejects(async()=>rpc.inspect('success',latest.plan,failed.witness),/envelope mismatch/),
+      assert.rejects(async()=>rpc.inspect('catch-reject',failed.plan,changed),/mismatch/i),
+      assert.rejects(async()=>rpc.inspect('rethrow',lanes.get('rethrow').plan,retargeted),/mismatch/i),
+      assert.rejects(async()=>rpc.inspect('success',latest.plan,wrongSite),/mismatch/i),
+      assert.rejects(async()=>rpc.run('success',forged,latest.selected),/wrong registered composed artifact/),
+      assert.rejects(async()=>rpc.run('success',latest.plan,host),/wrong scalar composition port/),
+    ])
+    assert.equal(requests,1);assert.deepEqual(copy(results),[...lanes.values()].map(lane=>lane.result))
+    assert.equal(status,latest.result.status);assert.deepEqual(ran,[...lanes.keys()])
+  }finally{globalThis.fetch=saved}
+})
