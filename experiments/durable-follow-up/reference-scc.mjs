@@ -40,7 +40,7 @@ export function createSccTransitionStepper(entry, records, execute, splitReactio
       }
       if (Array.isArray(op) && op[0] === 'promise-chain-await' && op.length === 4 &&
         splitReactions && !manualReplies && typeof op[1] === 'boolean' && boundedPromiseInteger(op[2]) &&
-        (isBoundedScalarChain(op[3]) || isAdoptingScalarChain(op[3]))) {
+        (isBoundedScalarChain(op[3]) || isAdoptingScalarChain(op[3], true))) {
         awaits++
         continue
       }
@@ -206,14 +206,14 @@ export function createSccTransitionStepper(entry, records, execute, splitReactio
         const [fulfilled, value, action] = runScalarReaction(ok, scalar, handlers ? handlers[0] : ['add', increment],
           handlers ? handlers[1] : null)
         if (handlers) transitions.push(['select-handler', m.id, ok ? 'fulfill' : 'reject', action])
-        if (action === 'adopt-add') jobs.push([m, true, 'adopt', undefined, value, undefined, undefined, chain, stage])
+        if (action === 'adopt-add' || action === 'adopt-reject-add') jobs.push([m, fulfilled, 'adopt', undefined, value, undefined, undefined, chain, stage])
         else downstream(fulfilled, value)
       } else if (job.kind === 'adopt') {
-        // Enqueue the reaction to the returned, already-fulfilled intrinsic
-        // Promise. The chained Promise is not fulfilled by the adoption job.
-        jobs.push([m, true, 'forward', undefined, scalar, undefined, undefined, chain, stage])
+        // Enqueue the reaction to the returned, already-settled intrinsic
+        // Promise. The chained Promise is not settled by the adoption job.
+        jobs.push([m, ok, 'forward', undefined, scalar, undefined, undefined, chain, stage])
       } else if (job.kind === 'forward') {
-        downstream(true, scalar)
+        downstream(ok, scalar)
       } else if (job.kind === 'resume') {
         if (ok === true) body(m, true)
         else jobs.push([m, scalar === undefined ? 'FixtureRejection' : 'PromiseRejection', 'settle', undefined, scalar])

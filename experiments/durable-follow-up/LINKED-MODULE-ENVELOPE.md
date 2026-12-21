@@ -470,3 +470,11 @@ next reaction or await resume. This does not execute a host Promise or
 arbitrary thenable. A native microtask ticker distinguishes two extra turns
 from the scalar-return control without changing the terminal scalar or
 module observation order. Older readers reject the extra recipe.
+
+The /2 adoption capability also accepts one selected bounded
+`x => Promise.reject(x + integer)` recipe. Its same owned adoption and
+forwarding steps preserve rejection before selecting a downstream handler.
+A native ticker sees two extra turns compared with throwing the same
+scalar directly; later recovery and module output are otherwise unchanged.
+The /1 reader still accepts only fulfilled intrinsic adoption. No nested
+adoption, arbitrary thenables or host calls are admitted.

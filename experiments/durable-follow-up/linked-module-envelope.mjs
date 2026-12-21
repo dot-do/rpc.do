@@ -1,7 +1,8 @@
 import { isScalarReaction, isTwoStageScalarChain, isBoundedScalarChain, isAdoptingScalarChain } from './promise-reaction.mjs'
 import { createSccTransitionStepper } from './reference-scc.mjs'
-import { chordGraphFormat, parallelChordGraphFormat, twoChordGraphFormat, figureEightGraphFormat, structuralSccGraphFormat, intrinsicPromiseGraphFormat, intrinsicThenGraphFormat, intrinsicBranchGraphFormat, intrinsicChainGraphFormat, boundedChainGraphFormat, adoptingChainGraphFormat, describeLinkedModuleOverlap } from './static-esm-graph.mjs'
+import { chordGraphFormat, parallelChordGraphFormat, twoChordGraphFormat, figureEightGraphFormat, structuralSccGraphFormat, intrinsicPromiseGraphFormat, intrinsicThenGraphFormat, intrinsicBranchGraphFormat, intrinsicChainGraphFormat, boundedChainGraphFormat, adoptingChainGraphFormat, adoptingOutcomeGraphFormat, describeLinkedModuleOverlap } from './static-esm-graph.mjs'
 
+export const linkedAdoptingOutcomeFormat = 'portable-linked-module-intrinsic-adoption-scc/2'
 export const linkedAdoptingChainFormat = 'portable-linked-module-intrinsic-adoption-scc/1'
 export const linkedBoundedChainFormat = 'portable-linked-module-intrinsic-bounded-chain-scc/1'
 export const linkedIntrinsicChainFormat = 'portable-linked-module-intrinsic-chain-scc/1'
@@ -38,7 +39,7 @@ const ordered = (list, key) => list.every((item, i) => i === 0 || key(list[i - 1
 export function lowerLinkedModuleEnvelope(plan) {
   const modules = describeLinkedModuleOverlap(plan)
   const awaits = modules.reduce((n, m) => n + m.steps.filter(([tag]) => tag === 'pause').length, 0)
-  const format = plan.format === adoptingChainGraphFormat ? linkedAdoptingChainFormat : plan.format === boundedChainGraphFormat ? linkedBoundedChainFormat : plan.format === intrinsicChainGraphFormat ? linkedIntrinsicChainFormat : plan.format === intrinsicBranchGraphFormat ? linkedIntrinsicBranchFormat : plan.format === intrinsicThenGraphFormat ? linkedIntrinsicThenFormat : plan.format === intrinsicPromiseGraphFormat ? linkedIntrinsicPromiseFormat : plan.format === structuralSccGraphFormat
+  const format = plan.format === adoptingOutcomeGraphFormat ? linkedAdoptingOutcomeFormat : plan.format === adoptingChainGraphFormat ? linkedAdoptingChainFormat : plan.format === boundedChainGraphFormat ? linkedBoundedChainFormat : plan.format === intrinsicChainGraphFormat ? linkedIntrinsicChainFormat : plan.format === intrinsicBranchGraphFormat ? linkedIntrinsicBranchFormat : plan.format === intrinsicThenGraphFormat ? linkedIntrinsicThenFormat : plan.format === intrinsicPromiseGraphFormat ? linkedIntrinsicPromiseFormat : plan.format === structuralSccGraphFormat
     ? (awaits === 2 ? linkedStructuralTwoAwaitUnifiedFormat : linkedStructuralSccFormat) : plan.format === figureEightGraphFormat ? linkedFigureEightFormat : plan.format === twoChordGraphFormat ? linkedTwoChordFormat : plan.format === parallelChordGraphFormat ? linkedChordParallelFormat : plan.format !== chordGraphFormat ? linkedEnvelopeFormat :
     awaits === 2
       ? linkedChordTwoAwaitFormat : linkedChordFormat
@@ -60,7 +61,8 @@ function admit(envelope) {
   const intrinsicBranch = envelope?.format === linkedIntrinsicBranchFormat
   const intrinsicChain = envelope?.format === linkedIntrinsicChainFormat
   const boundedChain = envelope?.format === linkedBoundedChainFormat
-  const adopting = envelope?.format === linkedAdoptingChainFormat
+  const adoptingOutcome = envelope?.format === linkedAdoptingOutcomeFormat
+  const adopting = adoptingOutcome || envelope?.format === linkedAdoptingChainFormat
   const structural = adopting || boundedChain || intrinsicChain || intrinsicBranch || intrinsicThen || intrinsicPromise || unifiedTwo || sequential || structuralTwo || envelope?.format === linkedStructuralSccFormat
   const chord = structural || figureEight || twoChords || two || envelope?.format === linkedChordFormat
   assert(shape(envelope, 'entry,format,modules') && (envelope.format === linkedEnvelopeFormat || chord) &&
@@ -229,7 +231,7 @@ function admit(envelope) {
       if (tag === 'deferred-import') continue // Validated in full before evaluation.
       if (tag === 'promise-chain-await') {
         assert(tuple(op, 4) && typeof dest === 'boolean' && Number.isInteger(src) && src >= 0 && src <= 9999 &&
-          (intrinsicChain ? isTwoStageScalarChain(op[3]) : boundedChain ? isBoundedScalarChain(op[3]) : adopting && isAdoptingScalarChain(op[3])) && ++pauses === 1,
+          (intrinsicChain ? isTwoStageScalarChain(op[3]) : boundedChain ? isBoundedScalarChain(op[3]) : adopting && isAdoptingScalarChain(op[3], adoptingOutcome)) && ++pauses === 1,
         'Invalid linked intrinsic chain await')
         pausedModules.add(url)
       } else if (tag === 'promise-branch-await') {
@@ -655,6 +657,7 @@ function createChordStepper(envelope, options) {
 // and capability identifiers; the wrapper is opt-in and has no authority.
 export const linkedChordDispatchFormat = 'portable-linked-module-chord-dispatch/1'
 const chordModes = Object.freeze({
+  [linkedAdoptingOutcomeFormat]: Object.freeze({ family: 'closed-scc', awaits: 1, topology: 'bounded-closed-scc-intrinsic-adoption', reactions: 'split' }),
   [linkedAdoptingChainFormat]: Object.freeze({ family: 'closed-scc', awaits: 1, topology: 'bounded-closed-scc-intrinsic-adoption', reactions: 'split' }),
   [linkedBoundedChainFormat]: Object.freeze({ family: 'closed-scc', awaits: 1, topology: 'bounded-closed-scc-intrinsic-bounded-chain', reactions: 'split' }),
   [linkedIntrinsicChainFormat]: Object.freeze({ family: 'closed-scc', awaits: 1, topology: 'bounded-closed-scc-intrinsic-chain', reactions: 'split' }),
