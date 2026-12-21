@@ -1258,3 +1258,14 @@ data descriptor’s value 5. Adding leaf data 7 leaves middle 5 and base
 2 unchanged. Native Node agrees with the scalar and key summaries; no
 prototype, receiver, or callable handle crosses the boundary. Earlier
 inherited-set and descriptor readers share the batch unchanged.
+
+### Bounded closure await backedge
+
+Exact `bed85574` loop site 1 is visited with fresh occurrences 1 and 2
+or 1 through 3 under separately registered authored bounds. The loop
+ledger shows the remaining fuel, and Node matches visible output and
+await checkpoints for 2, 3, and rejection at 2. A genuine earlier receipt
+for the same site, a foreign receipt, a changed site, and caller reply
+data all fail. No third occurrence is eligible after rejection and no
+further permit exists after termination. Earlier guarded and linear
+readers share the batch without accepting the loop artifact.
