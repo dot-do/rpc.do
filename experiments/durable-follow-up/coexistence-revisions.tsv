@@ -909,3 +909,17 @@ rpc	19f646e931d1ee2f6ca267335d9d383e1f3af82e	experiments/durable-follow-up/porta
 rpc	a7964c29f76e5791d9ab5af28a3b1ed26e17883b	experiments/durable-follow-up/portable-for-await.mjs	for-await-wire/current.mjs
 rpc	b919015ce22bd9fc357270f7de496c38e84ad300	experiments/durable-follow-up/portable-ts.mjs	for-await-wire/portable-ts.mjs
 rpc	b919015ce22bd9fc357270f7de496c38e84ad300	experiments/durable-follow-up/portable-esm.mjs	for-await-wire/portable-esm.mjs
+rpc	c0c7e0a35f3faee7ed6fa1d6dfb2c57413552244	experiments/durable-follow-up/import-meta.mjs	shared-ns/import-meta.mjs
+rpc	c0c7e0a35f3faee7ed6fa1d6dfb2c57413552244	experiments/durable-follow-up/json-import.mjs	shared-ns/json-import.mjs
+rpc	c0c7e0a35f3faee7ed6fa1d6dfb2c57413552244	experiments/durable-follow-up/static-esm-graph.mjs	shared-ns/static-esm-graph.mjs
+rpc	c0c7e0a35f3faee7ed6fa1d6dfb2c57413552244	experiments/durable-follow-up/linked-module-envelope.mjs	shared-ns/linked-module-envelope.mjs
+rpc	c0c7e0a35f3faee7ed6fa1d6dfb2c57413552244	experiments/durable-follow-up/module-scalar.mjs	shared-ns/module-scalar.mjs
+rpc	c0c7e0a35f3faee7ed6fa1d6dfb2c57413552244	experiments/durable-follow-up/promise-reaction.mjs	shared-ns/promise-reaction.mjs
+rpc	c0c7e0a35f3faee7ed6fa1d6dfb2c57413552244	experiments/durable-follow-up/settled-aggregate.mjs	shared-ns/settled-aggregate.mjs
+rpc	c0c7e0a35f3faee7ed6fa1d6dfb2c57413552244	experiments/durable-follow-up/reference-scc.mjs	shared-ns/reference-scc.mjs
+rpc	c0c7e0a35f3faee7ed6fa1d6dfb2c57413552244	experiments/durable-follow-up/namespace-async-fixtures/native.mjs	shared-ns/namespace-async-fixtures/native.mjs
+rpc	c0c7e0a35f3faee7ed6fa1d6dfb2c57413552244	experiments/durable-follow-up/namespace-async-fixtures/typed/barrel.mjs	shared-ns/namespace-async-fixtures/typed/barrel.mjs
+rpc	c0c7e0a35f3faee7ed6fa1d6dfb2c57413552244	experiments/durable-follow-up/namespace-async-fixtures/typed/entry.mjs	shared-ns/namespace-async-fixtures/typed/entry.mjs
+rpc	c0c7e0a35f3faee7ed6fa1d6dfb2c57413552244	experiments/durable-follow-up/namespace-async-fixtures/typed/priced.mjs	shared-ns/namespace-async-fixtures/typed/priced.mjs
+rpc	c0c7e0a35f3faee7ed6fa1d6dfb2c57413552244	experiments/durable-follow-up/namespace-async-fixtures/typed/rated.mjs	shared-ns/namespace-async-fixtures/typed/rated.mjs
+rpc	c0c7e0a35f3faee7ed6fa1d6dfb2c57413552244	experiments/durable-follow-up/namespace-async-fixtures/typed/side.mjs	shared-ns/namespace-async-fixtures/typed/side.mjs

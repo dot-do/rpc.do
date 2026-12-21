@@ -811,3 +811,12 @@ close rejection, and rejected next has no close. Five mixed lanes match
 native traces, including the unchanged older reader's normal exhaustion.
 Wrong kind, owner, stale receipt, or caller-supplied journal/reply cannot
 settle a request. No iterator or frame crosses the wire.
+
+Exact `c0c7e0a3` exercises a single shared namespace graph profile with
+two writers, exact UTF-16 keys, and optional suspension. The registered
+async and zero-await graphs share a local batch with the earlier async
+reader. The descriptor is derived from the receiver's source artifact;
+cross-pairing two valid descriptors/artifacts fails before either runner
+starts. A rated value of 6 and an old priced value of 1 are inspectable
+while the async namespace output remains unavailable. After owned resume,
+the typed price port publishes 8 and the trace matches the native witness.

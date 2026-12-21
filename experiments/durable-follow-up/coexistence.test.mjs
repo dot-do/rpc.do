@@ -5595,3 +5595,94 @@ test('owned for-await requests gate serial next, body and awaited close on local
     await assert.rejects(async()=>rpc.deliver('break',initial[0].grant),/no owned iterator request pending/)
   }finally{globalThis.fetch=saved}
 })
+
+test('shared namespace descriptor gates async publication and preserves a zero-await graph in one batch',async()=>{
+  const {execFileSync}=await import('node:child_process')
+  const {compileStaticGraph:compile}=await load('shared-ns/static-esm-graph.mjs')
+  const {lowerLinkedModuleEnvelope:lower,linkedNamespaceGraphFormat:profile,linkedNamespaceAsyncFormat:older,
+    describeLinkedModuleCapability:describe,createLinkedModuleStepper:stepper}=await load('shared-ns/linked-module-envelope.mjs')
+  const {compileStaticGraph:priorCompile}=await load('async-ns/static-esm-graph.mjs')
+  const {lowerLinkedModuleEnvelope:priorLower,runLinkedModuleEnvelope:priorRun}=await load('async-ns/linked-module-envelope.mjs')
+  const read=(dir,names)=>Object.fromEntries(names.map((n)=>['./'+n+'.mjs',readFileSync(resolve(root,dir,n+'.mjs'),'utf8')]))
+  const source=read('shared-ns/namespace-async-fixtures/typed',['entry','barrel','priced','rated','side'])
+  const build=(src)=>lower(compile(src,'./entry.mjs',{namespaceGraph:true}))
+  const asyncGraph=build(source),syncGraph=build({...source,'./priced.mjs':source['./priced.mjs'].replace('await pause(1);','')})
+  const plans=new Map([['async',asyncGraph],['sync',syncGraph]])
+  const priorPlan=priorLower(priorCompile(read('async-ns/namespace-async-fixtures',['entry','producer','barrel','side']),
+    './entry.mjs',{namespaceAsync:true}))
+  const oldPort={module:'./entry.mjs',export:'latest',cell:'./producer.mjs:count',type:'number'}
+  const port={module:'./entry.mjs',export:'latest-price',cell:'./priced.mjs:price',type:'number'}
+  const keys=['é','é','🌍','']
+  const published=[],live=new Map()
+  let requests=0,started=0
+  class Endpoint extends RpcTarget{
+    open(owner,reader,descriptor,plan){
+      assert.equal(reader,profile,'wrong shared namespace version')
+      assert(plans.has(owner)&&!live.has(owner),'unknown registered graph owner')
+      const registered=plans.get(owner)
+      assert.deepEqual(descriptor,describe(registered),'descriptor differs from receiver registration')
+      assert.deepEqual(plan,registered,'plan differs from receiver registration')
+      const machine=stepper(registered,{exportRead:port})
+      live.set(owner,{machine,cursor:0})
+      started++
+      return {owner,cursor:0}
+    }
+    advance(owner,ticket){
+      const opened=live.get(owner)
+      assert(opened,'unknown registered graph owner')
+      assert.deepEqual(ticket,{owner,cursor:opened.cursor},'wrong shared graph cursor')
+      const transition=opened.machine.step()
+      assert(transition,'graph has no owned step')
+      return {ticket:{owner,cursor:++opened.cursor},pending:transition.signals.filter(({kind})=>kind==='observe').map(({value})=>value.value),
+        entry:transition.after.modules.find(({url})=>url==='./entry.mjs').status,
+        cells:transition.after.cells.filter(({id})=>[port.cell,'./rated.mjs:rating'].includes(id)).map(({id,contents})=>[id,contents.value])}
+    }
+    read(owner){
+      const result=live.get(owner).machine.result()
+      assert(result.output,'no typed graph output')
+      published.push([owner,result.output.value])
+      return result
+    }
+    previous(){return priorRun(priorPlan,{exportRead:oldPort})}
+  }
+  const saved=globalThis.fetch,endpoint=new Endpoint()
+  globalThis.fetch=(url,init)=>{requests++;return newHttpBatchRpcResponse(new Request(url,init),endpoint)}
+  try{
+    const rpc=RPC(http('https://fixture.invalid/shared-namespace'))
+    const a=describe(asyncGraph),s=describe(syncGraph)
+    assert.equal(a.capability,profile);assert.equal(s.capability,profile)
+    assert.deepEqual(a.namespaceFeatures,{names:'utf16-well-formed',ownKeys:true,suspension:'owned-single-await'})
+    assert.deepEqual(s.namespaceFeatures,{...a.namespaceFeatures,suspension:'none'})
+    assert.deepEqual(a.namespaceConsumers,[{consumer:'./entry.mjs',producer:'./priced.mjs',cell:port.cell}])
+    assert.deepEqual(s.namespaceConsumers,[])
+    await assert.rejects(async()=>rpc.open('async',older,a,asyncGraph),/wrong shared namespace version/)
+    await assert.rejects(async()=>rpc.open('sync',profile,a,syncGraph),/descriptor differs/)
+    await assert.rejects(async()=>rpc.open('async',profile,a,syncGraph),/plan differs/)
+    assert.equal(started,0);assert.deepEqual(published,[])
+    const before=requests
+    const [aa,ss,old]=await Promise.all([rpc.open('async',profile,a,asyncGraph),rpc.open('sync',profile,s,syncGraph),rpc.previous()])
+    assert.equal(requests-before,1)
+    assert.deepEqual(old.output,{...oldPort,value:8})
+    const [ap,sp]=await Promise.all([rpc.advance('async',aa),rpc.advance('sync',ss)])
+    assert.equal(ap.entry,'waiting')
+    assert.deepEqual(ap.pending,[1,6,3])
+    assert.deepEqual(Object.fromEntries(ap.cells),{[port.cell]:1,'./rated.mjs:rating':6})
+    assert.deepEqual(Object.fromEntries(sp.cells),{[port.cell]:8,'./rated.mjs:rating':6})
+    await assert.rejects(async()=>rpc.read('async'),/queued jobs/)
+    await assert.rejects(async()=>rpc.advance('async',sp.ticket),/wrong shared graph cursor/)
+    assert.deepEqual(published,[])
+    const sr=await rpc.read('sync')
+    assert.deepEqual(sr.output,{...port,value:8})
+    assert.deepEqual(sr.trace.map(([,v])=>v),[1,8,6,3,8,6,keys.join(',')])
+    const done=await rpc.advance('async',ap.ticket)
+    assert.deepEqual(Object.fromEntries(done.cells),{[port.cell]:8,'./rated.mjs:rating':6})
+    const ar=await rpc.read('async')
+    const native=JSON.parse(execFileSync('node',['--max-old-space-size=32',
+      resolve(root,'shared-ns/namespace-async-fixtures/native.mjs'),'resolve','typed'],
+      {timeout:2000,maxBuffer:8192,env:{PATH:process.env.PATH}}))
+    assert.deepEqual({pending:ap.pending,trace:ar.trace.map(([,v])=>v),latest:ar.output.value},native)
+    assert.equal(ar.trace.at(-1)[1],keys.join(','))
+    assert.deepEqual(ar.output,{...port,value:8})
+    assert.deepEqual(published,[['sync',8],['async',8]])
+  }finally{globalThis.fetch=saved}
+})
