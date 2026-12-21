@@ -12435,3 +12435,111 @@ test('source-owned closure choice writes only the selected cell until separate i
     assert.deepEqual(published,['side','right'])
   }finally{globalThis.fetch=saved}
 })
+
+test('owned nested lexical allocation occurs only after its own successful same-turn reply',async()=>{
+  const {execFileSync}=await import('node:child_process')
+  const {compileNamespaceSourceMapping:compile}=await load('nested-reply-wire/linked-source-manifest.mjs')
+  const {createLinkedModuleStepper:stepper,requiredLinkedEnvelopeCapability:required}=await load('nested-reply-wire/linked-module-envelope.mjs')
+  const oldCompiler=await load('reply-wire/linked-source-manifest.mjs'),oldReader=await load('reply-wire/linked-module-envelope.mjs')
+  const dir='nested-reply-wire/lexical-callable-fixtures/nested-reply',entry='./entry.mjs',left='./left.mjs',right='./right.mjs'
+  const sources=path=>Object.fromEntries([entry,left,right].map(name=>[name,readFileSync(resolve(root,path,name),'utf8')]))
+  const {envelope:plan,manifest}=compile(sources(dir),entry),profile=required(plan)
+  assert.match(profile,/\+nested-reply-call\+/)
+  const sites=manifest.sites.filter(({kind})=>kind==='factory-create')
+  assert.deepEqual(sites.map(({captureWrite})=>[captureWrite.nested,captureWrite.captures]),[['read','incoming'],['read','incoming']])
+  const oldSource=sources('reply-wire/lexical-callable-fixtures/reply')
+  const old=oldCompiler.compileNamespaceSourceMapping(oldSource,entry),legacy=oldReader.requiredLinkedEnvelopeCapability(old.envelope)
+  assert.equal(JSON.stringify(compile(oldSource,entry)),JSON.stringify(old))
+  assert.equal(required(old.envelope),legacy)
+  const exportRead={module:entry,export:'latest',type:'number',cell:entry+':latest'}
+  const options=reject=>({exportRead,fixtureReplyBatch:[
+    reject?{owner:right,occurrence:1,fulfilled:false}:{owner:right,occurrence:1,fulfilled:true,value:9},
+    {owner:left,occurrence:1,fulfilled:true,value:4},
+  ]})
+  const live=new Map(),published=[]
+  let requests=0
+  class Endpoint extends RpcTarget{
+    open(owner,reader,artifact,...extra){
+      assert.equal(extra.length,0,'no caller nested handle or fixture')
+      assert(['good','reject'].includes(owner)&&reader===profile&&!live.has(owner),'wrong nested reply owner or profile')
+      assert.deepEqual(artifact,plan,'wrong nested reply artifact')
+      const receipt={owner,cursor:0},machine=stepper(plan,options(owner==='reject'))
+      live.set(owner,{machine,receipt})
+      return receipt
+    }
+    advance(owner,receipt,...extra){
+      assert.equal(extra.length,0,'no caller nested handle or fixture')
+      const held=live.get(owner)
+      assert(held?.receipt,'no owned lexical continuation')
+      assert.deepEqual(receipt,held.receipt,'foreign or stale nested reply receipt')
+      const record=held.machine.step()
+      if(!record){held.receipt=null;return {done:true}}
+      held.receipt={owner,cursor:receipt.cursor+1}
+      return {receipt:held.receipt,job:record.job.kind,jobOwner:record.job.url,
+        trace:record.signals.filter(({kind})=>kind==='observe').map(({value})=>value.value),
+        allocated:record.signals.filter(({kind})=>kind==='allocate-nested-callable').map(({module,occurrence,name})=>[module,occurrence,name]),
+        writes:record.signals.filter(({kind})=>kind==='write-parameter-cell').map(({module,before,after})=>[module,before,after]),
+        captures:record.after.capturedParameters.map(({value})=>value),
+        port:record.after.cells.find(({id})=>id===exportRead.cell).contents.kind}
+    }
+    result(owner){
+      const result=live.get(owner).machine.result()
+      if(result.output)published.push(owner)
+      return result
+    }
+    prior(reader,artifact){
+      assert.equal(reader,legacy);assert.deepEqual(artifact,old.envelope)
+      const current=stepper(artifact,options(false));while(current.step()){}
+      return {old:oldReader.runLinkedModuleEnvelope(artifact,options(false)),current:current.result()}
+    }
+  }
+  const saved=globalThis.fetch,endpoint=new Endpoint()
+  globalThis.fetch=(url,init)=>{requests++;return newHttpBatchRpcResponse(new Request(url,init),endpoint)}
+  try{
+    const rpc=RPC(http('https://fixture.invalid/owned-nested-lexical-reply'))
+    await assert.rejects(async()=>rpc.open('good',legacy,plan),/wrong nested reply owner or profile/)
+    await assert.rejects(async()=>rpc.open('good',profile,old.envelope),/wrong nested reply artifact/)
+    await assert.rejects(async()=>rpc.open('good',profile,plan,options(true)),/no caller nested handle or fixture/)
+    const before=requests
+    const opened=await Promise.all([rpc.open('good',profile,plan),rpc.open('reject',profile,plan),rpc.prior(legacy,old.envelope)])
+    assert.equal(requests-before,1)
+    const previous=opened.pop();assert.deepEqual(copy(previous.old),copy(previous.current));assert.equal(previous.current.output.value,25)
+    let edges=opened.map(receipt=>({receipt})),histories=[[],[]]
+    for(let i=0;i<3;i++){
+      edges=await Promise.all(edges.map(({receipt})=>rpc.advance(receipt.owner,receipt)))
+      edges.forEach((edge,n)=>histories[n].push(edge))
+    }
+    assert(histories.every(history=>history.every(record=>!record.allocated.length&&!record.writes.length)))
+    assert.deepEqual(copy(edges.map(edge=>edge.captures)),[[7,11],[7,11]])
+    await assert.rejects(async()=>rpc.advance('good',edges[1].receipt),/foreign or stale nested reply receipt/)
+    await assert.rejects(async()=>rpc.advance('good',edges[0].receipt,{name:'read',reply:4}),/no caller nested handle or fixture/)
+    await assert.rejects(async()=>rpc.result('good'),/queued jobs/)
+    for(let i=0;i<4;i++){
+      edges=await Promise.all(edges.map(({receipt})=>rpc.advance(receipt.owner,receipt)))
+      edges.forEach((edge,n)=>histories[n].push(edge))
+    }
+    assert.deepEqual(published,[])
+    const results=await Promise.all(['good','reject'].map(owner=>rpc.result(owner)))
+    assert.equal(results[0].output.value,20)
+    assert.equal(results[1].status,'FixtureRejection');assert(!Object.hasOwn(results[1],'output'))
+    assert.deepEqual(published,['good'])
+    for(const [i,history] of histories.entries()){
+      const allocation=history.flatMap(edge=>edge.allocated.map(label=>{
+        assert.equal(edge.job,'resume-async-closure');assert.equal(edge.jobOwner,label[0]);assert.equal(edge.port,'uninitialized')
+        assert.equal(label.length,3);return label
+      }))
+      assert.deepEqual(copy(allocation),i?[[left,1,'read']]:[[right,1,'read'],[left,1,'read']])
+      assert.deepEqual(copy(history.flatMap(edge=>edge.writes)),i?[[left,7,11]]:[[right,11,20],[left,7,11]])
+      const native=JSON.parse(execFileSync('node',['--max-old-space-size=32',resolve(root,dir,'native.mjs'),i?'reject-right':'reverse','same-turn'],
+        {timeout:2000,maxBuffer:8192,env:{PATH:process.env.PATH}}))
+      const trace=[],checkpoints=[]
+      let firstMicrotask
+      for(const [k,edge] of history.entries()){
+        if(edge.job==='deliver-namespace-fixture')checkpoints.push([...trace])
+        trace.push(...edge.trace)
+        if(k===4)firstMicrotask=[...trace]
+      }
+      assert.deepEqual({checkpoints,firstMicrotask,trace,...(i?{reason:'fixture'}:{latest:results[i].output.value})},native)
+    }
+  }finally{globalThis.fetch=saved}
+})

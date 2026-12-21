@@ -1579,3 +1579,17 @@ until its caller resumes. No caller selector or callable, forged
 self-reference, alternate artifact, or foreign permit is admitted.
 The earlier mixed graph has byte-identical source mapping and
 continues to work in the opening batch.
+
+### Nested lexical allocation driven by the owned reply
+
+Exact `f132dda` projects allocation diagnostics, never the
+new callable or a usable grant. Both same-turn replies are
+delivered before allocation or capture writes. The successful
+right/left resumes allocate independently and use only their
+own 9/4 inputs, changing captures to 20/11. If the right reply
+rejects, right allocates nothing and remains 11; the independent
+left body still completes and the entry exports nothing. Native
+Node traces, delivery points and the first microtask checkpoint
+match. A caller cannot submit an allocation request or use the
+other lane's receipt. The earlier scalar-reply artifact and
+source map remain byte-identical with matching old/new output.

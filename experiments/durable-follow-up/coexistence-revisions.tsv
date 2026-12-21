@@ -1582,3 +1582,17 @@ rpc	c3da6c80f428789bcfdd05e4ca1f7bcdb9d2888b	experiments/durable-follow-up/lexic
 rpc	c3da6c80f428789bcfdd05e4ca1f7bcdb9d2888b	experiments/durable-follow-up/lexical-callable-fixtures/choice-graph/native.mjs	choice-graph-wire/lexical-callable-fixtures/choice-graph/native.mjs
 rpc	c3da6c80f428789bcfdd05e4ca1f7bcdb9d2888b	experiments/durable-follow-up/lexical-callable-fixtures/choice-graph/alternate.mjs	choice-graph-wire/lexical-callable-fixtures/choice-graph/alternate.mjs
 rpc	c3da6c80f428789bcfdd05e4ca1f7bcdb9d2888b	experiments/durable-follow-up/lexical-callable-fixtures/choice-graph/right.mjs	choice-graph-wire/lexical-callable-fixtures/choice-graph/right.mjs
+rpc	f132dda46f2df158d2704ce13a13699287d0e71d	experiments/durable-follow-up/import-meta.mjs	nested-reply-wire/import-meta.mjs
+rpc	f132dda46f2df158d2704ce13a13699287d0e71d	experiments/durable-follow-up/json-import.mjs	nested-reply-wire/json-import.mjs
+rpc	f132dda46f2df158d2704ce13a13699287d0e71d	experiments/durable-follow-up/static-esm-graph.mjs	nested-reply-wire/static-esm-graph.mjs
+rpc	f132dda46f2df158d2704ce13a13699287d0e71d	experiments/durable-follow-up/linked-module-envelope.mjs	nested-reply-wire/linked-module-envelope.mjs
+rpc	f132dda46f2df158d2704ce13a13699287d0e71d	experiments/durable-follow-up/linked-source-manifest.mjs	nested-reply-wire/linked-source-manifest.mjs
+rpc	f132dda46f2df158d2704ce13a13699287d0e71d	experiments/durable-follow-up/module-scalar.mjs	nested-reply-wire/module-scalar.mjs
+rpc	f132dda46f2df158d2704ce13a13699287d0e71d	experiments/durable-follow-up/promise-reaction.mjs	nested-reply-wire/promise-reaction.mjs
+rpc	f132dda46f2df158d2704ce13a13699287d0e71d	experiments/durable-follow-up/settled-aggregate.mjs	nested-reply-wire/settled-aggregate.mjs
+rpc	f132dda46f2df158d2704ce13a13699287d0e71d	experiments/durable-follow-up/reference-scc.mjs	nested-reply-wire/reference-scc.mjs
+rpc	f132dda46f2df158d2704ce13a13699287d0e71d	experiments/durable-follow-up/closure-transition.mjs	nested-reply-wire/closure-transition.mjs
+rpc	f132dda46f2df158d2704ce13a13699287d0e71d	experiments/durable-follow-up/lexical-callable-fixtures/nested-reply/entry.mjs	nested-reply-wire/lexical-callable-fixtures/nested-reply/entry.mjs
+rpc	f132dda46f2df158d2704ce13a13699287d0e71d	experiments/durable-follow-up/lexical-callable-fixtures/nested-reply/left.mjs	nested-reply-wire/lexical-callable-fixtures/nested-reply/left.mjs
+rpc	f132dda46f2df158d2704ce13a13699287d0e71d	experiments/durable-follow-up/lexical-callable-fixtures/nested-reply/right.mjs	nested-reply-wire/lexical-callable-fixtures/nested-reply/right.mjs
+rpc	f132dda46f2df158d2704ce13a13699287d0e71d	experiments/durable-follow-up/lexical-callable-fixtures/nested-reply/native.mjs	nested-reply-wire/lexical-callable-fixtures/nested-reply/native.mjs
