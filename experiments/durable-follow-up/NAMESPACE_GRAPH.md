@@ -1933,3 +1933,15 @@ do not identify allocations. A rejected Program can publish only the
 opaque Symbol kind; witness labels are diagnostics, not exportable handles
 or resumption authority. Global/foreign Symbols, exposing descriptions,
 arbitrary computed keys, and getters/prototypes remain outside the profile.
+
+The /16 mixed catch profile uses one lexical catch for multiple payload
+domains. Admission walks a finite iteration-selector tree (at most two
+branch levels) over the declared array slots, which this profile cannot
+rewrite. Every leaf must be reachable from a declared row and every leaf
+must be an admitted rejection. The receiver re-derives exact possible
+payload tags per visited row, independent of any asserted descriptor; this
+does not predict whether early termination actually visits a row. Handler
+projections remain guarded by the actual caught identity. The rethrow
+uses only the existing catch binding; new explicit cleanup rejection may
+still supersede it under normal completion rules. The profile does not
+combine all JavaScript control-flow or authorize third-party values.

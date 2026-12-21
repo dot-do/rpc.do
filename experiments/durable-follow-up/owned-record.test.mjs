@@ -3447,3 +3447,67 @@ test('owned Symbol abrupt completion retains same-description-distinct keys thro
     }
   }finally{globalThis.fetch=saved}
 })
+
+test('mixed owned catch infers reachable primitive, record and Symbol payload domains from actual selectors',async()=>{
+  const base=new URL('./lexical-callable-fixtures/owned-record/array-loop-union-completion/',import.meta.url),entry='./entry.mjs'
+  const compile=code=>lowerLinkedModuleEnvelope(compileStaticGraph({[entry]:code},entry,{ownedRecords:'owned-union-catch'}))
+  class Endpoint extends RpcTarget {run(request,options){return runLinkedModuleDispatch(request,options)}}
+  const saved=globalThis.fetch
+  globalThis.fetch=(url,init)=>{
+    assert.equal(String(url),'https://fixture.invalid/owned-union-catch')
+    return newHttpBatchRpcResponse(new Request(url,init),new Endpoint())
+  }
+  try{
+    for(const fixture of ['triple','pair']){
+      const triple=fixture==='triple'
+      const code=readFileSync(new URL(fixture+'/emitted/entry.mjs',base),'utf8')
+      const options={strict:true,types:[],lib:['lib.es2022.d.ts'],libReplacement:false,target:ts.ScriptTarget.ES2022,
+        module:ts.ModuleKind.ESNext,moduleResolution:ts.ModuleResolutionKind.Bundler,verbatimModuleSyntax:true,erasableSyntaxOnly:true,
+        isolatedModules:true,sourceMap:true,inlineSources:true,noEmitOnError:true}
+      const program=ts.createProgram([fileURLToPath(new URL(fixture+'/typed/entry.mts',base))],options)
+      assert.equal(ts.version,'5.9.3')
+      assert.deepEqual(ts.getPreEmitDiagnostics(program),[])
+      let js
+      assert.equal(program.emit(undefined,(file,data)=>{if(file.endsWith('.mjs'))js=data}).emitSkipped,false)
+      assert.equal(js,code)
+      const envelope=compile(code),descriptor=describeLinkedModuleCapability(envelope),shape=descriptor.ownedComposition
+      assert.equal(descriptor.capability,'portable-linked-module-owned-array-continuation/16')
+      assert.deepEqual(shape.completionDomains,triple?['number','record','symbol']:['number','record'])
+      assert.deepEqual(shape.ownedSymbolCompletionCells,triple?[entry+':first',entry+':second']:undefined)
+      assert.deepEqual(shape.ownedRecordCompletionCells,[entry+':record'])
+      const native=JSON.parse(execFileSync('node',['--max-old-space-size=32',fileURLToPath(new URL('native.mjs',base)),fixture],
+        {timeout:2000,maxBuffer:8192,env:{PATH:process.env.PATH}}))
+      const prefix=[5,'pulse-1','pulse-2',41,70,'pulse-3',71,8,'pulse-4','pulse-5',17,70,'pulse-6',71]
+      assert.deepEqual(native.trace,triple?[...prefix,9,'pulse-7','pulse-8',29,70,'pulse-9',71]:prefix)
+      const port={exportRead:{module:entry,export:'latest',cell:entry+':latest',type:'number'}}
+      const machine=createLinkedModuleStepper(envelope,port),steps=[]
+      for(let step;(step=machine.step());){
+        steps.push(step)
+        if(step.after.intrinsicDependency.queue.length)assert.throws(()=>machine.result(),/still has queued/)
+      }
+      const result=machine.result(),all=steps.flatMap(s=>s.signals)
+      const values=all.filter(s=>s.kind==='owned-loop-catch').map(s=>s.value)
+      assert.deepEqual(values,triple?[0,{kind:'opaque-owned-record',identity:entry+':record'},{kind:'opaque-owned-symbol',identity:entry+':second'}]:
+        [0,{kind:'opaque-owned-record',identity:entry+':record'}])
+      assert.deepEqual(steps.filter(s=>s.after.ownedLoop?.catcher).map(s=>s.after.ownedLoop.catcher.bound),values)
+      assert.deepEqual(steps.filter(s=>s.after.ownedLoop?.cleanup?.pending.kind==='throw').map(s=>s.after.ownedLoop.cleanup.pending.value),[values.at(-1)])
+      assert.deepEqual(result.trace.map(([,v])=>v),native.trace.filter(v=>typeof v==='number'))
+      assert.equal(result.output,undefined)
+      assert.deepEqual(result.rejection,native.rejection)
+      assert.deepEqual(all.filter(s=>s.kind==='owned-loop-propagate-rejection').map(s=>s.value),[values.at(-1)])
+      const remote=RPC(http('https://fixture.invalid/owned-union-catch'))
+      assert.deepEqual(await remote.run({descriptor,envelope},port),result)
+      const forgedClaim=structuredClone(descriptor)
+      forgedClaim.ownedComposition.completionDomains.push('bigint')
+      await assert.rejects(async()=>await remote.run({descriptor:forgedClaim,envelope},port),/capability|descriptor/i)
+      const replay={format:linkedReplayWitnessFormat,envelope,prefix:JSON.parse(JSON.stringify(steps))}
+      assert.deepEqual(replayLinkedModulePrefix(envelope,replay,port).result,result)
+      replay.prefix.find(s=>s.after.ownedLoop?.catcher).after.ownedLoop.catcher.bound=values.at(-1)
+      assert.throws(()=>replayLinkedModulePrefix(envelope,replay,port),/mismatch/i)
+      const forged=structuredClone(envelope),body=forged.modules[0].steps[shape.loopIndex][2]
+      body[shape.bodySite][1][1]=99
+      assert.throws(()=>createLinkedModuleStepper(forged),/Invalid linked bounded owned async/)
+      assert.throws(()=>compile(code.replace('await Promise.resolve(21);','await Promise.resolve(21); observe(reason.value);')),/Invalid bounded owned async/)
+    }
+  }finally{globalThis.fetch=saved}
+})

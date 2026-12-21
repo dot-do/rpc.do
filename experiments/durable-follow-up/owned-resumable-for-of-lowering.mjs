@@ -7,7 +7,7 @@ import { lowerOwnedIterator } from './owned-iterator-lowering.mjs'
 import { ownedRecordName } from './owned-record.mjs'
 import { resumableIteratorGraphFormat } from './owned-resumable-custom-iterator.mjs'
 import ts from 'typescript'
-import { loopSymbolCatchGraphFormat, loopRecordCatchGraphFormat, loopGroundCatchGraphFormat, loopSpecialCatchGraphFormat, loopExactCatchGraphFormat, loopMixedCatchGraphFormat, loopOwnedErrorGraphFormat, loopAwaitCatchFinallyGraphFormat, loopCatchFinallyGraphFormat, loopDoubleAwaitFinallyGraphFormat, loopNestedFinallyGraphFormat, loopAwaitFinallyGraphFormat, loopFinallyGraphFormat, loopGraphFormat } from './owned-resumable-for-of.mjs'
+import { loopUnionCatchGraphFormat, loopSymbolCatchGraphFormat, loopRecordCatchGraphFormat, loopGroundCatchGraphFormat, loopSpecialCatchGraphFormat, loopExactCatchGraphFormat, loopMixedCatchGraphFormat, loopOwnedErrorGraphFormat, loopAwaitCatchFinallyGraphFormat, loopCatchFinallyGraphFormat, loopDoubleAwaitFinallyGraphFormat, loopNestedFinallyGraphFormat, loopAwaitFinallyGraphFormat, loopFinallyGraphFormat, loopGraphFormat } from './owned-resumable-for-of.mjs'
 const check=ok=>{if(!ok)throw Error('Invalid bounded owned async for-of')}
 const ident=(n,text)=>n&&ts.isIdentifier(n)&&(text===undefined||n.text===text)
 const name=n=>{check(ident(n));return n.text}
@@ -16,6 +16,7 @@ const ungroup=n=>ts.isParenthesizedExpression(n)?ungroup(n.expression):n
 const observe=e=>ts.isCallExpression(e)&&!e.questionDotToken&&!e.typeArguments&&ident(e.expression,'observe')&&e.arguments.length===1
 
 export function compileOwnedResumableForOf(sources,entry,boundIntrinsic,custom=false,ownedErrors=false,mixed=false,exact=false){
+  const union=exact==='union',withRecords=union||exact==='record',withSymbols=union||exact==='symbol'
   const fromSync=custom==='async-from-sync'
   const asyncIterator=fromSync||custom==='async'
   const source=sources[entry]
@@ -52,12 +53,12 @@ export function compileOwnedResumableForOf(sources,entry,boundIntrinsic,custom=f
         continue
       }
       bindings.push([cell,false,!!stmt.modifiers])
-      if(exact==='symbol'&&ts.isCallExpression(n)&&ident(n.expression,'Symbol')){
+      if(withSymbols&&ts.isCallExpression(n)&&ident(n.expression,'Symbol')){
         const [label]=n.arguments
         check(!stmt.modifiers&&!n.questionDotToken&&!n.typeArguments?.length&&n.arguments.length===1&&ts.isStringLiteral(label)&&boundedThrowSymbolDescription(label.text))
         symbolCells.add(cell)
         steps.push(['owned-loop-symbol-def',cell,label.text])
-      }else if(exact==='symbol'&&ts.isObjectLiteralExpression(n)){
+      }else if(withSymbols&&ts.isObjectLiteralExpression(n)&&(!union||n.properties.some(field=>field.name&&ts.isComputedPropertyName(field.name)))){
         check(!stmt.modifiers&&n.properties.length===2)
         const slots=n.properties.map(field=>{
           check(ts.isPropertyAssignment(field)&&ts.isComputedPropertyName(field.name)&&ident(field.name.expression)&&symbolCells.has(field.name.expression.text))
@@ -65,7 +66,7 @@ export function compileOwnedResumableForOf(sources,entry,boundIntrinsic,custom=f
         })
         symbolTables.add(cell)
         steps.push(['owned-loop-symbol-table',cell,slots])
-      }else if(exact==='record'&&ts.isObjectLiteralExpression(n)){
+      }else if(withRecords&&ts.isObjectLiteralExpression(n)){
         const [field]=n.properties
         check(!stmt.modifiers&&n.properties.length===1&&ts.isPropertyAssignment(field)&&ident(field.name,'value')&&!recordCells.has(cell))
         recordCells.add(cell)
@@ -87,11 +88,11 @@ export function compileOwnedResumableForOf(sources,entry,boundIntrinsic,custom=f
     }else if(ts.isForOfStatement(stmt)){
       check(!!stmt.awaitModifier===asyncIterator&&isConst(stmt.initializer)&&!stmt.initializer.declarations[0].initializer&&ts.isBlock(stmt.statement))
       const local=name(stmt.initializer.declarations[0].name), array=name(stmt.expression)
-      check(arrays.has(array)&&local!==array&&!['Promise','observe',...(ownedErrors?['Error','TypeError']:[]),...(mixed?['undefined']:[]),...(exact?['Object']:[]),...(['special','ground','record','symbol','symbol'].includes(exact)?['NaN','Infinity']:[]),...(exact==='symbol'?['Symbol']:[])].includes(local)&&!errorCells.has(local)&&!recordCells.has(local)&&!symbolCells.has(local)&&!symbolTables.has(local))
+      check(arrays.has(array)&&local!==array&&!['Promise','observe',...(ownedErrors?['Error','TypeError']:[]),...(mixed?['undefined']:[]),...(exact?['Object']:[]),...(['special','ground','record','symbol','union','symbol'].includes(exact)?['NaN','Infinity']:[]),...(withSymbols?['Symbol']:[])].includes(local)&&!errorCells.has(local)&&!recordCells.has(local)&&!symbolCells.has(local)&&!symbolTables.has(local))
       const primitive=n=>{
         const node=ungroup(n)
         if(!mixed)return undefined
-        if(['ground','record','symbol'].includes(exact)){
+        if(['ground','record','symbol','union'].includes(exact)){
           if(ts.isStringLiteral(node))return encodeCompletionPrimitive(node.text,exact)
           const bigintNode=ts.isPrefixUnaryExpression(node)&&node.operator===ts.SyntaxKind.MinusToken?ungroup(node.operand):node
           if(ts.isBigIntLiteral(bigintNode)){
@@ -100,7 +101,7 @@ export function compileOwnedResumableForOf(sources,entry,boundIntrinsic,custom=f
             return encodeCompletionPrimitive(BigInt((node===bigintNode?'':'-')+digits.slice(0,-1)),exact)
           }
         }
-        if(['special','ground','record','symbol'].includes(exact)){
+        if(['special','ground','record','symbol','union'].includes(exact)){
           if(ident(node,'NaN'))return encodeCompletionPrimitive(NaN,exact)
           if(ident(node,'Infinity'))return encodeCompletionPrimitive(Infinity,exact)
           if(ts.isPrefixUnaryExpression(node)&&node.operator===ts.SyntaxKind.MinusToken&&ident(ungroup(node.operand),'Infinity'))
@@ -117,13 +118,13 @@ export function compileOwnedResumableForOf(sources,entry,boundIntrinsic,custom=f
       }
       const operand=(n,catchName)=>{
         n=ungroup(n)
-        if(exact==='symbol'&&catchName&&ts.isElementAccessExpression(n)&&!n.questionDotToken&&ident(n.expression)&&
+        if(withSymbols&&catchName&&ts.isElementAccessExpression(n)&&!n.questionDotToken&&ident(n.expression)&&
           symbolTables.has(n.expression.text)&&ident(n.argumentExpression,catchName))return ['catch-symbol-field',n.expression.text]
-        if(exact==='symbol'&&catchName&&ident(n)&&symbolCells.has(n.text))return ['owned-throw-symbol-ref',n.text]
+        if(withSymbols&&catchName&&ident(n)&&symbolCells.has(n.text))return ['owned-throw-symbol-ref',n.text]
         return catchName&&ident(n,catchName)?['catch-value']:ident(n,local)?['iteration-value']:
         ownedErrors&&catchName&&ts.isPropertyAccessExpression(n)&&!n.questionDotToken&&ident(ungroup(n.expression),catchName)?
-          exact==='record'&&n.name.text==='value'?['catch-record-field']:['catch-error-field',n.name.text]:
-        exact==='record'&&catchName&&ident(n)&&recordCells.has(n.text)?['owned-throw-record-ref',n.text]:ownedErrors&&catchName&&ident(n)&&errorCells.has(n.text)?
+          withRecords&&n.name.text==='value'?['catch-record-field']:['catch-error-field',n.name.text]:
+        withRecords&&catchName&&ident(n)&&recordCells.has(n.text)?['owned-throw-record-ref',n.text]:ownedErrors&&catchName&&ident(n)&&errorCells.has(n.text)?
           ['owned-error-ref',n.text]:catchName&&!ts.isNumericLiteral(n)&&primitive(n)||['number',number(n)]
       }
       const intrinsic=n=>{
@@ -133,8 +134,8 @@ export function compileOwnedResumableForOf(sources,entry,boundIntrinsic,custom=f
           return [false,['owned-error-ref',n.arguments[0].text]]
         if(mixed&&ts.isCallExpression(n)&&!n.questionDotToken&&!n.typeArguments?.length&&n.arguments.length===1&&
           ts.isPropertyAccessExpression(n.expression)&&!n.expression.questionDotToken&&ident(n.expression.expression,'Promise')&&ident(n.expression.name,'reject')){
-          if(exact==='symbol'&&ident(n.arguments[0])&&symbolCells.has(n.arguments[0].text))return [false,['owned-throw-symbol-ref',n.arguments[0].text]]
-          if(exact==='record'&&ident(n.arguments[0])&&recordCells.has(n.arguments[0].text))return [false,['owned-throw-record-ref',n.arguments[0].text]]
+          if(withSymbols&&ident(n.arguments[0])&&symbolCells.has(n.arguments[0].text))return [false,['owned-throw-symbol-ref',n.arguments[0].text]]
+          if(withRecords&&ident(n.arguments[0])&&recordCells.has(n.arguments[0].text))return [false,['owned-throw-record-ref',n.arguments[0].text]]
           const payload=primitive(n.arguments[0])
           if(payload)return [false,payload]
         }
@@ -170,18 +171,22 @@ export function compileOwnedResumableForOf(sources,entry,boundIntrinsic,custom=f
           if(observe(expr))return ['observe',operand(expr.arguments[0],catchName)]
           if(ts.isAwaitExpression(expr)){
             check(!asyncIterator)
-            const arg=ungroup(expr.expression)
-            if(!ts.isConditionalExpression(arg))return ['await',intrinsic(arg)]
-            const [a,b]=comparison(arg.condition,catchName)
-            check(['iteration-value','catch-value'].includes(a[0])&&b[0]==='number')
-            return ['await',[a[0]==='catch-value'?'if-catch-equal':'if-iteration-equal',b[1],intrinsic(arg.whenTrue),intrinsic(arg.whenFalse)]]
+            const lowerAwait=(arg,level=0)=>{
+              arg=ungroup(arg)
+              if(!ts.isConditionalExpression(arg))return intrinsic(arg)
+              check(level<(union&&!catchName?2:1))
+              const [a,b]=comparison(arg.condition,catchName)
+              check(['iteration-value','catch-value'].includes(a[0])&&b[0]==='number')
+              return [a[0]==='catch-value'?'if-catch-equal':'if-iteration-equal',b[1],lowerAwait(arg.whenTrue,level+1),lowerAwait(arg.whenFalse,level+1)]
+            }
+            return ['await',lowerAwait(expr.expression)]
           }
           check(ts.isBinaryExpression(expr)&&expr.operatorToken.kind===ts.SyntaxKind.EqualsToken)
           if(custom){
             check(output&&ident(expr.left,output))
             return ['write-scalar',output,operand(expr.right,catchName)]
           }
-          if(exact==='record'&&catchName&&ts.isPropertyAccessExpression(expr.left)&&!expr.left.questionDotToken&&
+          if(withRecords&&catchName&&ts.isPropertyAccessExpression(expr.left)&&!expr.left.questionDotToken&&
             ident(expr.left.expression)&&recordCells.has(expr.left.expression.text)&&ident(expr.left.name,'value'))
             return ['set',expr.left.expression.text,'value',['number',number(expr.right)]]
           const [owner,index]=member(expr.left)
@@ -198,12 +203,12 @@ export function compileOwnedResumableForOf(sources,entry,boundIntrinsic,custom=f
         if(handler.catchClause){
           const clause=handler.catchClause, variable=clause.variableDeclaration
           const bound=name(variable?.name)
-          check(awaitCleanup&&bound!==array&&bound!==local&&!['Promise','observe',...(ownedErrors?['Error','TypeError']:[]),...(mixed?['undefined']:[]),...(exact?['Object']:[]),...(['special','ground','record','symbol','symbol'].includes(exact)?['NaN','Infinity']:[]),...(exact==='symbol'?['Symbol']:[])].includes(bound)&&!errorCells.has(bound)&&!recordCells.has(bound)&&!symbolCells.has(bound)&&!symbolTables.has(bound)&&!variable.initializer&&!variable.type)
+          check(awaitCleanup&&bound!==array&&bound!==local&&!['Promise','observe',...(ownedErrors?['Error','TypeError']:[]),...(mixed?['undefined']:[]),...(exact?['Object']:[]),...(['special','ground','record','symbol','union','symbol'].includes(exact)?['NaN','Infinity']:[]),...(withSymbols?['Symbol']:[])].includes(bound)&&!errorCells.has(bound)&&!recordCells.has(bound)&&!symbolCells.has(bound)&&!symbolTables.has(bound)&&!variable.initializer&&!variable.type)
           hasCatch=true
           const catchBody=block(clause.block.statements,0,bound)
           awaitCatch=catchBody.some(([kind])=>kind==='await')
           steps.push(['owned-array-for-await-body',array,block(protectedBody),arrays.get(array),finalBody,
-            arrays.get(array)*(awaitCatch?3:2),null,catchBody,...(ownedErrors?[exact==='symbol'?'symbol-completion':exact==='record'?'record-completion':exact==='ground'?'ground-completion':exact==='special'?'special-completion':exact?'exact-completion':mixed?'mixed-completion':'owned-error']:[])])
+            arrays.get(array)*(awaitCatch?3:2),null,catchBody,...(ownedErrors?[union?'union-completion':exact==='symbol'?'symbol-completion':exact==='record'?'record-completion':exact==='ground'?'ground-completion':exact==='special'?'special-completion':exact?'exact-completion':mixed?'mixed-completion':'owned-error']:[])])
         }else if(protectedBody.length===1&&ts.isTryStatement(protectedBody[0])){
           const inner=protectedBody[0]
           check(!inner.catchClause&&inner.finallyBlock&&awaitCleanup)
@@ -225,5 +230,5 @@ export function compileOwnedResumableForOf(sources,entry,boundIntrinsic,custom=f
       steps.push(['observe',ident(arg)?['binding',name(arg)]:['number',number(arg)]])
     }
   }
-  return {format:exact==='symbol'?loopSymbolCatchGraphFormat:exact==='record'?loopRecordCatchGraphFormat:exact==='ground'?loopGroundCatchGraphFormat:exact==='special'?loopSpecialCatchGraphFormat:exact?loopExactCatchGraphFormat:mixed?loopMixedCatchGraphFormat:ownedErrors?loopOwnedErrorGraphFormat:fromSync?asyncFromSyncGraphFormat:asyncIterator?asyncIteratorGraphFormat:custom?resumableIteratorGraphFormat:awaitCatch?loopAwaitCatchFinallyGraphFormat:hasCatch?loopCatchFinallyGraphFormat:awaitInner?loopDoubleAwaitFinallyGraphFormat:nestedCleanup?loopNestedFinallyGraphFormat:awaitCleanup?loopAwaitFinallyGraphFormat:cleanup?loopFinallyGraphFormat:loopGraphFormat,entry,modules:[{url:entry,imports:[],bindings,steps,exports:[],requests:[],namespaceImports:[],effectImports:[]}]}
+  return {format:union?loopUnionCatchGraphFormat:exact==='symbol'?loopSymbolCatchGraphFormat:exact==='record'?loopRecordCatchGraphFormat:exact==='ground'?loopGroundCatchGraphFormat:exact==='special'?loopSpecialCatchGraphFormat:exact?loopExactCatchGraphFormat:mixed?loopMixedCatchGraphFormat:ownedErrors?loopOwnedErrorGraphFormat:fromSync?asyncFromSyncGraphFormat:asyncIterator?asyncIteratorGraphFormat:custom?resumableIteratorGraphFormat:awaitCatch?loopAwaitCatchFinallyGraphFormat:hasCatch?loopCatchFinallyGraphFormat:awaitInner?loopDoubleAwaitFinallyGraphFormat:nestedCleanup?loopNestedFinallyGraphFormat:awaitCleanup?loopAwaitFinallyGraphFormat:cleanup?loopFinallyGraphFormat:loopGraphFormat,entry,modules:[{url:entry,imports:[],bindings,steps,exports:[],requests:[],namespaceImports:[],effectImports:[]}]}
 }
