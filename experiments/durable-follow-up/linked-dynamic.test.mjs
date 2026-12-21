@@ -460,3 +460,61 @@ test('distinct deferred roots share one intrinsic dependency evaluation, with se
     }
   }finally{globalThis.fetch=saved}
 })
+
+test('deferred intrinsic SCC reuses static condensation: reversed native DFS root changes TDZ into export publication',async()=>{
+  const base=new URL('./lexical-callable-fixtures/intrinsic-condensation/',import.meta.url),entry='./deferred.mjs',target='./entry.mjs'
+  const port={exportRead:{module:entry,export:'latest',type:'number',cell:entry+':latest'}}
+  const compile=source=>lowerLinkedModuleEnvelope(compileStaticGraph(source,entry,{dynamic:'intrinsic-condensation'}))
+  const saved=globalThis.fetch
+  class Endpoint extends RpcTarget { run(request,options){return runLinkedModuleDispatch(request,options)} }
+  globalThis.fetch=(url,init)=>{
+    assert.equal(String(url),'https://fixture.invalid/deferred-condensation')
+    return newHttpBatchRpcResponse(new Request(url,init),new Endpoint())
+  }
+  try{
+    for(const [mode,root] of [['rootsuccess','./right.mjs'],['tailtdz','./left.mjs']]){
+      const source=Object.fromEntries(['deferred','importleft','importright','entry','left','right','external'].map(name=>['./'+name+'.mjs',
+        readFileSync(new URL(mode+'/'+name+'.mjs',base),'utf8')]))
+      const success=mode==='rootsuccess',envelope=compile(source),descriptor=describeLinkedModuleCapability(envelope)
+      assert.equal(descriptor.capability,'portable-linked-module-deferred-intrinsic-condensation/1')
+      assert.equal(descriptor.deferredIntrinsicDag.component.cycleRoot,root)
+      const outer=createLinkedModuleStepper(envelope,port), records=[]
+      for(let step;(step=outer.step());)records.push(step)
+      const inner=createLinkedModuleStepper(lowerLinkedModuleEnvelope(compileStaticGraph(
+        Object.fromEntries(descriptor.deferredIntrinsicDag.members.map(id=>[id,source[id]])),target,{asyncDag:'intrinsic-condensation',namespaces:true})))
+      const jobs=[]
+      for(let step;(step=inner.step());)jobs.push({job:step.job,transitions:step.transitions})
+      const signals=records.flatMap(r=>r.signals), actual=outer.result()
+      assert.deepEqual(signals.filter(s=>s.kind==='intrinsic-import-dag-step').map(({job,transitions})=>({job,transitions})),jobs)
+      assert.deepEqual(actual.trace.filter(([id])=>descriptor.deferredIntrinsicDag.members.includes(id)),inner.result().trace)
+      const start=records.find(r=>r.job.kind==='import-start').after
+      assert.equal(start.modules.find(m=>m.url==='./right.mjs').cycleRoot,root)
+      assert.equal(start.cells.find(c=>c.id==='./left.mjs:value').contents.kind,success?'number':'uninitialized')
+      assert.equal(start.cells.find(c=>c.id===target+':latest').contents.kind,'uninitialized')
+      assert.deepEqual(start.namespaces,[])
+      const end=outer.snapshot(),published=end.cells.find(c=>c.id===target+':latest')
+      assert.equal(end.namespaces.length,success?3:0)
+      assert.equal(records.filter(r=>r.job.kind==='import-start').length,1)
+      assert.equal(signals.filter(s=>s.kind==='evaluation-rejection-caught').length,success?0:3)
+      const terminal=signals.find(s=>s.kind==='intrinsic-import-dag-settled')
+      assert.equal(terminal.status,success?'ok':'ReferenceError')
+      if(!success)assert.equal(terminal.origin,'./right.mjs')
+      const native=JSON.parse(execFileSync('node',['--max-old-space-size=32',fileURLToPath(new URL('native-deferred.mjs',base)),mode],
+        {timeout:2000,maxBuffer:8192,env:{PATH:process.env.PATH}}))
+      assert.deepEqual({trace:actual.trace.map(([,v])=>v),latest:actual.output.value,target:success?published.contents.value:terminal.status},native)
+      assert.deepEqual(await RPC(http('https://fixture.invalid/deferred-condensation')).run({descriptor,envelope},port),actual)
+      const endOfPrefix=Math.min(17,records.length)
+      const replay=replayLinkedModulePrefix(envelope,{format:linkedReplayWitnessFormat,envelope,
+        prefix:JSON.parse(JSON.stringify(records.slice(0,endOfPrefix)))},port)
+      assert.deepEqual(replay.snapshot,records[endOfPrefix-1].after)
+      if(endOfPrefix===records.length)assert.deepEqual(replay.result,actual)
+      else assert.deepEqual(replay.next,records[endOfPrefix])
+      assert.throws(()=>createLinkedModuleStepper(envelope,{...port,fixtureReply:{module:'./right.mjs',fulfilled:true}}),
+        /Invalid export read descriptor/)
+      const forged=structuredClone(descriptor)
+      forged.deferredIntrinsicDag.component.cycleRoot=success?'./left.mjs':'./right.mjs'
+      assert.throws(()=>runLinkedModuleDispatch({descriptor:forged,envelope},port),/descriptor mismatch/)
+      assert.throws(()=>compile({...source,[entry]:"import './right.mjs';\n"+source[entry]}),/Expected two independent/)
+    }
+  }finally{globalThis.fetch=saved}
+})

@@ -1428,3 +1428,17 @@ The adapters intentionally retain distinct outward records. Static exports
 belong to the linked graph; the deferred adapter maps internal completion
 into importer reactions and a per-run namespace/error cache. Neither
 transport options nor a serialized readiness view supplies scheduler inputs.
+
+`dynamic: 'intrinsic-condensation'` admits one deferred target containing
+a closed two-member SCC and a separate intrinsic await, disjoint from the
+static importer graph. The target's ordered requests (not the outer
+entry's DFS, which cannot reach it statically) determine CycleRoot.
+The existing condensation readiness query validates the selected graph;
+`createIntrinsicModuleEvaluation` receives the original cyclic requests
+and executes the same jobs and transitions as static condensation.
+Reversing just the target's first request can change the cyclic import
+read from TDZ to a ready lexical cell. A failed target never initializes
+its own later export and shares one cached ReferenceError identity across
+concurrent/late importers, while successful importers share the published
+namespace. Public replay retains its existing bounded prefix/next-step
+contract, and no host fixture reply or module resolver is introduced.

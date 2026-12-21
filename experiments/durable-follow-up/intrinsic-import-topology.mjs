@@ -15,7 +15,7 @@ export function validIntrinsicImportJoin(entry,target,owners,awaitOwners,reaches
 // The deferred subtree and outer static evaluation cannot share members in
 // this adapter. Admit only the serial two-owner subset of the existing
 // intrinsic DAG evaluator; it excludes concurrent work after rejection.
-export function describeDeferredIntrinsicDag(entry,target,owners,modules){
+export function describeDeferredIntrinsicDag(entry,target,owners,modules,{closedPair=false} = {}){
   if(!Array.isArray(modules))return null
   const byId=new Map(modules.map(m=>[m.url,m]))
   function reachable(start){
@@ -34,8 +34,8 @@ export function describeDeferredIntrinsicDag(entry,target,owners,modules){
   if(!entryGraph||!deferred||!validDeferredImportOwners(entry,target,owners,reaches)||
       [...deferred].some(id=>entryGraph.has(id)))return null
   const subtree=modules.filter(m=>deferred.has(m.url))
-  const readiness=describeIntrinsicDependencyGraph(target,subtree)
-  if(!readiness||readiness.initiallyReady.length!==1||!reaches(readiness.owners[1],readiness.owners[0])||
+  const readiness=describeIntrinsicDependencyGraph(target,subtree,{closedPair})
+  if(!readiness||(!closedPair&&(readiness.initiallyReady.length!==1||!reaches(readiness.owners[1],readiness.owners[0])))||
       subtree.some(m=>m.steps.some(op=>op[0]==='promise-chain-await'&&op[3].length>2)))return null
   return {target,members:subtree.map(m=>m.url),...readiness}
 }
