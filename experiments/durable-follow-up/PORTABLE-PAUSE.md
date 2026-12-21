@@ -575,3 +575,9 @@ record while the current await keeps its PC and writes unchanged.
 Await resumes internally only when the current group has settled.
 Arbitrary bindings, reversed await order, helpers, and loops are not
 admitted. No real fixture effects, cancellation, or custody are implied.
+
+An early rejection of the future overlap group stays in that group's
+record. It does not throw into the current await, change local writes,
+or reach catch until the Function actually awaits the rejected group.
+The native test attaches an observer to avoid host unhandled-rejection
+policy; no such host policy or notification is modeled by this profile.

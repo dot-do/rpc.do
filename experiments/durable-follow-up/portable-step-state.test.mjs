@@ -1965,3 +1965,53 @@ test('overlapping race groups accept future settlement without advancing current
     {result:{kind:'return',value:await expected},observations:tape})
   assert.throws(()=>startSteppedPauseFunction(lowerPause(source.replace('cell = await a','cell = await b'),options),1),/Outside/)
 })
+
+test('future overlap rejection stays latent until its own await and then crosses catch/finally', async () => {
+  const {startSteppedPauseFunction,resumeSteppedPauseFunction}=await import('./portable-step-state.mjs')
+  const source="export async function run(cell){try{const a=Promise.race([pause('x'),pause('y')]), b=Promise.race([pause('x'),pause('y')]);cell = await a; observe(cell); return cell + await b;}catch{observe(cell + 10);return cell + 20;}finally{observe(await pause('cleanup'));}}"
+  const plan=clone(lowerPause(source,{functionPort:true,settledAwait:true}))
+  const requests=[], tape=[]
+  const pause=label=>new Promise((resolve,reject)=>requests.push({label,resolve,reject}))
+  const native=async(cell)=>{
+    try {
+      const a=Promise.race([pause('x'),pause('y')]), b=Promise.race([pause('x'),pause('y')])
+      // Only the native oracle observes host-dependent unhandled rejection.
+      void b.catch(()=>{})
+      cell=await a;tape.push(cell);return cell+await b
+    }catch(error){assert.equal(error,'future');tape.push(cell+10);return cell+20}
+    finally{tape.push(await pause('cleanup'))}
+  }
+  const expected=native(1)
+  const first=startSteppedPauseFunction(plan,1)
+  requests[3].reject('future')
+  const future={step:first.requests[3].step,kind:'reject',value:'future'}
+  const pending=resumeSteppedPauseFunction(plan,clone(first.checkpoint),future)
+  assert.deepEqual([pending.step,pending.requests],[first.step,first.requests.slice(0,2)])
+  assert.deepEqual(pending.checkpoint.tape,[])
+  assert.deepEqual(pending.checkpoint.cells,{entry:1})
+  assert.equal(pending.checkpoint.frame.phase,'body')
+  assert.equal(pending.checkpoint.pending,null)
+  assert.throws(()=>resumeSteppedPauseFunction(plan,clone(pending.checkpoint),future),/Outside/)
+  const current={step:pending.requests[0].step,kind:'resolve',value:5}
+  let state=stepExplicitState(plan,clone(pending.checkpoint),current).state
+  let caught=false, cleanup
+  for(let i=0;i<50;i++){
+    if(state.frame.reaction?.settled.kind==='reject'){
+      assert.deepEqual(state.frame.reaction.settled,{kind:'reject',value:'future'})
+      assert.deepEqual(state.tape,[5])
+      assert.throws(()=>stepExplicitState(plan,clone(state),future),/Outside/)
+      caught=true
+    }
+    const next=stepExplicitState(plan,clone(state))
+    if(next.kind==='pause'){cleanup=next;break}
+    state=next.state
+  }
+  assert(caught)
+  assert.equal(cleanup?.label,'cleanup')
+  assert.deepEqual(cleanup.state.tape,[5,15])
+  requests[0].resolve(5)
+  for(let i=0;i<15&&requests.length<5;i++) await Promise.resolve()
+  requests[4].resolve(9)
+  assert.deepEqual(resumeSteppedPauseFunction(plan,clone(cleanup.state),{step:cleanup.step,kind:'resolve',value:9}),
+    {result:{kind:'return',value:await expected},observations:tape})
+})
