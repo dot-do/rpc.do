@@ -329,3 +329,38 @@ checks, and capture commit; caller-supplied graphs do not grant
 anything. Source compiler artifacts and their capability strings
 remain unchanged. The handler-stack routes remain explicit separate
 transitions, not part of this consolidation.
+
+### Finite continuation step obligations
+
+Nested handler routes and loop-finally now use the same
+closureContinuationGraph / stepClosureContinuation boundary as
+linear, guarded, and loop control. Specialized pure operators still
+calculate typed handler completions; they do not choose an unchecked
+scheduler target. Incoming stack identities and the executing handler
+are checked against the node. Handler bodies are re-derived from
+admitted source-linked data, not inspection. Legacy one-level
+catch/finally readers keep their previous path and wire formats.
+
+Candidate inductive invariant for the modeled routes (not a proof):
+
+1. Base: the admitted tree binds every scalar read, literal and update.
+   Normalize to entry site 1, occurrence 1, budget B at most 6, and
+   the exact lexical handler stack of depth at most 2.
+   Argument is immutable; the private local initializes once.
+2. Suspended state: the owned invocation has exactly one outstanding
+   site and occurrence for these single-body routes. The site is a node,
+   occurrence is in [1,B], and the live stack and executing handler are
+   the site-derived suffix and instruction. Frame data grants no authority.
+3. Step: only a matching scalar fixture event may resume. The reducer
+   preserves the private scalar type, pops scopes from the inside,
+   skips catch on normal completion, and returns a terminal completion
+   or an admitted successor with strictly decreased remaining fuel.
+   Loop backedges reinstall the iteration handler only after cleanup.
+4. Publication: a nonterminal step cannot publish an export or commit
+   a captured-cell result. A terminal completion allows one owned caller
+   reaction; only success writes the output. Rechecking a prefix derives
+   the same local and stack from admitted input and fixture script, not
+   restoration.
+
+Native differential fixtures check both old handler profiles and a
+new authored nested pair of overriding cleanup returns.

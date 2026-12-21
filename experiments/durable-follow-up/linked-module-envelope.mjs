@@ -1,4 +1,4 @@
-import { isClosureDelta, closureNumber, stepClosureAddition, normalizeClosureDelta, initializeClosureLocal, closureStageBindings, stepClosureCleanup, stepClosureCatch, stepClosureCatchFinally, stepNestedClosureHandlers, closureHandlerStack, loopClosureHandlerStack, stepLoopClosureFinally, closureControlGraph, stepClosureControl } from './closure-transition.mjs'
+import { isClosureDelta, closureNumber, stepClosureAddition, normalizeClosureDelta, initializeClosureLocal, closureStageBindings, stepClosureCleanup, stepClosureCatch, stepClosureCatchFinally, closureHandlerStack, loopClosureHandlerStack, closureContinuationGraph, stepClosureContinuation } from './closure-transition.mjs'
 import { jsonImportFormat, prepareJsonImportHost, linkedJsonNamespacePolicy, prepareNamespaceJsonHost } from './json-import.mjs'
 import { createImportMetaRegistry } from './import-meta.mjs'
 import { moduleScalarType, describeModuleScalar } from './module-scalar.mjs'
@@ -664,9 +664,10 @@ function admit(envelope) {
   const loop = loopFinally || stagedDelta?.[0] === 'loop-local-program' ? stagedDelta[6][1] : null
   const joins = stagedDelta?.[0] === 'join-branch-local-program'
   const branch = joins || stagedDelta?.[0] === 'branch-local-program'
-  const controlGraph = stagedDelta ? closureControlGraph(stagedDelta) : null
+  const continuation = stagedDelta ? closureContinuationGraph(stagedDelta) : null
+  const controlGraph = continuation?.family === 'local-control' ? continuation : null
   const stagedClosure = stagedSites.length ? {
-    ...stagedSites[0], ...(controlGraph ? { controlGraph, delta: stagedDelta } : {}), stages: loopFinally ? loop * 2 : loop ?? (handledFinally ? 3 : cleanup || catcher ? 2 : joins ? 3 : branch ? 2 : closureStageBindings(stagedDelta).length + 1),
+    ...stagedSites[0], ...(continuation ? { continuation } : {}), ...(controlGraph ? { controlGraph, delta: stagedDelta } : {}), stages: loopFinally ? loop * 2 : loop ?? (handledFinally ? 3 : cleanup || catcher ? 2 : joins ? 3 : branch ? 2 : closureStageBindings(stagedDelta).length + 1),
     ...(joins ? { joins, sites: true } : {}),
     ...(catcher ? { catcher, handledFinally, nestedHandlers, nestedFinally, sites: true, delta: stagedDelta } : {}),
     ...(cleanup ? { cleanup, cleanupReturn, sites: true, delta: stagedDelta,
@@ -878,8 +879,8 @@ export function createLinkedModuleStepper(envelope, options = undefined) {
       if (stagedClosure) {
         if (stagedClosure.nestedHandlers || stagedClosure.loopFinally) {
           const argument = modules.get(stagedClosure.owner).m.steps.find(([tag]) => tag === 'async-closure-write')[3]
-          const effect = (stagedClosure.loopFinally ? stepLoopClosureFinally : stepNestedClosureHandlers)(stagedClosure.delta,
-            { site: liveSite, argument, retained, caught: pending, fulfillment: reply.fulfilled, reply: reply.value, stack, handler, iteration })
+          const effect = stepClosureContinuation(stagedClosure.delta, { site: liveSite, occurrence: stageEligible,
+            argument, local: retained, caught: pending, fulfilled: reply.fulfilled, reply: reply.value, stack, handler, iteration })
           iteration = effect.iteration ?? iteration
           liveSite = effect.next
           retained = effect.local
@@ -896,7 +897,7 @@ export function createLinkedModuleStepper(envelope, options = undefined) {
           liveSite = stageEligible
         } else if (stagedClosure.controlGraph) {
           const argument = modules.get(stagedClosure.owner).m.steps.find(([tag]) => tag === 'async-closure-write')[3]
-          const step = stepClosureControl(stagedClosure.delta, { site: liveSite ?? stageEligible,
+          const step = stepClosureContinuation(stagedClosure.delta, { site: liveSite ?? stageEligible,
             occurrence: stageEligible, argument, local: retained, fulfilled: reply.fulfilled, reply: reply.value })
           liveSite = step.next
           retained = step.local
@@ -1282,8 +1283,8 @@ export function createLinkedModuleStepper(envelope, options = undefined) {
         (!(parallelAsyncClosures || stagedClosure) || job.closure === frame.cell &&
           job.occurrence === (frame.occurrence ?? 1)) && (!stagedClosure?.sites || job.site === frame.site), 'Inactive async closure frame')
       if (stagedClosure?.loopFinally) {
-        const effect = stepLoopClosureFinally(stagedClosure.delta, { site: frame.site, argument: frame.argument,
-          retained: frame.retained, caught: frame.bodyCompletion, fulfillment: job.fulfilled, reply: job.value,
+        const effect = stepClosureContinuation(stagedClosure.delta, { site: frame.site, occurrence: frame.occurrence, argument: frame.argument,
+          local: frame.retained, caught: frame.bodyCompletion, fulfilled: job.fulfilled, reply: job.value,
           stack: frame.handlers, handler: frame.handler, iteration: frame.iteration })
         frame.retained = effect.local
         frame.handlers = effect.stack
@@ -1306,10 +1307,13 @@ export function createLinkedModuleStepper(envelope, options = undefined) {
           enqueue({ kind: 'resume-async-closure-caller', url, closure: frame.cell, occurrence: frame.occurrence, site: frame.site })
         }
       } else if (stagedClosure?.catcher) {
-        const effect = (stagedClosure.nestedHandlers ? stepNestedClosureHandlers : stagedClosure.handledFinally ? stepClosureCatchFinally : stepClosureCatch)(stagedClosure.delta, {
-          site: frame.site, argument: frame.argument,
-          retained: frame.retained, caught: frame.bodyCompletion, fulfillment: job.fulfilled, reply: job.value,
-          ...(stagedClosure.nestedHandlers ? { stack: frame.handlers, handler: frame.handler } : {}) })
+        const effect = stagedClosure.nestedHandlers ? stepClosureContinuation(stagedClosure.delta, {
+          site: frame.site, occurrence: frame.occurrence, argument: frame.argument, local: frame.retained,
+          caught: frame.bodyCompletion, fulfilled: job.fulfilled, reply: job.value, stack: frame.handlers, handler: frame.handler,
+        }) : (stagedClosure.handledFinally ? stepClosureCatchFinally : stepClosureCatch)(stagedClosure.delta, {
+          site: frame.site, argument: frame.argument, retained: frame.retained, caught: frame.bodyCompletion,
+          fulfillment: job.fulfilled, reply: job.value,
+        })
         if (effect.local !== undefined) frame.retained = effect.local
         if (stagedClosure.nestedHandlers) { frame.handlers = effect.stack; frame.handler = effect.handler }
         if (effect.next) {
@@ -1350,7 +1354,7 @@ export function createLinkedModuleStepper(envelope, options = undefined) {
         }
       } else {
         const before = frame.retained
-        const outcome = stagedClosure?.controlGraph ? stepClosureControl(stagedClosure.delta, {
+        const outcome = stagedClosure?.controlGraph ? stepClosureContinuation(stagedClosure.delta, {
           site: frame.site ?? frame.occurrence, occurrence: frame.occurrence, argument: frame.argument,
           local: before, fulfilled: job.fulfilled, reply: job.value,
         }) : null

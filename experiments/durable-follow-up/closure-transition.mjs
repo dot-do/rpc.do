@@ -416,3 +416,48 @@ export function stepClosureControl(delta, { site, occurrence, argument, local, f
   if (edge.target !== null && occurrence >= graph.budget) throw Error('Closure graph fuel exhausted')
   return { next: edge.target, local: value, apply: edge.apply ?? !controlled, selected, action }
 }
+
+// One finite continuation contract for checked local control and the
+// two admitted handler-stack families. Topology is re-derived from
+// source-linked data; no caller provides an executable graph.
+export function closureContinuationGraph(delta) {
+  const control = closureControlGraph(delta)
+  if (control) return { ...control, family: 'local-control', maximumHandlerDepth: 0 }
+  const model = normalizeClosureDelta(delta)
+  if (model?.nested) return {
+    version: 1, family: 'nested-handlers', entry: 1, budget: 3, maximumHandlerDepth: 2,
+    sites: [{ id: 1, successors: [2] }, { id: 2, successors: [3, null] }, { id: 3, successors: [null] }],
+  }
+  if (model?.loopFinally) return {
+    version: 1, family: 'loop-handlers', entry: 1, budget: model.loop * 2, maximumHandlerDepth: 1,
+    sites: [{ id: 1, successors: [2] }, { id: 2, successors: [1, null] }],
+  }
+  return null
+}
+export function stepClosureContinuation(delta, input) {
+  const graph = closureContinuationGraph(delta), node = graph?.sites.find(({ id }) => id === input?.site)
+  if (!node || !Number.isInteger(input.occurrence) || input.occurrence < 1 || input.occurrence > graph.budget) {
+    throw Error('Invalid owned continuation graph step')
+  }
+  if (graph.family === 'local-control') {
+    const effect = stepClosureControl(delta, input)
+    return { ...effect, kind: effect.next === null ? 'complete' : 'resume' }
+  }
+  const canonical = graph.family === 'nested-handlers' ? closureHandlerStack(delta) : loopClosureHandlerStack(delta)
+  const { stack, handler } = input
+  const names = (values) => values.map(({ kind, site, scope }) => kind + ':' + site + ':' + scope).join(',')
+  const expectedStack = canonical.filter(({ site }) => site > input.site)
+  if (!Array.isArray(stack) || stack.length > graph.maximumHandlerDepth || names(stack) !== names(expectedStack) ||
+      input.site !== 1 && (!handler || names([handler]) !== names(canonical.filter(({ site }) => site === input.site))) ||
+      input.site === 1 && handler) throw Error('Invalid owned handler graph state')
+  // Recover instruction bodies from the admitted graph, never from a
+  // snapshot's copies of stack/cursor records.
+  const request = { ...input, retained: input.local, fulfillment: input.fulfilled, stack: expectedStack,
+    handler: canonical.find(({ site }) => site === input.site) }
+  const effect = graph.family === 'nested-handlers' ? stepNestedClosureHandlers(delta, request) : stepLoopClosureFinally(delta, request)
+  if (!node.successors.includes(effect.next) || effect.next !== null && input.occurrence >= graph.budget ||
+      effect.stack.length > graph.maximumHandlerDepth || !Number.isSafeInteger(effect.local)) {
+    throw Error('Invalid derived handler graph transition')
+  }
+  return { ...effect, kind: effect.next === null ? 'complete' : 'resume' }
+}

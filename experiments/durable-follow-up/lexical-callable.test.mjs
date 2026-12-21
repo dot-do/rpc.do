@@ -3,7 +3,7 @@ import { readFileSync } from 'node:fs'
 import { fileURLToPath } from 'node:url'
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { stepClosureAddition, normalizeClosureDelta, closureControlGraph, stepClosureControl } from './closure-transition.mjs'
+import { stepClosureAddition, normalizeClosureDelta, closureControlGraph, stepClosureControl, closureContinuationGraph, stepClosureContinuation, closureHandlerStack } from './closure-transition.mjs'
 import { RpcTarget, newHttpBatchRpcResponse } from 'capnweb'
 import { RPC } from '../../src/index.ts'
 import { http } from '../../src/transports.ts'
@@ -1156,4 +1156,45 @@ test('same checked graph composes loop backedge, guarded continue and an ordered
   assert.deepEqual(replayLinkedModulePrefix(envelope, { format: linkedReplayWitnessFormat, envelope, prefix }, options).next, records[5])
   assert.throws(() => stepClosureControl(delta, { site: 1, occurrence: 4, argument: 2, local: 12, fulfilled: true, reply: 1 }), /graph step/)
   assert.throws(() => stepClosureControl(delta, { site: 2, occurrence: 1, argument: 2, local: 3, fulfilled: true, reply: 1 }), /graph step/)
+})
+
+test('finite graph handles two awaited cleanup returns without bypassing the outer continuation', () => {
+  const files = new URL('./lexical-callable-fixtures/handler-composition/', import.meta.url)
+  const entry = './entry.mjs', owner = './producer.mjs'
+  const sources = Object.fromEntries(['entry', 'producer', 'barrel', 'side'].map(name => ['./' + name + '.mjs',
+    readFileSync(new URL(name + '.mjs', files), 'utf8')]))
+  const paired = compileNamespaceSourceMapping(sources, entry), { envelope } = paired
+  const delta = envelope.modules.find(({ url }) => url === owner).steps
+    .find(([, , op]) => op?.[0] === 'factory-create')[2][2]
+  assert.deepEqual(closureContinuationGraph(delta), { version: 1, family: 'nested-handlers', entry: 1, budget: 3,
+    maximumHandlerDepth: 2, sites: [{ id: 1, successors: [2] }, { id: 2, successors: [3, null] },
+      { id: 3, successors: [null] }] })
+  const bad = closureHandlerStack(delta)
+  bad.reverse()
+  assert.throws(() => stepClosureContinuation(delta, { site: 1, occurrence: 1, argument: 2, local: 3,
+    fulfilled: true, reply: 4, stack: bad }), /handler graph state/)
+  const exportRead = { module: entry, export: 'latest', type: 'number', cell: entry + ':latest' }
+  for (const mode of ['throw', 'inner-reject', 'outer-reject']) {
+    const fixtureReplies = [1, 2, 3].map(site => {
+      const fulfilled = !(mode === 'inner-reject' && site === 2 || mode === 'outer-reject' && site === 3)
+      return { owner, occurrence: site, site, fulfilled, value: fulfilled ? [4, 5, 2][site - 1] : site === 2 ? 11 : 13 }
+    })
+    const options = { exportRead, fixtureReplies }, machine = createLinkedModuleStepper(envelope, options), records = []
+    for (let r; (r = machine.step());) records.push(r)
+    const result = machine.result(), observations = [], checkpoints = []
+    for (const { job, signals } of records) {
+      if (job.kind === 'deliver-namespace-fixture') checkpoints.push([...observations])
+      observations.push(...signals.filter(({ kind }) => kind === 'observe').map(({ value }) => value.value))
+    }
+    const native = JSON.parse(execFileSync('node', ['--max-old-space-size=32',
+      fileURLToPath(new URL('native.mjs', files)), mode],
+    { timeout: 2000, maxBuffer: 8192, env: { PATH: process.env.PATH } }))
+    assert.deepEqual({ checkpoints, trace: result.trace.map(([, value]) => value), awaits: checkpoints.length,
+      ...(result.output ? { latest: result.output.value } : { reason: result.completion.value }) }, native)
+    assert.deepEqual(records[4].after.asyncClosureFrames[0].bodyCompletion, mode === 'inner-reject' ?
+      { kind: 'fixture-rejection', site: 2, value: 11 } : { kind: 'return', value: 8 })
+    assert.equal(result.output?.value, mode === 'outer-reject' ? undefined : 6)
+    const witness = { format: linkedReplayWitnessFormat, envelope, prefix: records.slice(0, 5) }
+    assert.deepEqual(replayLinkedModulePrefix(envelope, witness, options).next, records[5])
+  }
 })
