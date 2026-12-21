@@ -578,3 +578,26 @@ test('Object.fromEntries consumes bounded pairs, updates duplicate in place, and
  const forged=structuredClone(artifact);forged.entries[0]=['foreign',0,3]
  assert.throws(()=>runFromEntries(forged),/Outside/)
 })
+
+test('Object.entries and values snapshot own strings but read later descriptors live',async()=>{
+ const {lowerObjectEnumeration,runObjectEnumeration}=await import('./portable-accessor.mjs')
+ const source=`export function run(pairs){
+   const local=Symbol('local');
+   const o={z:1,get gate(){observe('get');delete this.later;this.added=9;return 7;},later:3,'2':4,[local]:8};
+   Object.defineProperty(o,'hidden',{value:6});
+   const projected=pairs?Object.entries(o):Object.values(o);
+   return [projected,Object.keys(o),Object.hasOwn(o,'later'),Object.hasOwn(o,'added')];
+ }`
+ function native(pairs){
+  const trace=[]
+  const local=Symbol('local')
+  const o={z:1,get gate(){trace.push('get');delete this.later;this.added=9;return 7},later:3,'2':4,[local]:8}
+  Object.defineProperty(o,'hidden',{value:6})
+  const projected=pairs?Object.entries(o):Object.values(o)
+  return {trace,result:[projected,Object.keys(o),Object.hasOwn(o,'later'),Object.hasOwn(o,'added')]}
+ }
+ const artifact=JSON.parse(JSON.stringify(lowerObjectEnumeration(source)))
+ for(const pairs of [true,false])assert.deepEqual(runObjectEnumeration(artifact,pairs),native(pairs))
+ assert.throws(()=>lowerObjectEnumeration(source.replace('delete this.later','delete foreign.later')),/Outside/)
+ assert.throws(()=>runObjectEnumeration(artifact,0),/Outside/)
+})

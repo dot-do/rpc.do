@@ -969,15 +969,19 @@ export function lowerObjectSpread(source){
   return Object.freeze({format:spreadFormat,...Object.fromEntries(spreadFields.map((k,i)=>[k,numbers[i]]))})
 }
 
-// CopyDataProperties orders own keys, filters descriptors, then reads
-// from source and creates target data; it does not use target Set.
-function copyOwnData(source,target,invoke){
-  for(const key of source('ownKeys')){
-    const d=source('inspect',key)
-    if(!d?.enumerable)continue
+// Snapshot key order once, but inspect and read each descriptor live.
+// Writes by admitted getters can affect later reads, not the key snapshot.
+function visitEnumerableOwn(source,includeSymbols,invoke,visit){
+  const keys=source(includeSymbols?'ownKeys':'names')
+  for(const key of keys){
+    if(!source('inspect',key)?.enumerable)continue
     const read=source('read',key)
-    target('create-data',key,read.kind==='invoke'?invoke(read):read.value)
+    visit(key,read.kind==='invoke'?invoke(read):read.value)
   }
+}
+// CopyDataProperties creates target data without using target Set.
+function copyOwnData(source,target,invoke){
+  visitEnumerableOwn(source,true,invoke,(key,value)=>target('create-data',key,value))
 }
 
 export function runObjectSpread(artifact){
@@ -1204,4 +1208,56 @@ export function runFromEntries(artifact){
   return [step('keys'),step('ownKeys').map(key=>key===local?'local':key),read('z'),read(local),
     step('has','__proto__'),read('__proto__'),descriptor.writable,descriptor.enumerable,descriptor.configurable,
     result.prototype===ordinaryPrototype]
+}
+
+const enumerationFormat='portable-object-enumeration/1'
+const enumerationGrammar=parse(`export function run(pairs){
+  const local=Symbol('local');
+  const o={z:0,get gate(){observe('get');delete this.later;this.added=0;return 0;},later:0,'2':0,[local]:0};
+  Object.defineProperty(o,'hidden',{value:0});
+  const projected=pairs?Object.entries(o):Object.values(o);
+  return [projected,Object.keys(o),Object.hasOwn(o,'later'),Object.hasOwn(o,'added')];
+}`)
+const enumerationFields=['z','added','returned','later','index','symbol','hidden']
+
+export function lowerObjectEnumeration(source){
+  need(typeof source==='string'&&source.length<=950)
+  const file=parse(source),values=[]
+  function compare(want,got){
+    need(want.kind===got.kind)
+    if(ts.isNumericLiteral(want)){
+      need(/^(0|[1-9][0-9]{0,2})$/.test(got.getText()))
+      values.push(Number(got.text))
+      return
+    }
+    if(ts.isIdentifier(want)||ts.isStringLiteral(want))need(want.text===got.text)
+    const a=want.getChildren(enumerationGrammar),b=got.getChildren(file)
+    need(a.length===b.length)
+    for(let i=0;i<a.length;i++)compare(a[i],b[i])
+  }
+  compare(enumerationGrammar,file)
+  return Object.freeze({format:enumerationFormat,...Object.fromEntries(enumerationFields.map((k,i)=>[k,values[i]]))})
+}
+
+export function runObjectEnumeration(artifact,pairs){
+  const p=copy(artifact)
+  need(exact(p,[...enumerationFields,'format'].sort().join(','))&&p.format===enumerationFormat&&
+    enumerationFields.every(k=>integer(p[k])&&p[k]>=0&&p[k]<=999)&&typeof pairs==='boolean')
+  const object=ownMachine(ownState(0)),local=runSymbolScope().local('local')
+  const getter={kind:'function',op:'delete-then-add'}
+  object('create-data','z',p.z)
+  object('define','gate',{kind:'accessor',getter,configurable:true,enumerable:true})
+  object('create-data','later',p.later)
+  object('create-data','2',p.index)
+  object('create-data',local,p.symbol)
+  object('define','hidden',{kind:'data',value:p.hidden,writable:false,configurable:false,enumerable:false})
+  const trace=[],projected=[]
+  visitEnumerableOwn(object,false,(effect)=>{
+    need(effect.recipe===getter&&effect.receiver===0)
+    trace.push('get')
+    need(object('delete','later').kind==='normal')
+    need(object('write','added',p.added).kind==='normal')
+    return p.returned
+  },(key,value)=>projected.push(pairs?[key,value]:value))
+  return {trace,result:[projected,object('keys'),object('has','later'),object('has','added')]}
 }
