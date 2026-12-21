@@ -13763,3 +13763,87 @@ test('typed lexical assignment completes RHS effect before write and copied read
     assert.deepEqual(published,['original','modified','local-call','expression-call','ordinary'])
   }finally{globalThis.fetch=save}
 })
+
+test('lexical shadow restores the outer cell and rejects unsupported TDZ before wire effects',async()=>{
+  const {execFileSync}=await import('node:child_process')
+  const {compileNamespaceSourceMapping:compile}=await load('local-shadow-wire/linked-source-manifest.mjs')
+  const reader=await load('local-shadow-wire/linked-module-envelope.mjs')
+  const entry='./entry.mjs',exportRead={module:entry,export:'latest',cell:entry+':latest',type:'number'}
+  const read=(prefix,fixture)=>Object.fromEntries(['entry','side'].map(name=>['./'+name+'.mjs',
+    readFileSync(resolve(root,prefix,'lexical-callable-fixtures',fixture,name+'.mjs'),'utf8')]))
+  const original=read('local-shadow-wire','local-shadow')
+  const modified={...original,[entry]:original[entry].replaceAll(/\bvalue\b/g,'held')}
+  const lanes=new Map([['original',compile(original,entry).envelope],['modified',compile(modified,entry).envelope]])
+  assert.notDeepEqual(lanes.get('original'),lanes.get('modified'))
+  const capability=reader.requiredLinkedEnvelopeCapability(lanes.get('original'))
+  assert.match(capability,/\+bounded-lexical-shadow\+bounded-lexical-binding\+/)
+  assert.equal(reader.requiredLinkedEnvelopeCapability(lanes.get('modified')),capability)
+  const forged=structuredClone(lanes.get('original'))
+  const body=forged.modules.find(({url})=>url===entry).steps.find(op=>op[1]===entry+':f')[2][1]
+  body[3][1][2]=['local','value']
+  assert.throws(()=>reader.createLinkedModuleStepper(forged,{exportRead}),/linked defining callable declaration/)
+  const tdzSource=readFileSync(resolve(root,'local-shadow-wire/lexical-callable-fixtures/local-shadow/tdz.mjs'),'utf8')
+  assert.throws(()=>compile({...original,[entry]:tdzSource},entry),/Shadowed local used before initialization/)
+  const legacy=new Map()
+  for(const [prefix,fixture] of [['local-set-wire','local-set'],['local-call-wire','local-call'],['expression-call-wire','expression-call']]){
+    const old=await load(prefix+'/linked-module-envelope.mjs')
+    const {compileNamespaceSourceMapping:oldCompile}=await load(prefix+'/linked-source-manifest.mjs')
+    const source=read(prefix,fixture),compiled=oldCompile(source,entry)
+    assert.equal(JSON.stringify(compile(source,entry)),JSON.stringify(compiled))
+    legacy.set(fixture,{artifact:compiled.envelope,capability:old.requiredLinkedEnvelopeCapability(compiled.envelope),
+      expected:old.runLinkedModuleEnvelope(compiled.envelope,{exportRead})})
+  }
+  const published=[]
+  class Endpoint extends RpcTarget{
+    run(owner,requested,artifact,...extra){
+      assert.equal(extra.length,0,'no caller callable or mode')
+      const lane=legacy.get(owner)??{artifact:lanes.get(owner),capability}
+      assert(lane.artifact&&requested===lane.capability,'wrong local-shadow reader or owner')
+      assert.deepEqual(artifact,lane.artifact,'wrong registered local-shadow artifact')
+      const machine=reader.createLinkedModuleStepper(lane.artifact,{exportRead}),ordered=[]
+      for(let step;(step=machine.step());)
+        for(const signal of step.signals)if(signal.kind==='bounded-ordinary-call')
+          ordered.push(signal.events.filter(([kind])=>['observe','set-local','initialize-local'].includes(kind))
+            .map(([kind,owner,...rest])=>[kind,owner.split(':')[1],...rest]))
+      if(lanes.has(owner)){
+        const chosen=owner==='original'?'value':'held'
+        assert.deepEqual(ordered,[1,2,0].map(n=>[
+          ['observe','g',n+1],['initialize-local','f',chosen,n+6],['observe','h',n+2],
+          ['initialize-local','f',chosen,n+11],['observe','g',n+12],['observe','h',n+6],
+        ]))
+      }
+      const output=machine.result()
+      published.push(owner)
+      return {trace:output.trace.map(([,value])=>value),latest:output.output.value}
+    }
+  }
+  const opts={timeout:2000,maxBuffer:8192,env:{PATH:process.env.PATH}},endpoint=new Endpoint()
+  const nativeRun=mode=>JSON.parse(execFileSync('node',['--max-old-space-size=32',
+    resolve(root,'local-shadow-wire/lexical-callable-fixtures/local-shadow/native.mjs'),mode],opts))
+  const native=nativeRun('ok')
+  assert.deepEqual(nativeRun('tdz'),{error:'ReferenceError',trace:[9,2]})
+  const alternate=JSON.parse(execFileSync('node',['--max-old-space-size=32','-e',
+    'const trace=[9],observe=x=>trace.push(x),g=n=>{observe(n);return n+5},h=n=>{observe(n);return n+9},f=n=>{let held=g(n+1);{let held=h(n+2);g(held+1)}return h(held+0)};observe(f(1));observe(f(2));console.log(JSON.stringify({trace,latest:f(0)}))'],opts))
+  assert.equal(native.latest,alternate.latest)
+  assert.deepEqual(native,alternate)
+  const save=globalThis.fetch;let requests=0
+  globalThis.fetch=(url,init)=>{requests++;return newHttpBatchRpcResponse(new Request(url,init),endpoint)}
+  try{
+    const rpc=RPC(http('https://fixture.invalid/typed-local-shadow'))
+    await assert.rejects(async()=>rpc.run('original',capability,forged),/wrong registered local-shadow artifact/)
+    await assert.rejects(async()=>rpc.run('original',capability,lanes.get('modified')),/wrong registered local-shadow artifact/)
+    await assert.rejects(async()=>rpc.run('original',legacy.get('expression-call').capability,lanes.get('original')),/wrong local-shadow reader/)
+    await assert.rejects(async()=>rpc.run('original',capability,lanes.get('original'),{order:'reverse'}),/no caller callable or mode/)
+    assert.deepEqual(published,[])
+    const before=requests
+    const received=copy(await Promise.all([...lanes].map(([name,plan])=>rpc.run(name,capability,plan))
+      .concat([...legacy].map(([name,lane])=>rpc.run(name,lane.capability,lane.artifact)))))
+    assert.equal(requests-before,1)
+    assert.deepEqual(received,[native,alternate,...[...legacy.values()].map(({expected})=>({
+      trace:expected.trace.map(([,value])=>value),latest:expected.output.value,
+    }))])
+    assert.deepEqual(received[0].trace,[9,2,3,13,7,16,3,4,14,8,17,1,2,12,6])
+    assert.deepEqual(received[1].trace,[9,2,3,13,7,16,3,4,14,8,17,1,2,12,6])
+    assert.deepEqual(published,['original','modified','local-set','local-call','expression-call'])
+  }finally{globalThis.fetch=save}
+})

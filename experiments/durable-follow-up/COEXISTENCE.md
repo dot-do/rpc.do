@@ -1760,3 +1760,14 @@ match native JavaScript. Immutable assignment and malformed trees fail
 admission; an equivalent renamed artifact can run only in its own
 registration. Earlier lexical binding and ordinary-call artifacts remain
 byte-identical with equal projected outcomes in the same mixed batch.
+
+### Lexical shadowing and restoration
+
+Pin `18dfc2a105f9f0515d733d5db090f0de2a5a7424`. Separate numeric cells
+with the same spelling initialize in order. Reads in the inner block
+use the inner cell and reads after the block use the unchanged outer
+cell. Native tests for original and renamed sources agree with both
+registered wire runs. Native self-reference throws ReferenceError after
+earlier effects; the bounded compiler instead rejects it before any
+execution. A malformed attempt on the wire publishes nothing. Earlier
+call and mutation readers coexist and retain exact artifacts.
