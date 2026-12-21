@@ -719,26 +719,59 @@ export function compileStaticGraph(sources, entry, { asyncDag = false, reexports
             emit([dynamic === 'caught' || dynamic === 'branches' ? 'dynamic-import-catch' : 'dynamic-import', n, call.arguments[0].text])
           } else {
             if (namespaceGraph && lexical === ts.NodeFlags.Const && ts.isArrowFunction(initializer) &&
+                initializer.parameters.length === 1 && ts.isBlock(initializer.body) && !initializer.modifiers?.length) {
+              const parameter = initializer.parameters[0], [first, last] = initializer.body.statements
+              const call = first && ts.isExpressionStatement(first) && first.expression
+              const tail = last && ts.isReturnStatement(last) && last.expression
+              check(initializer.body.statements.length === 2 && !initializer.type && !initializer.typeParameters &&
+                ts.isIdentifier(parameter.name) && !reserved(parameter.name.text) && !parameter.dotDotDotToken &&
+                !parameter.initializer && !parameter.type && !parameter.questionToken && !parameter.modifiers?.length &&
+                call && ts.isCallExpression(call) && !call.questionDotToken && !call.typeArguments &&
+                ts.isIdentifier(call.expression) && call.expression.text === 'observe' && call.arguments.length === 1 &&
+                ts.isIdentifier(call.arguments[0]) && call.arguments[0].text === parameter.name.text &&
+                tail && ts.isBinaryExpression(tail) && tail.operatorToken.kind === ts.SyntaxKind.PlusToken &&
+                ts.isIdentifier(tail.left) && tail.left.text === parameter.name.text && ts.isNumericLiteral(tail.right),
+              'Expected bounded observable leaf')
+              bindings.push([n, false, modifiers.length !== 0])
+              emit(['eval-default-callable', ['bounded-ordinary-leaf', value(tail.right)[1], true], n])
+              continue
+            }
+            if (namespaceGraph && lexical === ts.NodeFlags.Const && ts.isArrowFunction(initializer) &&
                 initializer.parameters.length === 1 && ts.isBinaryExpression(initializer.body) && !initializer.modifiers?.length) {
               const parameter = initializer.parameters[0], expr = initializer.body
               check(!initializer.type && !initializer.typeParameters && ts.isIdentifier(parameter.name) && parameter.name.text !== n &&
                 !parameter.dotDotDotToken && !parameter.initializer && !parameter.type && !parameter.questionToken &&
                 !parameter.modifiers?.length && expr.operatorToken.kind === ts.SyntaxKind.PlusToken, 'Expected bounded ordinary callable')
-              const before = ts.isNumericLiteral(expr.left), literal = before ? expr.left : expr.right
-              const operand = before ? expr.right : expr.left
+              function unwrapObservation(node) {
+                const comma = ts.isParenthesizedExpression(node) && node.expression
+                if (!comma || !ts.isBinaryExpression(comma) || comma.operatorToken.kind !== ts.SyntaxKind.CommaToken) return { node }
+                const call = comma.left
+                check(!reserved(parameter.name.text) && ts.isCallExpression(call) && !call.questionDotToken && !call.typeArguments &&
+                  ts.isIdentifier(call.expression) && call.expression.text === 'observe' && call.arguments.length === 1 &&
+                  ts.isNumericLiteral(call.arguments[0]), 'Expected scalar observation sequence')
+                return { node: comma.right, observed: value(call.arguments[0])[1] }
+              }
+              const left = unwrapObservation(expr.left), right = unwrapObservation(expr.right)
+              const before = ts.isNumericLiteral(left.node), literalPart = before ? left : right
+              const operandPart = before ? right : left
+              const literal = literalPart.node, operand = operandPart.node
+              check(operandPart.observed === undefined, 'Expected observation only on literal or argument')
+
               check(ts.isNumericLiteral(literal), 'Expected a bounded literal operand')
               let descriptor
-              if (!before && ts.isIdentifier(operand) && operand.text === parameter.name.text) {
+              if (!before && literalPart.observed === undefined && ts.isIdentifier(operand) && operand.text === parameter.name.text) {
                 descriptor = ['bounded-ordinary-leaf', value(literal)[1]]
               } else {
                 check(ts.isCallExpression(operand) && !operand.questionDotToken && !operand.typeArguments &&
                   ts.isIdentifier(operand.expression) && ![parameter.name.text, n].includes(operand.expression.text) &&
                   operand.arguments.length === 1, 'Expected named ordinary callee')
-                const arg = operand.arguments[0]
+                const { node: arg, observed } = unwrapObservation(operand.arguments[0])
                 check(ts.isBinaryExpression(arg) && arg.operatorToken.kind === ts.SyntaxKind.PlusToken &&
                   ts.isIdentifier(arg.left) && arg.left.text === parameter.name.text && ts.isNumericLiteral(arg.right),
                 'Expected bounded ordinary argument')
-                descriptor = ['bounded-ordinary-caller', id(operand.expression), value(arg.right)[1], value(literal)[1], before ? 'before' : 'after']
+                check((literalPart.observed === undefined) === (observed === undefined), 'Expected paired bounded observations')
+                descriptor = ['bounded-ordinary-caller', id(operand.expression), value(arg.right)[1], value(literal)[1],
+                  before ? 'before' : 'after', ...(observed === undefined ? [] : [literalPart.observed, observed])]
               }
               bindings.push([n, false, modifiers.length !== 0])
               emit(['eval-default-callable', descriptor, n])

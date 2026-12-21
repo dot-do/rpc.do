@@ -1442,3 +1442,26 @@ test('an ordinary source call graph uses ordered operands and returns through th
   forged.modules.find(({ url }) => url === entry).steps.find(op => op[2]?.[0] === 'bounded-ordinary-caller')[2][1] = f
   assert.throws(() => createLinkedModuleStepper(forged, options), /initialized linked ordinary leaf/)
 })
+
+test('ordinary calls interleave scalar observations in native argument and operand order', () => {
+  const files = new URL('./lexical-callable-fixtures/effect-call/', import.meta.url), entry = './entry.mjs'
+  const sources = Object.fromEntries(['entry', 'side'].map(name => ['./' + name + '.mjs',
+    readFileSync(new URL(name + '.mjs', files), 'utf8')]))
+  const paired = compileNamespaceSourceMapping(sources, entry), { envelope } = paired
+  const manifest = verifyNamespaceSourceMapping(sources, entry, paired)
+  assert.match(manifest.capability, /\+call-observations\+bounded-ordinary-call\+/)
+  const options = { exportRead: { module: entry, export: 'latest', type: 'number', cell: entry + ':latest' } }
+  const machine = createLinkedModuleStepper(envelope, options), records = []
+  assert(machine.snapshot().cells.every(({ contents }) => contents.kind === 'uninitialized'))
+  for (let r; (r = machine.step());) records.push(r)
+  const result = machine.result(), native = JSON.parse(execFileSync('node', ['--max-old-space-size=32',
+    fileURLToPath(new URL('native.mjs', files))],
+  { timeout: 2000, maxBuffer: 8192, env: { PATH: process.env.PATH } }))
+  assert.deepEqual({ latest: result.output.value, trace: result.trace.map(([, value]) => value) }, native)
+  assert.deepEqual(native.trace, [9, 40, 50, 5, 14, 60, 5, 70, 19, 40, 50, 4])
+  const forged = structuredClone(envelope)
+  forged.modules.find(({ url }) => url === entry).steps.find(op => op[2]?.[0] === 'bounded-ordinary-caller')[2][5] = 'effect'
+  assert.throws(() => createLinkedModuleStepper(forged, options), /linked defining callable declaration/)
+  assert.throws(() => compileNamespaceSourceMapping({ ...sources,
+    [entry]: sources[entry].replace('observe(50)', 'other(50)') }, entry), /scalar observation sequence/)
+})
