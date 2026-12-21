@@ -2191,3 +2191,13 @@ foreign/earlier permits cannot resume it. In-range integer wire data
 does not imply all Number values: negative zero, nonfinite/fractional
 values and mistagged strings remain outside. Prior nullish artifact
 and result retain equality in the same local batch.
+
+### Switch CaseBlock scope and runtime TDZ
+
+Pin `aee69b248802fbfc12c22e3e4bd4dd42e60c21b3`. The same lexical
+cell is initialized on case fall-through, but entering the later
+case directly leaves it in TDZ. Both artifacts are valid: the latter
+publishes no export, preserves the discriminant effect, and raises a
+modeled ReferenceError matching native. A forged lexical binding fails
+admission with no effects. Prior computed-test and literal switches
+retain exact plans/maps in the same mixed local batch.

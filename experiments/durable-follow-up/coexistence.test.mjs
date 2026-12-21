@@ -17710,3 +17710,87 @@ test('typed logical scalar replies preserve selected operands and authorize RHS 
     assert.deepEqual(published.sort(),owners.sort())
   }finally{globalThis.fetch=saved}
 })
+
+test('switch CaseBlock TDZ is runtime ReferenceError after discriminant but before later effects',async()=>{
+  const {compileNamespaceSourceMapping:compile,verifyNamespaceSourceMapping:verify}=await load('switch-scope-wire/linked-source-manifest.mjs')
+  const reader=await load('switch-scope-wire/linked-module-envelope.mjs')
+  const dir='switch-scope-wire/lexical-callable-fixtures/switch-scope'
+  const read=(path,mode='entry')=>Object.fromEntries([mode,'side'].map(name=>['./'+name+'.mjs',
+    readFileSync(resolve(root,path,name+'.mjs'),'utf8')]))
+  const lanes=new Map()
+  const register=(owner,entry,prepared)=>{
+    const capability=reader.requiredLinkedEnvelopeCapability(prepared.envelope)
+    assert.equal(capability,prepared.manifest.capability)
+    lanes.set(owner,{entry,capability,artifact:prepared.envelope,exportRead:{module:entry,export:'latest',
+      type:'number',cell:entry+':latest'}})
+  }
+  for(const mode of ['entry','direct']){
+    const entry='./'+mode+'.mjs',source=read(dir,mode),prepared=compile(source,entry)
+    assert.match(verify(source,entry,prepared).capability,/\+bounded-switch-case-scope\+bounded-ordinary-switch\+/)
+    register(mode,entry,prepared)
+  }
+  const good=lanes.get('entry'),bad=lanes.get('direct')
+  const forged=structuredClone(bad.artifact)
+  const tree=forged.modules.find(({url})=>url===bad.entry).steps.find(op=>op[1]===bad.entry+':f')[2][1]
+  tree[3][1][3][1][1][2][1][1]='missing'
+  assert.throws(()=>reader.createLinkedModuleStepper(forged,{exportRead:bad.exportRead}),/linked defining callable declaration/)
+  for(const [prefix,name] of [['tested-switch-wire','tested-switch'],['ordinary-switch-wire','ordinary-switch']]){
+    const {compileNamespaceSourceMapping:older}=await load(prefix+'/linked-source-manifest.mjs')
+    const source=read(prefix+'/lexical-callable-fixtures/'+name),prior=older(source,'./entry.mjs')
+    const current=compile(source,'./entry.mjs')
+    assert.equal(JSON.stringify(current.envelope),JSON.stringify(prior.envelope))
+    assert.equal(JSON.stringify(current.manifest),JSON.stringify(prior.manifest))
+    register(name,'./entry.mjs',prior)
+  }
+  const published=[],executed=[]
+  class Endpoint extends RpcTarget{
+    run(owner,capability,plan,...extra){
+      assert.equal(extra.length,0,'no caller case scope or initialization')
+      const lane=lanes.get(owner)
+      assert(lane&&lane.capability===capability,'wrong switch scope reader')
+      assert.deepEqual(plan,lane.artifact,'wrong registered switch scope artifact')
+      const machine=reader.createLinkedModuleStepper(lane.artifact,{exportRead:lane.exportRead}),records=[]
+      for(let step;(step=machine.step());)records.push(step)
+      const result=machine.result(),trace=result.trace.map(([,value])=>value)
+      const signals=records.flatMap(step=>step.signals)
+      const call=signals.find(signal=>signal.kind==='bounded-ordinary-call')
+      const scopes=call.events.filter(([op])=>op.startsWith('initialize-case-')||op==='throw-case-reference-error')
+      if(owner==='entry')assert.deepEqual(scopes,[['initialize-case-local',lane.entry+':f','inner',10]])
+      if(owner==='direct'){
+        assert.equal(result.status,'ReferenceError')
+        assert.equal(result.output,undefined)
+        assert.deepEqual(scopes,[['throw-case-reference-error',lane.entry+':f','inner']])
+        assert.deepEqual(signals.find(signal=>signal.kind==='uncaught-synchronous-throw').completion,
+          {kind:'throw',reason:'reference',origin:{kind:'switch-case',binding:'inner'}})
+      }
+      assert.deepEqual(reader.replayLinkedModulePrefix(lane.artifact,{format:reader.linkedReplayWitnessFormat,envelope:lane.artifact,
+        prefix:copy(records)},{exportRead:lane.exportRead}).result,result)
+      executed.push(owner)
+      if(result.output){published.push(owner);return {trace,latest:result.output.value}}
+      return {trace,error:result.status}
+    }
+  }
+  const {execFileSync}=await import('node:child_process')
+  const native=(dir,mode)=>JSON.parse(execFileSync('node',['--max-old-space-size=32',resolve(root,dir,'native.mjs'),mode],
+    {timeout:2000,maxBuffer:8192,env:{PATH:process.env.PATH}}))
+  const success=native(dir,'entry'),error=native(dir,'direct')
+  assert.deepEqual(success,{trace:[9,1,1,10,12,21,26,0,3,8],latest:13})
+  assert.deepEqual(error,{trace:[9,2],error:'ReferenceError'})
+  const saved=globalThis.fetch,endpoint=new Endpoint();let requests=0
+  globalThis.fetch=(url,init)=>{requests++;return newHttpBatchRpcResponse(new Request(url,init),endpoint)}
+  try{
+    const rpc=RPC(http('https://fixture.invalid/switch-case-lexical-scope'))
+    await assert.rejects(async()=>rpc.run('direct',bad.capability,forged),/wrong registered switch scope artifact/)
+    await assert.rejects(async()=>rpc.run('direct',bad.capability,good.artifact),/wrong registered switch scope artifact/)
+    await assert.rejects(async()=>rpc.run('direct',lanes.get('tested-switch').capability,bad.artifact),/wrong switch scope reader/)
+    await assert.rejects(async()=>rpc.run('direct',bad.capability,bad.artifact,{inner:10}),/no caller case scope or initialization/)
+    assert.deepEqual(executed,[])
+    const before=requests
+    const results=copy(await Promise.all([...lanes].map(([owner,{capability,artifact}])=>rpc.run(owner,capability,artifact))))
+    assert.equal(requests-before,1)
+    assert.deepEqual(results,[success,error,native('tested-switch-wire/lexical-callable-fixtures/tested-switch','entry'),
+      native('ordinary-switch-wire/lexical-callable-fixtures/ordinary-switch','entry')])
+    assert.deepEqual(executed,[...lanes.keys()])
+    assert.deepEqual(published,['entry','tested-switch','ordinary-switch'])
+  }finally{globalThis.fetch=saved}
+})
