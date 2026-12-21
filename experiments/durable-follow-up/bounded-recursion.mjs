@@ -42,42 +42,76 @@ export function runBoundedRecursiveCall(body, argument) {
 export const isBoundedOrdinaryLeaf = b => Array.isArray(b) && (b.length === 2 || b.length === 3 && b[2] === true) && b[0] === 'bounded-ordinary-leaf' && closureNumber(b[1])
 export const isBoundedOrdinaryCaller = b => Array.isArray(b) && (b.length === 5 || b.length === 7 && closureNumber(b[5]) && closureNumber(b[6])) && b[0] === 'bounded-ordinary-caller' &&
   typeof b[1] === 'string' && closureNumber(b[2]) && closureNumber(b[3]) && ['before', 'after'].includes(b[4])
-export const boundedNumericCallable = kind => kind === 'bounded-recursion' || kind === 'bounded-ordinary-leaf' || kind === 'bounded-ordinary-caller'
+export const isBoundedOrdinaryPair = b => Array.isArray(b) && b.length === 5 && b[0] === 'bounded-ordinary-pair' &&
+  typeof b[1] === 'string' && typeof b[3] === 'string' && closureNumber(b[2]) && closureNumber(b[4])
+export const isBoundedOrdinaryBody = b => isBoundedOrdinaryLeaf(b) || isBoundedOrdinaryCaller(b) || isBoundedOrdinaryPair(b)
+export const boundedNumericCallable = kind => ['bounded-recursion', 'bounded-ordinary-leaf', 'bounded-ordinary-caller', 'bounded-ordinary-pair'].includes(kind)
+export const ordinaryCallees = body => isBoundedOrdinaryPair(body) ? [body[1], body[3]] :
+  isBoundedOrdinaryCaller(body) ? [body[1]] : []
 
-export const ordinaryCallDepth = (body, earlierDepth) => isBoundedOrdinaryLeaf(body) ? 1 :
-  isBoundedOrdinaryCaller(body) && Number.isInteger(earlierDepth) && earlierDepth > 0 && earlierDepth < 4 ? earlierDepth + 1 : null
+export const ordinaryCallDepth = (body, earlierDepths = []) => isBoundedOrdinaryLeaf(body) ? 1 :
+  isBoundedOrdinaryBody(body) && earlierDepths.length === ordinaryCallees(body).length &&
+  earlierDepths.every(d => Number.isInteger(d) && d > 0 && d < 4) ? 1 + Math.max(...earlierDepths) : null
 
-export function runBoundedOrdinaryCall(id, body, resolveEarlier, argument) {
-  if (!boundedRecursiveArgument(argument)) throw Error('Invalid bounded ordinary call')
-  const stack = callStack(), events = [], visited = new Set()
+export function ordinaryCallBudget(body, earlierBudgets = []) {
+  if (!isBoundedOrdinaryBody(body) || earlierBudgets.length !== ordinaryCallees(body).length ||
+      !earlierBudgets.every(n => Number.isInteger(n) && n > 0 && n < 15)) return null
+  const budget = 1 + earlierBudgets.reduce((a, b) => a + b, 0)
+  return budget <= 15 ? budget : null
+}
+
+export function runBoundedOrdinaryCall(id, body, resolveEarlier, argument, derivedBudget) {
+  if (!boundedRecursiveArgument(argument) || !Number.isInteger(derivedBudget) || derivedBudget < 1 || derivedBudget > 15)
+    throw Error('Invalid bounded ordinary call')
+  const stack = callStack(), events = [], active = new Set()
   const evaluateLiteral = ({ id, literal, operandEffect }) => {
     if (operandEffect !== undefined) events.push(['observe', id, operandEffect])
     events.push(['literal', id, literal])
     return literal
   }
+  let work = { id, body, argument }, result, fuel = derivedBudget
+  function enterChild(id, argument) {
+    events.push(['argument', id, argument])
+    return { id, argument, body: resolveEarlier(id) }
+  }
   while (true) {
-    if (visited.has(id)) throw Error('Ordinary call graph cycle')
-    visited.add(id)
-    events.push(['enter', id, argument])
-    if (isBoundedOrdinaryLeaf(body)) break
-    if (!isBoundedOrdinaryCaller(body)) throw Error('Invalid bounded ordinary body')
-    const [, callee, adjustment, literal, order, operandEffect, argumentEffect] = body
-    const frame = { id, literal, operandEffect }
-    if (order === 'before') frame.left = evaluateLiteral(frame)
-    if (argumentEffect !== undefined) events.push(['observe', id, argumentEffect])
-    argument += adjustment
-    events.push(['argument', callee, argument])
-    stack.push(frame)
-    id = callee
-    body = resolveEarlier(callee)
+    if (work) {
+      const { id, body, argument } = work
+      if (!fuel-- || active.has(id) || !isBoundedOrdinaryBody(body)) throw Error('Invalid bounded ordinary call graph')
+      active.add(id)
+      events.push(['enter', id, argument])
+      if (isBoundedOrdinaryLeaf(body)) {
+        if (body[2] === true) events.push(['observe', id, argument])
+        result = argument + body[1]
+        events.push(['return', id, result])
+        active.delete(id)
+        work = null
+      } else if (isBoundedOrdinaryPair(body)) {
+        const [, left, leftAdjustment, right, rightAdjustment] = body
+        stack.push({ id, right, argument, rightAdjustment })
+        work = enterChild(left, argument + leftAdjustment)
+      } else {
+        const [, callee, adjustment, literal, order, operandEffect, argumentEffect] = body
+        const frame = { id, literal, operandEffect }
+        if (order === 'before') frame.left = evaluateLiteral(frame)
+        if (argumentEffect !== undefined) events.push(['observe', id, argumentEffect])
+        stack.push(frame)
+        work = enterChild(callee, argument + adjustment)
+      }
+    } else {
+      if (!stack.length) {
+        if (fuel !== 0) throw Error('Inconsistent derived ordinary call budget')
+        return { result, events }
+      }
+      const frame = stack.pop()
+      if (frame.right !== undefined && frame.left === undefined) {
+        stack.push({ ...frame, left: result })
+        work = enterChild(frame.right, frame.argument + frame.rightAdjustment)
+        continue
+      }
+      result = frame.left === undefined ? result + evaluateLiteral(frame) : frame.left + result
+      events.push(['return', frame.id, result])
+      active.delete(frame.id)
+    }
   }
-  if (body[2] === true) events.push(['observe', id, argument])
-  let result = argument + body[1]
-  events.push(['return', id, result])
-  while (stack.length) {
-    const frame = stack.pop()
-    result = frame.left === undefined ? result + evaluateLiteral(frame) : frame.left + result
-    events.push(['return', frame.id, result])
-  }
-  return { result, events }
 }

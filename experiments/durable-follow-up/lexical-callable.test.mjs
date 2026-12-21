@@ -1491,3 +1491,28 @@ test('ordinary modules execute a validated shared-leaf call DAG with at most fou
   steps.find(op => op[1] === entry + ':g')[2][1] = entry + ':top'
   assert.throws(() => createLinkedModuleStepper(forged, options), /linked ordinary callee within depth 4/)
 })
+
+test('ordinary paired calls finish the left operand before starting the right and combine the returned values', () => {
+  const files = new URL('./lexical-callable-fixtures/paired-calls/', import.meta.url), entry = './entry.mjs'
+  const sources = Object.fromEntries(['entry', 'side'].map(name => ['./' + name + '.mjs',
+    readFileSync(new URL(name + '.mjs', files), 'utf8')]))
+  const paired = compileNamespaceSourceMapping(sources, entry), { envelope } = paired
+  const manifest = verifyNamespaceSourceMapping(sources, entry, paired)
+  assert.match(manifest.capability, /\+bounded-paired-calls\+bounded-ordinary-dag\+/)
+  const options = { exportRead: { module: entry, export: 'latest', type: 'number', cell: entry + ':latest' } }
+  const machine = createLinkedModuleStepper(envelope, options), records = []
+  for (let r; (r = machine.step());) records.push(r)
+  const result = machine.result(), native = JSON.parse(execFileSync('node', ['--max-old-space-size=32',
+    fileURLToPath(new URL('native.mjs', files))],
+  { timeout: 2000, maxBuffer: 8192, env: { PATH: process.env.PATH } }))
+  assert.deepEqual({ latest: result.output.value, trace: result.trace.map(([, value]) => value) }, native)
+  assert.deepEqual(native.trace, [9, 5, 4, 23, 2, 1, 3, 2, 36, 3, 2, 4, 3])
+  const [first, second] = records.flatMap(r => r.signals.filter(s => s.kind === 'bounded-ordinary-call'))
+  assert.deepEqual(first.events.filter(([kind]) => ['enter', 'return'].includes(kind))
+    .map(([kind, id, value]) => [kind, id.split(':')[1], value]),
+  [['enter', 'f', 3], ['enter', 'g', 5], ['return', 'g', 10], ['enter', 'h', 4], ['return', 'h', 13], ['return', 'f', 23]])
+  assert.equal(second.events.filter(([kind, id]) => kind === 'enter' && id === entry + ':f').length, 2)
+  const forged = structuredClone(envelope)
+  forged.modules.find(({ url }) => url === entry).steps.find(op => op[1] === entry + ':f')[2][3] = entry + ':pair'
+  assert.throws(() => createLinkedModuleStepper(forged, options), /linked ordinary callee within depth 4/)
+})
