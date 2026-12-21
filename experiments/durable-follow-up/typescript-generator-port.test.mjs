@@ -1632,3 +1632,77 @@ test('typed frozen own accessor still updates captured state through its receive
       error => error.phase === 'typecheck' && error.codes.includes(18048))
   }, 'portable-accessor.mjs')
 })
+
+test('typed frozen computed accessor updates captured state only after successful resume', async () => {
+  await withGenerator('4208f1fe3e5de29aa82f4ac2c7075cfa57d39daf', async ({
+    lowerFrozenAccessor, beginFrozenAccessor, finishFrozenAccessor,
+  }) => {
+    const source = `
+      import type { Count } from "./types.js";
+      declare function observe(hint: string): void;
+      declare function pause(label: "rhs"): Promise<Count>;
+      export async function run(fail: boolean): Promise<unknown[]> {
+        let captured: Count = 2;
+        const o = { p: 4, get q(): Count { return captured; },
+          set q(n: Count) { captured = n + this.p; } };
+        Object.freeze(o);
+        let blocked: boolean = false;
+        try { o.p = 5; } catch (error) { blocked = error instanceof TypeError; }
+        const key = { [Symbol.toPrimitive](hint: string): "q" {
+          observe(hint); if (fail) throw 17; return "q";
+        } };
+        let errorCode: Count = 0;
+        try { o[key as unknown as "q"] += await pause("rhs"); }
+        catch (error: unknown) { errorCode = error as Count; }
+        const d = Object.getOwnPropertyDescriptor(o, "q")!;
+        return [blocked, o.p, o.q, d.configurable, typeof d.set, Object.isFrozen(o), errorCode];
+      }`
+    const { entry, javascript } = clone(emitTypeScriptModuleArtifact({
+      './state.ts': 'export {};', './types.ts': 'export type Count = number;', './entry.ts': source,
+    }).moduleArtifact)
+    assert.deepEqual(Object.keys(javascript), ['./entry.js'])
+    assert.match(javascript[entry], /o\[key\] \+= await pause\("rhs"\);/)
+    assert.doesNotMatch(javascript[entry], /import|declare|Count|unknown| as |!/)
+    const plan = clone(lowerFrozenAccessor(javascript[entry]))
+    // A controlled Bun native comparison. The separately measured Node
+    // double-coercion on successful writes is not this portable contract.
+    const reference = async (fail, reject) => {
+      const trace = []
+      let captured = 2
+      const o = { p: 4, get q() { trace.push('get'); return captured },
+        set q(n) { trace.push('set'); captured = n + this.p } }
+      Object.freeze(o)
+      let blocked = false
+      try { o.p = 5 } catch (error) { blocked = error instanceof TypeError }
+      const key = { [Symbol.toPrimitive](hint) { trace.push(hint); if (fail) throw 17; return 'q' } }
+      const pause = async () => { trace.push('rhs'); if (reject) throw 9; return 8 }
+      let errorCode = 0
+      try { o[key] += await pause() } catch (error) { errorCode = error }
+      const d = Object.getOwnPropertyDescriptor(o, 'q')
+      return { result: [blocked, o.p, o.q, d.configurable, typeof d.set, Object.isFrozen(o), errorCode], trace }
+    }
+    for (const [fail, reject, captured, errorCode, trace] of [
+      [false, false, 14, 0, ['string', 'get', 'rhs', 'set', 'get']],
+      [false, true, 2, 9, ['string', 'get', 'rhs', 'get']],
+      [true, false, 2, 17, ['string', 'get']],
+    ]) {
+      const first = beginFrozenAccessor(plan, fail)
+      if (!fail) {
+        assert.equal(first.prior, 2)
+        assert.equal(first.captured, 2)
+        assert.deepEqual(first.reference, { receiver: 0, key: 'q' })
+        assert.deepEqual(first.request, { id: 0, label: 'rhs' })
+        const reply = { id: 0, value: 8 }
+        assert.throws(() => finishFrozenAccessor(plan, { ...first, captured: 6 }, reply), /Outside/)
+        assert.throws(() => finishFrozenAccessor(plan, {
+          ...first, reference: { receiver: 1, key: 'q' },
+        }, reply), /Outside/)
+      } else assert.equal(first.request, null)
+      const { result, trace: actualTrace } = first.request ? finishFrozenAccessor(plan, clone(first),
+        reject ? { id: 0, reject: 9 } : { id: 0, value: 8 }) : first
+      assert.deepEqual({ result, trace: actualTrace }, await reference(fail, reject))
+      assert.deepEqual(result, [true, 4, captured, false, 'function', true, errorCode])
+      assert.deepEqual(actualTrace, trace)
+    }
+  }, 'portable-accessor.mjs')
+})
