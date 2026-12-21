@@ -445,5 +445,10 @@ profile. Each `then` or `catch` uses the existing pure recipe and queues
 the next owned reaction with its settlement; only the final
 `resume-await` resumes the frame. IDs combine the static site, enqueue
 step, and phase. Replay reconstructs the identities and rejects edited
-phases or caller replies at those edges. A callback-produced Promise
-or thenable and a fifth attachment remain unsupported.
+phases or caller replies at those edges. The bounded callback `x => Promise.resolve(x + literal)` is lowered to
+an owned adoption recipe. After the callback job, separate
+`adopt-promise` and `forward-adoption` jobs precede downstream reaction
+or await resumption. These use portable data, not host Promise values.
+A native microtask separator checks the corresponding gap between
+handlers. Arbitrary returned promises, returned rejections, recursive
+adoption, thenables, and a fifth attachment remain unsupported.

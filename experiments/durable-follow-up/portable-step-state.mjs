@@ -162,7 +162,7 @@ function advance(plan, state, reply) {
     // An internal reaction is a separate deterministic step. A caller
     // cannot see it as a host pause or supply its result.
     need(reply === undefined && reaction.pc === pc)
-    if (reaction.kind === 'then') state.frame.reaction = runThenReaction(reaction, need)
+    if (['then', 'adopt-promise', 'forward-adoption'].includes(reaction.kind)) state.frame.reaction = runThenReaction(reaction, need)
     else {
       need(reaction.kind === 'resume-await')
       delete state.frame.reaction

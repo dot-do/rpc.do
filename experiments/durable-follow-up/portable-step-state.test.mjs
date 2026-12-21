@@ -1381,3 +1381,42 @@ test('three-stage chain passes rejection through to late recovery before a host 
   assert.throws(() => startSteppedPauseFunction(bad, 5), /Outside/)
   assert.throws(() => startPauseFunction(plan, 5), /Outside/)
 })
+
+test('owned Promise adoption forwards in two separate jobs before downstream recovery', async () => {
+  const {resumeSteppedPauseFunction} = await import('./portable-step-state.mjs')
+  const chain = 'Promise.reject(cell).catch(x => Promise.resolve(x + 2)).then(x => x + 3)'
+  const source = "export async function run(cell){try{return await " + chain + ";}finally{observe(await pause('cleanup'));}}"
+  const options = {functionPort:true, settledAwait:true}
+  const plan = clone(lowerPause(source, options))
+  let tick = 0
+  let first, next
+  const pulse = () => {if (++tick < 16) queueMicrotask(pulse)}
+  queueMicrotask(pulse)
+  const value = await Promise.reject(4).catch(x => {first = tick; return Promise.resolve(x + 2)})
+    .then(x => {next = tick; return x + 3})
+  assert.equal(next-first, 3)
+  let state = startExplicitState(plan, 4)
+  const jobs = []
+  let edge
+  for (let i=0; i<50; i++) {
+    if (state.frame.reaction) {
+      const job = state.frame.reaction
+      jobs.push(job)
+      const bad = clone(state)
+      bad.frame.reaction.id += ':bad'
+      assert.throws(() => stepExplicitState(plan,bad), /Outside/)
+      assert.throws(() => stepExplicitState(plan,clone(state),{kind:'resolve',value:0,step:0}), /Outside/)
+    }
+    const result = stepExplicitState(plan, clone(state))
+    if (result.kind === 'pause') {edge=result; break}
+    state=result.state
+  }
+  assert.deepEqual(jobs.map(({kind})=>kind), ['then','adopt-promise','forward-adoption','then','resume-await'])
+  assert.deepEqual(jobs.map(({settled})=>settled.value), [4,6,6,6,9])
+  assert.equal(new Set(jobs.map(({id})=>id)).size, 5)
+  assert.equal(edge?.label, 'cleanup')
+  assert.deepEqual(resumeSteppedPauseFunction(plan,clone(edge.state),{kind:'resolve',value:8,step:edge.step}),
+    {result:{kind:'return',value}, observations:[8]})
+  for (const unsupported of ['Promise.reject(x + 2)','Promise.resolve(Promise.resolve(x + 2))','({then:x})'])
+    assert.throws(() => lowerPause(source.replace('Promise.resolve(x + 2)',unsupported),options), /Outside/)
+})

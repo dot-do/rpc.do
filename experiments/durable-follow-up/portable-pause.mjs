@@ -301,15 +301,23 @@ export function lowerPause(source, { functionPort = false, sync = false, settled
               need(literal !== undefined)
               return { op: 'throw', literal }
             }
-            const constant = defaultLiteral(arrow.body)
+            let body = arrow.body
+            let adoption = false
+            if (ts.isCallExpression(body) && !body.questionDotToken && !body.typeArguments &&
+                body.arguments.length === 1 && member(body.expression)?.name.text === 'resolve' &&
+                ts.isIdentifier(body.expression.expression) && body.expression.expression.text === 'Promise') {
+              adoption = true
+              body = body.arguments[0]
+            }
+            const constant = adoption ? undefined : defaultLiteral(body)
             if (constant !== undefined) return { op: 'value', literal: constant }
-            need(ts.isBinaryExpression(arrow.body))
-            const { left, operatorToken, right } = arrow.body
+            need(ts.isBinaryExpression(body))
+            const { left, operatorToken, right } = body
             need(ts.isIdentifier(left) && left.text === param.name.text && operatorToken.kind === ts.SyntaxKind.PlusToken &&
               ts.isNumericLiteral(right))
             const literal = defaultLiteral(right)
             need(literal !== undefined)
-            return { op: '+', literal }
+            return { op: adoption ? 'adopt-add' : '+', literal }
           }
           const recipes = stages.map(([method, args]) => {
             if (method === 'catch') {
