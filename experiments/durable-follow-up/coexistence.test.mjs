@@ -19658,12 +19658,32 @@ test('Object.entries and values snapshot keys and consult live own descriptors o
     {timeout:2000,maxBuffer:8192,env:{PATH:process.env.PATH}}))
   assert.deepEqual(expected,[{trace:['get'],result:[[4,1,7],['2','z','gate','added'],false,true]},
     {trace:['get'],result:[[['2',4],['z',1],['gate',7]],['2','z','gate','added'],false,true]}])
+  const {runObjectEnumerationReference:reference}=await load('enumeration-diagnostic/object-enumeration-cut.mjs')
+  const authored=readFileSync(resolve(root,'enumeration-diagnostic/entry.mts'),'utf8')
+  const encode=plan=>new TextEncoder().encode(JSON.stringify(plan))
+  assert.deepEqual(encode(accessor.lowerObjectEnumeration(js(authored))),encode(artifact))
+  const claim=reference(encode(artifact),true)
+  const wrong=structuredClone(claim)
+  wrong.checked[3].disposition='read'
+  const samePublic={...artifact,hidden:42,later:98,symbol:51,added:34}
+  const foil=reference(encode(samePublic),true)
+  assert.notDeepEqual(encode(samePublic),encode(artifact))
+  assert.deepEqual(foil.projected,claim.projected)
   const saved=globalThis.fetch,endpoint=new Endpoint();let requests=0
   globalThis.fetch=(url,init)=>{requests++;return newHttpBatchRpcResponse(new Request(url,init),endpoint)}
   try{
     const rpc=RPC(http('https://fixture.invalid/own-enumeration'))
-    const jobs=plans.map(([owner,plan])=>rpc.run(owner,plan.format,plan))
+    let submits=0
+    const checked=(plan,witness)=>{
+      assert.deepEqual(witness,reference(encode(plan),true),'private descriptor history differs')
+      submits++;return rpc.run('entries',plan.format,plan)
+    }
+    assert.deepEqual(wrong.projected,claim.projected)
+    assert.throws(()=>checked(artifact,wrong),/private descriptor history differs/)
+    assert.equal(submits,0);assert.equal(requests,0)
+    const jobs=plans.map(([owner,plan])=>rpc.run(owner,plan.format,plan)).concat(checked(artifact,claim))
     const rejected=[
+      assert.rejects(async()=>checked(samePublic,foil),/artifact differs from receiver registration/),
       assert.rejects(async()=>rpc.run('values',artifact.format,alternate),/artifact differs from receiver registration/),
       assert.rejects(async()=>rpc.run('spread',artifact.format,artifact),/reader|profile/i),
       assert.rejects(async()=>rpc.run('entries',artifact.format,artifact,false),/no caller object/)]
@@ -19672,7 +19692,9 @@ test('Object.entries and values snapshot keys and consult live own descriptors o
     assert.deepEqual(copy(out.slice(0,2)),expected)
     assert.deepEqual(copy(out[2]),previous.runFromEntries(oldFrom))
     assert.deepEqual(copy(out[3]),spread.runObjectSpread(oldSpread))
-    assert.deepEqual(runs,plans.map(([owner])=>owner))
+    assert.deepEqual(copy(out[4]),expected[1])
+    assert.equal(submits,2)
+    assert.deepEqual(runs,plans.map(([owner])=>owner).concat('entries'))
   }finally{globalThis.fetch=saved}
 })
 
