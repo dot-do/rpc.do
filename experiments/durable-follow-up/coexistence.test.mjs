@@ -17794,3 +17794,93 @@ test('switch CaseBlock TDZ is runtime ReferenceError after discriminant but befo
     assert.deepEqual(published,['entry','tested-switch','ordinary-switch'])
   }finally{globalThis.fetch=saved}
 })
+
+test('switch shadowing uses outer discriminant and inner uninitialized case binding',async()=>{
+  const {compileNamespaceSourceMapping:compile,verifyNamespaceSourceMapping:verify}=await load('switch-shadow-wire/linked-source-manifest.mjs')
+  const reader=await load('switch-shadow-wire/linked-module-envelope.mjs')
+  const dir='switch-shadow-wire/lexical-callable-fixtures/switch-shadow'
+  const read=(path,mode='entry')=>Object.fromEntries([mode,'side'].map(name=>['./'+name+'.mjs',
+    readFileSync(resolve(root,path,name+'.mjs'),'utf8')]))
+  const lanes=new Map()
+  const register=(owner,entry,prepared)=>{
+    const capability=reader.requiredLinkedEnvelopeCapability(prepared.envelope)
+    assert.equal(capability,prepared.manifest.capability)
+    lanes.set(owner,{entry,capability,artifact:prepared.envelope,exportRead:{module:entry,export:'latest',
+      type:'number',cell:entry+':latest'}})
+  }
+  for(const mode of ['entry','direct','tested','pretest']){
+    const entry='./'+mode+'.mjs',source=read(dir,mode),prepared=compile(source,entry)
+    assert.match(verify(source,entry,prepared).capability,/\+bounded-switch-case-shadow\+bounded-switch-case-scope\+/)
+    register(mode,entry,prepared)
+  }
+  const good=lanes.get('entry'),bad=lanes.get('tested')
+  const forged=structuredClone(bad.artifact)
+  const tree=forged.modules.find(({url})=>url===bad.entry).steps.find(op=>op[1]===bad.entry+':f')[2][1]
+  tree[3][3][1][3][1][0][2][1][0]='local'
+  assert.throws(()=>reader.createLinkedModuleStepper(forged),/linked defining callable declaration/)
+  for(const [prefix,name] of [['tested-switch-wire','tested-switch'],['ordinary-switch-wire','ordinary-switch'],['switch-scope-wire','switch-scope']]){
+    const {compileNamespaceSourceMapping:older}=await load(prefix+'/linked-source-manifest.mjs')
+    const source=read(prefix+'/lexical-callable-fixtures/'+name),prior=older(source,'./entry.mjs')
+    const current=compile(source,'./entry.mjs')
+    assert.equal(JSON.stringify(current.envelope),JSON.stringify(prior.envelope))
+    assert.equal(JSON.stringify(current.manifest),JSON.stringify(prior.manifest))
+    register(name,'./entry.mjs',prior)
+  }
+  const published=[],executed=[]
+  class Endpoint extends RpcTarget{
+    run(owner,capability,plan,...extra){
+      assert.equal(extra.length,0,'no caller case scope or initialization')
+      const lane=lanes.get(owner)
+      assert(lane&&lane.capability===capability,'wrong switch scope reader')
+      assert.deepEqual(plan,lane.artifact,'wrong registered switch scope artifact')
+      const machine=reader.createLinkedModuleStepper(lane.artifact,{exportRead:lane.exportRead}),records=[]
+      for(let step;(step=machine.step());)records.push(step)
+      const result=machine.result(),trace=result.trace.map(([,value])=>value)
+      const signals=records.flatMap(step=>step.signals)
+      const call=signals.find(signal=>signal.kind==='bounded-ordinary-call')
+      if(owner==='pretest'||owner==='direct'){
+        assert.equal(result.status,'ReferenceError')
+        assert.equal(result.output,undefined)
+        const cases=call.events.filter(([op])=>['switch-test','switch-case','throw-case-reference-error'].includes(op))
+        assert.deepEqual(cases,owner==='pretest'?
+          [['switch-test',lane.entry+':f',0,10],['throw-case-reference-error',lane.entry+':f','x']]:
+          [['switch-case',lane.entry+':f',7],['throw-case-reference-error',lane.entry+':f','x']])
+        assert.deepEqual(signals.find(signal=>signal.kind==='uncaught-synchronous-throw').completion,
+          {kind:'throw',reason:'reference',origin:{kind:'switch-case',binding:'x'}})
+      }
+      assert.deepEqual(reader.replayLinkedModulePrefix(lane.artifact,{format:reader.linkedReplayWitnessFormat,envelope:lane.artifact,
+        prefix:copy(records)},{exportRead:lane.exportRead}).result,result)
+      executed.push(owner)
+      if(result.output){published.push(owner);return {trace,latest:result.output.value}}
+      return {trace,error:result.status}
+    }
+  }
+  const {execFileSync}=await import('node:child_process')
+  const native=(dir,mode)=>JSON.parse(execFileSync('node',['--max-old-space-size=32',resolve(root,dir,'native.mjs'),mode],
+    {timeout:2000,maxBuffer:8192,env:{PATH:process.env.PATH}}))
+  const currentNative=['entry','direct','tested','pretest'].map(mode=>native(dir,mode))
+  assert.deepEqual(currentNative,[
+    {trace:[9,1,1,10,12,27,32,0,3,13],latest:18},
+    {trace:[9,2],error:'ReferenceError'},
+    {trace:[9,5,1,1,10,12,31],latest:36},
+    {trace:[9,4,1],error:'ReferenceError'},
+  ])
+  const saved=globalThis.fetch,endpoint=new Endpoint();let requests=0
+  globalThis.fetch=(url,init)=>{requests++;return newHttpBatchRpcResponse(new Request(url,init),endpoint)}
+  try{
+    const rpc=RPC(http('https://fixture.invalid/switch-case-shadowing'))
+    await assert.rejects(async()=>rpc.run('tested',bad.capability,forged),/wrong registered switch scope artifact/)
+    await assert.rejects(async()=>rpc.run('tested',bad.capability,good.artifact),/wrong registered switch scope artifact/)
+    await assert.rejects(async()=>rpc.run('tested',lanes.get('tested-switch').capability,bad.artifact),/wrong switch scope reader/)
+    await assert.rejects(async()=>rpc.run('tested',bad.capability,bad.artifact,{inner:10}),/no caller case scope or initialization/)
+    assert.deepEqual(executed,[])
+    const before=requests
+    const results=copy(await Promise.all([...lanes].map(([owner,{capability,artifact}])=>rpc.run(owner,capability,artifact))))
+    assert.equal(requests-before,1)
+    assert.deepEqual(results,[...currentNative,native('tested-switch-wire/lexical-callable-fixtures/tested-switch','entry'),
+      native('ordinary-switch-wire/lexical-callable-fixtures/ordinary-switch','entry'),
+      native('switch-scope-wire/lexical-callable-fixtures/switch-scope','entry')])
+    assert.deepEqual(executed,[...lanes.keys()])
+    assert.deepEqual(published,['entry','tested','tested-switch','ordinary-switch','switch-scope'])
+  }finally{globalThis.fetch=saved}
+})

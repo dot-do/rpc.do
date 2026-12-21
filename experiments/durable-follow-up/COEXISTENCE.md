@@ -2201,3 +2201,13 @@ publishes no export, preserves the discriminant effect, and raises a
 modeled ReferenceError matching native. A forged lexical binding fails
 admission with no effects. Prior computed-test and literal switches
 retain exact plans/maps in the same mixed local batch.
+
+### Shared CaseBlock shadows only switch tests and bodies
+
+Pin `7f7e6a3486ab9958c6942323d558c767af25db3e`. Both discriminant
+and post-switch read see the outer same-name binding. Within the
+CaseBlock, direct later body entry and the effectful second case test
+see the uninitialized inner cell. Both modeled ReferenceErrors match
+native prefixes, suppress dead tests/body effects and publish no
+result. The earlier literal, tested and unshadowed case-scope artifacts
+stay byte-identical; the forged lexical retarget is refused.
