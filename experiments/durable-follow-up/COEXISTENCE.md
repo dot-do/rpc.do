@@ -1834,3 +1834,12 @@ cover pairs, isolated and reversed surrogates, a ZWJ sequence, a
 combining mark, and ASCII. Indexing reads code units, while iteration
 combines surrogate pairs, not grapheme clusters. Prior numeric reader
 coexists; unregistered unit sets and wrong capabilities are refused.
+
+### Synchronous finally replaces pending completion
+
+Pin `39baadef5febb6b93394f232fc7191409826956a`. Native controls
+show final return replacing a pending return or numeric throw, and
+final failure preventing export while retaining both effect prefixes.
+Receiver-side observations confirm the pending values and overrides.
+Prior numeric unwind and catch profiles coexist byte-identically
+with the same projected outcomes; caller cleanup state is not admitted.
