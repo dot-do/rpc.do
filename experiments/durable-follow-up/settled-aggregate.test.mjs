@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
-import { reduceSettledAggregate, settledAggregateMode, settledAggregateOpcode } from './settled-aggregate.mjs'
+import { reducePendingAggregate, reduceSettledAggregate, settledAggregateMode, settledAggregateOpcode } from './settled-aggregate.mjs'
 
 test('pure settled aggregate prefix matches the independent native completion matrix', async () => {
   const variants = [[true, true], [true, false], [false, true], [false, false]]
@@ -37,4 +37,14 @@ test('pure settled aggregate prefix matches the independent native completion ma
   assert.throws(() => reduceSettledAggregate({ ...input, mode: 'all' }, 2), /Invalid settled aggregate/)
   assert.throws(() => reduceSettledAggregate({ ...input, state: record.state }, 2), /Invalid settled aggregate/)
   assert.throws(() => reduceSettledAggregate(input, 3), /Invalid settled aggregate/)
+})
+
+test('pending counted reducer bounds indexes independently of delivery sequence', () => {
+  assert.deepEqual(reducePendingAggregate('all', [[0, true, 9]], 1).completion, { fulfilled: true, payload: [9] })
+  const four = [[3, true, 4], [1, true, 2], [0, true, 1], [2, true, 3]]
+  assert.equal(reducePendingAggregate('all', four.slice(0, 3), 4).completion, null)
+  assert.deepEqual(reducePendingAggregate('all', four, 4).completion, { fulfilled: true, payload: [1, 2, 3, 4] })
+  assert.throws(() => reducePendingAggregate('any', four, 5), /Invalid pending race reaction prefix/)
+  assert.throws(() => reducePendingAggregate('any', [[4, true, 4]], 4), /Invalid pending race reaction prefix/)
+  assert.throws(() => reducePendingAggregate('any', [[3, true, 4], [3, false, 2]], 4), /Invalid pending race reaction prefix/)
 })

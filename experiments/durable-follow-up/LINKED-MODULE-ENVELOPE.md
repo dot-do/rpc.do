@@ -571,3 +571,12 @@ reactions must run before the module resumes with its detached terminal
 records in input order, including when both inputs reject in reverse order.
 No input rejection rejects the aggregate; parent execution and export
 reads remain gated on successful module settlement.
+
+The successor pending-bounded fixture capability admits literal input
+counts 1–4 with exactly one pending(index) marker at each source input
+position. Its descriptor records the validated mode, count, owner, and
+occurrence. The same reducer receives the count explicitly and rejects an
+out-of-scope or repeated index. A native three-input control delivers
+indexes 2, 0, then 1 and distinguishes array/aggregate-error input order
+from arrival order. All older pending readers retain their exact two-input
+admission and output. No generic iterable or real host authority is added.

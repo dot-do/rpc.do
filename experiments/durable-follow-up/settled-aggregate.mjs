@@ -53,17 +53,17 @@ export function reduceSettledAggregate(descriptor, completed) {
 // Pending inputs are a separate profile: arrival order can differ from
 // input order. Preserve both explicitly, and consume at most two reactions.
 export const reducePendingRace = (reactions) => reducePendingAggregate('race', reactions)
-export function reducePendingAggregate(mode, reactions) {
-  if (!['race', 'any', 'all', 'allSettled'].includes(mode) || !Array.isArray(reactions) || reactions.length > 2 ||
+export function reducePendingAggregate(mode, reactions, count = 2) {
+  if (!['race', 'any', 'all', 'allSettled'].includes(mode) || !Number.isInteger(count) || count < 1 || count > 4 || !Array.isArray(reactions) || reactions.length > count ||
       !Array.from(reactions).every((record) => Array.isArray(record) && record.length === 3 &&
-        [0, 1].includes(record[0]) && typeof record[1] === 'boolean' &&
+        Number.isInteger(record[0]) && record[0] >= 0 && record[0] < count && typeof record[1] === 'boolean' &&
         Number.isInteger(record[2]) && record[2] >= 0 && record[2] <= 9999) ||
       new Set(reactions.map(([index]) => index)).size !== reactions.length) throw Error('Invalid pending race reaction prefix')
-  const slots = [null, null]
+  const slots = Array(count).fill(null)
   for (const [index, fulfilled, payload] of reactions) slots[index] = { fulfilled, payload }
   const winningIndex = reactions.findIndex(([, fulfilled]) => mode === 'race' || (mode === 'any' ? fulfilled : mode === 'all' && !fulfilled))
   const last = reactions.length - 1
-  const allConsumed = winningIndex < 0 && reactions.length === 2
+  const allConsumed = winningIndex < 0 && reactions.length === count
   const completion = winningIndex >= 0 && winningIndex === last ? { ...slots[reactions[last][0]] } :
     allConsumed ? (mode === 'allSettled' ? { fulfilled: true, payload: slots.map(({ fulfilled, payload }) =>
       fulfilled ? { status: 'fulfilled', value: payload } : { status: 'rejected', reason: payload }) } :
@@ -73,4 +73,16 @@ export function reducePendingAggregate(mode, reactions) {
     state: { slots, arrived: reactions.map(([index]) => index), settled: winningIndex >= 0 || allConsumed },
     completion,
   }
+}
+
+export function pendingAggregateSpec(op) {
+  if (!Array.isArray(op)) return null
+  if (op[0] === 'promise-pending-bounded-await' && op.length === 3 &&
+    settledAggregateOpcode(op[1]) && Number.isInteger(op[2]) && op[2] >= 1 && op[2] <= 4) {
+    return { mode: op[1], count: op[2] }
+  }
+  if (op.length !== 1) return null
+  const legacy = { 'promise-pending-race-await': 'race', 'promise-pending-any-await': 'any',
+    'promise-pending-all-await': 'all', 'promise-pending-all-settled-await': 'allSettled' }
+  return Object.hasOwn(legacy, op[0]) ? { mode: legacy[op[0]], count: 2 } : null
 }
