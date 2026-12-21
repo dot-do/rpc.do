@@ -440,12 +440,22 @@ export function closureContinuationGraph(delta) {
   }
   if (model?.cleanup) return { version: 1, family: 'finally-only', entry: 1, budget: 2,
     maximumHandlerDepth: 1, sites: [{ id: 1, successors: [2] }, { id: 2, successors: [null] }] }
+  if (model) return { version: 1, family: 'direct-closure', entry: 1, budget: 1,
+    maximumHandlerDepth: 0, sites: [{ id: 1, successors: [null] }] }
   return null
 }
 export function stepClosureContinuation(delta, input) {
   const graph = closureContinuationGraph(delta), node = graph?.sites.find(({ id }) => id === input?.site)
   if (!node || !Number.isInteger(input.occurrence) || input.occurrence < 1 || input.occurrence > graph.budget) {
     throw Error('Invalid owned continuation graph step')
+  }
+  if (graph.family === 'direct-closure') {
+    if (typeof input.fulfilled !== 'boolean' || input.stack?.length || input.handler || input.caught) {
+      throw Error('Invalid direct continuation state')
+    }
+    const completion = stepClosureAddition(delta, input.captured, input.argument,
+      input.fulfilled ? 'fulfill' : 'reject', input.reply, input.local)
+    return { kind: 'complete', next: null, completion }
   }
   if (graph.family === 'local-control') {
     const effect = stepClosureControl(delta, input)

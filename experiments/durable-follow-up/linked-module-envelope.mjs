@@ -651,6 +651,12 @@ function admit(envelope) {
   const asyncClosureSites = [...modules].flatMap(([owner, { m }]) => m.steps.flatMap(([tag, output, closure]) =>
     tag === 'async-closure-write' ? [{ owner, closure, output, occurrence: 1 }] : []))
   const parallelAsyncClosures = asyncClosureSites.length === 2
+  for (const { closure } of asyncClosureSites) {
+    const cell = cells.get(closure), factory = cells.get(cell.literal[1]), graph = closureContinuationGraph(factory.literal[2])
+    assert(graph && (cell.stagedClosure ? graph.family !== 'direct-closure' : graph.family === 'direct-closure'),
+      'Invalid normalized async invocation graph')
+    cell.continuationGraph = graph
+  }
   const scalarReplyOwners = new Set(asyncClosureSites.filter(({ closure }) => cells.get(closure).replyClosure).map(({ owner }) => owner))
   const stagedSites = asyncClosureSites.filter(({ closure }) => cells.get(closure).stagedClosure)
   const stagedDelta = stagedSites.length ? structuredClone(cells.get(cells.get(stagedSites[0].closure).literal[1]).literal[2]) : null
@@ -927,11 +933,14 @@ export function createLinkedModuleStepper(envelope, options = undefined) {
     callableBodies.set(callable, body)
     return callable
   }
-  function invokeCallable(callable, caller, resuming = false, argument, fulfilled = true, reply, frame, skipEffect = false) {
+  function invokeCallable(callable, caller, resuming = false, argument, fulfilled = true, reply, frame, skipEffect = false, continuationJob) {
     const body = callableBodies.get(callable)
     assert(body && (body.awaitedOutcome === undefined || resuming), 'Invalid modeled callable identity')
     if (body.delta !== undefined) {
-      const completion = stepClosureAddition(body.delta, body.activation.value, argument, fulfilled ? 'fulfill' : 'reject', reply, frame?.retained, skipEffect)
+      const completion = frame?.graph.family === 'direct-closure' ?
+        stepClosureContinuation(body.delta, { site: frame.graph.entry, occurrence: continuationJob?.occurrence ?? 1,
+          argument, captured: body.activation.value, local: frame.retained, fulfilled, reply }).completion :
+        stepClosureAddition(body.delta, body.activation.value, argument, fulfilled ? 'fulfill' : 'reject', reply, frame?.retained, skipEffect)
       if (completion.kind === 'reject') return undefined
       const { before, after } = completion.write
       body.activation.value = after
@@ -1054,7 +1063,10 @@ export function createLinkedModuleStepper(envelope, options = undefined) {
         if (tag === 'async-closure-write') {
           const callable = read(src), body = callableBodies.get(callable)
           assert(body?.awaitedOutcome !== undefined && !asyncFrames.has(url), 'Invalid async closure frame owner')
-          const frame = { callable, cell: src, dest, phase: 'waiting-body', argument }
+          const graph = cells.get(src).continuationGraph
+          assert(graph && (stagedClosure ? graph.family !== 'direct-closure' : graph.family === 'direct-closure'),
+            'Unexpected closure graph for admitted frame')
+          const frame = { callable, cell: src, dest, phase: 'waiting-body', argument, graph }
           if (['suspended-local-program', 'staged-local-program', 'branch-local-program', 'join-branch-local-program', 'loop-local-program', 'loop-finally-program', 'cleanup-local-program', 'return-cleanup-program', 'catch-return-program', 'catch-finally-program', 'nested-handler-program', 'nested-finally-program'].includes(body.delta?.[0])) {
             frame.retained = initializeClosureLocal(body.delta, argument)
             frame.local = body.delta[3]
@@ -1347,7 +1359,7 @@ export function createLinkedModuleStepper(envelope, options = undefined) {
             occurrence: frame.occurrence, local: frame.local, before, after: frame.retained })
         } else {
           frame.value = invokeCallable(frame.callable, url, true, frame.argument, job.fulfilled, job.value, frame,
-            Boolean(job.fulfilled && outcome && !outcome.apply))
+            Boolean(job.fulfilled && outcome && !outcome.apply), job)
           frame.phase = job.fulfilled ? 'fulfilled' : 'rejected'
           enqueue({ kind: 'resume-async-closure-caller', url,
             ...(parallelAsyncClosures || stagedClosure ? { closure: frame.cell, occurrence: job.occurrence, ...(frame.site ? { site: frame.site } : {}) } : {}) })

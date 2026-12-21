@@ -375,3 +375,12 @@ and their admitted combinations) all use that boundary. The
 original one-shot nullary/parallel async profiles still use the
 simple direct await path rather than a staged graph. This change
 does not alter source syntax, emitted artifacts, or capabilities.
+
+The original one-shot and parallel async closure forms register a
+receiver-derived one-node graph before evaluation as well. Its terminal
+typed completion proposes either one capture write or rejection; the
+owned runner commits and later schedules the already-existing caller
+reaction. This closes the staged/one-shot semantic split for admitted
+async closure bodies without changing either the serial/same-turn
+delivery queue or source artifacts. Synchronous call bodies and the
+module scheduler itself remain separate.
