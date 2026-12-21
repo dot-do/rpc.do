@@ -1,0 +1,12 @@
+const trace = [], jobs = []
+globalThis.observe = (n) => trace.push(n)
+globalThis.pause = () => new Promise((resolve, reject) => jobs.push({ resolve, reject }))
+let done = false
+const load = import('./entry.mjs')
+load.then(() => { done = true }, () => { done = true })
+for (let i = 0; jobs.length === 0 && !done && i < 64; i++) await new Promise(setImmediate)
+if (jobs.length !== 1 || done) throw Error('Expected one owned pending producer')
+const pending = [...trace]
+jobs[0][process.argv[2] === 'reject' ? 'reject' : 'resolve']('fixture')
+try { process.stdout.write(JSON.stringify({ pending, trace, latest: (await load).latest })) }
+catch (reason) { process.stdout.write(JSON.stringify({ pending, trace, reason })) }
