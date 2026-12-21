@@ -76,14 +76,20 @@ export function normalizeClosureDelta(value) {
   }
   if (loop) {
     const edge = value[6]
-    if (!Array.isArray(edge) || edge.length !== 3 || edge[0] !== 'repeat' || ![2, 3].includes(edge[1]) ||
+    if (!Array.isArray(edge) || ![3, 4].includes(edge.length) || edge[0] !== 'repeat' || ![2, 3].includes(edge[1]) ||
         !closureArgumentName(edge[2]) || [value[1], value[2], value[3]].includes(edge[2]) || value[4][1][0] !== 'set') return null
+    if (edge.length === 4) {
+      const control = edge[3]
+      if (!Array.isArray(control) || control.length !== 2 || !['break', 'continue'].includes(control[0]) ||
+          walk(control[1], 0, true) !== 'boolean') return null
+      conditional = true
+    }
   }
   const tree = local ? value[5] : value[3]
   const priorReads = new Set(reads)
   if (branch || loop) reads.clear()
   return walk(tree, 0, local) === 'number' && (branch || loop ? (join || !reads.has('reply')) && new Set([...priorReads, ...reads]).size === 2 : reads.size === 2) ?
-    { tree, argument: true, reply: true, ...(local ? { local: value[4], ...(preAwait ? { preAwait: true } : {}) } : {}), ...(conditional ? { conditional: true } : {}), ...(staged ? { stages: stages.map(([, expression]) => expression) } : {}), ...(branch ? { branch: value[6][1], ...(join ? { joins: true } : {}) } : {}), ...(loop ? { loop: value[6][1] } : {}) } : null
+    { tree, argument: true, reply: true, ...(local ? { local: value[4], ...(preAwait ? { preAwait: true } : {}) } : {}), ...(conditional ? { conditional: true } : {}), ...(staged ? { stages: stages.map(([, expression]) => expression) } : {}), ...(branch ? { branch: value[6][1], ...(join ? { joins: true } : {}) } : {}), ...(loop ? { loop: value[6][1], ...(value[6].length === 4 ? { control: value[6][3] } : {}) } : {}) } : null
 }
 export const isClosureDelta = (value) => normalizeClosureDelta(value) !== null
 
@@ -136,6 +142,16 @@ export function advanceOptionalClosureLocal(delta, argument, retained, reply) {
   if (!(model?.joins || model?.loop) || model.local[1][0] !== 'set' || !Number.isSafeInteger(retained) ||
       !closureNumber(argument) || !closureNumber(reply)) throw Error('Invalid joined closure update')
   return closureEvaluator(argument, reply, () => retained, null)(model.local[1][1])
+}
+
+export function stepControlledClosureLoop(delta, argument, retained, reply, occurrence) {
+  const model = normalizeClosureDelta(delta)
+  if (!model?.control || !Number.isInteger(occurrence) || occurrence < 1 || occurrence > model.loop ||
+      !closureNumber(argument) || !Number.isSafeInteger(retained) || !closureNumber(reply)) throw Error('Invalid controlled closure loop')
+  const evaluate = closureEvaluator(argument, reply, () => retained, null)
+  const action = evaluate(model.control[1]) ? model.control[0] : 'set'
+  return { action, local: action === 'set' ? evaluate(model.local[1][1]) : retained,
+    repeats: action !== 'break' && occurrence < model.loop }
 }
 
 export function stepClosureAddition(delta, captured, argument, completion, reply, retained, skipEffect = false) {

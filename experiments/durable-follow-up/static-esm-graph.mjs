@@ -228,7 +228,7 @@ function closureLoopParts(loop) {
       loop.condition.operatorToken.kind !== ts.SyntaxKind.LessThanToken ||
       !loop.incrementor || !ts.isPostfixUnaryExpression(loop.incrementor) ||
       loop.incrementor.operator !== ts.SyntaxKind.PlusPlusToken || !ts.isBlock(loop.statement) ||
-      loop.statement.statements.length !== 2) return null
+      ![2, 3].includes(loop.statement.statements.length)) return null
   const decl = loop.initializer.declarations[0]
   const counter = ts.isIdentifier(decl.name) && !decl.type && !decl.exclamationToken && decl.name.text
   const bound = ts.isNumericLiteral(loop.condition.right) && Number(loop.condition.right.text)
@@ -237,7 +237,17 @@ function closureLoopParts(loop) {
       loop.condition.left.text !== counter || !ts.isIdentifier(loop.incrementor.operand) ||
       loop.incrementor.operand.text !== counter || ![2, 3].includes(bound)) return null
   const reply = boundIntermediateAwait(loop.statement.statements[0])
-  return reply ? { counter, bound, reply, update: loop.statement.statements[1] } : null
+  const commands = loop.statement.statements
+  let control
+  if (commands.length === 3) {
+    const guard = commands[1]
+    if (!ts.isIfStatement(guard) || guard.elseStatement) return null
+    let then = guard.thenStatement
+    if (ts.isBlock(then) && then.statements.length === 1) then = then.statements[0]
+    if (!(ts.isBreakStatement(then) || ts.isContinueStatement(then)) || then.label) return null
+    control = [ts.isBreakStatement(then) ? 'break' : 'continue', guard.expression]
+  }
+  return reply ? { counter, bound, reply, control, update: commands[commands.length - 1] } : null
 }
 function closureLocalProgram(statements, argument, reply, capture, result, preAwait, staged) {
   const declaration = statements[preAwait ? 0 : 1], control = statements[staged.length ? statements.length - 2 : 2]
@@ -256,7 +266,7 @@ function closureLocalProgram(statements, argument, reply, capture, result, preAw
     const loop = closureLoopParts(statements[1])
     const assigned = loop && assignment(loop.update)
     return assigned && loop.counter !== capture ? ['loop-local-program', argument, reply, local,
-      [['let', tree(binding.initializer)], ['set', assigned]], tree(result), ['repeat', loop.bound, loop.counter]] : null
+      [['let', tree(binding.initializer)], ['set', assigned]], tree(result), ['repeat', loop.bound, loop.counter, ...(loop.control ? [[loop.control[0], tree(loop.control[1])]] : [])]] : null
   }
   if ([4, 5].includes(statements.length) && preAwait && ts.isIfStatement(control) && !control.elseStatement &&
       ts.isBlock(control.thenStatement) && control.thenStatement.statements.length === 2) {

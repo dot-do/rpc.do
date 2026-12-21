@@ -232,3 +232,12 @@ Neither caller nor source label can grant another receipt. Rejection exits
 immediately and prevents future receipts. The loop counter itself is not
 a runtime scalar operand in this profile; arbitrary bounds, loop bodies,
 and break/continue are not admitted.
+
+The same bounded loop admits a single guarded, unlabeled `break` or
+`continue` between its owned await and normal local assignment. The
+typed guard uses the settled scalar and scoped frame inputs. A taken
+break exits without registering another occurrence; a taken continue
+skips the ordinary assignment but spends that iteration and can advance
+only within the original fuel. Admission and execution use one pure
+loop transition. The same site/occurrence and rejection checks apply;
+labels, arbitrary statements, nesting, and unbounded loops remain out.

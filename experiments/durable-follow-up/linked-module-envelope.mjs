@@ -1,4 +1,4 @@
-import { isClosureDelta, closureNumber, stepClosureAddition, normalizeClosureDelta, initializeClosureLocal, advanceClosureLocal, closureStageBindings, closureTakesAwait, closureJoinSuccessor, advanceOptionalClosureLocal } from './closure-transition.mjs'
+import { isClosureDelta, closureNumber, stepClosureAddition, normalizeClosureDelta, initializeClosureLocal, advanceClosureLocal, closureStageBindings, closureTakesAwait, closureJoinSuccessor, advanceOptionalClosureLocal, stepControlledClosureLoop } from './closure-transition.mjs'
 import { jsonImportFormat, prepareJsonImportHost, linkedJsonNamespacePolicy, prepareNamespaceJsonHost } from './json-import.mjs'
 import { createImportMetaRegistry } from './import-meta.mjs'
 import { moduleScalarType, describeModuleScalar } from './module-scalar.mjs'
@@ -657,7 +657,7 @@ function admit(envelope) {
   const stagedClosure = stagedSites.length ? {
     ...stagedSites[0], stages: loop ?? (joins ? 3 : branch ? 2 : closureStageBindings(stagedDelta).length + 1),
     ...(joins ? { joins, sites: true } : {}),
-    ...(loop ? { loop, sites: true, delta: stagedDelta } : {}),
+    ...(loop ? { loop, sites: true, delta: stagedDelta, controlled: stagedDelta[6].length === 4 } : {}),
     ...(branch ? { branch: stagedDelta, argument: modules.get(stagedSites[0].owner).m.steps
       .find(([tag]) => tag === 'async-closure-write')[3] } : {}),
   } : null
@@ -814,7 +814,7 @@ export function requiredLinkedEnvelopeCapability(envelope) {
 
 function capabilityFor(format, { imports, pauses, sccSize, namespaceJson, namespaceCallableUsed, namespaceCaptureUsed, namespaceFactoryUsed, namespaceMutableFactoryUsed, namespaceAsyncClosureUsed, parallelAsyncClosures, namespaceClosureArgumentUsed, scalarReplyOwners, namespaceExpressionUsed, namespaceConditionalUsed, namespaceLocalProgramUsed, namespaceSuspendedLocalUsed, stagedClosure }) {
   if (format === linkedNamespaceGraphFormat && (namespaceJson || namespaceCallableUsed)) {
-    return format + (namespaceJson ? '+closed-json' : '') + (namespaceMutableFactoryUsed ? '+mutable-parameter-factory' + (pauses ? '+capture-checkpoint' : '') + (namespaceAsyncClosureUsed ? '+async-closure' + (parallelAsyncClosures ? '+parallel-owned' : '') + (namespaceClosureArgumentUsed ? '+scalar-call-frame' : '') + (scalarReplyOwners.size ? '+scalar-fixture-reply' : '') + (namespaceExpressionUsed ? '+numeric-expression' : '') + (namespaceConditionalUsed ? '+conditional-expression' : '') + (namespaceLocalProgramUsed ? '+scoped-local-program' : '') + (namespaceSuspendedLocalUsed ? '+retained-local' : '') + (stagedClosure ? '+sequential-closure' + (stagedClosure.loop ? '+bounded-loop' : stagedClosure.joins ? '+site-join' : stagedClosure.stages > 2 ? '+three-stages' : '') + (stagedClosure.branch ? '+guarded-await' : '') : '') : '') : namespaceFactoryUsed ? '+parameter-factory' : namespaceCaptureUsed ? '+lexical-callable' : namespaceCallableUsed ? '+literal-callable' : '')
+    return format + (namespaceJson ? '+closed-json' : '') + (namespaceMutableFactoryUsed ? '+mutable-parameter-factory' + (pauses ? '+capture-checkpoint' : '') + (namespaceAsyncClosureUsed ? '+async-closure' + (parallelAsyncClosures ? '+parallel-owned' : '') + (namespaceClosureArgumentUsed ? '+scalar-call-frame' : '') + (scalarReplyOwners.size ? '+scalar-fixture-reply' : '') + (namespaceExpressionUsed ? '+numeric-expression' : '') + (namespaceConditionalUsed ? '+conditional-expression' : '') + (namespaceLocalProgramUsed ? '+scoped-local-program' : '') + (namespaceSuspendedLocalUsed ? '+retained-local' : '') + (stagedClosure ? '+sequential-closure' + (stagedClosure.loop ? '+bounded-loop' + (stagedClosure.controlled ? '+loop-control' : '') : stagedClosure.joins ? '+site-join' : stagedClosure.stages > 2 ? '+three-stages' : '') + (stagedClosure.branch ? '+guarded-await' : '') : '') : '') : namespaceFactoryUsed ? '+parameter-factory' : namespaceCaptureUsed ? '+lexical-callable' : namespaceCallableUsed ? '+literal-callable' : '')
   }
   if (format === linkedNamespaceGraphFormat || format === linkedNamespaceAsyncFormat || format === linkedNamespaceCallableFormat || format === linkedUnicodeNamespaceExportsFormat || format === linkedQuotedNamespaceExportsFormat || format === linkedNamespaceExportsFormat || format === linkedDefaultCallableFormat || format === linkedDynamicBlockedFormat || format === linkedJsonHostFormat || format === linkedImportMetaFormat || format === linkedDynamicBranchFormat || format === linkedDynamicJoinFormat || format === linkedDynamicCatchFormat || format === linkedSyncOpenFormat || Object.hasOwn(chordModes, format)) return format
   if (sccSize >= 4) return linkedEnvelopeBoundedRingCapability
@@ -848,7 +848,9 @@ export function createLinkedModuleStepper(envelope, options = undefined) {
     const eligible = new Set(namespaceAwaitOwners.filter((owner) => namespaceAwaitDependency?.owner !== owner))
     let stageEligible = stagedClosure ? 1 : null
     let liveSite = stagedClosure?.sites ? 1 : null
-    let retained = stagedClosure?.joins ? initializeClosureLocal(stagedClosure.branch, stagedClosure.argument) : undefined
+    let retained = stagedClosure?.joins || stagedClosure?.controlled ?
+      initializeClosureLocal(stagedClosure.branch ?? stagedClosure.delta, modules.get(stagedClosure.owner).m.steps
+        .find(([tag]) => tag === 'async-closure-write')[3]) : undefined
     namespaceReplies = replies.map((reply) => {
       const expectsScalar = reply?.fulfilled === true && scalarReplyOwners.has(reply.owner)
       const keys = 'fulfilled,occurrence,owner' + (stagedClosure?.sites ? ',site' : '') + (expectsScalar ? ',value' : '')
@@ -864,6 +866,11 @@ export function createLinkedModuleStepper(envelope, options = undefined) {
             stagedClosure.argument, retained, reply.value) : null
           if (reply.fulfilled && prior === 2) retained = advanceOptionalClosureLocal(stagedClosure.branch, stagedClosure.argument, retained, reply.value)
           stageEligible = liveSite === null ? null : stageEligible + 1
+        } else if (stagedClosure.controlled) {
+          const argument = modules.get(stagedClosure.owner).m.steps.find(([tag]) => tag === 'async-closure-write')[3]
+          const step = reply.fulfilled ? stepControlledClosureLoop(stagedClosure.delta, argument, retained, reply.value, stageEligible) : null
+          if (step) retained = step.local
+          stageEligible = step?.repeats ? stageEligible + 1 : null
         } else {
         const canAdvance = reply.fulfilled && stageEligible < stagedClosure.stages &&
           (!stagedClosure.branch || closureTakesAwait(stagedClosure.branch, stagedClosure.argument,
@@ -1253,9 +1260,17 @@ export function createLinkedModuleStepper(envelope, options = undefined) {
         closureTakesAwait(stagedClosure.branch, frame.argument, frame.retained, job.value))
       if (follows && stagedClosure.branch) signals.push({ kind: 'guarded-closure-edge', module: url, closure: frame.cell,
         occurrence: job.occurrence, selected: takesAwait ? 'suspend' : 'complete' })
-      if (stagedClosure?.loop && job.fulfilled && job.occurrence < stagedClosure.loop) {
+      const loopStep = stagedClosure?.controlled && job.fulfilled ?
+        stepControlledClosureLoop(stagedClosure.delta, frame.argument, frame.retained, job.value, job.occurrence) : null
+      if (loopStep) {
         const before = frame.retained
-        frame.retained = advanceOptionalClosureLocal(stagedClosure.delta, frame.argument, before, job.value)
+        frame.retained = loopStep.local
+        signals.push({ kind: 'closure-loop-control', module: url, closure: frame.cell, site: frame.site,
+          occurrence: frame.occurrence, action: loopStep.action, before, after: frame.retained })
+      }
+      if (stagedClosure?.loop && job.fulfilled && (loopStep ? loopStep.repeats : job.occurrence < stagedClosure.loop)) {
+        const before = frame.retained
+        if (!loopStep) frame.retained = advanceOptionalClosureLocal(stagedClosure.delta, frame.argument, before, job.value)
         frame.occurrence++
         suspendedNamespace.set(url, frame.occurrence)
         signals.push({ kind: 'closure-loop-backedge', module: url, closure: frame.cell, site: frame.site,
@@ -1269,7 +1284,7 @@ export function createLinkedModuleStepper(envelope, options = undefined) {
         suspendedNamespace.set(url, frame.occurrence)
         signals.push({ kind: 'joined-closure-edge', module: url, closure: frame.cell,
           fromSite: previousSite, site: nextSite, occurrence: frame.occurrence, before, after: frame.retained })
-      } else if (takesAwait) {
+      } else if (takesAwait && !stagedClosure.loop) {
         const body = callableBodies.get(frame.callable), before = frame.retained
         if (!stagedClosure.branch) frame.retained = advanceClosureLocal(body.delta, frame.argument, before, job.value, job.occurrence)
         frame.occurrence++
@@ -1277,7 +1292,7 @@ export function createLinkedModuleStepper(envelope, options = undefined) {
         signals.push({ kind: 'resuspended-async-closure', module: url, closure: frame.cell,
           occurrence: frame.occurrence, local: frame.local, before, after: frame.retained })
       } else {
-        frame.value = invokeCallable(frame.callable, url, true, frame.argument, job.fulfilled, job.value, frame, Boolean(stagedClosure?.joins || follows && stagedClosure.branch && !takesAwait))
+        frame.value = invokeCallable(frame.callable, url, true, frame.argument, job.fulfilled, job.value, frame, Boolean(stagedClosure?.controlled || stagedClosure?.joins || follows && stagedClosure.branch && !takesAwait))
         frame.phase = job.fulfilled ? 'fulfilled' : 'rejected'
         enqueue({ kind: 'resume-async-closure-caller', url,
           ...(parallelAsyncClosures || stagedClosure ? { closure: frame.cell, occurrence: job.occurrence, ...(frame.site ? { site: frame.site } : {}) } : {}) })
