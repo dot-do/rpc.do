@@ -292,3 +292,59 @@ export function runDefaultsFromSpread(artifact){
   const spread=source=>drainArrayCursor(source,{index:0,done:false},undefinedValue)
   return [invoke(spread(sparse)),invoke(spread(nulls)),invoke([])]
 }
+
+const bindingFormat='portable-array-binding-defaults/1'
+const bindingGrammar=parse(`export function run(forward){
+  let b=90;
+  try{
+    if(forward){
+      let [a=(observe('a'),b),b=(observe('b'),2)]=[,];
+      return [a,b];
+    }
+    let [a=(observe('a'),1),b=(observe('b'),a+2)]=[,];
+    return [a,b];
+  }catch(error){return [error instanceof ReferenceError,b];}
+}`)
+
+export function lowerBindingDefaults(source){
+  need(typeof source==='string'&&source.length<=850)
+  const file=parse(source),values=[]
+  function compare(want,got){
+    need(want.kind===got.kind)
+    if(ts.isNumericLiteral(want)){
+      need(/^(0|[1-9][0-9]{0,2})$/.test(got.getText()))
+      values.push(Number(got.text))
+      return
+    }
+    if(ts.isIdentifier(want)||ts.isStringLiteral(want))need(want.text===got.text)
+    const a=want.getChildren(bindingGrammar),b=got.getChildren(file)
+    need(a.length===b.length)
+    for(let i=0;i<a.length;i++)compare(a[i],b[i])
+  }
+  compare(bindingGrammar,file)
+  const [outer,later,first,offset]=values
+  return Object.freeze({format:bindingFormat,outer,later,first,offset})
+}
+
+export function runBindingDefaults(artifact,forward){
+  const [format,outer,later,first,offset]=fields(artifact,['format','outer','later','first','offset'])
+  need(format===bindingFormat&&[outer,later,first,offset].every(integer)&&typeof forward==='boolean')
+  const source={length:1,slots:[{present:false}]},cursor={index:0,done:false}
+  const trace=[],bindings=[]
+  const defaults=forward?[['parameter',1],['value',later]]:
+    [['value',first],['eager','+',['parameter',0],['value',offset]]]
+  for(let i=0;i<2;i++){
+    const next=advanceArrayCursor(source,cursor,undefinedValue)
+    let value=next.value
+    if(value===undefinedValue){
+      trace.push(i===0?'a':'b')
+      // This recipe's lexical bindings are installed as a namespace up front.
+      // Only initialized slots are in bindings; TDZ never falls back to outer b.
+      const evaluated=evaluateDefaultExpression(defaults[i],bindings,null,need)
+      if(evaluated.error)return {result:[evaluated.error.error==='ReferenceError',outer],trace}
+      value=evaluated.value
+    }
+    bindings.push(value)
+  }
+  return {result:bindings,trace}
+}

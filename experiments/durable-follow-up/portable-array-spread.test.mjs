@@ -109,3 +109,38 @@ test('sparse spread drives ordered defaults and dense rest without mapping stric
  assert.throws(()=>lowerDefaultsFromSpread(input.replace('const prior=arguments[0]','const prior=arguments.callee')),/Outside/)
  assert.throws(()=>runDefaultsFromSpread({...plan,first:null}),/Outside/)
 })
+
+test('lexical destructuring defaults see earlier bindings but not a shadowed later binding',async()=>{
+ const {lowerBindingDefaults,runBindingDefaults}=await import('./portable-array-spread.mjs')
+ const input=`export function run(forward){
+   let b=90;
+   try{
+     if(forward){
+       let [a=(observe('a'),b),b=(observe('b'),2)]=[,];
+       return [a,b];
+     }
+     let [a=(observe('a'),1),b=(observe('b'),a+2)]=[,];
+     return [a,b];
+   }catch(error){return [error instanceof ReferenceError,b];}
+ }`
+ function native(forward){
+  const trace=[]
+  let b=90
+  const result=(()=>{
+    try{
+      if(forward){
+        let [a=(trace.push('a'),b),b=(trace.push('b'),2)]=[,]
+        return [a,b]
+      }
+      let [a=(trace.push('a'),1),b=(trace.push('b'),a+2)]=[,]
+      return [a,b]
+    }catch(error){return [error instanceof ReferenceError,b]}
+  })()
+  return {result,trace}
+ }
+ const plan=JSON.parse(JSON.stringify(lowerBindingDefaults(input)))
+ for(const forward of [false,true])assert.deepEqual(runBindingDefaults(plan,forward),native(forward))
+ assert.deepEqual(runBindingDefaults(lowerBindingDefaults(input.replace('b=90','b=4')),true),{result:[true,4],trace:['a']})
+ assert.throws(()=>lowerBindingDefaults(input.replace("observe('a')","outside('a')")),/Outside/)
+ assert.throws(()=>runBindingDefaults(plan,1),/Outside/)
+})
