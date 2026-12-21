@@ -1829,3 +1829,22 @@ async close consumer retains typed break/throw completion until the return
 promise settles. A rejecting return replaces break, not a pending body
 throw; next rejection and exhaustion do not close. No external thenables,
 iterator handles, host schedules, or new wire commands are admitted.
+
+The Async-from-Sync /2 reader adds adaptation of a closed authored
+`Symbol.iterator` to `for await`. The shared numeric IteratorRecord
+executes synchronous method effects; a distinct adapter reaction unwraps
+a bounded intrinsic value Promise before the same consumer FIFO sees its
+scalar. An admitted non-done rejected `next()` value synchronously closes
+the underlying cursor during unwrap, preserving the value rejection. For
+a body break/throw, the adapter instead awaits the return result's value;
+return rejection can replace break but not body throw. Normal exhaustion
+has no close. These rules follow the pinned [ECMAScript 2026
+Async-from-Sync operations](https://tc39.es/ecma262/2026/#sec-async-from-sync-iterator-continuation).
+
+Node v26.9.0 and Bun 1.3.4 agree on the five admitted native traces.
+Throwing sync next is excluded: Node's control closed synchronously,
+Bun's did not. The rejected-next-value plus synchronously throwing-return
+control preserved rejection in Node but did not settle within the bounded
+Bun probe. That combination and rejected-value close with a rejected
+return value are not admitted. No host thenables, public records, external
+receipts, or new command.

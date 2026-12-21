@@ -2931,3 +2931,76 @@ test('authored async IteratorRecord splits private method and consumer reactions
     }
   }finally{globalThis.fetch=saved}
 })
+
+test('Async-from-Sync unwraps intrinsic iterator values and closes on admitted value rejection',async()=>{
+  const base=new URL('./lexical-callable-fixtures/owned-record/custom-async-from-sync/',import.meta.url),entry='./entry.mjs'
+  const compile=code=>lowerLinkedModuleEnvelope(compileStaticGraph({[entry]:code},entry,{ownedRecords:'owned-async-from-sync'}))
+  class Endpoint extends RpcTarget {run(request,options){return runLinkedModuleDispatch(request,options)}}
+  const saved=globalThis.fetch
+  globalThis.fetch=(url,init)=>{
+    assert.equal(String(url),'https://fixture.invalid/owned-async-from-sync')
+    return newHttpBatchRpcResponse(new Request(url,init),new Endpoint())
+  }
+  try{
+    const prefix=[10,80,81,1,11,82]
+    for(const [fixture,suffix,reason,origin] of [
+      ['break',[83,2,90,84,85,2],undefined,undefined],
+      ['value-reject',[90,83,84,85],42,'next-value'],
+      ['return-reject',[83,2,90,84,85],77,'return-value'],
+      ['body-throw',[83,2,90,84,85],43,'owned-for-of'],
+      ['exhaust',[83,2,12,84,85,3,13,3],undefined,undefined],
+    ]){
+      const code=readFileSync(new URL(fixture+'/emitted/entry.mjs',base),'utf8')
+      const options={strict:true,types:[],lib:['lib.es2022.d.ts'],libReplacement:false,target:ts.ScriptTarget.ES2022,
+        module:ts.ModuleKind.ESNext,moduleResolution:ts.ModuleResolutionKind.Bundler,verbatimModuleSyntax:true,erasableSyntaxOnly:true,
+        isolatedModules:true,sourceMap:true,inlineSources:true,noEmitOnError:true}
+      const program=ts.createProgram([fileURLToPath(new URL(fixture+'/typed/entry.mts',base))],options)
+      assert.equal(ts.version,'5.9.3')
+      assert.deepEqual(ts.getPreEmitDiagnostics(program),[])
+      let js
+      assert.equal(program.emit(undefined,(file,data)=>{if(file.endsWith('.mjs'))js=data}).emitSkipped,false)
+      assert.equal(js,code)
+      const envelope=compile(code),descriptor=describeLinkedModuleCapability(envelope),shape=descriptor.ownedComposition
+      assert.equal(descriptor.capability,'portable-linked-module-owned-async-iterator/2')
+      assert.equal(descriptor.family,'owned-async-from-sync')
+      assert.equal(shape.methodAwaits,0)
+      assert.equal(shape.adapterUnwrapPaths,2)
+      const probe=[fileURLToPath(new URL('native.mjs',base)),fixture],opts={timeout:2000,maxBuffer:8192,env:{PATH:process.env.PATH}}
+      const native=JSON.parse(execFileSync('node',['--max-old-space-size=32',...probe],opts))
+      assert.deepEqual(JSON.parse(execFileSync('bun',probe,opts)),native)
+      assert.deepEqual(native.trace,[...prefix,...suffix])
+      const port={exportRead:{module:entry,export:'latest',cell:entry+':latest',type:'number'}}
+      const machine=createLinkedModuleStepper(envelope,port),steps=[]
+      for(let step;(step=machine.step());){
+        steps.push(step)
+        if(step.after.asyncIterator)assert.throws(()=>machine.result(),/still has queued/)
+      }
+      const result=machine.result(),all=steps.flatMap(s=>s.signals)
+      assert.deepEqual(all.filter(s=>s.kind==='owned-async-iterator-call').map(s=>s.method),native.methods)
+      const consumed=fixture==='value-reject'?['next','next']:native.methods.slice(1)
+      assert.deepEqual(all.filter(s=>s.kind==='owned-async-iterator-turn').map(s=>[s.requestId,s.method,s.phase]),
+        consumed.flatMap((method,i)=>[[i+1,method,'unwrap'],[i+1,method,'consumer']]))
+      assert.deepEqual(all.filter(s=>s.kind==='owned-async-from-sync-value-close').map(s=>s.value),fixture==='value-reject'?[42]:[])
+      assert.equal(all.filter(s=>s.kind==='owned-async-iterator-close').length,['break','return-reject','body-throw'].includes(fixture)?1:0)
+      assert.deepEqual(result.trace.map(([,v])=>v),native.trace)
+      assert.equal(result.output?.value,native.output)
+      assert.equal(result.rejection,reason)
+      assert.equal(result.rejection,native.reason)
+      assert.equal(steps.at(-1).after.cells.find(c=>c.id===shape.output).contents.value,native.latest)
+      if(origin){
+        const error=all.find(s=>s.kind==='owned-async-iterator-throw')?.completion
+        assert.deepEqual([error.origin.phase??error.origin.kind,error.value],[origin,reason])
+      }
+      assert.deepEqual(await RPC(http('https://fixture.invalid/owned-async-from-sync')).run({descriptor,envelope},port),result)
+      const replay={format:linkedReplayWitnessFormat,envelope,prefix:JSON.parse(JSON.stringify(steps))}
+      assert.deepEqual(replayLinkedModulePrefix(envelope,replay,port).result,result)
+      replay.prefix[0].after.asyncIterator.phase='consumer'
+      assert.throws(()=>replayLinkedModulePrefix(envelope,replay,port),/mismatch/i)
+      assert.throws(()=>compile(code.replace(/if \(n === 3\)\s+return \{ done: true \};/,'if (n === 3) throw 41;')), /Unsupported owned IteratorRecord|Invalid bounded owned async iterator/)
+      if(fixture==='value-reject'){
+        assert.throws(()=>compile(code.replace('return { value: Promise.resolve(22) };','throw 99;')), /Unsupported owned IteratorRecord|Invalid bounded owned async iterator/)
+        assert.throws(()=>compile(code.replace('Promise.resolve(22)','Promise.reject(99)')), /Unsupported owned IteratorRecord|Invalid bounded owned async iterator/)
+      }
+    }
+  }finally{globalThis.fetch=saved}
+})

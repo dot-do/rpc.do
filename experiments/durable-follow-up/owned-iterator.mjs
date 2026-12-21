@@ -4,11 +4,11 @@ const tuple = (x, n) => Array.isArray(x) && x.length === n &&
   Array.from({length:n}, (_,i)=>Object.hasOwn(x,i)).every(Boolean)
 const integer = x => Number.isInteger(x) && x >= 0 && x <= 999
 
-export function validOwnedIterator(plan, asynchronous=false) {
+export function validOwnedIterator(plan, asynchronous=false, fromSync=false) {
   if (!tuple(plan, 3) || !integer(plan[0])) return false
   const value = v => tuple(v, 1) && v[0] === 'counter' ||
     tuple(v, 2) && (v[0] === 'number' || v[0] === 'counter-add') && integer(v[1])
-  let budget = 24, nextAwaits=0, returnAwaits=0
+  let budget = 24, nextAwaits=0, returnAwaits=0, promisedYields=0, rejectsValue=false, rejectsReturn=false, throwsReturn=false
   const block = (ops, depth, isNext) => {
     if (!Array.isArray(ops) || ops.length < 1 || ops.length > 8 || depth > 2) return false
     let exits = false
@@ -28,6 +28,17 @@ export function validOwnedIterator(plan, asynchronous=false) {
         exits = yes === 'exit' && no === 'exit'
         continue
       }
+      if(fromSync&&(tag==='yield-promise'||tag==='return-promise')){
+        if((tag==='yield-promise')!==isNext||!tuple(op,3)||typeof a!=='boolean'||!value(b))return false
+        if(isNext){promisedYields++;rejectsValue||=!a}
+        else rejectsReturn||=!a
+        exits=true
+        continue
+      }
+      if(fromSync&&tag==='throw'){
+        if(isNext)return false
+        throwsReturn=true
+      }
       if (tag === 'throw' && tuple(op, 2) && value(a) ||
         isNext && (tag === 'done' && tuple(op, 1) || tag === 'yield' && (tuple(op, 1) || tuple(op, 2) && value(a))) ||
         !isNext && tag === 'return-object' && tuple(op, 1)) { exits = true; continue }
@@ -36,7 +47,8 @@ export function validOwnedIterator(plan, asynchronous=false) {
     return exits ? 'exit' : 'fall-through'
   }
   return block(plan[1], 0, true) === 'exit' && block(plan[2], 0, false) === 'exit' &&
-    (!asynchronous||nextAwaits===1&&returnAwaits===1)
+    (!asynchronous||nextAwaits===1&&returnAwaits===1) &&
+    (!fromSync||promisedYields>0&&!(rejectsValue&&(rejectsReturn||throwsReturn)))
 }
 
 // IteratorClose precedence from ECMA-262 §7.4.11, same rule as the Values
@@ -63,20 +75,28 @@ function ownedIteratorMachine(seed,observe){
       else if (op === 'done') return returnCompletion({done:true,value:undefined})
       else if (op === 'yield') return returnCompletion({done:false,value:a ? val(a) : undefined})
       else if (op === 'return-object') return returnCompletion({})
+      else if(op==='yield-promise'||op==='return-promise')
+        return returnCompletion({done:op==='return-promise',value:{kind:'intrinsic-promise',fulfilled:a,value:val(b)}})
       else throw Error('Unknown owned iterator operation')
     }
   }
   return {run}
 }
 
-export function openOwnedIterator(plan, { observe, effect }) {
-  if (!validOwnedIterator(plan)) throw Error('Invalid owned IteratorRecord plan')
+export function openOwnedIterator(plan, { observe, effect }, fromSync=false) {
+  if (!validOwnedIterator(plan,false,fromSync)) throw Error('Invalid owned IteratorRecord plan')
   const {run}=ownedIteratorMachine(plan[0],observe)
   let done=false
   effect('open')
   // The next method is captured once per invocation; the admitted return
   // method is immutable and looked up at close. The record stays private.
   const nextMethod = plan[1]
+  function returnResult(){
+    if(done)return returnCompletion({done:true,value:undefined})
+    done=true
+    effect('return')
+    return run(plan[2],'return')
+  }
   return {
     next() {
       if (done) return {done:true,value:undefined}
@@ -87,11 +107,9 @@ export function openOwnedIterator(plan, { observe, effect }) {
       return completion.value
     },
     close(pending) {
-      if (done) return pending
-      done = true
-      effect('return')
-      return selectIteratorCloseCompletion(pending,run(plan[2],'return'))
+      return done?pending:selectIteratorCloseCompletion(pending,returnResult())
     },
+    ...(fromSync?{returnResult}:{}),
   }
 }
 

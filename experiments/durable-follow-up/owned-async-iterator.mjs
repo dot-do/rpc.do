@@ -1,7 +1,9 @@
-import { normalCompletion } from './language-completion.mjs'
-import { openOwnedAsyncIterator, selectIteratorCloseCompletion, validOwnedIterator } from './owned-iterator.mjs'
+import { returnCompletion, throwCompletion, normalCompletion } from './language-completion.mjs'
+import { openOwnedAsyncIterator, openOwnedIterator, selectIteratorCloseCompletion, validOwnedIterator } from './owned-iterator.mjs'
 import { asyncPulseValues } from './owned-async-generator.mjs'
 
+export const asyncFromSyncGraphFormat='portable-esm-owned-async-iterator/2'
+export const asyncFromSyncEnvelopeFormat='portable-linked-module-owned-async-iterator/2'
 export const asyncIteratorGraphFormat='portable-esm-owned-async-iterator/1'
 export const asyncIteratorEnvelopeFormat='portable-linked-module-owned-async-iterator/1'
 export const asyncIteratorOps=['owned-async-iterator-def','owned-async-iterator-loop','owned-async-pulse']
@@ -10,13 +12,13 @@ const number=n=>Number.isInteger(n)&&n>=0&&n<=9999
 const scalar=x=>tuple(x,2)&&x[0]==='number'&&number(x[1])
 const operand=x=>scalar(x)||tuple(x,1)&&x[0]==='iteration-value'
 
-function finite(plan){
-  if(!validOwnedIterator(plan,true))return false
+function finite(plan,fromSync){
+  if(!validOwnedIterator(plan,!fromSync,fromSync))return false
   const ports={observe:()=>{},effect:()=>{}}
   const settle=(iterator,request)=>request.kind==='settled'?request.completion:iterator.reaction().completion
   try{
     for(let prefix=1;prefix<=5;prefix++){
-      const iterator=openOwnedAsyncIterator(plan,ports)
+      const iterator=fromSync?openOwnedAsyncFromSync(plan,ports):openOwnedAsyncIterator(plan,ports)
       for(let i=0;i<prefix;i++){
         const next=settle(iterator,iterator.request('next'))
         if(next.kind==='throw'||next.value.done)return true
@@ -28,7 +30,7 @@ function finite(plan){
   return false
 }
 
-export function describeOwnedAsyncIterator(entry,modules,linked=false){
+export function describeOwnedAsyncIterator(entry,modules,linked=false,fromSync=false){
   if(!Array.isArray(modules)||modules.length!==1)return null
   const m=modules[0]
   if(m?.url!==entry||!Array.isArray(m.steps)||m.steps.length>12||!Array.isArray(m.exports)||
@@ -56,7 +58,7 @@ export function describeOwnedAsyncIterator(entry,modules,linked=false){
     if(!Array.isArray(op))return null
     const [tag,a,b]=op
     if(tag==='owned-async-iterator-def'){
-      if(!tuple(op,3)||iterator||typeof a!=='string'||a===output||!finite(b))return null
+      if(!tuple(op,3)||iterator||typeof a!=='string'||a===output||!finite(b,fromSync))return null
       iterator=a
     }else if(tag==='init'){
       if(!tuple(op,3)||output||typeof a!=='string'||a===iterator||!scalar(b))return null
@@ -73,14 +75,14 @@ export function describeOwnedAsyncIterator(entry,modules,linked=false){
   const exports=linked?m.exports:m.bindings.filter(b=>b?.[2]).map(b=>[b[0],b[0]])
   if(loopPC===undefined||exports.length!==1||!tuple(exports[0],2)||exports[0][1]!==output||
     !linked&&!m.bindings.some(b=>b?.[0]===output&&b[1]===true))return null
-  return {module:entry,asyncIterator:true,iterator,output,loopPC,methodAwaits:2,maxYields:4,bodyStatements:statements,steps:m.steps.length}
+  return {module:entry,asyncIterator:true,iterator,output,loopPC,...(fromSync?{methodAwaits:0,adapterUnwrapPaths:2,asyncFromSync:true}:{methodAwaits:2}),maxYields:4,bodyStatements:statements,steps:m.steps.length}
 }
 
 // The linked FIFO owns both the producer's intrinsic resume and the
 // separate for-await consumer reaction. Pending body completion is retained
 // while AsyncIteratorClose awaits the authored private return method.
-export function createOwnedAsyncIteratorLoop(plan,{enqueue,observe,effect,signal,body,complete,close}){
-  const iterator=openOwnedAsyncIterator(plan,{observe,effect})
+export function createOwnedAsyncIteratorLoop(plan,{enqueue,observe,effect,signal,body,complete,close,fromSync=false,valueClose}){
+  const iterator=fromSync?openOwnedAsyncFromSync(plan,{observe,effect,valueClose}):openOwnedAsyncIterator(plan,{observe,effect})
   let expected,method,pending,result,requestId=0,yields=0,finished=false
   function schedule(phase){
     if(expected||finished)throw Error('Duplicate private async iterator turn')
@@ -89,6 +91,7 @@ export function createOwnedAsyncIteratorLoop(plan,{enqueue,observe,effect,signal
   }
   function accept(outcome){
     if(outcome.kind==='intrinsic-await')schedule('method-await')
+    else if(outcome.kind==='unwrap')schedule('unwrap')
     else if(outcome.kind==='settled'){
       result=outcome.completion
       schedule('consumer')
@@ -104,7 +107,7 @@ export function createOwnedAsyncIteratorLoop(plan,{enqueue,observe,effect,signal
         throw Error('Stale private async iterator reaction')
       expected=null
       signal(job)
-      if(job.phase==='method-await'){accept(iterator.reaction());return}
+      if(job.phase==='method-await'||job.phase==='unwrap'){accept(iterator.reaction());return}
       if(method==='return'){
         const selected=selectIteratorCloseCompletion(pending,result)
         close(pending,selected)
@@ -119,6 +122,39 @@ export function createOwnedAsyncIteratorLoop(plan,{enqueue,observe,effect,signal
           request('return')
         }else request('next')
       }
+    },
+  }
+}
+
+// ECMA-262 (2026) §27.1.5.2.1/.2/.4. The adapter reaction unwraps
+// the result value; the consumer does not see a Promise or iterator object.
+// Only the next-side, non-done value rejection performs synchronous close.
+function openOwnedAsyncFromSync(plan,ports){
+  const cursor=openOwnedIterator(plan,ports,true)
+  let pending
+  return {
+    request(method){
+      if(pending)throw Error('Inactive Async-from-Sync request')
+      const completion=method==='return'?cursor.returnResult():undefined
+      if(completion?.kind==='throw')return {kind:'settled',completion}
+      const extracted=method==='return'?completion.value:cursor.next()
+      if(extracted.kind==='throw')return {kind:'settled',completion:extracted}
+      pending={method,done:extracted.done??method==='return',value:extracted.value}
+      return {kind:'unwrap'}
+    },
+    reaction(){
+      if(!pending)throw Error('Inactive Async-from-Sync unwrap')
+      const {method,done,value}=pending
+      pending=undefined
+      if(value?.kind==='intrinsic-promise'&&!value.fulfilled){
+        let completion=throwCompletion({reason:'number',value:value.value,origin:{kind:'owned-async-from-sync',phase:method+'-value'}})
+        if(!done&&method==='next'){
+          completion=cursor.close(completion)
+          ports.valueClose?.(completion)
+        }
+        return {kind:'settled',completion}
+      }
+      return {kind:'settled',completion:returnCompletion({done,value:value?.kind==='intrinsic-promise'?value.value:value})}
     },
   }
 }

@@ -1,4 +1,4 @@
-import { asyncIteratorGraphFormat } from './owned-async-iterator.mjs'
+import { asyncFromSyncGraphFormat, asyncIteratorGraphFormat } from './owned-async-iterator.mjs'
 import { lowerOwnedAsyncPulse } from './owned-async-generator-lowering.mjs'
 import { lowerOwnedIterator } from './owned-iterator-lowering.mjs'
 import { ownedRecordName } from './owned-record.mjs'
@@ -13,7 +13,8 @@ const ungroup=n=>ts.isParenthesizedExpression(n)?ungroup(n.expression):n
 const observe=e=>ts.isCallExpression(e)&&!e.questionDotToken&&!e.typeArguments&&ident(e.expression,'observe')&&e.arguments.length===1
 
 export function compileOwnedResumableForOf(sources,entry,boundIntrinsic,custom=false){
-  const asyncIterator=custom==='async'
+  const fromSync=custom==='async-from-sync'
+  const asyncIterator=fromSync||custom==='async'
   const source=sources[entry]
   check(Object.keys(sources).length===1&&typeof source==='string'&&source.length<=3072)
   const file=ts.createSourceFile(entry,source,ts.ScriptTarget.ESNext,true,ts.ScriptKind.JS)
@@ -33,7 +34,7 @@ export function compileOwnedResumableForOf(sources,entry,boundIntrinsic,custom=f
       const {name:id,initializer:n}=decl.declarations[0], cell=name(id)
       check(n)
       if(custom){
-        const plan=lowerOwnedIterator(n,ownedRecordName,asyncIterator)
+        const plan=lowerOwnedIterator(n,ownedRecordName,asyncIterator&&!fromSync,fromSync)
         if(plan){
           check(isConst(decl)&&!stmt.modifiers)
           bindings.push([cell,false,false])
@@ -135,5 +136,5 @@ export function compileOwnedResumableForOf(sources,entry,boundIntrinsic,custom=f
       steps.push(['observe',ident(arg)?['binding',name(arg)]:['number',number(arg)]])
     }
   }
-  return {format:asyncIterator?asyncIteratorGraphFormat:custom?resumableIteratorGraphFormat:awaitCatch?loopAwaitCatchFinallyGraphFormat:hasCatch?loopCatchFinallyGraphFormat:awaitInner?loopDoubleAwaitFinallyGraphFormat:nestedCleanup?loopNestedFinallyGraphFormat:awaitCleanup?loopAwaitFinallyGraphFormat:cleanup?loopFinallyGraphFormat:loopGraphFormat,entry,modules:[{url:entry,imports:[],bindings,steps,exports:[],requests:[],namespaceImports:[],effectImports:[]}]}
+  return {format:fromSync?asyncFromSyncGraphFormat:asyncIterator?asyncIteratorGraphFormat:custom?resumableIteratorGraphFormat:awaitCatch?loopAwaitCatchFinallyGraphFormat:hasCatch?loopCatchFinallyGraphFormat:awaitInner?loopDoubleAwaitFinallyGraphFormat:nestedCleanup?loopNestedFinallyGraphFormat:awaitCleanup?loopAwaitFinallyGraphFormat:cleanup?loopFinallyGraphFormat:loopGraphFormat,entry,modules:[{url:entry,imports:[],bindings,steps,exports:[],requests:[],namespaceImports:[],effectImports:[]}]}
 }

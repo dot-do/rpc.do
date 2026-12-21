@@ -9,7 +9,7 @@ const method = (n,asynchronous=false) => n && ts.isMethodDeclaration(n) && (asyn
   !n.questionToken && !n.typeParameters && !n.type && n.parameters.length === 0 && n.body
 const tag = (n,asynchronous=false) => n && ts.isComputedPropertyName(n) && prop(n.expression,asynchronous?'asyncIterator':'iterator') && named(n.expression.expression,'Symbol')
 
-export function lowerOwnedIterator(node, validBinding, asynchronous=false) {
+export function lowerOwnedIterator(node, validBinding, asynchronous=false, fromSync=false) {
   if (!node || !ts.isObjectLiteralExpression(node) || !node.properties.some(m=>tag(m.name,asynchronous))) return null
   const [factory] = node.properties
   check(node.properties.length === 1 && method(factory) && tag(factory.name,asynchronous) && factory.body.statements.length === 2)
@@ -20,7 +20,7 @@ export function lowerOwnedIterator(node, validBinding, asynchronous=false) {
   const [local] = declare.declarationList.declarations
   check(ts.isIdentifier(local.name) && validBinding(local.name.text) && !local.type && !local.exclamationToken && num(local.initializer))
   const counter = local.name.text, methods = ret.expression.properties
-  if(asynchronous)check(!['Promise','observe','Symbol','undefined'].includes(counter))
+  if(asynchronous||fromSync)check(!['Promise','observe','Symbol','undefined'].includes(counter))
   const next = methods.find(m=>named(m.name,'next')), finish = methods.find(m=>named(m.name,'return'))
   check(methods.length === 2 && method(next,asynchronous) && method(finish,asynchronous))
   const value = n => {
@@ -28,6 +28,12 @@ export function lowerOwnedIterator(node, validBinding, asynchronous=false) {
     if (named(n,counter)) return ['counter']
     check(n && ts.isBinaryExpression(n) && n.operatorToken.kind === ts.SyntaxKind.PlusToken && named(n.left,counter) && num(n.right))
     return ['counter-add',Number(n.right.text)]
+  }
+  const literalPromise=n=>{
+    if(!fromSync||!n||!ts.isCallExpression(n)||n.questionDotToken||n.typeArguments?.length||
+      !ts.isPropertyAccessExpression(n.expression)||n.expression.questionDotToken||!named(n.expression.expression,'Promise')||
+      !['resolve','reject'].includes(n.expression.name.text)||n.arguments.length!==1)return null
+    return [n.expression.name.text==='resolve',value(n.arguments[0])]
   }
   const block = (body, kind, depth = 0) => {
     check(depth <= 2)
@@ -43,6 +49,10 @@ export function lowerOwnedIterator(node, validBinding, asynchronous=false) {
         check(o && ts.isObjectLiteralExpression(o))
         if(kind==='return'){
           const [value]=o.properties
+          if(o.properties.length===1&&ts.isPropertyAssignment(value)&&named(value.name,'value')){
+            const promised=literalPromise(value.initializer)
+            if(promised)return ['return-promise',...promised]
+          }
           // IteratorClose checks object-ness and does not read result.value.
           // A literal numeric value supports checked TS without a cast.
           check(!o.properties.length||o.properties.length===1&&ts.isPropertyAssignment(value)&&
@@ -53,6 +63,8 @@ export function lowerOwnedIterator(node, validBinding, asynchronous=false) {
         check(p && ts.isPropertyAssignment(p) && named(p.name,'done'))
         if (p.initializer.kind === ts.SyntaxKind.TrueKeyword) { check(o.properties.length===1); return ['done'] }
         check(p.initializer.kind === ts.SyntaxKind.FalseKeyword && o.properties.length===2 && ts.isPropertyAssignment(v) && named(v.name,'value'))
+        const promised=literalPromise(v.initializer)
+        if(promised)return ['yield-promise',...promised]
         return named(v.initializer,'undefined') ? ['yield'] : ['yield',value(v.initializer)]
       }
       check(ts.isExpressionStatement(s))
@@ -71,6 +83,6 @@ export function lowerOwnedIterator(node, validBinding, asynchronous=false) {
     })
   }
   const plan = [Number(local.initializer.text),block(next.body,'next'),block(finish.body,'return')]
-  check(validOwnedIterator(plan,asynchronous))
+  check(validOwnedIterator(plan,asynchronous,fromSync))
   return plan
 }
