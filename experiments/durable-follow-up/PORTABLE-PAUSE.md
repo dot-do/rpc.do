@@ -566,3 +566,12 @@ are disjoint even when labels and child indices repeat; replay retains
 the first group record separately after the second accepts a reply.
 There is no simultaneous ownership or loop iteration support, and the
 optional terminal loser drain still admits only a single pair.
+
+The overlapping profile recognizes a leading `const a = Promise.race(
+[pause(...), pause(...)]), b = Promise.race([...])` in the Function body,
+then direct ordered `await a` and `await b`. It exposes four distinct
+owner-scoped fixture IDs. A future-group receipt can settle its own
+record while the current await keeps its PC and writes unchanged.
+Await resumes internally only when the current group has settled.
+Arbitrary bindings, reversed await order, helpers, and loops are not
+admitted. No real fixture effects, cancellation, or custody are implied.

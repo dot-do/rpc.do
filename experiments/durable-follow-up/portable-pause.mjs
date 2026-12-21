@@ -76,6 +76,7 @@ export function lowerPause(source, { functionPort = false, sync = false, settled
     return ['eager', eager.operator, eager.left, eager.right]
   }
   let loweringHelper = false
+  let overlapNames = []
   if (all.length === (functionPort ? 2 : 3)) {
     const decl = all[functionPort ? 0 : 1]
     need(ts.isVariableStatement(decl) && !decl.modifiers?.length &&
@@ -298,6 +299,8 @@ export function lowerPause(source, { functionPort = false, sync = false, settled
     } else if (ts.isAwaitExpression(n)) {
       need(!sync)
       const call = n.expression
+      const group = ts.isIdentifier(call) ? overlapNames.indexOf(call.text) : -1
+      if (group >= 0) { instructions.push(['awaitOverlap',group]); return }
       if (helperBody && ts.isCallExpression(call) && !call.questionDotToken && !call.typeArguments &&
           ts.isIdentifier(call.expression) && call.expression.text === 'helper') {
         const arity = helperParameters.length
@@ -505,7 +508,20 @@ export function lowerPause(source, { functionPort = false, sync = false, settled
       for (const jump of breaks) jump[1] = exit[1]
     }
     for (const [i, stmt] of items.entries()) {
-      if (functionPort && (ts.isWhileStatement(stmt) || ts.isLabeledStatement(stmt))) {
+      if (settledAwait && !isCleanup && !loweringHelper && i === 0 && ts.isVariableStatement(stmt)) {
+        const list = stmt.declarationList
+        need(!stmt.modifiers?.length && (list.flags & ts.NodeFlags.BlockScoped) === ts.NodeFlags.Const && list.declarations.length === 2)
+        const pairs = list.declarations.map((decl) => {
+          need(ts.isIdentifier(decl.name) && /^[ab]$/.test(decl.name.text) && !decl.type && !decl.exclamationToken &&
+            decl.initializer && settledIntrinsic(decl.initializer,['race']))
+          const labels = fixtureRequestLabels(decl.initializer)
+          need(labels?.length === 2)
+          return [decl.name.text,labels]
+        })
+        overlapNames = pairs.map(([name]) => name)
+        need(overlapNames[0] !== overlapNames[1])
+        code.push(['initOverlap',pairs.map(([,labels]) => labels)])
+      } else if (functionPort && (ts.isWhileStatement(stmt) || ts.isLabeledStatement(stmt))) {
         need(i < items.length - 1)
         loop(stmt, [])
       } else if (ts.isExpressionStatement(stmt) && (isCleanup || i < items.length - 1)) {
@@ -516,6 +532,7 @@ export function lowerPause(source, { functionPort = false, sync = false, settled
         code.push([ts.isReturnStatement(stmt) ? 'return' : 'throw'])
       }
     }
+    overlapNames = []
     return code
   }
   const last = all.at(-1)
@@ -625,6 +642,9 @@ function validatePlan(plan, functionPort = false, settledAwait = false) {
       } else if (op === 'setCell') {
         need(row.length === 1 && (functionPort || plan.initial !== null) && depth >= 1)
         next(depth)
+      } else if (op === 'initOverlap' || op === 'awaitOverlap') {
+        need(functionPort && settledAwait && row.length === 2)
+        next(depth + (op === 'awaitOverlap' ? 1 : 0))
       } else if (['awaitRaceRequests','awaitAnyRequests','awaitAllRequests','awaitAllSettledRequests'].includes(op)) {
         need(functionPort && settledAwait && ((op === 'awaitAllRequests' || op === 'awaitAllSettledRequests') ? row.length === 3 && Number.isInteger(row[2]) && row[2] >= 0 && row[2] < arg?.length : row.length === 2) &&
           Array.isArray(arg) && arg.length >= 1 && arg.length <= 4 && Array.from(arg).every(validLabel))

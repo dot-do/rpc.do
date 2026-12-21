@@ -1925,3 +1925,43 @@ test('two sequential pending aggregates reuse labels but not child reply identit
   const loop="export async function run(cell){try{while(cell < 2){cell = await Promise.race([pause('a')]);}return cell;}finally{observe(cell);}}"
   assert.throws(()=>startSteppedPauseFunction(lowerPause(loop,options),0),/Outside/)
 })
+
+test('overlapping race groups accept future settlement without advancing current await', async () => {
+  const {startSteppedPauseFunction,resumeSteppedPauseFunction}=await import('./portable-step-state.mjs')
+  const source="export async function run(cell){try{const a=Promise.race([pause('x'),pause('y')]), b=Promise.race([pause('x'),pause('y')]);cell = await a; observe(cell); return cell + await b;}finally{observe(await pause('cleanup'));}}"
+  const options={functionPort:true,settledAwait:true}
+  const plan=clone(lowerPause(source,options))
+  const requests=[], tape=[]
+  const pause=label=>new Promise(resolve=>requests.push({label,resolve}))
+  const native=async(cell)=>{
+    try{
+      const a=Promise.race([pause('x'),pause('y')]),b=Promise.race([pause('x'),pause('y')])
+      cell=await a;tape.push(cell);return cell+await b
+    }finally{tape.push(await pause('cleanup'))}
+  }
+  const expected=native(1)
+  const first=startSteppedPauseFunction(plan,1)
+  assert.deepEqual(first.requests.map(({label,group})=>[label,group]),[['x',0],['y',0],['x',1],['y',1]])
+  assert.equal(new Set(first.requests.map(({step})=>step)).size,4)
+  requests[3].resolve(7)
+  const future={step:first.requests[3].step,kind:'resolve',value:7}
+  const pending=resumeSteppedPauseFunction(plan,clone(first.checkpoint),future)
+  assert.equal(pending.step,first.step)
+  assert.deepEqual(pending.requests,first.requests.slice(0,2))
+  assert.deepEqual(pending.checkpoint.overlap[1].settled,future)
+  assert.deepEqual(pending.checkpoint.cells,{entry:1})
+  assert.deepEqual(pending.checkpoint.tape,[])
+  assert.throws(()=>resumeSteppedPauseFunction(plan,clone(pending.checkpoint),future),/Outside/)
+  const forged=clone(pending.checkpoint)
+  forged.overlap[1].settled.value=99
+  const a={step:pending.requests[0].step,kind:'resolve',value:5}
+  assert.throws(()=>resumeSteppedPauseFunction(plan,forged,a),/Outside/)
+  requests[0].resolve(5)
+  const cleanup=resumeSteppedPauseFunction(plan,clone(pending.checkpoint),a)
+  assert.equal(cleanup.label,'cleanup')
+  for(let i=0;i<10&&requests.length<5;i++) await Promise.resolve()
+  requests[4].resolve(9)
+  assert.deepEqual(resumeSteppedPauseFunction(plan,clone(cleanup.checkpoint),{step:cleanup.step,kind:'resolve',value:9}),
+    {result:{kind:'return',value:await expected},observations:tape})
+  assert.throws(()=>startSteppedPauseFunction(lowerPause(source.replace('cell = await a','cell = await b'),options),1),/Outside/)
+})

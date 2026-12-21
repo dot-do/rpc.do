@@ -30,6 +30,8 @@ function admit(plan) {
   let parameterCount
   let loops = false
   let requestRaces = 0
+  let overlap = false
+  let overlapAwaits = 0
   function block(rows, cleanup, helper = false) {
     need(Array.isArray(rows) && rows.length > 0 && rows.length <= 42)
     let depth = 0
@@ -44,6 +46,17 @@ function admit(plan) {
       const [op, arg] = row
       if (op === 'push' || op === 'await') {
         need(row.length === 2 && (op === 'push' ? integer(arg) || typeof arg === 'boolean' : validLabel(arg)))
+        depth++
+        continue
+      }
+      if (op === 'initOverlap') {
+        need(rows === plan.instructions && index === 0 && row.length === 2 && Array.isArray(arg) &&
+          arg.length === 2 && Array.from(arg).every((pair) => Array.isArray(pair) && pair.length === 2 && Array.from(pair).every(validLabel)))
+        overlap = true
+        continue
+      }
+      if (op === 'awaitOverlap') {
+        need(rows === plan.instructions && overlap && row.length === 2 && arg === overlapAwaits && ++overlapAwaits <= 2)
         depth++
         continue
       }
@@ -127,6 +140,8 @@ function admit(plan) {
     need(calls >= 1)
     block(plan.helper, false, true)
   }
+  if (overlap) need(overlapAwaits === 2 && !loops && !requestRaces && plan.helper === null &&
+    plan.instructions.every(([op]) => op !== 'await' && !shortCircuit.has(op)))
   if (loops) need(requestRaces === 0)
   if (loops) need([plan.instructions, plan.cleanup, plan.handler].every((rows) =>
     !rows || rows.every(([op]) => op !== 'callHelper')))
@@ -207,6 +222,33 @@ function advance(plan, state, reply) {
     return null
   }
   const [op, arg] = rows[pc]
+  if (op === 'initOverlap') {
+    need(reply === undefined && !state.overlap)
+    state.overlap = arg.map((labels, group) => ({settled:null, requests:labels.map((label,index) =>
+      ({label,step:reservedRaceStep+2048+group*16+index,group}))}))
+    state.frame.pc++
+    state.steps++
+    return null
+  }
+  if (op === 'awaitOverlap') {
+    const current = state.overlap[arg]
+    if (current.settled) {
+      need(reply === undefined)
+      state.frame.reaction = {kind:'resume-await',pc,settled:{kind:current.settled.kind,value:current.settled.value}}
+      state.steps++
+      return null
+    }
+    const requests = state.overlap.flatMap((group) => group.settled ? [] : group.requests)
+    if (reply === undefined) return {kind:'pause',label:'overlap',step:reservedRaceStep+3072+arg,requests}
+    const match = requests.find(({step}) => step === reply.step)
+    need(match && exact(reply,'kind,step,value') && (reply.kind === 'resolve' ? integer(reply.value) :
+      reply.kind === 'reject' && typeof reply.value === 'string' && reply.value.length <= 80))
+    const accepted = {kind:reply.kind,step:reply.step,value:reply.value}
+    state.replies.push(accepted)
+    state.overlap[match.group].settled = accepted
+    state.steps++
+    return null
+  }
   if (pendingRequestOps.has(op)) {
     const any = op === 'awaitAnyRequests'
     const all = op === 'awaitAllRequests'
@@ -338,6 +380,7 @@ function restore(plan, snapshot) {
   const fields = 'caller,cells,format,frame,input,loopPending,outcome,pending,plan,replies,steps,tape'.split(',')
   if (snapshot && Object.hasOwn(snapshot, 'requestRace')) fields.push('requestRace')
   if (snapshot && Object.hasOwn(snapshot, 'requestRaceHistory')) fields.push('requestRaceHistory')
+  if (snapshot && Object.hasOwn(snapshot, 'overlap')) fields.push('overlap')
   if (snapshot && Object.hasOwn(snapshot, 'raceOwner')) fields.push('raceOwner')
   need(exact(snapshot, fields.sort().join()) &&
     (!Object.hasOwn(snapshot, 'raceOwner') || validRaceOwner(snapshot.raceOwner)) &&
