@@ -583,3 +583,9 @@ Array trim and regrowth retain the same object ID and aliases across short
 and grown checkpoints. The truncated tail becomes holes rather than
 resurrected elements; a forged resurrected value cannot publish. The
 length and observation tape match the native bounded fixture.
+
+The status-specific Module reader exposes string values through its typed
+port. The existing synchronous Values scalar port consumes the actual
+string and compares it exactly, without coercion or caller input. A
+numeric port and the prior projection reader refuse the status plan.
+The paused integer-input Function and numeric readers remain unchanged.

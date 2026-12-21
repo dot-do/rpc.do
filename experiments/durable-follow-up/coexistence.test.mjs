@@ -3650,15 +3650,15 @@ for(const mode of ['alias','reference','cycle','computed','adopt-computed','arra
 test('declared aggregate projection feeds deletion and paused recreation without early publication',async()=>{
   const {execFileSync}=await import('node:child_process')
   const {compileStaticGraph:compile}=await load('two-chord/static-esm-graph.mjs')
-  const {linkedIntrinsicBindProjectionFormat:cap,lowerLinkedModuleEnvelope:lower,createLinkedModuleStepper:stepper,
+  const {linkedIntrinsicBindProjectionFormat:cap,linkedIntrinsicBindStatusFormat:statusCap,lowerLinkedModuleEnvelope:lower,createLinkedModuleStepper:stepper,
     describeLinkedModuleCapability:describe}=await load('two-chord/linked-module-envelope.mjs')
   const {lowerPause}=await load('stepped-function/portable-pause.mjs')
   const {startSteppedPauseFunction:start,stepExplicitState:step}=await load('stepped-function/portable-step-state.mjs')
-  const names=['bind-all-first','bind-all-second','bind-all-reject','bind-settled-value','bind-settled-reason']
+  const names=['bind-all-first','bind-all-second','bind-all-reject','bind-settled-value','bind-settled-reason','bind-status-value','bind-status-reason']
   const modules=names.map((dir)=>lower(compile(Object.fromEntries(
     ['c','watch','sibling','m0','m1','m2','m3'].map((m)=>['./'+m+'.js',
       readFileSync(resolve(root,'two-chord/ring-esm-fixtures',dir,m+'.js'),'utf8')])),
-    './c.js',{asyncDag:'intrinsic-bind-projection-scc',namespaces:true})))
+    './c.js',{asyncDag:dir.startsWith('bind-status-')?'intrinsic-bind-status-scc':'intrinsic-bind-projection-scc',namespaces:true})))
   const fns=[false,true].map((computed)=>lowerPause("export async function run(cell){try{const a={score:cell},b=a; delete a.score; "+
     (computed?"b['score'] = await pause('rhs')":"b.score = await pause('rhs') && null")+
     "; observe('score' in a); observe(a.score); await pause('after'); return a.score;}catch{return 99;}finally{observe(cell);}}",
@@ -3666,18 +3666,32 @@ test('declared aggregate projection feeds deletion and paused recreation without
   const array=lowerPause("export async function run(cell){try{const a=[null,cell], b=a; observe(0 in a); observe(delete b[0]); observe(0 in a); b[0]=await pause('fill'); observe(0 in a); observe(a.length); return a[0]+a[1];}finally{observe(cell);}}",{functionPort:true,settledAwait:true})
   const port={module:'./c.js',export:'latest',cell:'./m1.js:val',type:'number'}
   const published=[],outputs=new Map()
+  const {lowerValues,runValuesFunction}=await load('portable-values-v6.mjs')
+  const statusFn=lowerValues("export function run(status){observe(status);return status === 'rejected';}",{functionPort:true})
+  const statusPorts=new Map()
   let current,settledReason
   class Endpoint extends RpcTarget{
-    capabilities(){return [cap,'fixture-delete-recreate/1']}
-    module(plan){
-      assert.equal(describe(plan).capability,cap)
-      const m=stepper(plan,{exportRead:port}),jobs=[]
+    capabilities(){return [cap,statusCap,'fixture-delete-recreate/1','fixture-string-values/1']}
+    module(plan,numeric=false){
+      const actual=describe(plan).capability
+      assert([cap,statusCap].includes(actual))
+      const status=actual===statusCap
+      const m=stepper(plan,{exportRead:{...port,type:status&&!numeric?'string':'number'}}),jobs=[]
       for(let job=m.step();job;job=m.step())jobs.push(job)
       const result=m.result()
-      if(result.output)outputs.set(result.output.value,result.output)
-      if(jobs.at(-2).job.payload?.every((x)=>x?.status==='rejected'))settledReason=result.output
+      if(status&&result.output)statusPorts.set(plan.entry+':'+JSON.stringify(plan),result.output)
+      if(!status&&result.output)outputs.set(result.output.value,result.output)
+      if(!status&&jobs.at(-2).job.payload?.every((x)=>x?.status==='rejected'))settledReason=result.output
       published.push(result)
       return {jobs,result}
+    }
+    consumeStatus(plan,...supplied){
+      assert.equal(supplied.length,0,'no caller scalar')
+      const output=statusPorts.get(plan.entry+':'+JSON.stringify(plan))
+      assert(output&&output.type==='string','no declared status')
+      const result=runValuesFunction(statusFn,output.value)
+      published.push(result)
+      return result
     }
     startArray(...supplied){
       assert.equal(supplied.length,0,'no caller scalar')
@@ -3714,13 +3728,15 @@ test('declared aggregate projection feeds deletion and paused recreation without
   globalThis.fetch=(url,init)=>newHttpBatchRpcResponse(new Request(url,init),endpoint)
   try{
     const rpc=RPC(http('https://fixture.invalid/project-delete-recreate'))
-    assert.deepEqual(await rpc.capabilities(),[cap,'fixture-delete-recreate/1'])
+    assert.deepEqual(await rpc.capabilities(),[cap,statusCap,'fixture-delete-recreate/1','fixture-string-values/1'])
     const malformed=copy(modules[0])
     malformed.modules.find(({url})=>url==='./m1.js').steps.find(([tag])=>tag==='promise-bind-projection-await')[4]=2
     await assert.rejects(async()=>rpc.module(malformed),/Invalid linked intrinsic awaited binding/)
     const wrong=copy(modules[4])
     wrong.modules.find(({url})=>url==='./m1.js').steps.find(([tag])=>tag==='promise-bind-projection-await')[4][1]='value'
     await assert.rejects(async()=>rpc.module(wrong),/Invalid linked intrinsic awaited binding/)
+    await assert.rejects(async()=>rpc.module(modules[5],true),/scalar type mismatch/)
+    await assert.rejects(async()=>rpc.module({...modules[5],format:cap}),/Invalid linked intrinsic awaited binding/)
     assert.deepEqual(published,[])
     const results=await Promise.all(modules.map((p)=>rpc.module(p)))
     for(const [i,{jobs,result}] of results.entries()){
@@ -3728,14 +3744,20 @@ test('declared aggregate projection feeds deletion and paused recreation without
       const read=(j)=>j.after.cells.find(({id})=>id===port.cell).contents
       assert.deepEqual(jobs.map(({job})=>job.kind),['start','aggregate-input','aggregate-input','resume','settle'])
       for(const j of jobs.slice(0,3))assert.deepEqual(read(j),before)
-      assert.deepEqual(read(jobs[3]),i===2?before:{kind:'number',value:[42,7,null,42,7][i]})
+      assert.deepEqual(read(jobs[3]),i===2?before:{kind:i>=5?'string':'number',value:[42,7,null,42,7,'fulfilled','rejected'][i]})
       assert.deepEqual(jobs[3].job.payload,i===2?undefined:i<3?[42,7]:[
-        i===3?{status:'fulfilled',value:42}:{status:'rejected',reason:42},{status:'rejected',reason:7}])
+        (i===3||i===5)?{status:'fulfilled',value:42}:{status:'rejected',reason:42},{status:'rejected',reason:7}])
       const native=JSON.parse(execFileSync('node',['--max-old-space-size=32',
         resolve(root,'two-chord/ring-esm-fixtures/native-await-binding.mjs'),names[i]],
         {timeout:2000,maxBuffer:8192,env:{PATH:process.env.PATH}}))
       const {trace,output,...completion}=result
       assert.deepEqual({...completion,observed:trace.map(([,v])=>v),...(output?{latest:output.value}:{})},native)
+    }
+    await assert.rejects(async()=>rpc.consumeStatus(modules[5],'fulfilled'),/no caller scalar/)
+    for(const [i,plan] of modules.slice(5).entries()) {
+      const [left,right]=await Promise.allSettled([i===0?Promise.resolve(42):Promise.reject(42),Promise.reject(7)])
+      const status=(i===0?left:right).status
+      assert.deepEqual(await rpc.consumeStatus(plan),{result:{kind:'return',value:status==='rejected'},observations:[status]})
     }
     await assert.rejects(async()=>rpc.startValue(1,false),/no declared Module value/)
     const absent={id:0,field:'score',present:false}
@@ -3748,7 +3770,7 @@ test('declared aggregate projection feeds deletion and paused recreation without
       const forged=copy(edge.checkpoint)
       forged.heap.objects[0]={id:0,field:'score',value:null}
       await assert.rejects(async()=>rpc.resume(forged,reply),/Outside/)
-      assert.equal(published.length,5+i)
+      assert.equal(published.length,9+i)
       let result=await rpc.resume(copy(edge.checkpoint),reply)
       const expectedRecord=denied?absent:{id:0,field:'score',value:computed?7:null}
       if(!denied){
@@ -3770,7 +3792,7 @@ test('declared aggregate projection feeds deletion and paused recreation without
       assert.deepEqual(result.heap.objects[0],expectedRecord)
       assert.deepEqual(result.result,{result:{kind:'return',value:await native()},observations})
     }
-    assert.equal(published.length,8)
+    assert.equal(published.length,12)
     await assert.rejects(async()=>rpc.startArray(7),/no caller scalar/)
     const edge=await rpc.startArray()
     assert.equal(edge.label,'fill')
@@ -3786,7 +3808,7 @@ test('declared aggregate projection feeds deletion and paused recreation without
     const result=await rpc.resume(copy(edge.checkpoint),{kind:'resolve',step:edge.step,value:9})
     assert.deepEqual(result,{heap:{bindings:[0,0],objects:heapObjects(true)},
       result:{result:{kind:'return',value:await native(7)},observations}})
-    assert.equal(published.length,9)
+    assert.equal(published.length,13)
   }finally{globalThis.fetch=saved}
 })
 
