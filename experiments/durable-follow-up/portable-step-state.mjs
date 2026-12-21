@@ -1,4 +1,5 @@
 import { reducePendingAggregate } from './settled-aggregate.mjs'
+import { advanceArrayCursor, drainArrayCursor } from './portable-array-cursor.mjs'
 import { isDeepStrictEqual, types } from 'node:util'
 import { admitLoops, executionStepLimit, makeLoopPending, pauseOccurrence, reservedRaceStep } from './portable-loop-shape.mjs'
 import { admitRestRead, bindHelperParameters, helperCallShape, helperDefaultPrefix, helperOffset, isRestRead, readRest } from './portable-helper-location.mjs'
@@ -729,17 +730,12 @@ function advance(plan, state, reply) {
     } else if (op === 'arrayIteratorAdvance') {
       const cursor=state.frame.arrayIterator
       const array=state.heap.objects[cursor.id]
-      let value=undefinedScalar
-      if (!cursor.done && cursor.index < array.length) {
-        const slot=array.slots[cursor.index++]
-        if(slot.present) value=slot.value
-      } else cursor.done=true
-      if(arg==='take') operands.push(value)
+      const next=advanceArrayCursor(array,cursor,undefinedScalar)
+      if(arg==='take') operands.push(next.value)
     } else if (op === 'arrayIteratorRest') {
       const cursor=state.frame.arrayIterator
       const array=state.heap.objects[cursor.id]
-      const entries=cursor.done ? [] : array.slots.slice(cursor.index,array.length)
-        .map(slot=>slot.present ? slot.value : undefinedScalar)
+      const entries=drainArrayCursor(array,cursor,undefinedScalar)
       state.heap.arrayRest={id:state.heap.objects.length,entries}
       delete state.frame.arrayIterator
     } else if (op === 'arrayRestLength') operands.push(state.heap.arrayRest.entries.length)
