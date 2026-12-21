@@ -32607,3 +32607,124 @@ test('optional composition rejects genuine incompatible pieces before any regist
     assert(results.every(outcome=>['sourceRef','private','composition','witness','trace','program'].every(k=>!Object.hasOwn(outcome,k))))
   }finally{globalThis.fetch=saved}
 })
+
+test('optional exact and finite mixed loop diagnostics preserve private cause and registered /4 bytes', async () => {
+  const entry='./entry.mjs', cases=[]
+  const {fileURLToPath}=await import('node:url')
+  const {execFileSync}=await import('node:child_process')
+  const {default:ts}=await import('typescript')
+  function emitted(mode, fixtures) {
+    const code = readFileSync(new URL(mode + '/emitted/entry.mjs', fixtures), 'utf8')
+    const options = { strict: true, types: [], lib: ['lib.es2022.d.ts'], libReplacement: false, target: ts.ScriptTarget.ES2022,
+      module: ts.ModuleKind.ESNext, moduleResolution: ts.ModuleResolutionKind.Bundler, verbatimModuleSyntax: true, erasableSyntaxOnly: true,
+      isolatedModules: true, sourceMap: true, inlineSources: true, noEmitOnError: true }
+    const program = ts.createProgram([fileURLToPath(new URL(mode + '/typed/entry.mts', fixtures))], options)
+    assert.equal(ts.version, '5.9.3')
+    assert.deepEqual(ts.getPreEmitDiagnostics(program), [])
+    let js
+    assert.equal(program.emit(undefined, (file, data) => { if (file.endsWith('.mjs')) js = data }).emitSkipped, false)
+    assert.equal(js, code)
+    return code
+  }
+
+  async function profile(pin) {
+    const {compileStaticGraph:compile}=await load(pin+'/static-esm-graph.mjs')
+    const {lowerLinkedModuleEnvelope:lower}=await load(pin+'/linked-module-envelope.mjs')
+    const {readLoopResumeProgramCut,encodeLoopResumeProgramCut,runLoopResumeProgramReference}=await load(pin+'/cursor-resume-program-cut.mjs')
+    const {inspectLoopResumeProgramCutAdapter}=await load(pin+'/cursor-resume-program-cut-adapter.mjs')
+    return {readLoopResumeProgramCut,runLoopResumeProgramReference,
+      compile:code=>encodeLoopResumeProgramCut(lower(compile({[entry]:code},entry,{ownedRecords:'array-for-of-resume'}))),
+      run:raw=>inspectLoopResumeProgramCutAdapter(raw,{readLoopResumeProgramCut})}
+  }
+  const old=await profile('mixed-await-finally'),core=await profile('mixed-loop-core'),finite=await profile('mixed-loop-finite')
+  const {checkMixedLoopCore:checkCore}=await load('mixed-loop-core/mixed-loop-core-evidence.mjs')
+  const {checkMixedLoopCore:checkLatest}=await load('mixed-loop-finite/mixed-loop-core-evidence.mjs')
+  const {checkMixedLoopFinite,liftMixedLoopTrace}=await load('mixed-loop-finite/mixed-loop-refinement.mjs')
+  const fixtures=pathToFileURL(resolve(root,'mixed-await-finally','fixtures')+'/')
+  function verify(bytes,actual=finite.run(bytes)){
+    const proof=checkCore(bytes,actual)
+    assert.deepEqual(checkLatest(bytes,actual),proof)
+    const graph=checkMixedLoopFinite(bytes)
+    assert.deepEqual(graph.counts,{states:27,transitions:27,terminal:6})
+    const path=liftMixedLoopTrace(graph,actual)
+    assert.equal(path.at(-1).phase,'terminal')
+    return {proof,path}
+  }
+  for(const mode of ['success','body-reject','cleanup-reject','both-reject']){
+    const code=emitted(mode,fixtures),bytes=old.compile(code),baseline=old.run(bytes)
+    for(const newer of [core,finite]){
+      assert.deepEqual(newer.compile(code),bytes)
+      assert.deepEqual(newer.run(bytes),baseline)
+      assert.deepEqual(newer.runLoopResumeProgramReference(bytes),baseline)
+    }
+    assert.deepEqual(verify(bytes,baseline),verify(bytes,finite.runLoopResumeProgramReference(bytes)))
+    const native=JSON.parse(execFileSync('node',['--max-old-space-size=32',fileURLToPath(new URL('native.mjs',fixtures)),mode],
+      {timeout:2000,maxBuffer:8192,env:{PATH:process.env.PATH}}))
+    assert.deepEqual(baseline.outcome.effects.map(event=>event[2]),native.trace.filter(v=>typeof v==='number'))
+    assert.equal(baseline.outcome.result,native.output)
+    assert.equal(baseline.outcome.rejection,native.reason)
+    cases.push({owner:mode,bytes,format:old.readLoopResumeProgramCut(bytes).format,baseline,run:raw=>old.run(raw).outcome})
+  }
+  const baseline=cases.at(-1),foo=emitted('body-reject',fixtures),changed=foo.replace('Promise.reject(42)','Promise.reject(99)')
+  assert.notEqual(changed,foo)
+  const alternate=finite.compile(changed)
+  assert.notDeepEqual(alternate,baseline.bytes)
+  const authentic=verify(baseline.bytes,baseline.baseline),other=verify(alternate)
+  assert.deepEqual(authentic.proof.terminal,other.proof.terminal)
+  const phase=proof=>proof.core.find(r=>r.rule==='complete').completion.origin.phase
+  assert.deepEqual([phase(authentic.proof),phase(other.proof)],['cleanup','body'])
+  const ran=[],seen=[],pack=(format,bytes)=>({format,bytes})
+  const registry=createRegisteredArtifacts(cases.map(({owner,format,bytes,run})=>({
+    owner,profile:format,artifact:pack(format,bytes),run(artifact){
+      assert.deepEqual(artifact.bytes,bytes);ran.push(owner);return run(artifact.bytes)
+    },
+  })))
+  class Endpoint extends RpcTarget {
+    run(owner,format,bytes,...extra){
+      assert.equal(extra.length,0,'not a mixed-loop evidence wire command')
+      assert(bytes instanceof Uint8Array);seen.push([owner,bytes])
+      return registry.run(owner,format,pack(format,bytes))
+    }
+  }
+  const saved=globalThis.fetch,endpoint=new Endpoint();let requests=0
+  globalThis.fetch=(url,init)=>{requests++;return newHttpBatchRpcResponse(new Request(url,init),endpoint)}
+  try{
+    const rpc=RPC(http('https://fixture.invalid/optional-mixed-loop-diagnostics'))
+    let submissions=0
+    const submit=(record,diagnostic=undefined)=>{
+      const bytes=diagnostic?.bytes??record.bytes
+      if(diagnostic){
+        if(diagnostic.finiteOnly)liftMixedLoopTrace(checkMixedLoopFinite(bytes),diagnostic.actual)
+        else verify(bytes,diagnostic.actual)
+      }
+      submissions++
+      return rpc.run(record.owner,record.format,bytes)
+    }
+    const origin=structuredClone(baseline.baseline)
+    origin.steps[4].events.find(e=>e[0]==='propagate')[1].phase='body'
+    assert.deepEqual(origin.outcome,baseline.baseline.outcome)
+    assert.throws(()=>submit(baseline,{actual:origin}),/wrong ordered transition events/)
+    for(const mutate of [
+      x=>{x.steps[3].after.loop[3].pending.origin.occurrence=4},
+      x=>{x.steps[2].after.loop[1]++},
+      x=>{x.steps[1].after.suspended[4]='body'},
+      x=>{x.steps[1].after.publishable=true},
+    ]){
+      const bad=structuredClone(baseline.baseline)
+      mutate(bad);assert.deepEqual(bad.outcome,baseline.baseline.outcome)
+      assert.throws(()=>submit(baseline,{actual:bad}),/wrong private frame.cursor/)
+      assert.throws(()=>submit(baseline,{actual:bad,finiteOnly:true}),/no abstract path/)
+    }
+    assert.equal(submissions,0);assert.equal(requests,0);assert.deepEqual(seen,[])
+    const [results]=await Promise.all([
+      Promise.all(cases.map((record,i)=>i%2===0?submit(record,{actual:record.baseline}):submit(record))),
+      assert.rejects(async()=>submit(baseline,{bytes:alternate}),/artifact differs from receiver registration/),
+      assert.rejects(async()=>rpc.run(baseline.owner,baseline.format,baseline.bytes,{phase:'body'}),/not a mixed-loop evidence wire command/),
+    ])
+    assert.equal(requests,1);assert.equal(submissions,cases.length+1)
+    assert.deepEqual(copy(results),cases.map(record=>record.baseline.outcome))
+    assert.deepEqual(ran,cases.map(record=>record.owner))
+    assert.deepEqual(seen,cases.map(({owner,bytes})=>[owner,bytes]).concat([[baseline.owner,alternate]]))
+    assert(results.every(outcome=>['proof','path','cursor','pending','origin','steps'].every(k=>!Object.hasOwn(outcome,k))))
+  }finally{globalThis.fetch=saved}
+})
