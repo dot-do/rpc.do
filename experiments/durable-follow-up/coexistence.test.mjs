@@ -32434,3 +32434,176 @@ test('optional complete source-to-machine evidence gates preserve exact already-
     assert(results.every(outcome=>['witness','diagnostic','claim','events','steps','program'].every(k=>!Object.hasOwn(outcome,k))))
   }finally{globalThis.fetch=saved}
 })
+
+test('optional composition rejects genuine incompatible pieces before any registered wire call', async () => {
+  const inlinePin='mixed-source-machine-composition',directPin=inlinePin
+  const {sourceReference,verifyProfileComposition}=await load(inlinePin+'/composition-evidence.mjs')
+  const ordinaryPin='abrupt-cut80-wire',intrinsicPin='intrinsic-cut81-wire',stepPin='mixed-independent-step'
+  const {verifyInlineMachineEvidence}=await load(inlinePin+'/inline-machine-evidence.mjs')
+  const {verifyIntrinsicEsmEvidence,projectIntrinsicSourceEvidence}=await load(directPin+'/intrinsic-source-evidence.mjs')
+  const {deriveInlineOrdinaryDiagnostic,deriveInlineAbruptDiagnostic}=await load(inlinePin+'/inline-graphdl-certificate.mjs')
+  const olderAuthoring=await load(ordinaryPin+'/inline-graphdl-certificate.mjs')
+  const {readSource}=await load('inline-graphdl78-wire/contract.mjs')
+  const priorOrdinary=await load(ordinaryPin+'/ordinary-program-cut.mjs')
+  const priorIntrinsic=await load(intrinsicPin+'/intrinsic-tla-program-cut.mjs')
+  const ordinary=await load(stepPin+'/ordinary-program-cut.mjs'), intrinsic=await load(stepPin+'/intrinsic-tla-program-cut.mjs')
+  const {verifySmallStepWitness,deriveSmallStepWitness}=await load(stepPin+'/small-step-witness.mjs')
+  const {inspectOrdinaryProgramCutAdapter}=await load(ordinaryPin+'/ordinary-program-cut-adapter.mjs')
+  const {inspectIntrinsicTlaProgramCutAdapter}=await load(intrinsicPin+'/intrinsic-tla-program-cut-adapter.mjs')
+  const {compileStaticGraph}=await load(intrinsicPin+'/static-esm-graph.mjs')
+  const {lowerLinkedModuleEnvelope}=await load(intrinsicPin+'/linked-module-envelope.mjs')
+  const {execFileSync}=await import('node:child_process')
+  const yamlRoot=process.env.COEXISTENCE_YAML_ROOT??resolve(import.meta.dirname,'../../node_modules/.pnpm/yaml@2.8.2/node_modules/yaml')
+  assert.equal(JSON.parse(readFileSync(resolve(yamlRoot,'package.json'),'utf8')).version,'2.8.2')
+  const {parse}=await import(pathToFileURL(resolve(yamlRoot,'dist/index.js')))
+  const entry='./entry.mjs',owner='./await.mjs',selector={entry,functionName:'choose'},audit=[]
+  const call=(phase,fn)=>(...args)=>{audit.push(phase);return fn(...args)}
+  const inlineDeps={reader:{parse:call('source-translation',parse),readSource},
+    readOrdinaryProgramCut:call('program-bytes',ordinary.readOrdinaryProgramCut),
+    encodeOrdinaryProgramCut:ordinary.encodeOrdinaryProgramCut,abruptProgramCutFormat:ordinary.abruptProgramCutFormat,
+    verifySmallStepWitness:call('machine',verifySmallStepWitness)}
+  const directDeps={readIntrinsicTlaProgramCut:call('program-bytes',intrinsic.readIntrinsicTlaProgramCut),
+    encodeIntrinsicTlaProgramCut:intrinsic.encodeIntrinsicTlaProgramCut,verifySmallStepWitness:call('machine',verifySmallStepWitness)}
+  const runOrd=bytes=>inspectOrdinaryProgramCutAdapter(bytes,{readOrdinaryProgramCut:priorOrdinary.readOrdinaryProgramCut})
+  const runDirect=bytes=>inspectIntrinsicTlaProgramCutAdapter(bytes,{readIntrinsicTlaProgramCut:priorIntrinsic.readIntrinsicTlaProgramCut})
+  const yaml=name=>readFileSync(resolve(root,ordinaryPin,'inline-ordinary-fixtures',name+'.yaml'),'utf8')
+  function inlineClaim(text,abrupt){
+    const diagnostic=(abrupt?deriveInlineAbruptDiagnostic:deriveInlineOrdinaryDiagnostic)(text,selector,{parse,readSource})
+    const prior=(abrupt?olderAuthoring.deriveInlineAbruptDiagnostic:olderAuthoring.deriveInlineOrdinaryDiagnostic)(text,selector,{parse,readSource})
+    const format=abrupt?ordinary.abruptProgramCutFormat:ordinary.ordinaryProgramCutFormat
+    const bytes=ordinary.encodeOrdinaryProgramCut(diagnostic.envelope,format)
+    assert.deepEqual(bytes,priorOrdinary.encodeOrdinaryProgramCut(prior.envelope,format))
+    return {yaml:text,selector,abrupt,diagnostic,bytes,witness:deriveSmallStepWitness(bytes,'ordinary')}
+  }
+  const registryInputs=[]
+  const append=(name,claim,verify,baseline,run,read)=>registryInputs.push({
+    name,claim,verify,baseline,run,bytes:claim.bytes,format:read(claim.bytes).format,
+  })
+  const pure=inlineClaim(yaml('choose'),false),abrupt=inlineClaim(yaml('abrupt-a'),true)
+  const pureAlternate=inlineClaim(pure.yaml.replace('pivot + 7','7 + pivot'),false)
+  const abruptAlternate=inlineClaim(yaml('abrupt-b'),true)
+  const verifyInline=claim=>verifyInlineMachineEvidence(claim,inlineDeps)
+  const asComposition=(scope,claim)=>{
+    const sourceRef=sourceReference(scope,claim),program=scope==='intrinsic'?claim.program:claim.diagnostic.envelope
+    const identity={scope,format:sourceRef.format,sourceRef,program,bytes:claim.bytes}
+    return {lowering:{scope,...claim},artifact:{...identity},execution:{...identity,witness:claim.witness}}
+  }
+  const compose=input=>verifyProfileComposition(input,{ordinary:inlineDeps,intrinsic:directDeps})
+  for(const [name,a,b] of [['pure',pure,pureAlternate],['abrupt',abrupt,abruptAlternate]]){
+    assert.notDeepEqual(a.bytes,b.bytes)
+    for(const input of [a,b]){
+      audit.length=0
+      const actual=runOrd(input.bytes)
+      assert.deepEqual(ordinary.inspectOrdinaryProgramCut(input.bytes),actual)
+      assert.deepEqual(verifyInline(input),{outcome:actual.outcome,events:actual.internal})
+      assert.deepEqual(audit,['source-translation','program-bytes','machine'])
+    }
+    assert.deepEqual(runOrd(a.bytes).outcome,runOrd(b.bytes).outcome)
+    append(name,a,verifyInline,runOrd(a.bytes),bytes=>runOrd(bytes).outcome,priorOrdinary.readOrdinaryProgramCut)
+  }
+  const verifyDirect=claim=>verifyIntrinsicEsmEvidence(claim,directDeps)
+  const compile=source=>lowerLinkedModuleEnvelope(compileStaticGraph(source,entry,{asyncDag:'intrinsic-bind-scc',namespaces:true}))
+  const makeDirect=sources=>{
+    const sourceClaim=projectIntrinsicSourceEvidence(sources),program=compile(sources)
+    const bytes=intrinsic.encodeIntrinsicTlaProgramCut(program)
+    assert.deepEqual(bytes,priorIntrinsic.encodeIntrinsicTlaProgramCut(program))
+    return {sources,sourceClaim,program,bytes,witness:deriveSmallStepWitness(bytes,'intrinsic')}
+  }
+  let exactSourceRespelling,directAlternate,commentDirect
+  for(const mode of ['success','rejection']){
+    const dir=resolve(root,intrinsicPin,'intrinsic-tla-program-fixtures')
+    const sources=Object.fromEntries([entry,'./core.mjs',owner,'./side.mjs'].map(id=>[id,readFileSync(resolve(dir,mode,id),'utf8')]))
+    const claim=makeDirect(sources),actual=runDirect(claim.bytes),verified=verifyDirect(claim)
+    assert.deepEqual(verified,{outcome:actual.outcome,events:actual.steps.flatMap(s=>s.events)})
+    const native=JSON.parse(execFileSync('node',['--max-old-space-size=32',resolve(dir,'native.mjs'),mode],
+      {timeout:2000,maxBuffer:8192,env:{PATH:process.env.PATH}}))
+    const {effects,...terminal}=actual.outcome
+    assert.deepEqual({...terminal,seen:effects.map(effect=>effect[2])},native)
+    if(mode==='success'){
+      exactSourceRespelling={...sources,[owner]:sources[owner].replace('import { outcome }','import { /* dormant */ outcome }')}
+      assert.notEqual(exactSourceRespelling[owner],sources[owner])
+      const revised=makeDirect(exactSourceRespelling)
+      commentDirect=revised
+      assert.deepEqual(revised.bytes,claim.bytes)
+      assert.deepEqual(verifyDirect(revised),verified)
+      directAlternate=makeDirect({...sources,[owner]:sources[owner].replace('Promise.resolve(7)','Promise.resolve(8)')})
+      assert.notDeepEqual(directAlternate.bytes,claim.bytes)
+      assert.deepEqual(verifyDirect(directAlternate).outcome,runDirect(directAlternate.bytes).outcome)
+    }
+    append(mode,claim,verifyDirect,actual,bytes=>runDirect(bytes).outcome,priorIntrinsic.readIntrinsicTlaProgramCut)
+  }
+
+  const accepted=registryInputs.map(record=>({
+    ...record,composition:asComposition(record.name==='pure'?'ordinary':record.name==='abrupt'?'abrupt':'intrinsic',record.claim)
+  }))
+  const [pureRecord,abruptRecord,fulfilledRecord,rejectedRecord]=accepted
+  const pureEvidence=compose(pureRecord.composition),abruptEvidence=compose(abruptRecord.composition)
+  assert.deepEqual(pureEvidence.trace.terminal,abruptEvidence.trace.terminal)
+  assert.deepEqual(pureEvidence.trace.observable,abruptEvidence.trace.observable)
+  assert.notDeepEqual(pureEvidence.trace.private,abruptEvidence.trace.private)
+  const alternativePure=asComposition('ordinary',pureAlternate),alternativeAbrupt=asComposition('abrupt',abruptAlternate)
+  const alternativeDirect=asComposition('intrinsic',directAlternate)
+  const commentPure=asComposition('ordinary',inlineClaim(pure.yaml.replace('const pivot','/* review note */ const pivot'),false))
+  const nestedComment=asComposition('intrinsic',commentDirect)
+  for(const [record,comment] of [[pureRecord,commentPure],[fulfilledRecord,nestedComment]]){
+    assert.notDeepEqual(record.composition.execution.sourceRef,comment.execution.sourceRef)
+    assert.deepEqual(comment.artifact.bytes,record.bytes)
+    assert.deepEqual(compose(comment).trace,compose(record.composition).trace)
+  }
+  assert.deepEqual(compose(alternativePure).trace.terminal,pureEvidence.trace.terminal)
+  assert.deepEqual(compose(alternativeAbrupt).trace.terminal,abruptEvidence.trace.terminal)
+  assert.deepEqual(compose(rejectedRecord.composition).trace.terminal,['rejected',['number',7]])
+  assert.deepEqual(compose(fulfilledRecord.composition).trace.terminal,['fulfilled',['number',7]])
+
+  const ran=[],seen=[],pack=(format,bytes)=>({format,bytes})
+  const registry=createRegisteredArtifacts(accepted.map(({name,format,bytes,run})=>({
+    owner:name,profile:format,artifact:pack(format,bytes),run(artifact){
+      assert.deepEqual(artifact.bytes,bytes);ran.push(name);return run(artifact.bytes)
+    },
+  })))
+  class Endpoint extends RpcTarget {
+    run(owner,format,bytes,...extra){
+      assert.equal(extra.length,0,'not a composition wire command')
+      assert(bytes instanceof Uint8Array);seen.push([owner,bytes])
+      return registry.run(owner,format,pack(format,bytes))
+    }
+  }
+  const saved=globalThis.fetch,endpoint=new Endpoint();let requests=0
+  globalThis.fetch=(url,init)=>{requests++;return newHttpBatchRpcResponse(new Request(url,init),endpoint)}
+  try{
+    const rpc=RPC(http('https://fixture.invalid/optional-profile-composition'))
+    let submissions=0
+    const submit=(record,composition=undefined)=>{
+      if(composition)compose(composition)
+      submissions++
+      return rpc.run(record.name,record.format,composition?.artifact.bytes??record.bytes)
+    }
+    const [p,a,f,r]=accepted.map(record=>record.composition)
+    for(const [record,evidence] of [[pureRecord,a.execution],[abruptRecord,f.execution],[rejectedRecord,p.execution]]){
+      assert.throws(()=>submit(record,{...record.composition,execution:evidence}),/semantic scope mismatch/)
+    }
+    for(const [record,input,execution] of [[pureRecord,p,commentPure.execution],[fulfilledRecord,f,nestedComment.execution],
+      [abruptRecord,a,alternativeAbrupt.execution],[rejectedRecord,r,f.execution]]){
+      assert.throws(()=>submit(record,{...input,execution}),/exact source provenance mismatch/)
+    }
+    assert.throws(()=>submit(abruptRecord,{...a,execution:{...alternativeAbrupt.execution,sourceRef:a.execution.sourceRef}}),
+      /exact linked Program byte boundary mismatch/)
+    assert.throws(()=>submit(abruptRecord,{...a,execution:{...a.execution,program:alternativeAbrupt.execution.program}}),
+      /linked envelope boundary mismatch/)
+    assert.throws(()=>submit(abruptRecord,{...a,execution:{...a.execution,witness:alternativeAbrupt.execution.witness}}),
+      error=>error.phase==='machine'&&/wrong premise, order/.test(error.cause.message))
+    assert.equal(submissions,0);assert.equal(requests,0);assert.deepEqual(seen,[])
+
+    const alternates=[[pureRecord,alternativePure],[abruptRecord,alternativeAbrupt],[fulfilledRecord,alternativeDirect]]
+    const [results]=await Promise.all([
+      Promise.all(accepted.map((record,i)=>i%2===0?submit(record,record.composition):submit(record))),
+      ...alternates.map(([record,input])=>assert.rejects(async()=>submit(record,input),/artifact differs from receiver registration/)),
+      assert.rejects(async()=>rpc.run(pureRecord.name,pureRecord.format,pureRecord.bytes,{composition:p}),/not a composition wire command/),
+    ])
+    assert.equal(requests,1);assert.equal(submissions,accepted.length+alternates.length)
+    assert.deepEqual(copy(results),accepted.map(record=>record.baseline.outcome))
+    assert.deepEqual(ran,accepted.map(record=>record.name))
+    assert.deepEqual(seen,accepted.map(({name,bytes})=>[name,bytes]).concat(alternates.map(([record,input])=>[record.name,input.artifact.bytes])))
+    assert(results.every(outcome=>['sourceRef','private','composition','witness','trace','program'].every(k=>!Object.hasOwn(outcome,k))))
+  }finally{globalThis.fetch=saved}
+})
