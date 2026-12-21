@@ -1,4 +1,4 @@
-import { isClosureDelta, closureNumber, stepClosureAddition, normalizeClosureDelta, initializeClosureLocal, advanceClosureLocal, closureStageBindings, closureTakesAwait, closureJoinSuccessor, advanceOptionalClosureLocal, stepControlledClosureLoop, stepClosureCleanup, stepClosureCatch, stepClosureCatchFinally, stepNestedClosureHandlers, closureHandlerStack } from './closure-transition.mjs'
+import { isClosureDelta, closureNumber, stepClosureAddition, normalizeClosureDelta, initializeClosureLocal, advanceClosureLocal, closureStageBindings, closureTakesAwait, closureJoinSuccessor, advanceOptionalClosureLocal, stepControlledClosureLoop, stepClosureCleanup, stepClosureCatch, stepClosureCatchFinally, stepNestedClosureHandlers, closureHandlerStack, loopClosureHandlerStack, stepLoopClosureFinally } from './closure-transition.mjs'
 import { jsonImportFormat, prepareJsonImportHost, linkedJsonNamespacePolicy, prepareNamespaceJsonHost } from './json-import.mjs'
 import { createImportMetaRegistry } from './import-meta.mjs'
 import { moduleScalarType, describeModuleScalar } from './module-scalar.mjs'
@@ -204,11 +204,12 @@ function admit(envelope) {
       const cell = cells.get(op[1])
       const factory = namespaceGraph && op[0] === 'eval-default-callable' &&
         ((tuple(op[2], 2) || (tuple(op[2], 3) && closureNumber(op[2][2]) || tuple(op[2], 4) && !['pause', 'eval', 'arguments'].includes(op[2][1]) &&
-          [0, 1].includes(op[2][3]) && isClosureDelta(op[2][2]) && op[2][2]?.[1] !== op[2][1] && op[2][2]?.[2] !== op[2][1] && (!['local-program', 'suspended-local-program', 'staged-local-program', 'branch-local-program', 'join-branch-local-program', 'loop-local-program', 'cleanup-local-program', 'return-cleanup-program', 'catch-return-program', 'catch-finally-program', 'nested-handler-program', 'nested-finally-program'].includes(op[2][2]?.[0]) || op[2][2][3] !== op[2][1]) && (op[2][2]?.[0] !== 'staged-local-program' ||
+          [0, 1].includes(op[2][3]) && isClosureDelta(op[2][2]) && op[2][2]?.[1] !== op[2][1] && op[2][2]?.[2] !== op[2][1] && (!['local-program', 'suspended-local-program', 'staged-local-program', 'branch-local-program', 'join-branch-local-program', 'loop-local-program', 'loop-finally-program', 'cleanup-local-program', 'return-cleanup-program', 'catch-return-program', 'catch-finally-program', 'nested-handler-program', 'nested-finally-program'].includes(op[2][2]?.[0]) || op[2][2][3] !== op[2][1]) && (op[2][2]?.[0] !== 'staged-local-program' ||
           op[2][3] === 1 && closureStageBindings(op[2][2]).every(([binding]) => binding !== op[2][1])) &&
           (!['branch-local-program', 'join-branch-local-program'].includes(op[2][2]?.[0]) || op[2][3] === 1 &&
           op[2][2][6][2] !== op[2][1] && op[2][2]?.[7] !== op[2][1]) &&
-          (op[2][2]?.[0] !== 'loop-local-program' || op[2][3] === 1 && op[2][2][6][2] !== op[2][1]) &&
+          (!['loop-local-program', 'loop-finally-program'].includes(op[2][2]?.[0]) ||
+          op[2][3] === 1 && op[2][2][6][2] !== op[2][1] && op[2][2][6][4] !== op[2][1]) &&
           (!['cleanup-local-program', 'return-cleanup-program'].includes(op[2][2]?.[0]) || op[2][3] === 1 && op[2][2][6][1] !== op[2][1]) && (!['catch-return-program', 'catch-finally-program', 'nested-handler-program', 'nested-finally-program'].includes(op[2][2]?.[0]) ||
           op[2][3] === 1 && op[2][2][6][1] !== op[2][1] && (op[2][2][0] === 'nested-finally-program' || op[2][2][6][2] !== op[2][1]) && op[2][2]?.[7]?.[1] !== op[2][1]))) &&
           op[2][0] === 'factory-create' && name(op[2][1]) ||
@@ -229,8 +230,8 @@ function admit(envelope) {
         tag === 'eval-default-callable' && cell === op[2][1] && descriptor?.[0] === 'factory-create' && descriptor.length === 4)
       cell.asyncClosure = Boolean(asyncFactory)
       cell.parameterizedClosure = Boolean(asyncFactory && Array.isArray(asyncFactory[2][2]))
-      cell.stagedClosure = Boolean(asyncFactory && ['staged-local-program', 'branch-local-program', 'join-branch-local-program', 'loop-local-program', 'cleanup-local-program', 'return-cleanup-program', 'catch-return-program', 'catch-finally-program', 'nested-handler-program', 'nested-finally-program'].includes(asyncFactory[2][2]?.[0]))
-      cell.replyClosure = Boolean(asyncFactory && ['argument-reply', 'numeric-expression', 'local-program', 'suspended-local-program', 'staged-local-program', 'branch-local-program', 'join-branch-local-program', 'loop-local-program', 'cleanup-local-program', 'return-cleanup-program', 'catch-return-program', 'catch-finally-program', 'nested-handler-program', 'nested-finally-program'].includes(asyncFactory[2][2]?.[0]))
+      cell.stagedClosure = Boolean(asyncFactory && ['staged-local-program', 'branch-local-program', 'join-branch-local-program', 'loop-local-program', 'loop-finally-program', 'cleanup-local-program', 'return-cleanup-program', 'catch-return-program', 'catch-finally-program', 'nested-handler-program', 'nested-finally-program'].includes(asyncFactory[2][2]?.[0]))
+      cell.replyClosure = Boolean(asyncFactory && ['argument-reply', 'numeric-expression', 'local-program', 'suspended-local-program', 'staged-local-program', 'branch-local-program', 'join-branch-local-program', 'loop-local-program', 'loop-finally-program', 'cleanup-local-program', 'return-cleanup-program', 'catch-return-program', 'catch-finally-program', 'nested-handler-program', 'nested-finally-program'].includes(asyncFactory[2][2]?.[0]))
     }
     assert(ordered(m.cells, ([id]) => id), 'Noncanonical cells')
   }
@@ -659,16 +660,17 @@ function admit(envelope) {
   const catcher = handledFinally || stagedDelta?.[0] === 'catch-return-program'
   const cleanupReturn = stagedDelta?.[0] === 'return-cleanup-program'
   const cleanup = cleanupReturn || stagedDelta?.[0] === 'cleanup-local-program'
-  const loop = stagedDelta?.[0] === 'loop-local-program' ? stagedDelta[6][1] : null
+  const loopFinally = stagedDelta?.[0] === 'loop-finally-program'
+  const loop = loopFinally || stagedDelta?.[0] === 'loop-local-program' ? stagedDelta[6][1] : null
   const joins = stagedDelta?.[0] === 'join-branch-local-program'
   const branch = joins || stagedDelta?.[0] === 'branch-local-program'
   const stagedClosure = stagedSites.length ? {
-    ...stagedSites[0], stages: loop ?? (handledFinally ? 3 : cleanup || catcher ? 2 : joins ? 3 : branch ? 2 : closureStageBindings(stagedDelta).length + 1),
+    ...stagedSites[0], stages: loopFinally ? loop * 2 : loop ?? (handledFinally ? 3 : cleanup || catcher ? 2 : joins ? 3 : branch ? 2 : closureStageBindings(stagedDelta).length + 1),
     ...(joins ? { joins, sites: true } : {}),
     ...(catcher ? { catcher, handledFinally, nestedHandlers, nestedFinally, sites: true, delta: stagedDelta } : {}),
     ...(cleanup ? { cleanup, cleanupReturn, sites: true, delta: stagedDelta,
       sourceThrows: cleanupReturn && (stagedDelta[4][1][0] === 'throw' || stagedDelta[6][0] === 'finally-throw') } : {}),
-    ...(loop ? { loop, sites: true, delta: stagedDelta, controlled: stagedDelta[6].length === 4 } : {}),
+    ...(loop ? { loop, sites: true, delta: stagedDelta, loopFinally, controlled: stagedDelta[6].length === 4 } : {}),
     ...(branch ? { branch: stagedDelta, argument: modules.get(stagedSites[0].owner).m.steps
       .find(([tag]) => tag === 'async-closure-write')[3] } : {}),
   } : null
@@ -805,9 +807,9 @@ function admit(envelope) {
     }
   }
   return { modules, cells, scope: lineage(envelope.entry), callableRoutes, asyncClosureSites, parallelAsyncClosures, scalarReplyOwners, stagedClosure,
-    namespaceSuspendedLocalUsed: namespaceGraph && [...cells.values()].some((cell) => ['suspended-local-program', 'staged-local-program', 'branch-local-program', 'join-branch-local-program', 'loop-local-program', 'cleanup-local-program', 'return-cleanup-program', 'catch-return-program', 'catch-finally-program', 'nested-handler-program', 'nested-finally-program'].includes(cell.literal?.[2]?.[0])),
+    namespaceSuspendedLocalUsed: namespaceGraph && [...cells.values()].some((cell) => ['suspended-local-program', 'staged-local-program', 'branch-local-program', 'join-branch-local-program', 'loop-local-program', 'loop-finally-program', 'cleanup-local-program', 'return-cleanup-program', 'catch-return-program', 'catch-finally-program', 'nested-handler-program', 'nested-finally-program'].includes(cell.literal?.[2]?.[0])),
     namespaceLocalProgramUsed: namespaceGraph && [...cells.values()].some((cell) =>
-      ['local-program', 'suspended-local-program', 'staged-local-program', 'branch-local-program', 'join-branch-local-program', 'loop-local-program', 'cleanup-local-program', 'return-cleanup-program', 'catch-return-program', 'catch-finally-program', 'nested-handler-program', 'nested-finally-program'].includes(cell.literal?.[2]?.[0])),
+      ['local-program', 'suspended-local-program', 'staged-local-program', 'branch-local-program', 'join-branch-local-program', 'loop-local-program', 'loop-finally-program', 'cleanup-local-program', 'return-cleanup-program', 'catch-return-program', 'catch-finally-program', 'nested-handler-program', 'nested-finally-program'].includes(cell.literal?.[2]?.[0])),
     namespaceConditionalUsed: namespaceGraph && [...cells.values()].some((cell) =>
       cell.factory === 'factory-create' && normalizeClosureDelta(cell.literal[2])?.conditional),
     namespaceExpressionUsed: namespaceGraph && [...cells.values()].some((cell) => cell.literal?.[2]?.[0] === 'numeric-expression'),
@@ -825,7 +827,7 @@ export function requiredLinkedEnvelopeCapability(envelope) {
 
 function capabilityFor(format, { imports, pauses, sccSize, namespaceJson, namespaceCallableUsed, namespaceCaptureUsed, namespaceFactoryUsed, namespaceMutableFactoryUsed, namespaceAsyncClosureUsed, parallelAsyncClosures, namespaceClosureArgumentUsed, scalarReplyOwners, namespaceExpressionUsed, namespaceConditionalUsed, namespaceLocalProgramUsed, namespaceSuspendedLocalUsed, stagedClosure }) {
   if (format === linkedNamespaceGraphFormat && (namespaceJson || namespaceCallableUsed)) {
-    return format + (namespaceJson ? '+closed-json' : '') + (namespaceMutableFactoryUsed ? '+mutable-parameter-factory' + (pauses ? '+capture-checkpoint' : '') + (namespaceAsyncClosureUsed ? '+async-closure' + (parallelAsyncClosures ? '+parallel-owned' : '') + (namespaceClosureArgumentUsed ? '+scalar-call-frame' : '') + (scalarReplyOwners.size ? '+scalar-fixture-reply' : '') + (namespaceExpressionUsed ? '+numeric-expression' : '') + (namespaceConditionalUsed ? '+conditional-expression' : '') + (namespaceLocalProgramUsed ? '+scoped-local-program' : '') + (namespaceSuspendedLocalUsed ? '+retained-local' : '') + (stagedClosure ? '+sequential-closure' + (stagedClosure.catcher ? '+owned-catch' + (stagedClosure.nestedHandlers ? '+nested-handlers' + (stagedClosure.nestedFinally ? '+outer-finally' : '') : stagedClosure.handledFinally ? '+owned-finally-join' : '') : stagedClosure.cleanup ? '+owned-finally' + (stagedClosure.cleanupReturn ? '+pending-return' : '') + (stagedClosure.sourceThrows ? '+source-throw' : '') : stagedClosure.loop ? '+bounded-loop' + (stagedClosure.controlled ? '+loop-control' : '') : stagedClosure.joins ? '+site-join' : stagedClosure.stages > 2 ? '+three-stages' : '') + (stagedClosure.branch ? '+guarded-await' : '') : '') : '') : namespaceFactoryUsed ? '+parameter-factory' : namespaceCaptureUsed ? '+lexical-callable' : namespaceCallableUsed ? '+literal-callable' : '')
+    return format + (namespaceJson ? '+closed-json' : '') + (namespaceMutableFactoryUsed ? '+mutable-parameter-factory' + (pauses ? '+capture-checkpoint' : '') + (namespaceAsyncClosureUsed ? '+async-closure' + (parallelAsyncClosures ? '+parallel-owned' : '') + (namespaceClosureArgumentUsed ? '+scalar-call-frame' : '') + (scalarReplyOwners.size ? '+scalar-fixture-reply' : '') + (namespaceExpressionUsed ? '+numeric-expression' : '') + (namespaceConditionalUsed ? '+conditional-expression' : '') + (namespaceLocalProgramUsed ? '+scoped-local-program' : '') + (namespaceSuspendedLocalUsed ? '+retained-local' : '') + (stagedClosure ? '+sequential-closure' + (stagedClosure.catcher ? '+owned-catch' + (stagedClosure.nestedHandlers ? '+nested-handlers' + (stagedClosure.nestedFinally ? '+outer-finally' : '') : stagedClosure.handledFinally ? '+owned-finally-join' : '') : stagedClosure.cleanup ? '+owned-finally' + (stagedClosure.cleanupReturn ? '+pending-return' : '') + (stagedClosure.sourceThrows ? '+source-throw' : '') : stagedClosure.loop ? '+bounded-loop' + (stagedClosure.loopFinally ? '+loop-finally' : stagedClosure.controlled ? '+loop-control' : '') : stagedClosure.joins ? '+site-join' : stagedClosure.stages > 2 ? '+three-stages' : '') + (stagedClosure.branch ? '+guarded-await' : '') : '') : '') : namespaceFactoryUsed ? '+parameter-factory' : namespaceCaptureUsed ? '+lexical-callable' : namespaceCallableUsed ? '+literal-callable' : '')
   }
   if (format === linkedNamespaceGraphFormat || format === linkedNamespaceAsyncFormat || format === linkedNamespaceCallableFormat || format === linkedUnicodeNamespaceExportsFormat || format === linkedQuotedNamespaceExportsFormat || format === linkedNamespaceExportsFormat || format === linkedDefaultCallableFormat || format === linkedDynamicBlockedFormat || format === linkedJsonHostFormat || format === linkedImportMetaFormat || format === linkedDynamicBranchFormat || format === linkedDynamicJoinFormat || format === linkedDynamicCatchFormat || format === linkedSyncOpenFormat || Object.hasOwn(chordModes, format)) return format
   if (sccSize >= 4) return linkedEnvelopeBoundedRingCapability
@@ -858,9 +860,9 @@ export function createLinkedModuleStepper(envelope, options = undefined) {
     // delivery also checks the machine's live suspension occurrence.
     const eligible = new Set(namespaceAwaitOwners.filter((owner) => namespaceAwaitDependency?.owner !== owner))
     let stageEligible = stagedClosure ? 1 : null
-    let liveSite = stagedClosure?.sites ? 1 : null, pending, handler
-    let stack = stagedClosure?.nestedHandlers ? closureHandlerStack(stagedClosure.delta) : null
-    let retained = stagedClosure?.joins || stagedClosure?.controlled || stagedClosure?.nestedHandlers ?
+    let liveSite = stagedClosure?.sites ? 1 : null, pending, handler, iteration = 1
+    let stack = stagedClosure?.nestedHandlers ? closureHandlerStack(stagedClosure.delta) : stagedClosure?.loopFinally ? loopClosureHandlerStack(stagedClosure.delta) : null
+    let retained = stagedClosure?.joins || stagedClosure?.controlled || stagedClosure?.nestedHandlers || stagedClosure?.loopFinally ?
       initializeClosureLocal(stagedClosure.branch ?? stagedClosure.delta, modules.get(stagedClosure.owner).m.steps
         .find(([tag]) => tag === 'async-closure-write')[3]) : undefined
     namespaceReplies = replies.map((reply) => {
@@ -873,13 +875,14 @@ export function createLinkedModuleStepper(envelope, options = undefined) {
           reply.occurrence === 1 && eligible.delete(reply.owner)),
       'Invalid owned namespace fixture replies: inactive or stale owner')
       if (stagedClosure) {
-        if (stagedClosure.nestedHandlers) {
+        if (stagedClosure.nestedHandlers || stagedClosure.loopFinally) {
           const argument = modules.get(stagedClosure.owner).m.steps.find(([tag]) => tag === 'async-closure-write')[3]
-          const effect = stepNestedClosureHandlers(stagedClosure.delta, { site: liveSite, argument, retained,
-            caught: pending, fulfillment: reply.fulfilled, reply: reply.value, stack, handler })
+          const effect = (stagedClosure.loopFinally ? stepLoopClosureFinally : stepNestedClosureHandlers)(stagedClosure.delta,
+            { site: liveSite, argument, retained, caught: pending, fulfillment: reply.fulfilled, reply: reply.value, stack, handler, iteration })
+          iteration = effect.iteration ?? iteration
           liveSite = effect.next
           retained = effect.local
-          pending = effect.completion
+          pending = stagedClosure.loopFinally && effect.next === 1 ? undefined : effect.completion
           handler = effect.handler
           stack = effect.stack
           stageEligible = liveSite === null ? null : stageEligible + 1
@@ -1075,7 +1078,7 @@ export function createLinkedModuleStepper(envelope, options = undefined) {
           const callable = read(src), body = callableBodies.get(callable)
           assert(body?.awaitedOutcome !== undefined && !asyncFrames.has(url), 'Invalid async closure frame owner')
           const frame = { callable, cell: src, dest, phase: 'waiting-body', argument }
-          if (['suspended-local-program', 'staged-local-program', 'branch-local-program', 'join-branch-local-program', 'loop-local-program', 'cleanup-local-program', 'return-cleanup-program', 'catch-return-program', 'catch-finally-program', 'nested-handler-program', 'nested-finally-program'].includes(body.delta?.[0])) {
+          if (['suspended-local-program', 'staged-local-program', 'branch-local-program', 'join-branch-local-program', 'loop-local-program', 'loop-finally-program', 'cleanup-local-program', 'return-cleanup-program', 'catch-return-program', 'catch-finally-program', 'nested-handler-program', 'nested-finally-program'].includes(body.delta?.[0])) {
             frame.retained = initializeClosureLocal(body.delta, argument)
             frame.local = body.delta[3]
             signals.push({ kind: 'initialize-closure-local', module: url, closure: src, local: frame.local, value: frame.retained })
@@ -1083,6 +1086,7 @@ export function createLinkedModuleStepper(envelope, options = undefined) {
           if (stagedClosure) frame.occurrence = 1
           if (stagedClosure?.sites) frame.site = 1
           if (stagedClosure?.nestedHandlers) frame.handlers = closureHandlerStack(stagedClosure.delta)
+          if (stagedClosure?.loopFinally) { frame.handlers = loopClosureHandlerStack(stagedClosure.delta); frame.iteration = 1 }
           asyncFrames.set(url, frame)
           phase(url, 'paused')
           if (parallelAsyncClosures || stagedClosure) {
@@ -1225,7 +1229,7 @@ export function createLinkedModuleStepper(envelope, options = undefined) {
       } : {}),
       ...(namespaceAsyncClosureUsed ? { asyncClosureFrames: [...asyncFrames].map(([module, frame]) =>
         ({ module, closure: frame.cell, output: frame.dest, phase: frame.phase, ...(frame.occurrence ? { occurrence: frame.occurrence } : {}), ...(frame.site ? { site: frame.site } : {}), ...(frame.bodyCompletion ? { bodyCompletion: structuredClone(frame.bodyCompletion) } : {}),
-          ...(stagedClosure?.nestedHandlers ? { handlers: frame.handlers.map(({ scope, kind }) => scope + '-' + kind) } : {}), ...(frame.argument === undefined ? {} : { argument: frame.argument }),
+          ...(frame.iteration ? { iteration: frame.iteration } : {}), ...(stagedClosure?.nestedHandlers || stagedClosure?.loopFinally ? { handlers: frame.handlers.map(({ scope, kind }) => scope + '-' + kind) } : {}), ...(frame.argument === undefined ? {} : { argument: frame.argument }),
           ...(frame.retained === undefined ? {} : { local: { name: frame.local, value: frame.retained } }) })) } : {}),
       ...(activationInspections ? { capturedParameters: [...activationInspections].map(([closure, state]) => ({
         closure, factory: state.factory, parameter: state.activation.name, value: state.activation.value,
@@ -1300,7 +1304,31 @@ export function createLinkedModuleStepper(envelope, options = undefined) {
         signals.push({ kind: 'closure-loop-control', module: url, closure: frame.cell, site: frame.site,
           occurrence: frame.occurrence, action: loopStep.action, before, after: frame.retained })
       }
-      if (stagedClosure?.catcher) {
+      if (stagedClosure?.loopFinally) {
+        const effect = stepLoopClosureFinally(stagedClosure.delta, { site: frame.site, argument: frame.argument,
+          retained: frame.retained, caught: frame.bodyCompletion, fulfillment: job.fulfilled, reply: job.value,
+          stack: frame.handlers, handler: frame.handler, iteration: frame.iteration })
+        frame.retained = effect.local
+        frame.handlers = effect.stack
+        frame.handler = effect.handler
+        frame.iteration = effect.iteration
+        if (effect.next) {
+          frame.bodyCompletion = effect.next === 1 ? undefined : effect.completion
+          frame.site = effect.next
+          frame.occurrence++
+          suspendedNamespace.set(url, frame.occurrence)
+          signals.push({ kind: effect.next === 2 ? 'enter-loop-finally' : 'loop-finally-backedge',
+            module: url, closure: frame.cell, site: frame.site, occurrence: frame.occurrence,
+            iteration: frame.iteration, pending: effect.completion })
+        } else {
+          cleanupCompletion = effect.completion
+          const fulfilled = effect.completion.kind === 'normal'
+          frame.value = invokeCallable(frame.callable, url, true, frame.argument, fulfilled, fulfilled ? job.value : undefined, frame, true)
+          frame.phase = fulfilled ? 'fulfilled' : 'rejected'
+          signals.push({ kind: 'exit-loop-finally', module: url, closure: frame.cell, completion: effect.completion })
+          enqueue({ kind: 'resume-async-closure-caller', url, closure: frame.cell, occurrence: frame.occurrence, site: frame.site })
+        }
+      } else if (stagedClosure?.catcher) {
         const effect = (stagedClosure.nestedHandlers ? stepNestedClosureHandlers : stagedClosure.handledFinally ? stepClosureCatchFinally : stepClosureCatch)(stagedClosure.delta, {
           site: frame.site, argument: frame.argument,
           retained: frame.retained, caught: frame.bodyCompletion, fulfillment: job.fulfilled, reply: job.value,
@@ -1441,7 +1469,7 @@ export function createLinkedModuleStepper(envelope, options = undefined) {
     }
     assert(phase === 'ok' || phase === 'FixtureRejection' || phase === 'SourceThrow' || phase === 'ReferenceError' || phase === 'ModuleNotFound', 'Incomplete linked evaluation')
     const result = { status: phase, trace: trace.map((row) => [...row]),
-      ...((stagedClosure?.cleanup || stagedClosure?.catcher) && cleanupCompletion ? { completion: { ...cleanupCompletion } } : {}) }
+      ...((stagedClosure?.cleanup || stagedClosure?.catcher || stagedClosure?.loopFinally) && cleanupCompletion ? { completion: { ...cleanupCompletion } } : {}) }
     if (phase !== 'ok' || !exportRead) return result
     const value = read(exportRead.cell)
     assert(typeof value === exportRead.type, 'Export read scalar type mismatch')

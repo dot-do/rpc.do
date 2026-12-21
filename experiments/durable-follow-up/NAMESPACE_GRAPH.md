@@ -309,3 +309,13 @@ and the same owned site/occurrence checks. Inner and outer cleanup
 rejections retain separate origins; either outer cleanup return or
 rejection can replace the pending completion. This does not generalize
 the parser to arbitrary nesting or allow inspection to restore a stack.
+
+A bounded loop body may wrap its one awaited guarded update inside a
+source `try/finally` with an awaited cleanup update. The admitted
+handler stack holds one iteration-local finally. A body `break` or
+`continue` is retained as a typed pending completion until cleanup
+settles; continuing then installs a fresh handler and occurrence,
+while breaking does not. Cleanup rejection replaces loop control,
+and rejected body still runs cleanup. Bounds limit at most three
+iterations and six replies. No unbounded source loops, labels,
+or arbitrary cleanup effects are admitted.

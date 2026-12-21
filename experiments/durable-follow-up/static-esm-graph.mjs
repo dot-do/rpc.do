@@ -228,7 +228,7 @@ function closureLoopParts(loop) {
       loop.condition.operatorToken.kind !== ts.SyntaxKind.LessThanToken ||
       !loop.incrementor || !ts.isPostfixUnaryExpression(loop.incrementor) ||
       loop.incrementor.operator !== ts.SyntaxKind.PlusPlusToken || !ts.isBlock(loop.statement) ||
-      ![2, 3].includes(loop.statement.statements.length)) return null
+      ![1, 2, 3].includes(loop.statement.statements.length)) return null
   const decl = loop.initializer.declarations[0]
   const counter = ts.isIdentifier(decl.name) && !decl.type && !decl.exclamationToken && decl.name.text
   const bound = ts.isNumericLiteral(loop.condition.right) && Number(loop.condition.right.text)
@@ -236,8 +236,14 @@ function closureLoopParts(loop) {
       Number(decl.initializer.text) !== 0 || !ts.isIdentifier(loop.condition.left) ||
       loop.condition.left.text !== counter || !ts.isIdentifier(loop.incrementor.operand) ||
       loop.incrementor.operand.text !== counter || ![2, 3].includes(bound)) return null
-  const reply = boundIntermediateAwait(loop.statement.statements[0])
-  const commands = loop.statement.statements
+  const single = loop.statement.statements.length === 1 ? loop.statement.statements[0] : null
+  const wrapping = single && ts.isTryStatement(single) && !single.catchClause && single.finallyBlock &&
+    single.tryBlock.statements.length === 3 && single.finallyBlock.statements.length === 2 ? single : null
+  if (single && !wrapping) return null
+  const commands = wrapping ? wrapping.tryBlock.statements : loop.statement.statements
+  const reply = boundIntermediateAwait(commands[0])
+  const cleanup = wrapping && boundIntermediateAwait(wrapping.finallyBlock.statements[0])
+  if (wrapping && !cleanup) return null
   let control
   if (commands.length === 3) {
     const guard = commands[1]
@@ -247,7 +253,7 @@ function closureLoopParts(loop) {
     if (!(ts.isBreakStatement(then) || ts.isContinueStatement(then)) || then.label) return null
     control = [ts.isBreakStatement(then) ? 'break' : 'continue', guard.expression]
   }
-  return reply ? { counter, bound, reply, control, update: commands[commands.length - 1] } : null
+  return reply ? { counter, bound, reply, control, update: commands[commands.length - 1], ...(cleanup ? { cleanup, final: wrapping.finallyBlock.statements[1] } : {}) } : null
 }
 function closureCleanupParts(stmt) {
   if (!ts.isTryStatement(stmt) || stmt.catchClause || !stmt.finallyBlock ||
@@ -352,8 +358,11 @@ function closureLocalProgram(statements, argument, reply, capture, result, preAw
     }
     const loop = closureLoopParts(statements[1])
     const assigned = loop && assignment(loop.update)
-    return assigned && loop.counter !== capture ? ['loop-local-program', argument, reply, local,
-      [['let', tree(binding.initializer)], ['set', assigned]], tree(result), ['repeat', loop.bound, loop.counter, ...(loop.control ? [[loop.control[0], tree(loop.control[1])]] : [])]] : null
+    const cleanupTree = loop?.cleanup && assignment(loop.final, node => closureNumericTree(node, argument, loop.cleanup, local))
+    if (loop?.cleanup && (!cleanupTree || loop.cleanup === capture)) return null
+    return assigned && loop.counter !== capture ? [cleanupTree ? 'loop-finally-program' : 'loop-local-program', argument, reply, local,
+      [['let', tree(binding.initializer)], ['set', assigned]], tree(result), [cleanupTree ? 'repeat-finally' : 'repeat', loop.bound, loop.counter,
+        ...(loop.control ? [[loop.control[0], tree(loop.control[1])]] : []), ...(cleanupTree ? [loop.cleanup, cleanupTree] : [])]] : null
   }
   if ([4, 5].includes(statements.length) && preAwait && ts.isIfStatement(control) && !control.elseStatement &&
       ts.isBlock(control.thenStatement) && control.thenStatement.statements.length === 2) {
@@ -1011,11 +1020,12 @@ function link(plan) {
       const capture = namespaceGraph && step[0] === 'eval-default-callable' && tuple(step[1], 2) && step[1][0] === 'capture' && name(step[1][1])
       const factory = namespaceGraph && step[0] === 'eval-default-callable' && tuple(step, 3) && name(target) &&
         ((tuple(step[1], 2) || (tuple(step[1], 3) && number(step[1][2]) || tuple(step[1], 4) && !['pause', 'eval', 'arguments'].includes(step[1][1]) &&
-          [0, 1].includes(step[1][3]) && isClosureDelta(step[1][2]) && step[1][2]?.[1] !== step[1][1] && step[1][2]?.[2] !== step[1][1] && (!['local-program', 'suspended-local-program', 'staged-local-program', 'branch-local-program', 'join-branch-local-program', 'loop-local-program', 'cleanup-local-program', 'return-cleanup-program', 'catch-return-program', 'catch-finally-program', 'nested-handler-program', 'nested-finally-program'].includes(step[1][2]?.[0]) || step[1][2][3] !== step[1][1]) && (step[1][2]?.[0] !== 'staged-local-program' ||
+          [0, 1].includes(step[1][3]) && isClosureDelta(step[1][2]) && step[1][2]?.[1] !== step[1][1] && step[1][2]?.[2] !== step[1][1] && (!['local-program', 'suspended-local-program', 'staged-local-program', 'branch-local-program', 'join-branch-local-program', 'loop-local-program', 'loop-finally-program', 'cleanup-local-program', 'return-cleanup-program', 'catch-return-program', 'catch-finally-program', 'nested-handler-program', 'nested-finally-program'].includes(step[1][2]?.[0]) || step[1][2][3] !== step[1][1]) && (step[1][2]?.[0] !== 'staged-local-program' ||
           step[1][3] === 1 && closureStageBindings(step[1][2]).every(([binding]) => binding !== step[1][1])) &&
           (!['branch-local-program', 'join-branch-local-program'].includes(step[1][2]?.[0]) || step[1][3] === 1 &&
           step[1][2][6][2] !== step[1][1] && step[1][2]?.[7] !== step[1][1]) &&
-          (step[1][2]?.[0] !== 'loop-local-program' || step[1][3] === 1 && step[1][2][6][2] !== step[1][1]) &&
+          (!['loop-local-program', 'loop-finally-program'].includes(step[1][2]?.[0]) ||
+          step[1][3] === 1 && step[1][2][6][2] !== step[1][1] && step[1][2][6][4] !== step[1][1]) &&
           (!['cleanup-local-program', 'return-cleanup-program'].includes(step[1][2]?.[0]) || step[1][3] === 1 && step[1][2][6][1] !== step[1][1]) && (!['catch-return-program', 'catch-finally-program', 'nested-handler-program', 'nested-finally-program'].includes(step[1][2]?.[0]) ||
           step[1][3] === 1 && step[1][2][6][1] !== step[1][1] && (step[1][2][0] === 'nested-finally-program' || step[1][2][6][2] !== step[1][1]) && step[1][2]?.[7]?.[1] !== step[1][1]))) && step[1][0] === 'factory-create' && name(step[1][1]) ||
          tuple(step[1], 3) && step[1][0] === 'factory-call' && name(step[1][1]) && number(step[1][2]))

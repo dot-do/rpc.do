@@ -23,7 +23,8 @@ export function normalizeClosureDelta(value) {
   const catcher = handledFinally || value[0] === 'catch-return-program'
   const pendingReturn = value[0] === 'return-cleanup-program' || catcher
   const cleanup = pendingReturn || value[0] === 'cleanup-local-program'
-  const loop = value[0] === 'loop-local-program'
+  const loopFinally = value[0] === 'loop-finally-program'
+  const loop = loopFinally || value[0] === 'loop-local-program'
   const join = value[0] === 'join-branch-local-program'
   const branch = join || value[0] === 'branch-local-program'
   const preAwait = cleanup || loop || branch || staged || value[0] === 'suspended-local-program'
@@ -85,14 +86,17 @@ export function normalizeClosureDelta(value) {
   }
   if (loop) {
     const edge = value[6]
-    if (!Array.isArray(edge) || ![3, 4].includes(edge.length) || edge[0] !== 'repeat' || ![2, 3].includes(edge[1]) ||
+    if (!Array.isArray(edge) || (loopFinally ? edge.length !== 6 || edge[0] !== 'repeat-finally' :
+        ![3, 4].includes(edge.length) || edge[0] !== 'repeat') || ![2, 3].includes(edge[1]) ||
         !closureArgumentName(edge[2]) || [value[1], value[2], value[3]].includes(edge[2]) || value[4][1][0] !== 'set') return null
-    if (edge.length === 4) {
+    if (edge.length >= 4) {
       const control = edge[3]
       if (!Array.isArray(control) || control.length !== 2 || !['break', 'continue'].includes(control[0]) ||
           walk(control[1], 0, true) !== 'boolean') return null
       conditional = true
     }
+    if (loopFinally && (!closureArgumentName(edge[4]) || [value[1], value[2], value[3], edge[2]].includes(edge[4]) ||
+        walk(edge[5], 0, true) !== 'number')) return null
   }
   if (catcher) {
     const edge = value[6]
@@ -125,7 +129,7 @@ export function normalizeClosureDelta(value) {
   if (branch || loop || cleanup) reads.clear()
   return walk(tree, 0, local) === 'number' && (branch || loop || cleanup ? (join || !reads.has('reply')) && new Set([...priorReads, ...reads]).size === 2 : reads.size === 2) ?
     { tree, argument: true, reply: true, ...(local ? { local: value[4], ...(preAwait ? { preAwait: true } : {}) } : {}), ...(conditional ? { conditional: true } : {}), ...(staged ? { stages: stages.map(([, expression]) => expression) } : {}), ...(branch ? { branch: value[6][1], ...(join ? { joins: true } : {}) } : {}), ...(catcher ? { catcher: value[6][3], bodyKind: value[4][1][0], ...(handledFinally ? { tail: value[7], ...(nested ? { nested: true, outerFinally } : {}) } : {}) } : cleanup ? { cleanup: value[6][2], ...(pendingReturn ? { pendingReturn: true, bodyKind: value[4][1][0],
-    ...(value[6][0] !== 'finally' ? { overrideKind: value[6][0] === 'finally-throw' ? 'throw' : 'return' } : {}) } : {}) } : {}), ...(loop ? { loop: value[6][1], ...(value[6].length === 4 ? { control: value[6][3] } : {}) } : {}) } : null
+    ...(value[6][0] !== 'finally' ? { overrideKind: value[6][0] === 'finally-throw' ? 'throw' : 'return' } : {}) } : {}) } : {}), ...(loop ? { loop: value[6][1], ...(value[6].length >= 4 ? { control: value[6][3] } : {}), ...(loopFinally ? { loopFinally: value[6][5] } : {}) } : {}) } : null
 }
 export const isClosureDelta = (value) => normalizeClosureDelta(value) !== null
 
@@ -265,6 +269,36 @@ function unwindClosureStack(stack, completion) {
     }
   }
   return { handler: null, remaining }
+}
+
+export function loopClosureHandlerStack(delta) {
+  const model = normalizeClosureDelta(delta)
+  if (!model?.loopFinally) throw Error('Invalid loop cleanup graph')
+  return [{ kind: 'finally', scope: 'iteration', site: 2, action: model.loopFinally }]
+}
+export function stepLoopClosureFinally(delta, input) {
+  const { site, iteration, argument, retained, caught, fulfillment, reply, stack, handler } = input
+  const model = normalizeClosureDelta(delta)
+  if (!model?.loopFinally || !Number.isInteger(iteration) || iteration < 1 || iteration > model.loop ||
+      ![1, 2].includes(site) || !closureNumber(argument) || !Number.isSafeInteger(retained) ||
+      typeof fulfillment !== 'boolean' || (fulfillment ? !closureNumber(reply) : reply !== undefined)) throw Error('Invalid loop cleanup state')
+  const evaluate = closureEvaluator(argument, reply, () => retained, null)
+  if (site === 1) {
+    if (handler || caught || stack.length !== 1) throw Error('Invalid loop body handler')
+    const selected = fulfillment && evaluate(model.control[1])
+    const completion = !fulfillment ? { kind: 'fixture-rejection', site } : selected ?
+      { kind: model.control[0] } : { kind: 'normal' }
+    const next = unwindClosureStack(stack, completion)
+    return { local: fulfillment && !selected ? evaluate(model.local[1][1]) : retained,
+      completion, next: next.handler.site, stack: next.remaining, handler: next.handler, iteration }
+  }
+  if (handler?.kind !== 'finally' || handler.site !== 2 || stack.length || !caught ||
+      !['normal', 'break', 'continue', 'fixture-rejection'].includes(caught.kind)) throw Error('Invalid loop cleanup handler')
+  const completion = fulfillment ? caught : { kind: 'fixture-rejection', site }
+  const local = fulfillment ? evaluate(handler.action) : retained
+  const repeats = !['break', 'fixture-rejection'].includes(completion.kind) && iteration < model.loop
+  return { local, completion: !repeats && completion.kind !== 'fixture-rejection' ? { kind: 'normal' } : completion,
+    next: repeats ? 1 : null, stack: repeats ? loopClosureHandlerStack(delta) : [], handler: null, iteration: repeats ? iteration + 1 : iteration }
 }
 
 export function stepNestedClosureHandlers(delta, input) {
