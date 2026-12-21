@@ -2075,3 +2075,15 @@ initialized only on early paths. A source or forged plan cannot read
 that local from the other branch. Renaming it preserves behavior but
 requires its own registration. Earlier strict default arguments and
 rest forwarding stay byte-identical in the same local batch.
+
+### Primitive-only Number and String conversion
+
+Pins `02ac9f9150358a906eff56d2b83617c534ba168f` and `18d3047`.
+Checked source lowers unchanged; native controls distinguish null,
+undefined, signed zero, Unicode space, Unicode string spelling, and
+explicit BigInt/Number conversion with exact output tags. Mixed
+arithmetic retains TypeError rather than becoming an admission failure.
+Object coercion and foreign hooks are outside this profile. Earlier
+Number/BigInt readers and the UTF-16 iteration reader coexist. The
+latest writer chooses v2 for arithmetic, but the old v1 artifact still
+reads with the same result.
