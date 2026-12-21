@@ -3000,3 +3000,38 @@ test('typed Boolean, logical not and typeof preserve native primitive semantics'
     assert.throws(() => runNumeric({ format: 'portable-numeric/3', code: ['Boolean', ['literal', null]] }), /Outside/)
   }, 'portable-numeric.mjs')
 })
+
+test('strict TS refuses unresolved and TDZ reads, while initialized typeof emits unchanged', async () => {
+  await withGenerator('95d585130cb8d2979d296ef3e6559736ea8838cc', ({ lowerValues, runValues }) => {
+    const emit = body => emitTypeScriptModuleArtifact({
+      './entry.ts': `export function run(): string { ${body} }`,
+      './state.ts': 'export {};',
+    }).moduleArtifact
+    for (const [body, code] of [
+      ['return typeof portablemiss;', 2304],
+      ['try { return portablemiss; } catch (e: unknown) { return "ReferenceError"; }', 2304],
+      ['let n: number = 3; try { { let m = typeof (n); let n: number = 4; return m; } } catch (e: unknown) { return "ReferenceError:" + n; }', 2448],
+    ]) {
+      assert.throws(() => emit(body), error => error.phase === 'typecheck' && error.codes.includes(code))
+    }
+    const control = fileURLToPath(new URL('./typescript-typeof-native.control.mjs', import.meta.url))
+    const diagnostic = JSON.parse(execFileSync('node', ['--max-old-space-size=32', control],
+      { timeout: 2000, maxBuffer: 4096, encoding: 'utf8', env: { PATH: process.env.PATH } }))
+    assert.deepEqual(diagnostic, {
+      ambientOwn: false, unresolved: 'undefined', directRead: 'ReferenceError', tdz: 'ReferenceError:3',
+      initialized: 'object', explicitUndefined: 'undefined',
+    })
+    // Those two JavaScript-only errors never enter the checked pipeline.
+    // These separate initialized cases actually pass through emitted bytes.
+    for (const [body, expected] of [
+      ['let n: null = null; return typeof n;', diagnostic.initialized],
+      ['return typeof undefined;', diagnostic.explicitUndefined],
+    ]) {
+      const { entry, javascript } = clone(emit(body))
+      assert.deepEqual(Object.keys(javascript), ['./entry.js'])
+      assert.match(javascript[entry], /return typeof (?:n|undefined);/)
+      assert.doesNotMatch(javascript[entry], /: string|: null/)
+      assert.deepEqual(runValues(clone(lowerValues(javascript[entry]))), { kind: 'return', value: expected })
+    }
+  }, 'portable-values.mjs', ['portable-eager-lowering.mjs', 'portable-completion.mjs', 'portable-function-port.mjs'])
+})
