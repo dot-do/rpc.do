@@ -31421,3 +31421,183 @@ test('registered simultaneous async owners and single deferred target preserve p
     assert(results.every(outcome=>['steps','queue','asyncCatch','asyncTransitions','namespaces','waiters','job'].every(k=>!Object.hasOwn(outcome,k))))
   }finally{globalThis.fetch=saved}
 })
+
+test('registered serial and shared deferred DAGs preserve closed dependency topology and exact prior bytes', async () => {
+  const {fileURLToPath}=await import('node:url')
+  const {execFileSync}=await import('node:child_process')
+  const {default:ts}=await import('typescript')
+  const entry='./entry.mjs',target='./target.mjs',unused='./unused.mjs',plainUrls=[entry,'./left.mjs','./right.mjs',target,unused]
+  const leaf='./leaf.mjs',relay='./relay.mjs',other='./other.mjs',cases=[],alternates=new Map(),vectors=[]
+  function checkedSource(base,mode,urls=plainUrls){
+  const path=url=>fileURLToPath(new URL(mode+'/'+url,base))
+  const options={strict:true,checkJs:true,allowJs:true,noEmit:true,types:[],lib:['lib.es2022.d.ts'],
+    libReplacement:false,target:ts.ScriptTarget.ES2022,module:ts.ModuleKind.ESNext,moduleResolution:ts.ModuleResolutionKind.Bundler}
+  const host=ts.createCompilerHost(options),get=host.getSourceFile.bind(host),ambient=path('fixture.d.ts')
+  host.getSourceFile=(file,...args)=>file===ambient?ts.createSourceFile(file,'declare function observe(value:number|boolean):void;',args[0]):get(file,...args)
+  const program=ts.createProgram([ambient,...urls.map(path)],options,host)
+  assert.equal(ts.version,'5.9.3')
+  assert.deepEqual(ts.getPreEmitDiagnostics(program).map(d=>ts.flattenDiagnosticMessageText(d.messageText,' ')),[])
+  return Object.fromEntries(urls.map(url=>{
+    const code=readFileSync(path(url),'utf8')
+    assert.equal(program.getSourceFile(path(url)).text,code)
+    return [url,code]
+  }))
+}
+
+  async function lane(pin){
+    const {compileStaticGraph}=await load(pin+'/static-esm-graph.mjs')
+    const {lowerLinkedModuleEnvelope}=await load(pin+'/linked-module-envelope.mjs')
+    const {readDeferredImportCut:read,encodeDeferredImportCut:encode,runDeferredImportReference:ref}
+      =await load(pin+'/deferred-import-program-cut.mjs')
+    const {inspectDeferredImportCutAdapter}=await load(pin+'/deferred-import-program-cut-adapter.mjs')
+    return {pin,read,ref,compile:(source,dynamic)=>encode(lowerLinkedModuleEnvelope(compileStaticGraph(source,entry,{dynamic}))),
+      run:raw=>inspectDeferredImportCutAdapter(raw,{readDeferredImportCut:read})}
+  }
+  const serial=await lane('mixed-computed-serial-dag'),shared=await lane('mixed-computed-shared-dag')
+  const prior=await lane('mixed-computed-deferred')
+  const append=(owner,bytes,outcome,lane)=>cases.push({owner,bytes,outcome,format:lane.read(bytes).format,run:raw=>lane.run(raw).outcome})
+  // The Node-only oracle covers fixture outputs and visible observation order;
+  // detailed intrinsic jobs, cells and waiter states are interpreter comparisons.
+  {
+  const lane=serial,base=pathToFileURL(resolve(root,lane.pin,'fixtures','intrinsic-import-dag')+'/')
+  for(const mode of ['success','failure']){
+    const source=checkedSource(base,mode,[...plainUrls,leaf,relay])
+    const bytes=lane.compile(source,'intrinsic-dag-branches')
+    const {steps,outcome}=lane.run(bytes)
+    assert.deepEqual({steps,outcome},lane.ref(bytes))
+    const native=JSON.parse(execFileSync('node',['--max-old-space-size=32',fileURLToPath(new URL('native.mjs',base)),mode],
+      {timeout:2000,maxBuffer:8192,env:{PATH:process.env.PATH}}))
+    assert.deepEqual(outcome.effects.map(([,v])=>v),native.trace)
+    assert.deepEqual(outcome.result,['number',native.latest])
+    assert.equal(steps.filter(s=>s.job[0]==='import-start').length,1)
+    const dag=steps.filter(s=>s.intrinsic)
+    assert.deepEqual(dag.map(s=>s.intrinsic.job.slice(0,2)),[['start',target],
+      ['then',leaf],['resume',leaf],['settle',leaf],...(mode==='success'?[['then',relay],['resume',relay],['settle',relay]]:[])])
+    assert.deepEqual(dag[0].after.modules.filter(m=>[leaf,relay,target].includes(m[0])).map(m=>m.slice(0,2)),
+      [[leaf,'intrinsic-import-await'],[relay,'waiting'],[target,'waiting']])
+    assert.deepEqual(dag.at(-1).terminal,mode==='success'?[target,'ok']:[target,'PromiseRejection',leaf,42])
+    const final=steps.at(-1).after
+    assert.deepEqual(final.modules.find(m=>m[0]===unused),[unused,'unstarted',0])
+    assert.equal(outcome.effects.filter(([url])=>url===leaf).length,1)
+    assert.deepEqual(outcome.effects.filter(([url])=>url===relay||url===target),
+      mode==='success'?[[relay,6],[relay,7],[target,8],[target,8]]:[])
+    assert.deepEqual(final.cells.filter(c=>[leaf,relay,target].some(n=>n+':value'===c[0])),
+      [leaf,relay,target].map(n=>mode==='success'?[n+':value','number',8]:[n+':value','uninitialized']))
+    assert.ok(steps.flatMap(s=>s.binds).every(([, ,module,status])=>module===target&&status===(mode==='success'?'ok':'SourceThrow')))
+    const forged=JSON.parse(new TextDecoder().decode(bytes))
+    forged.program.modules.find(m=>m.url===relay).requests=[target]
+    assert.throws(()=>lane.ref(new TextEncoder().encode(JSON.stringify(forged))),/Invalid deferred import Program/)
+    const id='serial-'+mode
+    if(mode==='success'){
+      const variant={...source,[unused]:source[unused].replace('observe(99)','observe(98)')}
+      assert.notEqual(variant[unused],source[unused])
+      const alternate=lane.compile(variant,'intrinsic-dag-branches')
+      assert.notDeepEqual(alternate,bytes)
+      assert.deepEqual(lane.run(alternate),{steps,outcome})
+      assert.deepEqual(lane.ref(alternate),{steps,outcome})
+      alternates.set(id,alternate)
+    }
+    vectors.push({label:'serial',source,bytes,steps,outcome})
+    append(id,bytes,outcome,lane)
+  }
+  }
+  {
+  const lane=shared,base=pathToFileURL(resolve(root,lane.pin,'fixtures','shared-intrinsic-import-dag')+'/')
+  for(const mode of ['success','failure']){
+    const source=checkedSource(base,mode,[...plainUrls,leaf,relay,other])
+    const bytes=lane.compile(source,'shared-intrinsic-dag')
+    const {steps,outcome}=lane.run(bytes)
+    assert.deepEqual({steps,outcome},lane.ref(bytes))
+    const native=JSON.parse(execFileSync('node',['--max-old-space-size=32',fileURLToPath(new URL('native.mjs',base)),mode],
+      {timeout:2000,maxBuffer:8192,env:{PATH:process.env.PATH}}))
+    assert.deepEqual(outcome.effects.map(([,v])=>v),native.trace)
+    assert.deepEqual(outcome.result,['number',native.latest])
+    const starts=steps.filter(s=>s.job[0]==='import-start')
+    assert.deepEqual(starts.map(s=>s.job[1]),[target,other])
+    assert.deepEqual(starts[1].intrinsic.transitions,[['parent',relay,other],['root',other,other]])
+    assert.deepEqual(starts[1].queue,[['intrinsic-import-dag-turn',target]])
+    assert.equal(starts[1].after.modules.find(m=>m[0]===leaf)[1],'intrinsic-import-await')
+    assert.deepEqual(starts[1].after.namespaces,[])
+    assert.deepEqual(starts[1].after.cells.filter(c=>[leaf,relay,target,other].some(n=>n+':value'===c[0])),
+      [leaf,other,relay,target].map(n=>[n+':value','uninitialized']))
+    if(mode==='success'){
+      const relayResume=steps.find(s=>s.intrinsic?.job[0]==='resume'&&s.intrinsic.job[1]===relay)
+      assert.deepEqual(relayResume.after.cells.filter(c=>[relay,target,other].some(n=>n+':value'===c[0])),
+        [[other+':value','uninitialized'],[relay+':value','number',8],[target+':value','uninitialized']])
+    }
+    assert.deepEqual(outcome.effects.filter(([url,v])=>url===entry&&typeof v==='boolean').map(([,v])=>v),
+      mode==='success'?[false,true,false]:[true,true,true])
+    assert.equal(outcome.effects.filter(([url])=>url===leaf).length,1)
+    assert.deepEqual(outcome.effects.filter(([url])=>[relay,target,other].includes(url)),
+      mode==='success'?[[relay,6],[relay,7],[target,8],[target,8],[other,12],[other,8]]:[])
+    assert.deepEqual(steps.flatMap(s=>s.terminals??[]),[other,target].map(root=>
+      mode==='success'?[root,'ok']:[root,'PromiseRejection',leaf,42]))
+    assert.deepEqual(steps.at(-1).after.cells.filter(c=>[leaf,relay,target,other].some(n=>n+':value'===c[0])),
+      [leaf,other,relay,target].map(n=>mode==='success'?[n+':value','number',8]:[n+':value','uninitialized']))
+    assert.deepEqual(steps.at(-1).after.namespaces.map(([,root])=>root),mode==='success'?[target,other,target]:[])
+    const forged=JSON.parse(new TextDecoder().decode(bytes))
+    forged.program.modules.find(m=>m.url===other).requests=[leaf]
+    assert.throws(()=>lane.ref(new TextEncoder().encode(JSON.stringify(forged))),/Invalid deferred import Program/)
+    const id='shared-'+mode
+    if(mode==='success'){
+      const variant={...source,[unused]:source[unused].replace('observe(99)','observe(98)')}
+      assert.notEqual(variant[unused],source[unused])
+      const alternate=lane.compile(variant,'shared-intrinsic-dag')
+      assert.notDeepEqual(alternate,bytes)
+      assert.deepEqual(lane.run(alternate),{steps,outcome})
+      assert.deepEqual(lane.ref(alternate),{steps,outcome})
+      alternates.set(id,alternate)
+    }
+    vectors.push({label:'shared',source,bytes,steps,outcome})
+    append(id,bytes,outcome,lane)
+  }
+  }
+  for(const vector of vectors.filter(v=>v.label==='serial')){
+    assert.deepEqual(shared.compile(vector.source,'intrinsic-dag-branches'),vector.bytes)
+    assert.deepEqual(shared.run(vector.bytes),{steps:vector.steps,outcome:vector.outcome})
+    assert.deepEqual(shared.ref(vector.bytes),{steps:vector.steps,outcome:vector.outcome})
+  }
+  const priorBase=pathToFileURL(resolve(root,prior.pin,'fixtures','intrinsic-branches')+'/')
+  for(const mode of ['success','failure']){
+    const source=checkedSource(priorBase,mode),bytes=prior.compile(source,'intrinsic-branches')
+    const result=prior.run(bytes)
+    assert.deepEqual(result,prior.ref(bytes))
+    for(const newer of [serial,shared]){
+      assert.deepEqual(newer.compile(source,'intrinsic-branches'),bytes)
+      assert.deepEqual(newer.run(bytes),result)
+      assert.deepEqual(newer.ref(bytes),result)
+    }
+    append('prior-'+mode,bytes,result.outcome,prior)
+  }
+  const ran=[],seen=[],pack=(format,bytes)=>({format,bytes})
+  const registry=createRegisteredArtifacts(cases.map(({owner,format,bytes,run})=>({
+    owner,profile:format,artifact:pack(format,bytes),run(artifact){
+      assert.deepEqual(artifact.bytes,bytes);ran.push(owner);return run(artifact.bytes)
+    },
+  })))
+  class Endpoint extends RpcTarget {
+    run(owner,format,bytes,...extra){
+      assert.equal(extra.length,0,'no external import resolver or graph')
+      assert(bytes instanceof Uint8Array);seen.push([owner,bytes])
+      return registry.run(owner,format,pack(format,bytes))
+    }
+  }
+  const saved=globalThis.fetch,endpoint=new Endpoint();let requests=0
+  globalThis.fetch=(url,init)=>{requests++;return newHttpBatchRpcResponse(new Request(url,init),endpoint)}
+  try{
+    const rpc=RPC(http('https://fixture.invalid/registered-deferred-dags'))
+    const wrong=Array.from(alternates,([owner,bytes])=>[cases.find(record=>record.owner===owner),bytes])
+    wrong.push([cases.at(-1),cases[2].bytes])
+    assert.equal(alternates.size,2)
+    const first=cases[0]
+    const [results]=await Promise.all([
+      Promise.all(cases.map(({owner,format,bytes})=>rpc.run(owner,format,bytes))),
+      ...wrong.map(([{owner,format},bytes])=>assert.rejects(async()=>rpc.run(owner,format,bytes),/artifact differs from receiver registration/)),
+      assert.rejects(async()=>rpc.run(first.owner,first.format,first.bytes,{module:leaf}),/no external import resolver or graph/),
+    ])
+    assert.equal(requests,1);assert.deepEqual(copy(results),cases.map(record=>record.outcome))
+    assert.deepEqual(ran,cases.map(record=>record.owner))
+    assert.deepEqual(seen,cases.map(({owner,bytes})=>[owner,bytes]).concat(wrong.map(([record,bytes])=>[record.owner,bytes])))
+    assert(results.every(outcome=>['steps','queue','intrinsic','terminals','modules','namespaces','waiters','cells','job'].every(k=>!Object.hasOwn(outcome,k))))
+  }finally{globalThis.fetch=saved}
+})
