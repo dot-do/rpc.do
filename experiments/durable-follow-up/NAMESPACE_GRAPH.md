@@ -69,3 +69,13 @@ bindings without exporting callable objects. The body is lowered once per
 factory to the known parameter-read operation; the source manifest maps the
 factory declaration and each call to linked sites. This does not admit
 factory aliases, arbitrary arguments, mutation, recursion, or dynamic code.
+
+The distinct `+mutable-parameter-factory` capability additionally admits
+`const make = (x) => () => x += literal` for bounded numeric literals. Each
+call produces one private scalar activation, and closure invocation reads,
+updates, and returns that scalar. A re-export affects the same activation.
+The compiler manifest records the source factory's write operator; runtime
+signals record defining factory, allocated closure cell, and before/after
+values. Checked replay rejects swapping equal-valued activations. This
+covers one pure local mutation operation, not arbitrary closure graphs
+or write capabilities portable across runs.

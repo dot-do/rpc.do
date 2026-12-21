@@ -4,7 +4,7 @@ import { fileURLToPath } from 'node:url'
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { compileNamespaceSourceMapping, verifyNamespaceSourceMapping } from './linked-source-manifest.mjs'
-import { runLinkedModuleEnvelope, requiredLinkedEnvelopeCapability } from './linked-module-envelope.mjs'
+import { runLinkedModuleEnvelope, requiredLinkedEnvelopeCapability, createLinkedModuleStepper, replayLinkedModulePrefix, linkedReplayWitnessFormat } from './linked-module-envelope.mjs'
 
 test('same nullary body closes over two owned cells; a namespace route invokes the original closure', () => {
   const files = new URL('./lexical-callable-fixtures/', import.meta.url)
@@ -59,4 +59,32 @@ test('a defining module cannot invoke an uninitialized closure', () => {
     fileURLToPath(new URL('native.mjs', files))], { timeout: 2000, maxBuffer: 8192, env: { PATH: process.env.PATH } }))
   assert.deepEqual(expected, { trace: [], error: 'ReferenceError' })
   assert.deepEqual(runLinkedModuleEnvelope(envelope), { status: expected.error, trace: expected.trace })
+})
+
+test('mutable parameter cells are independently owned and replay checks identity at equal numeric values', () => {
+  const files = new URL('./lexical-callable-fixtures/mutable/', import.meta.url)
+  const sources = Object.fromEntries(['entry', 'maker', 'bridge'].map(name => ['./' + name + '.mjs',
+    readFileSync(new URL(name + '.mjs', files), 'utf8')]))
+  const entry = './entry.mjs', paired = compileNamespaceSourceMapping(sources, entry)
+  const { envelope } = paired
+  const options = { exportRead: { module: entry, export: 'answer', type: 'number', cell: entry + ':answer' } }
+  assert.match(requiredLinkedEnvelopeCapability(envelope), /\+mutable-parameter-factory$/)
+  const native = JSON.parse(execFileSync('node', ['--max-old-space-size=32',
+    fileURLToPath(new URL('native.mjs', files))], { timeout: 2000, maxBuffer: 8192, env: { PATH: process.env.PATH } }))
+  assert.deepEqual(native, { trace: [10, 10, 13], answer: 13 })
+  const stepper = createLinkedModuleStepper(envelope, options), first = stepper.step()
+  const result = stepper.result()
+  assert.deepEqual({ trace: result.trace.map(([, value]) => value), answer: result.output.value }, native)
+  const writes = first.signals.filter(({ kind }) => kind === 'write-parameter-cell')
+  assert.deepEqual(writes.map(({ closure, before, after }) => [closure, before, after]),
+    [['./maker.mjs:first', 7, 10], ['./maker.mjs:second', 7, 10],
+      ['./maker.mjs:first', 10, 13], ['./maker.mjs:second', 10, 13]])
+  const witness = { format: linkedReplayWitnessFormat, envelope, prefix: [first] }
+  assert.doesNotThrow(() => replayLinkedModulePrefix(envelope, witness, options))
+  const forged = structuredClone(witness)
+  const equal = forged.prefix[0].signals.filter(({ kind }) => kind === 'write-parameter-cell')
+  ;[equal[0].closure, equal[1].closure] = [equal[1].closure, equal[0].closure]
+  assert.throws(() => replayLinkedModulePrefix(envelope, forged, options), /prefix mismatch/)
+  assert.deepEqual(verifyNamespaceSourceMapping(sources, entry, paired).sites.find(({ kind }) => kind === 'factory-create').captureWrite,
+    { operation: 'add', delta: 3 })
 })

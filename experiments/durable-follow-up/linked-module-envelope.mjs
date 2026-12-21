@@ -202,7 +202,8 @@ function admit(envelope) {
       if (op?.[0] !== 'hoist-default-callable' && op?.[0] !== 'eval-default-callable') continue
       const cell = cells.get(op[1])
       const factory = namespaceGraph && op[0] === 'eval-default-callable' &&
-        (tuple(op[2], 2) && op[2][0] === 'factory-create' && name(op[2][1]) ||
+        ((tuple(op[2], 2) || tuple(op[2], 3) && Number.isInteger(op[2][2]) && op[2][2] >= 0 && op[2][2] <= 9999) &&
+          op[2][0] === 'factory-create' && name(op[2][1]) ||
          tuple(op[2], 3) && op[2][0] === 'factory-call' && own.has(op[2][1]) &&
          Number.isInteger(op[2][2]) && op[2][2] >= 0 && op[2][2] <= 9999)
       assert(defaultCallable && tuple(op, 3) && own.has(op[1]) &&
@@ -746,6 +747,7 @@ function admit(envelope) {
     }
   }
   return { modules, cells, scope: lineage(envelope.entry), callableRoutes,
+    namespaceMutableFactoryUsed: namespaceGraph && [...cells.values()].some((cell) => cell.factory === 'factory-create' && cell.literal.length === 3),
     namespaceFactoryUsed: namespaceGraph && [...cells.values()].some((cell) => cell.factory),
     namespaceCaptureUsed: namespaceGraph && [...cells.values()].some((cell) => cell.literal?.[0] === 'capture'), namespaceCallableUsed: namespaceGraph && [...cells.values()].some((cell) => cell.callable), namespaceConsumers, namespaceAwaitOwners, namespaceAwaitDependency, namespaceKeysUsed, namespaceRoute, joinTarget, jsonHost, namespaceJson, imports, pauses, scheduled, chordTopology, awaitPlan, pendingPlan, pendingSites, pendingCount, pendingOwner: pendingGroups || pendingSequence || pendingBounded || pendingAllSettled || pendingAll || pendingAny || pendingRace ? [...pausedModules][0] : null, sccSize: ring.size, cycleRoot: new Map([...modules.keys()].map((url) => [url, ring.has(url) ? root : url])) }
 }
@@ -755,9 +757,9 @@ export function requiredLinkedEnvelopeCapability(envelope) {
   return capabilityFor(envelope.format, admission)
 }
 
-function capabilityFor(format, { imports, pauses, sccSize, namespaceJson, namespaceCallableUsed, namespaceCaptureUsed, namespaceFactoryUsed }) {
+function capabilityFor(format, { imports, pauses, sccSize, namespaceJson, namespaceCallableUsed, namespaceCaptureUsed, namespaceFactoryUsed, namespaceMutableFactoryUsed }) {
   if (format === linkedNamespaceGraphFormat && (namespaceJson || namespaceCallableUsed)) {
-    return format + (namespaceJson ? '+closed-json' : '') + (namespaceFactoryUsed ? '+parameter-factory' : namespaceCaptureUsed ? '+lexical-callable' : namespaceCallableUsed ? '+literal-callable' : '')
+    return format + (namespaceJson ? '+closed-json' : '') + (namespaceMutableFactoryUsed ? '+mutable-parameter-factory' : namespaceFactoryUsed ? '+parameter-factory' : namespaceCaptureUsed ? '+lexical-callable' : namespaceCallableUsed ? '+literal-callable' : '')
   }
   if (format === linkedNamespaceGraphFormat || format === linkedNamespaceAsyncFormat || format === linkedNamespaceCallableFormat || format === linkedUnicodeNamespaceExportsFormat || format === linkedQuotedNamespaceExportsFormat || format === linkedNamespaceExportsFormat || format === linkedDefaultCallableFormat || format === linkedDynamicBlockedFormat || format === linkedJsonHostFormat || format === linkedImportMetaFormat || format === linkedDynamicBranchFormat || format === linkedDynamicJoinFormat || format === linkedDynamicCatchFormat || format === linkedSyncOpenFormat || Object.hasOwn(chordModes, format)) return format
   if (sccSize >= 4) return linkedEnvelopeBoundedRingCapability
@@ -812,21 +814,31 @@ export function createLinkedModuleStepper(envelope, options = undefined) {
     exportRead = { module: spec.module, export: spec.export, cell: spec.cell, type: spec.type }
   }
   const callableBodies = new WeakMap()
-  function literalCallable(operand) {
+  function literalCallable(operand, origin) {
     const callable = Object.freeze({})
     let body
-    if (operand?.[0] === 'factory-create') body = { parameter: operand[1] }
+    if (operand?.[0] === 'factory-create') body = { parameter: operand[1], delta: operand[2] }
     else if (operand?.[0] === 'factory-call') {
       const factory = callableBodies.get(read(operand[1]))
       assert(factory?.parameter, 'Invalid modeled factory identity')
-      body = { activation: Object.freeze({ name: factory.parameter, value: operand[2] }) }
+      const activation = { name: factory.parameter, value: operand[2] }
+      body = factory.delta === undefined ? { activation: Object.freeze(activation) } :
+        { activation, delta: factory.delta, origin, factory: operand[1] }
     } else body = operand?.[0] === 'capture' ? { capture: operand[1] } : { literal: operand }
     callableBodies.set(callable, body)
     return callable
   }
-  function invokeCallable(callable) {
+  function invokeCallable(callable, caller) {
     const body = callableBodies.get(callable)
     assert(body, 'Invalid modeled callable identity')
+    if (body.delta !== undefined) {
+      const before = body.activation.value
+      const after = before + body.delta
+      assert(Number.isSafeInteger(after), 'Invalid modeled scalar update')
+      body.activation.value = after
+      signals.push({ kind: 'write-parameter-cell', module: caller, closure: body.origin,
+        factory: body.factory, parameter: body.activation.name, before, after })
+    }
     const result = body.capture ? read(body.capture) : body.activation ? body.activation.value : body.literal
     assert(Number.isInteger(result), 'Invalid modeled callable result')
     return result
@@ -900,11 +912,11 @@ export function createLinkedModuleStepper(envelope, options = undefined) {
     }
     // The admitted nullary callable ignores its receiver and executes no
     // arbitrary source; getters pick up the current defining-cell body.
-    if (kind === 'call-namespace-default') return invokeCallable(namespaceValue(url, value))
+    if (kind === 'call-namespace-default') return invokeCallable(namespaceValue(url, value), url)
     if (kind === 'namespace-path') return namespaceValue(url, value)
     if (kind === 'namespace-identical') return namespaceValue(url, value) === namespaceValue(url, property)
     if (kind === 'closure-identical') return read(value) === read(property)
-    if (kind === 'call-default') return invokeCallable(read(value))
+    if (kind === 'call-default') return invokeCallable(read(value), url)
     if (kind === 'json-count') return namespaceJson.count(url, value)
     if (kind === 'json-host-scalar') return jsonHost.readObservation(value)
     if (kind === 'import-meta-url') return meta.readUrl(url)
@@ -928,7 +940,7 @@ export function createLinkedModuleStepper(envelope, options = undefined) {
         const [tag, dest, src] = m.steps[state.pc++]
         if (tag === 'hoist-default-callable') continue
         if (tag === 'eval-default-callable') {
-          Object.assign(cells.get(dest), { ready: true, value: literalCallable(src) })
+          Object.assign(cells.get(dest), { ready: true, value: literalCallable(src, dest) })
           signals.push({ kind: 'init-default-callable', module: url, cell: dest })
           continue
         }
@@ -1452,7 +1464,7 @@ export function runLinkedChordDispatch(request, options = undefined) {
 export const linkedModuleDispatchFormat = 'portable-linked-module-dispatch/1'
 export function describeLinkedModuleCapability(envelope) {
   const admission = admit(envelope)
-  const { imports, pauses, sccSize, chordTopology, awaitPlan, pendingPlan, pendingSites, namespaceConsumers, namespaceAwaitOwners, namespaceAwaitDependency, namespaceKeysUsed, callableRoutes, namespaceCallableUsed, namespaceCaptureUsed, namespaceFactoryUsed, namespaceJson } = admission
+  const { imports, pauses, sccSize, chordTopology, awaitPlan, pendingPlan, pendingSites, namespaceConsumers, namespaceAwaitOwners, namespaceAwaitDependency, namespaceKeysUsed, callableRoutes, namespaceCallableUsed, namespaceCaptureUsed, namespaceFactoryUsed, namespaceMutableFactoryUsed, namespaceJson } = admission
   const capability = capabilityFor(envelope.format, admission)
   const mode = Object.hasOwn(chordModes, capability) ? chordModes[capability] : null
   if (mode) assert((mode.awaits === null || pauses === mode.awaits) && (mode.topology === null || chordTopology === mode.topology), 'Chord matrix admission mismatch')
@@ -1473,7 +1485,7 @@ export function describeLinkedModuleCapability(envelope) {
       suspension: namespaceAwaitDependency ? 'owned-dependent-awaits' : namespaceAwaitOwners ? 'owned-parallel-awaits' : pauses === 0 ? 'none' : 'owned-single-await',
       ...(namespaceAwaitOwners ? { owners: namespaceAwaitOwners } : {}),
       ...(namespaceAwaitDependency ? { dependency: namespaceAwaitDependency } : {}),
-      ...(namespaceCallableUsed ? { callables: namespaceFactoryUsed ? 'owned-numeric-parameter-factory' : namespaceCaptureUsed ? 'lexical-nullary-scalar' : 'literal-nullary', callableRoutes } : {}),
+      ...(namespaceCallableUsed ? { callables: namespaceMutableFactoryUsed ? 'owned-mutable-numeric-parameter-factory' : namespaceFactoryUsed ? 'owned-numeric-parameter-factory' : namespaceCaptureUsed ? 'lexical-nullary-scalar' : 'literal-nullary', callableRoutes } : {}),
     } } : {}),
     ...(awaitPlan ? { awaitPlan } : {}),
     ...(pendingPlan ? { pendingPlan } : {}),
