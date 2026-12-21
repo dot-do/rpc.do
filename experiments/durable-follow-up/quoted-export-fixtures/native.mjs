@@ -1,5 +1,7 @@
 const cases = {
   valid: () => import('./valid/entry.mjs'),
+  unicode: () => import('./unicode/entry.mjs'),
+  surrogate: () => import('./surrogate/entry.mjs'),
   duplicate: () => import('./duplicate/entry.mjs'),
 }
 const wanted = process.argv[2], trace = []

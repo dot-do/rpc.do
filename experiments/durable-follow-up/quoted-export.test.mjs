@@ -6,9 +6,9 @@ import assert from 'node:assert/strict'
 import { RpcTarget, newHttpBatchRpcResponse } from 'capnweb'
 import { RPC } from '../../src/index.ts'
 import { http } from '../../src/transports.ts'
-import { compileStaticGraph, runStaticGraph, quotedNamespaceExportsGraphFormat } from './static-esm-graph.mjs'
+import { compileStaticGraph, runStaticGraph, unicodeNamespaceExportsGraphFormat, quotedNamespaceExportsGraphFormat } from './static-esm-graph.mjs'
 import { lowerLinkedModuleEnvelope, createLinkedModuleStepper, runLinkedModuleEnvelope, requiredLinkedEnvelopeCapability,
-  replayLinkedModulePrefix, linkedReplayWitnessFormat, linkedQuotedNamespaceExportsFormat, linkedNamespaceExportsFormat } from './linked-module-envelope.mjs'
+  replayLinkedModulePrefix, linkedReplayWitnessFormat, linkedUnicodeNamespaceExportsFormat, linkedQuotedNamespaceExportsFormat, linkedNamespaceExportsFormat } from './linked-module-envelope.mjs'
 
 test('quoted ESM export names link by decoded exact string, not local identifier syntax', async () => {
   const root = new URL('./quoted-export-fixtures/', import.meta.url)
@@ -57,5 +57,59 @@ test('quoted ESM export names link by decoded exact string, not local identifier
     assert.deepEqual(observations, [])
     assert.deepEqual(await rpc.run(legacy), expected)
     assert.deepEqual(await rpc.run(envelope), expected)
+  } finally { globalThis.fetch = saved }
+})
+
+test('Unicode export names retain exact code units and namespace keys sort by UTF-16', async () => {
+  const dir = new URL('./quoted-export-fixtures/', import.meta.url)
+  const sources = (kind) => Object.fromEntries(['entry', 'core'].map((n) => [
+    './' + n + '.mjs', readFileSync(new URL(kind + '/' + n + '.mjs', dir), 'utf8'),
+  ]))
+  const native = (kind) => JSON.parse(execFileSync('node', ['--max-old-space-size=32',
+    fileURLToPath(new URL('native.mjs', dir)), kind], { timeout: 2000, maxBuffer: 8192, env: { PATH: process.env.PATH } }))
+  const legacy = compileStaticGraph(sources('unicode'), './entry.mjs', { quotedNamespaceExports: 'unicode' })
+  const plan = lowerLinkedModuleEnvelope(legacy)
+  const keys = ['10-x', '2-x', 'a', 'a!', 'e\u0301', '\u00e9', '🌍', '\uE000']
+  const values = [3, 4, 5, 3, 4, keys.join(',')]
+  const expected = { status: 'ok', trace: values.map((n) => ['./entry.mjs', n]) }
+  assert.deepEqual(native('unicode'), { status: 'ok', trace: values })
+  assert.deepEqual(native('surrogate'), { status: 'SyntaxError', trace: [] })
+  assert.throws(() => compileStaticGraph(sources('surrogate'), './entry.mjs', { quotedNamespaceExports: 'unicode' }),
+    /ill-formed Unicode/)
+  assert.throws(() => compileStaticGraph(sources('unicode'), './entry.mjs', { quotedNamespaceExports: true }), /outside bounded/)
+  const integerKeys = sources('unicode')
+  integerKeys['./core.mjs'] = integerKeys['./core.mjs'].replace("'10-x'", "'10'")
+  assert.throws(() => compileStaticGraph(integerKeys, './entry.mjs', { quotedNamespaceExports: 'unicode' }), /outside bounded/)
+  assert.equal(legacy.format, unicodeNamespaceExportsGraphFormat)
+  assert.equal(requiredLinkedEnvelopeCapability(plan), linkedUnicodeNamespaceExportsFormat)
+  assert.deepEqual(plan.modules.find(({ url }) => url === './core.mjs').exports.map(([name]) => name), keys)
+  assert.deepEqual(runStaticGraph(legacy), expected)
+  const machine = createLinkedModuleStepper(plan), first = machine.step()
+  assert.deepEqual(replayLinkedModulePrefix(plan, { format: linkedReplayWitnessFormat, envelope: plan, prefix: [] }).next, first)
+  assert.deepEqual(machine.result(), expected)
+  assert.throws(() => createLinkedModuleStepper({ ...plan, format: linkedQuotedNamespaceExportsFormat }), /Unknown or unreachable|Invalid linked namespace keys/)
+  const forged = structuredClone(plan)
+  forged.modules.find(({ url }) => url === './core.mjs').exports.push([String.fromCharCode(0xd800), './core.mjs:a'])
+  const observed = []
+  class Endpoint extends RpcTarget {
+    capabilities() { return [linkedUnicodeNamespaceExportsFormat] }
+    run(data) {
+      const output = runLinkedModuleEnvelope(data)
+      observed.push(...output.trace)
+      return output
+    }
+  }
+  const saved = globalThis.fetch, endpoint = new Endpoint()
+  globalThis.fetch = (url, init) => {
+    assert.equal(String(url), 'https://fixture.invalid/unicode-export')
+    return newHttpBatchRpcResponse(new Request(url, init), endpoint)
+  }
+  try {
+    const rpc = RPC(http('https://fixture.invalid/unicode-export'))
+    assert.deepEqual(await rpc.capabilities(), [linkedUnicodeNamespaceExportsFormat])
+    // Check JS well-formedness before any possible wire codec substitution.
+    assert.throws(() => createLinkedModuleStepper(forged), /Unknown or unreachable|Noncanonical/)
+    assert.deepEqual(observed, [])
+    assert.deepEqual(await rpc.run(plan), expected)
   } finally { globalThis.fetch = saved }
 })

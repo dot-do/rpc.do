@@ -3,6 +3,23 @@ import ts from 'typescript'
 import { bindingProjectionMode, settledAggregateOpcode, pendingAggregateSpec, pendingGroupSites } from './settled-aggregate.mjs'
 import { isScalarReaction, isTwoStageScalarChain, isBoundedScalarChain, isAdoptingScalarChain, isScalarFinalizer, isTwoSettledScalarInputs, maxIntrinsicReactionStages } from './promise-reaction.mjs'
 
+export const unicodeNamespaceExportsGraphFormat = 'portable-esm-quoted-namespace-export/2'
+// ECMA-262 (2026), ModuleExportName early errors reject unpaired surrogates.
+// https://tc39.es/ecma262/2026/multipage/ecmascript-language-scripts-and-modules.html#sec-module-semantics-static-semantics-early-errors
+export function unicodeExportName(value) {
+  if (typeof value !== 'string' || value.length < 1 || value.length > 32) return false
+  // Integer-only property names are outside this profile. The Node control
+  // enumerated '2' before '10', unlike the spec's code-unit namespace list.
+  if (/^(0|[1-9][0-9]*)$/.test(value)) return false
+  for (let i = 0; i < value.length; i++) {
+    const unit = value.charCodeAt(i)
+    if (unit >= 0xd800 && unit <= 0xdbff) {
+      const next = value.charCodeAt(++i)
+      if (!(next >= 0xdc00 && next <= 0xdfff)) return false
+    } else if (unit >= 0xdc00 && unit <= 0xdfff) return false
+  }
+  return true
+}
 export const quotedNamespaceExportsGraphFormat = 'portable-esm-quoted-namespace-export/1'
 export const quotedExportName = (name) => typeof name === 'string' && /^[a-z][a-z0-9-]{0,31}$/.test(name)
 export const namespaceExportsGraphFormat = 'portable-esm-namespace-export/1'
@@ -162,7 +179,7 @@ const id = (node) => { check(ts.isIdentifier(node) && name(node.text)); return n
 const exportedName = (s) => s === 'default' || name(s)
 function moduleName(node, defaults, quoted = false) {
   if (quoted && kind(node, 'StringLiteral')) {
-    check(quotedExportName(node.text), 'Quoted export name outside bounded profile')
+    check((quoted === 'unicode' ? unicodeExportName : quotedExportName)(node.text), 'Quoted export name outside bounded profile or ill-formed Unicode')
     return node.text
   }
   return defaults && kind(node, 'Identifier') && node.text === 'default' ? 'default' : id(node)
@@ -173,7 +190,7 @@ function namespacePath(node, quoted = false) {
     check(!node.questionDotToken && reversed.length < 4, 'Namespace path exceeds bounded depth')
     if (kind(node, 'ElementAccessExpression')) {
       check(kind(node.argumentExpression, 'StringLiteral'), 'Expected literal namespace export name')
-      reversed.push(moduleName(node.argumentExpression, true, true))
+      reversed.push(moduleName(node.argumentExpression, true, quoted))
     } else reversed.push(moduleName(node.name, true))
     node = node.expression
   }
@@ -246,7 +263,7 @@ function namespaceWriteCatch(stmt) {
 }
 
 export function compileStaticGraph(sources, entry, { asyncDag = false, reexports = false, namespaces = false, sourceRequests = false, dynamic = false, namespaceExports = false, quotedNamespaceExports = false, namespaceReflection = false, importMeta = false, defaultCallable = false } = {}) {
-  check(typeof quotedNamespaceExports === 'boolean', 'Invalid quoted export profile')
+  check(typeof quotedNamespaceExports === 'boolean' || quotedNamespaceExports === 'unicode', 'Invalid quoted export profile')
   if (quotedNamespaceExports) namespaceExports = true
   check(typeof namespaceExports === 'boolean' && (!namespaceExports || (!dynamic && !asyncDag)), 'Unknown namespace exports profile')
   check(typeof namespaceReflection === 'boolean' && (!namespaceReflection || !dynamic && !asyncDag && !namespaceExports),
@@ -576,14 +593,14 @@ export function compileStaticGraph(sources, entry, { asyncDag = false, reexports
             steps.push(['observe', ['call-default', id(operand.expression)]])
             continue
           }
-          steps.push(['observe', (importMeta && importMetaObservation(e.arguments[0])) || (namespaceReflection && namespaceKeysObservation(e.arguments[0])) ||
+          steps.push(['observe', (importMeta && importMetaObservation(e.arguments[0])) || ((namespaceReflection || quotedNamespaceExports === 'unicode') && namespaceKeysObservation(e.arguments[0])) ||
             value(e.arguments[0], namespaces, dynamic, namespaceExports, quotedNamespaceExports)])
         }
       }
     }
     return { url, imports, bindings, steps, ...(reexports ? { exports, requests } : {}), ...(namespaces ? { namespaceImports } : {}), ...(sourceRequests ? { effectImports } : {}) }
   })
-  const format = defaultCallable ? defaultCallableGraphFormat : importMeta ? importMetaGraphFormat : namespaceReflection ? namespaceReflectionGraphFormat : quotedNamespaceExports ? quotedNamespaceExportsGraphFormat : namespaceExports ? namespaceExportsGraphFormat : dynamic === 'blocked' ? dynamicBlockedGraphFormat : dynamic === 'branches' ? dynamicBranchGraphFormat : dynamic === 'joined' ? dynamicJoinGraphFormat : dynamic === 'caught' ? dynamicCatchGraphFormat : dynamic ? dynamicGraphFormat : sourceRequests ? explicitRequestsGraphFormat : namespaces
+  const format = defaultCallable ? defaultCallableGraphFormat : importMeta ? importMetaGraphFormat : namespaceReflection ? namespaceReflectionGraphFormat : quotedNamespaceExports === 'unicode' ? unicodeNamespaceExportsGraphFormat : quotedNamespaceExports ? quotedNamespaceExportsGraphFormat : namespaceExports ? namespaceExportsGraphFormat : dynamic === 'blocked' ? dynamicBlockedGraphFormat : dynamic === 'branches' ? dynamicBranchGraphFormat : dynamic === 'joined' ? dynamicJoinGraphFormat : dynamic === 'caught' ? dynamicCatchGraphFormat : dynamic ? dynamicGraphFormat : sourceRequests ? explicitRequestsGraphFormat : namespaces
     ? (asyncDag === 'fixture-pending-overlap-rejection-scc' ? pendingOverlapRejectionGraphFormat : asyncDag === 'fixture-pending-groups-scc' ? pendingGroupsGraphFormat : asyncDag === 'fixture-pending-sequence-scc' ? pendingSequenceGraphFormat : asyncDag === 'fixture-pending-bounded-scc' ? pendingBoundedGraphFormat : asyncDag === 'fixture-pending-all-settled-scc' ? pendingAllSettledGraphFormat : asyncDag === 'fixture-pending-all-scc' ? pendingAllGraphFormat : asyncDag === 'fixture-pending-any-scc' ? pendingAnyGraphFormat : asyncDag === 'fixture-pending-race-scc' ? pendingRaceGraphFormat : asyncDag === 'intrinsic-any-scc' ? intrinsicAnyGraphFormat : asyncDag === 'intrinsic-all-settled-scc' ? intrinsicAllSettledGraphFormat : asyncDag === 'intrinsic-race-scc' ? intrinsicRaceGraphFormat : asyncDag === 'intrinsic-all-scc' ? intrinsicAllGraphFormat : asyncDag === 'intrinsic-finally-scc' ? intrinsicFinallyGraphFormat : asyncDag === 'intrinsic-adoption-outcome-scc' ? adoptingOutcomeGraphFormat : asyncDag === 'intrinsic-adoption-scc' ? adoptingChainGraphFormat : asyncDag === 'intrinsic-bounded-chain-scc' ? boundedChainGraphFormat : asyncDag === 'intrinsic-chain-scc' ? intrinsicChainGraphFormat : asyncDag === 'intrinsic-branch-scc' ? intrinsicBranchGraphFormat : asyncDag === 'intrinsic-then-scc' ? intrinsicThenGraphFormat : asyncDag === 'intrinsic-bind-status-scc' ? intrinsicBindStatusGraphFormat : asyncDag === 'intrinsic-bind-projection-scc' ? intrinsicBindProjectionGraphFormat : asyncDag === 'intrinsic-bind-adoption-scc' ? intrinsicBindAdoptionGraphFormat : asyncDag === 'intrinsic-bind-chain-scc' ? intrinsicBindChainGraphFormat : asyncDag === 'intrinsic-bind-null-scc' ? intrinsicBindNullGraphFormat : asyncDag === 'intrinsic-bind-scc' ? intrinsicBindGraphFormat : asyncDag === 'intrinsic-promise-scc' ? intrinsicPromiseGraphFormat : asyncDag === 'async-open-dependent-scc' ? asyncOpenDependentSccGraphFormat : asyncDag === 'async-open-dag-scc' ? asyncOpenDagSccGraphFormat : asyncDag === 'async-open-sibling-scc' ? asyncOpenSiblingSccGraphFormat : asyncDag === 'async-open-two-scc' ? asyncOpenTwoSccGraphFormat : asyncDag === 'async-open-scc' ? asyncOpenSccGraphFormat : asyncDag === 'closed-scc' ? structuralSccGraphFormat : asyncDag === 'figure-eight-cycle' ? figureEightGraphFormat : asyncDag === 'two-chord-cycle' ? twoChordGraphFormat : asyncDag === 'parallel-chord-cycle' ? parallelChordGraphFormat : asyncDag === 'chord-cycle' ? chordGraphFormat : asyncDag === 'ring-cycle' ? ringCycleGraphFormat : asyncDag === 'paired-cycle' ? pairedCycleGraphFormat : asyncDag ? asyncNamespaceGraphFormat : namespaceGraphFormat)
     : reexports ? reexportGraphFormat
       : asyncDag === 'queued' ? queuedGraphFormat
@@ -596,7 +613,8 @@ export function compileStaticGraph(sources, entry, { asyncDag = false, reexports
 const tuple = (a, len) => Array.isArray(a) && a.length === len
 const bounded = (a) => Array.isArray(a) && a.length <= 128
 function link(plan) {
-  const quoted = plan?.format === quotedNamespaceExportsGraphFormat
+  const unicode = plan?.format === unicodeNamespaceExportsGraphFormat
+  const quoted = unicode || plan?.format === quotedNamespaceExportsGraphFormat
   const namespaceExports = quoted || plan?.format === namespaceExportsGraphFormat
   const dynamic = plan?.format === dynamicGraphFormat || plan?.format === dynamicCatchGraphFormat || plan?.format === dynamicJoinGraphFormat || plan?.format === dynamicBranchGraphFormat || plan?.format === dynamicBlockedGraphFormat
   const sourceRequests = plan?.format === defaultCallableGraphFormat || plan?.format === importMetaGraphFormat || plan?.format === namespaceReflectionGraphFormat || namespaceExports || dynamic || plan?.format === explicitRequestsGraphFormat
@@ -606,7 +624,7 @@ function link(plan) {
   const asyncNamespace = paired || ring || chord || plan?.format === asyncNamespaceGraphFormat
   const namespaces = sourceRequests || plan?.format === namespaceReflectionGraphFormat || plan?.format === namespaceGraphFormat || asyncNamespace
   const reexports = namespaces || plan?.format === reexportGraphFormat
-  const isExport = quoted ? quotedExportName : namespaces ? exportedName : name
+  const isExport = unicode ? unicodeExportName : quoted ? quotedExportName : namespaces ? exportedName : name
   if (plan?.format === intrinsicBindChainGraphFormat || plan?.format === intrinsicBranchGraphFormat || plan?.format === intrinsicChainGraphFormat || plan?.format === boundedChainGraphFormat || plan?.format === adoptingChainGraphFormat || plan?.format === adoptingOutcomeGraphFormat) {
     check(Array.isArray(plan.modules) && plan.modules.every((m) => Array.isArray(m?.bindings) &&
       m.bindings.every((b) => b?.[0] !== 'undefined') && Array.isArray(m.imports) &&
@@ -799,7 +817,7 @@ function link(plan) {
     }
     const checkValue = (v) => {
       if (tuple(v, 2) && v[0] === 'namespace-keys') {
-        check(plan.format === namespaceReflectionGraphFormat && ns.has(v[1]), 'Invalid namespace keys operand')
+        check((plan.format === namespaceReflectionGraphFormat || unicode) && ns.has(v[1]), 'Invalid namespace keys operand')
         return
       }
       if (namespaceExports && tuple(v, 2) && v[0] === 'namespace-path') {
@@ -984,7 +1002,7 @@ function cycleDependencies(graph, entry, pauses, minSize, maxSize = minSize) {
 }
 
 export function runStaticGraph(plan) {
-  check(plan?.format === staticGraphFormat || (plan?.format === reexportGraphFormat || plan?.format === namespaceGraphFormat || plan?.format === explicitRequestsGraphFormat || plan?.format === namespaceExportsGraphFormat || plan?.format === quotedNamespaceExportsGraphFormat || plan?.format === namespaceReflectionGraphFormat || plan?.format === importMetaGraphFormat || plan?.format === defaultCallableGraphFormat), 'Expected synchronous artifact')
+  check(plan?.format === staticGraphFormat || (plan?.format === reexportGraphFormat || plan?.format === namespaceGraphFormat || plan?.format === explicitRequestsGraphFormat || plan?.format === namespaceExportsGraphFormat || plan?.format === quotedNamespaceExportsGraphFormat || plan?.format === unicodeNamespaceExportsGraphFormat || plan?.format === namespaceReflectionGraphFormat || plan?.format === importMetaGraphFormat || plan?.format === defaultCallableGraphFormat), 'Expected synchronous artifact')
   const { graph, resolvePath } = link(plan)
   const visiting = new Set(), evaluated = new Set(), trace = [], meta = createImportMetaRegistry()
   if (plan.format === defaultCallableGraphFormat) {
@@ -1232,14 +1250,17 @@ export function runDynamicGraph(plan) {
 // exposing the mutable cells themselves. Only overlapping queued profiles
 // are admitted; non-overlapping profiles cannot silently change semantics.
 export function describeLinkedModuleOverlap(plan, { syncOpen = false } = {}) {
-  check((syncOpen && plan?.format === namespaceGraphFormat) || !syncOpen && (plan?.format === quotedNamespaceExportsGraphFormat || plan?.format === namespaceExportsGraphFormat || plan?.format === defaultCallableGraphFormat || plan?.format === importMetaGraphFormat || plan?.format === asyncNamespaceGraphFormat || plan?.format === queuedGraphFormat || plan?.format === dynamicGraphFormat || plan?.format === dynamicCatchGraphFormat || plan?.format === dynamicJoinGraphFormat || plan?.format === dynamicBranchGraphFormat || plan?.format === dynamicBlockedGraphFormat || plan?.format === pairedCycleGraphFormat || plan?.format === ringCycleGraphFormat || plan?.format === chordGraphFormat || plan?.format === parallelChordGraphFormat || plan?.format === twoChordGraphFormat || plan?.format === figureEightGraphFormat || plan?.format === structuralSccGraphFormat || plan?.format === asyncOpenSccGraphFormat || plan?.format === asyncOpenTwoSccGraphFormat || plan?.format === asyncOpenSiblingSccGraphFormat || plan?.format === asyncOpenDagSccGraphFormat || plan?.format === asyncOpenDependentSccGraphFormat || plan?.format === intrinsicPromiseGraphFormat || plan?.format === intrinsicBindNullGraphFormat || plan?.format === intrinsicBindGraphFormat || plan?.format === intrinsicBindChainGraphFormat || plan?.format === intrinsicBindAdoptionGraphFormat || plan?.format === intrinsicBindStatusGraphFormat || plan?.format === intrinsicBindProjectionGraphFormat || plan?.format === intrinsicThenGraphFormat || plan?.format === intrinsicBranchGraphFormat || plan?.format === intrinsicChainGraphFormat || plan?.format === boundedChainGraphFormat || plan?.format === adoptingChainGraphFormat || plan?.format === adoptingOutcomeGraphFormat || plan?.format === intrinsicFinallyGraphFormat || plan?.format === intrinsicAllGraphFormat || plan?.format === intrinsicRaceGraphFormat || plan?.format === intrinsicAllSettledGraphFormat || plan?.format === intrinsicAnyGraphFormat || plan?.format === pendingRaceGraphFormat || plan?.format === pendingAnyGraphFormat || plan?.format === pendingAllGraphFormat || plan?.format === pendingAllSettledGraphFormat || plan?.format === pendingBoundedGraphFormat || plan?.format === pendingSequenceGraphFormat || plan?.format === pendingGroupsGraphFormat || plan?.format === pendingOverlapRejectionGraphFormat), 'No linked successor adapter for this source profile')
+  check((syncOpen && plan?.format === namespaceGraphFormat) || !syncOpen && (plan?.format === unicodeNamespaceExportsGraphFormat || plan?.format === quotedNamespaceExportsGraphFormat || plan?.format === namespaceExportsGraphFormat || plan?.format === defaultCallableGraphFormat || plan?.format === importMetaGraphFormat || plan?.format === asyncNamespaceGraphFormat || plan?.format === queuedGraphFormat || plan?.format === dynamicGraphFormat || plan?.format === dynamicCatchGraphFormat || plan?.format === dynamicJoinGraphFormat || plan?.format === dynamicBranchGraphFormat || plan?.format === dynamicBlockedGraphFormat || plan?.format === pairedCycleGraphFormat || plan?.format === ringCycleGraphFormat || plan?.format === chordGraphFormat || plan?.format === parallelChordGraphFormat || plan?.format === twoChordGraphFormat || plan?.format === figureEightGraphFormat || plan?.format === structuralSccGraphFormat || plan?.format === asyncOpenSccGraphFormat || plan?.format === asyncOpenTwoSccGraphFormat || plan?.format === asyncOpenSiblingSccGraphFormat || plan?.format === asyncOpenDagSccGraphFormat || plan?.format === asyncOpenDependentSccGraphFormat || plan?.format === intrinsicPromiseGraphFormat || plan?.format === intrinsicBindNullGraphFormat || plan?.format === intrinsicBindGraphFormat || plan?.format === intrinsicBindChainGraphFormat || plan?.format === intrinsicBindAdoptionGraphFormat || plan?.format === intrinsicBindStatusGraphFormat || plan?.format === intrinsicBindProjectionGraphFormat || plan?.format === intrinsicThenGraphFormat || plan?.format === intrinsicBranchGraphFormat || plan?.format === intrinsicChainGraphFormat || plan?.format === boundedChainGraphFormat || plan?.format === adoptingChainGraphFormat || plan?.format === adoptingOutcomeGraphFormat || plan?.format === intrinsicFinallyGraphFormat || plan?.format === intrinsicAllGraphFormat || plan?.format === intrinsicRaceGraphFormat || plan?.format === intrinsicAllSettledGraphFormat || plan?.format === intrinsicAnyGraphFormat || plan?.format === pendingRaceGraphFormat || plan?.format === pendingAnyGraphFormat || plan?.format === pendingAllGraphFormat || plan?.format === pendingAllSettledGraphFormat || plan?.format === pendingBoundedGraphFormat || plan?.format === pendingSequenceGraphFormat || plan?.format === pendingGroupsGraphFormat || plan?.format === pendingOverlapRejectionGraphFormat), 'No linked successor adapter for this source profile')
   const { graph, namespaceBindings } = link(plan)
   const ids = new Map()
   for (const [url, { local }] of graph) {
     for (const [name, { cell, own }] of local) if (own) ids.set(cell, key(url, name))
   }
   const linkedRef = (cell) => cell.namespace ? ['namespace', cell.namespace] : ids.get(cell)
-  const names = (cells) => [...cells].map(([name, cell]) => [name, linkedRef(cell)]).sort()
+  // Compare export names, not the stringified tuple (a separator would
+  // incorrectly order prefix names such as 'a' and 'a!').
+  const names = (cells) => [...cells].map(([name, cell]) => [name, linkedRef(cell)])
+    .sort(([a], [b]) => a < b ? -1 : a > b ? 1 : 0)
   return [...graph].map(([url, { m, local, ns, nsSources, dynamicAliases }]) => ({
     url,
     requests: [...dependencies(m)],
@@ -1249,6 +1270,7 @@ export function describeLinkedModuleOverlap(plan, { syncOpen = false } = {}) {
     exports: names(namespaceBindings(url)),
     steps: m.steps.map(([tag, a, b, d, e, f]) => {
       const lowerValue = ([kind, x, member]) => {
+        if (kind === 'namespace-keys') return [kind, x]
         if (kind === 'namespace-path') return [kind, [...x]]
         if (kind === 'namespace-identical') return [kind, [...x], [...member]]
         if (kind === 'call-default') return [kind, ids.get(local.get(x).cell)]
