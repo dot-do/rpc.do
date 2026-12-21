@@ -1591,3 +1591,33 @@ test('typed lexical local initializes once, feeds a later call, and remains read
   forged.modules.find(({ url }) => url === entry).steps.find(op => op[1] === entry + ':f')[2][1][2] = ['local', 'value']
   assert.throws(() => createLinkedModuleStepper(forged, options), /linked defining callable declaration/)
 })
+
+test('a bounded let assignment evaluates its effectful RHS before the write and the alias reads the new value', () => {
+  const files = new URL('./lexical-callable-fixtures/local-set/', import.meta.url), entry = './entry.mjs'
+  const sources = Object.fromEntries(['entry', 'side'].map(name => ['./' + name + '.mjs',
+    readFileSync(new URL(name + '.mjs', files), 'utf8')]))
+  const paired = compileNamespaceSourceMapping(sources, entry), { envelope } = paired
+  assert.match(verifyNamespaceSourceMapping(sources, entry, paired).capability, /\+bounded-local-write\+bounded-lexical-binding\+/)
+  const options = { exportRead: { module: entry, export: 'latest', type: 'number', cell: entry + ':latest' } }
+  const machine = createLinkedModuleStepper(envelope, options), records = []
+  for (let r; (r = machine.step());) records.push(r)
+  const native = JSON.parse(execFileSync('node', ['--max-old-space-size=32', fileURLToPath(new URL('native.mjs', files))],
+  { timeout: 2000, maxBuffer: 8192, env: { PATH: process.env.PATH } }))
+  const result = machine.result()
+  assert.deepEqual({ latest: result.output.value, trace: result.trace.map(([, value]) => value) }, native)
+  assert.deepEqual(native.trace, [9, 2, 3, 32, 3, 4, 34, 1, 2])
+  const [call] = records.flatMap(r => r.signals.filter(s => s.kind === 'bounded-ordinary-call'))
+  assert.deepEqual(call.events.filter(([kind]) => ['observe', 'set-local', 'initialize-local'].includes(kind))
+    .map(([kind, id, ...rest]) => [kind, id.split(':')[1], ...rest]),
+  [['observe', 'g', 2], ['initialize-local', 'f', 'value', 7], ['observe', 'h', 3],
+    ['set-local', 'f', 'value', 7, 16], ['initialize-local', 'f', 'alias', 16]])
+  for (const [from, to, error] of [['let value', 'const value', /assignable let/],
+    ['g(n + 1)', 'g(value + 1)', /before initialization/],
+    ['4 + h(n + 2)', 'value + h(n + 2)', /Self-read outside/]]) {
+    assert.throws(() => compileNamespaceSourceMapping({ ...sources, [entry]: sources[entry].replace(from, to) }, entry), error)
+  }
+  const forged = structuredClone(envelope)
+  const tree = forged.modules.find(({ url }) => url === entry).steps.find(op => op[1] === entry + ':f')[2][1]
+  tree[0] = 'let'
+  assert.throws(() => createLinkedModuleStepper(forged, options), /linked defining callable declaration/)
+})

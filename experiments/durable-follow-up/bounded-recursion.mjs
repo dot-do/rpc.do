@@ -78,15 +78,17 @@ export function normalizeOrdinaryBody(b) {
 
 export function isBoundedExpressionBody(b) {
   if (!Array.isArray(b) || b.length !== 2 || b[0] !== 'bounded-ordinary-expression') return false
-  let count = 0
-  const check = (node, depth, locals = new Set()) => {
+  let count = 0, writes = 0
+  const check = (node, depth, locals = new Map()) => {
     if (!Array.isArray(node) || depth > 6 || ++count > 24) return null
     const [op, a, c, d] = node
     const child = n => check(n, depth + 1, locals)
     if (op === 'argument' && node.length === 1 || op === 'number' && node.length === 2 && closureNumber(a)) return 'number'
     if (op === 'local' && node.length === 2 && typeof a === 'string' && locals.has(a)) return 'number'
-    if (op === 'let' && node.length === 4 && closureArgumentName(a) && !locals.has(a) && child(c) === 'number')
-      return check(d, depth + 1, new Set([...locals, a]))
+    if (['let', 'let-mutable'].includes(op) && node.length === 4 && closureArgumentName(a) && !locals.has(a) && child(c) === 'number')
+      return check(d, depth + 1, new Map([...locals, [a, op === 'let-mutable']]))
+    if (op === 'set' && node.length === 4 && ++writes === 1 && locals.get(a) === true &&
+        child(c) === 'number' && !containsLocalRead(c, a)) return child(d)
     if (node.length === 3 && op === 'call' && typeof a === 'string' && a.length > 0 && a.length <= 64 && child(c) === 'number') return 'number'
     if (node.length === 3 && ['add', 'less'].includes(op) && child(a) === 'number' && child(c) === 'number') return op === 'less' ? 'boolean' : 'number'
     if (node.length === 4 && op === 'choose' && child(a) === 'boolean' && child(c) === 'number' && child(d) === 'number') return 'number'
@@ -95,9 +97,13 @@ export function isBoundedExpressionBody(b) {
   return check(b[1], 0) === 'number'
 }
 
-export const usesOrdinaryLocalBinding = body => isBoundedExpressionBody(body) && hasLet(body[1])
-function hasLet(node) {
-  return Array.isArray(node) && (node[0] === 'let' || node.slice(1).some(hasLet))
+function containsLocalRead(node, name) {
+  return Array.isArray(node) && (node[0] === 'local' && node[1] === name || node.slice(1).some(n => containsLocalRead(n, name)))
+}
+export const usesOrdinaryLocalWrite = body => isBoundedExpressionBody(body) && hasLocalOp(body[1], 'set')
+export const usesOrdinaryLocalBinding = body => isBoundedExpressionBody(body) && (hasLocalOp(body[1], 'let') || hasLocalOp(body[1], 'let-mutable'))
+function hasLocalOp(node, tag) {
+  return Array.isArray(node) && (node[0] === tag || node.slice(1).some(child => hasLocalOp(child, tag)))
 }
 
 function ordinarySummary(tree, callWeight, choice) {
@@ -107,7 +113,7 @@ function ordinarySummary(tree, callWeight, choice) {
     const weight = callWeight(a)
     return ordinarySummary(b, callWeight, choice) + weight
   }
-  if (op === 'let') return ordinarySummary(b, callWeight, choice) + ordinarySummary(c, callWeight, choice)
+  if (['let', 'let-mutable', 'set'].includes(op)) return ordinarySummary(b, callWeight, choice) + ordinarySummary(c, callWeight, choice)
   if (op === 'choose') return ordinarySummary(a, callWeight, choice) +
     choice(ordinarySummary(b, callWeight, choice), ordinarySummary(c, callWeight, choice))
   if (['add', 'less', 'sequence'].includes(op)) return ordinarySummary(a, callWeight, choice) + ordinarySummary(b, callWeight, choice)
@@ -149,11 +155,21 @@ export function runBoundedOrdinaryCall(id, body, resolveEarlier, argument, deriv
         case 'argument': return argument
         case 'local':
           if (!locals.has(a)) throw Error('Uninitialized bounded local')
-          return locals.get(a)
-        case 'let': {
+          return locals.get(a).value
+        case 'set': {
+          const cell = locals.get(a)
+          if (!cell?.mutable) throw Error('Invalid bounded local assignment')
+          const before = cell.value
+          const after = evaluate(b)
+          cell.value = after
+          events.push(['set-local', id, a, before, after])
+          return evaluate(c)
+        }
+        case 'let':
+        case 'let-mutable': {
           if (locals.has(a)) throw Error('Duplicate bounded local')
           const value = evaluate(b)
-          locals.set(a, value)
+          locals.set(a, { mutable: op === 'let-mutable', value })
           events.push(['initialize-local', id, a, value])
           try { return evaluate(c) } finally { locals.delete(a) }
         }

@@ -418,7 +418,7 @@ function boundedCallTree(node, parameter, enclosing, depth = 0, localNames = new
 }
 function lowerOrdinaryTree([op, a, b, c], map) {
   if (op === 'call') return [op, map(a), lowerOrdinaryTree(b, map)]
-  if (op === 'let') return [op, a, lowerOrdinaryTree(b, map), lowerOrdinaryTree(c, map)]
+  if (['let', 'let-mutable', 'set'].includes(op)) return [op, a, lowerOrdinaryTree(b, map), lowerOrdinaryTree(c, map)]
   if (op === 'choose') return [op, lowerOrdinaryTree(a, map), lowerOrdinaryTree(b, map), lowerOrdinaryTree(c, map)]
   if (op === 'add' || op === 'less') return [op, lowerOrdinaryTree(a, map), lowerOrdinaryTree(b, map)]
   return op === 'argument' ? [op] : [op, a]
@@ -756,26 +756,39 @@ export function compileStaticGraph(sources, entry, { asyncDag = false, reexports
                 check(!initializer.type && !initializer.typeParameters && ts.isIdentifier(parameter.name) &&
                   !parameter.dotDotDotToken && !parameter.initializer && !parameter.type && !parameter.questionToken &&
                   !parameter.modifiers?.length, 'Expected typed bounded local parameter')
-                const names = new Set(), bindingsIr = [], statements = initializer.body.statements
-                check(statements.length >= 2 && statements.length <= 3, 'Expected one or two bounded local bindings')
+                const names = new Map(), steps = [], statements = initializer.body.statements
+                check(statements.length >= 2 && statements.length <= 4, 'Expected bounded local body')
                 for (const stmt of statements.slice(0, -1)) {
+                  if (ts.isExpressionStatement(stmt) && ts.isBinaryExpression(stmt.expression) &&
+                      stmt.expression.operatorToken.kind === ts.SyntaxKind.EqualsToken && ts.isIdentifier(stmt.expression.left)) {
+                    steps.push(['set', stmt.expression.left.text, stmt.expression.right])
+                    continue
+                  }
                   const decl = ts.isVariableStatement(stmt) && !stmt.modifiers?.length &&
                     stmt.declarationList.flags & (ts.NodeFlags.Let | ts.NodeFlags.Const) &&
                     stmt.declarationList.declarations.length === 1 && stmt.declarationList.declarations[0]
                   check(decl?.initializer && !decl.type && !decl.exclamationToken && ts.isIdentifier(decl.name) &&
-                    closureArgumentName(decl.name.text) && decl.name.text !== parameter.name.text && !names.has(decl.name.text),
-                  'Expected fresh bounded local binding')
+                    closureArgumentName(decl.name.text) && decl.name.text !== parameter.name.text && !names.has(decl.name.text) &&
+                    names.size < 2, 'Expected fresh bounded local binding')
                   check(decl.name.text !== n, 'Expected local not to shadow a callable')
-                  bindingsIr.push([decl.name.text, decl.initializer])
-                  names.add(decl.name.text)
+                  names.set(decl.name.text, Boolean(stmt.declarationList.flags & ts.NodeFlags.Let))
+                  steps.push(['let', decl.name.text, decl.initializer])
                 }
-                const live = new Set(), lowered = []
-                function lower(expr) {
-                  // Exclude the entire future lexical scope from callable lookup,
-                  // including a same-named outer callable hidden by TDZ.
+                const live = new Set(), lowered = [], mutable = new Set()
+                check(steps.filter(([op]) => op === 'set').length <= 1, 'Expected at most one bounded local assignment')
+                for (const [op, name] of steps) {
+                  if (op === 'set') {
+                    check(names.get(name) === true, 'Expected an assignable let binding, not const')
+                    mutable.add(name)
+                  }
+                }
+                function lower(expr, forbidden = null) {
                   const tree = boundedCallTree(expr, parameter.name.text, n, 0, names)
                   function validate([op, a, b, c]) {
-                    if (op === 'local') check(live.has(a), 'Local used before initialization')
+                    if (op === 'local') {
+                      check(live.has(a), 'Local used before initialization')
+                      check(a !== forbidden, 'Self-read outside the bounded assignment subset')
+                    }
                     if (op === 'call') validate(b)
                     if (op === 'add' || op === 'less') { validate(a); validate(b) }
                     if (op === 'choose') { validate(a); validate(b); validate(c) }
@@ -783,14 +796,15 @@ export function compileStaticGraph(sources, entry, { asyncDag = false, reexports
                   validate(tree)
                   return tree
                 }
-                for (const [name, expr] of bindingsIr) {
-                  lowered.push([name, lower(expr)])
-                  live.add(name)
+                for (const [op, name, expr] of steps) {
+                  if (op === 'set') check(live.has(name), 'Local used before initialization')
+                  lowered.push([op === 'let' && mutable.has(name) ? 'let-mutable' : op, name, lower(expr, op === 'set' ? name : null)])
+                  if (op === 'let') live.add(name)
                 }
                 const ret = statements[statements.length - 1]
                 check(ts.isReturnStatement(ret) && ret.expression, 'Expected final bounded local return')
-                const descriptor = ['bounded-ordinary-expression', lowered.reduceRight((body, [name, init]) =>
-                  ['let', name, init, body], lower(ret.expression))]
+                const descriptor = ['bounded-ordinary-expression', lowered.reduceRight((body, [op, name, init]) =>
+                  [op, name, init, body], lower(ret.expression))]
                 check(isBoundedExpressionBody(descriptor), 'Expected typed bounded local expression')
                 bindings.push([n, false, modifiers.length !== 0])
                 emit(['eval-default-callable', descriptor, n])
