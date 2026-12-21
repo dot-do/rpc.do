@@ -1,5 +1,5 @@
 import ts from 'typescript'
-import { loopCatchFinallyGraphFormat, loopDoubleAwaitFinallyGraphFormat, loopNestedFinallyGraphFormat, loopAwaitFinallyGraphFormat, loopFinallyGraphFormat, loopGraphFormat } from './owned-resumable-for-of.mjs'
+import { loopAwaitCatchFinallyGraphFormat, loopCatchFinallyGraphFormat, loopDoubleAwaitFinallyGraphFormat, loopNestedFinallyGraphFormat, loopAwaitFinallyGraphFormat, loopFinallyGraphFormat, loopGraphFormat } from './owned-resumable-for-of.mjs'
 const check=ok=>{if(!ok)throw Error('Invalid bounded owned async for-of')}
 const ident=(n,text)=>n&&ts.isIdentifier(n)&&(text===undefined||n.text===text)
 const name=n=>{check(ident(n));return n.text}
@@ -13,7 +13,7 @@ export function compileOwnedResumableForOf(sources,entry,boundIntrinsic){
   const file=ts.createSourceFile(entry,source,ts.ScriptTarget.ESNext,true,ts.ScriptKind.JS)
   check(!file.parseDiagnostics.length&&file.statements.length<=12)
   const steps=[],bindings=[],arrays=new Map()
-  let cleanup=false,awaitCleanup=false,nestedCleanup=false,awaitInner=false,hasCatch=false
+  let cleanup=false,awaitCleanup=false,nestedCleanup=false,awaitInner=false,hasCatch=false,awaitCatch=false
   const isConst=decl=>ts.isVariableDeclarationList(decl)&&(decl.flags&ts.NodeFlags.BlockScoped)===ts.NodeFlags.Const&&decl.declarations.length===1
   const member=n=>{
     check(n&&ts.isElementAccessExpression(n)&&!n.questionDotToken)
@@ -62,9 +62,9 @@ export function compileOwnedResumableForOf(sources,entry,boundIntrinsic){
           if(ts.isAwaitExpression(expr)){
             const arg=ungroup(expr.expression)
             if(!ts.isConditionalExpression(arg))return ['await',boundIntrinsic(arg)]
-            const [a,b]=comparison(arg.condition)
-            check(a[0]==='iteration-value'&&b[0]==='number')
-            return ['await',['if-iteration-equal',b[1],boundIntrinsic(arg.whenTrue),boundIntrinsic(arg.whenFalse)]]
+            const [a,b]=comparison(arg.condition,catchName)
+            check(['iteration-value','catch-value'].includes(a[0])&&b[0]==='number')
+            return ['await',[a[0]==='catch-value'?'if-catch-equal':'if-iteration-equal',b[1],boundIntrinsic(arg.whenTrue),boundIntrinsic(arg.whenFalse)]]
           }
           check(ts.isBinaryExpression(expr)&&expr.operatorToken.kind===ts.SyntaxKind.EqualsToken)
           const [owner,index]=member(expr.left)
@@ -83,8 +83,10 @@ export function compileOwnedResumableForOf(sources,entry,boundIntrinsic){
           const bound=name(variable?.name)
           check(awaitCleanup&&bound!==array&&bound!==local&&!['Promise','observe'].includes(bound)&&!variable.initializer&&!variable.type)
           hasCatch=true
-          steps.push(['owned-array-for-await-body',array,block(protectedBody),arrays.get(array),finalBody,arrays.get(array)*2,
-            null,block(clause.block.statements,0,bound)])
+          const catchBody=block(clause.block.statements,0,bound)
+          awaitCatch=catchBody.some(([kind])=>kind==='await')
+          steps.push(['owned-array-for-await-body',array,block(protectedBody),arrays.get(array),finalBody,
+            arrays.get(array)*(awaitCatch?3:2),null,catchBody])
         }else if(protectedBody.length===1&&ts.isTryStatement(protectedBody[0])){
           const inner=protectedBody[0]
           check(!inner.catchClause&&inner.finallyBlock&&awaitCleanup)
@@ -102,5 +104,5 @@ export function compileOwnedResumableForOf(sources,entry,boundIntrinsic){
       steps.push(['observe',ident(arg)?['binding',name(arg)]:['number',number(arg)]])
     }
   }
-  return {format:hasCatch?loopCatchFinallyGraphFormat:awaitInner?loopDoubleAwaitFinallyGraphFormat:nestedCleanup?loopNestedFinallyGraphFormat:awaitCleanup?loopAwaitFinallyGraphFormat:cleanup?loopFinallyGraphFormat:loopGraphFormat,entry,modules:[{url:entry,imports:[],bindings,steps,exports:[],requests:[],namespaceImports:[],effectImports:[]}]}
+  return {format:awaitCatch?loopAwaitCatchFinallyGraphFormat:hasCatch?loopCatchFinallyGraphFormat:awaitInner?loopDoubleAwaitFinallyGraphFormat:nestedCleanup?loopNestedFinallyGraphFormat:awaitCleanup?loopAwaitFinallyGraphFormat:cleanup?loopFinallyGraphFormat:loopGraphFormat,entry,modules:[{url:entry,imports:[],bindings,steps,exports:[],requests:[],namespaceImports:[],effectImports:[]}]}
 }

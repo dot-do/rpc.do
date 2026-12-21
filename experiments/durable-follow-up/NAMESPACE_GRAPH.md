@@ -1793,3 +1793,12 @@ selected completion still crosses the separate awaited cleanup. A
 cleanup rejection bypasses the body catch and may independently replace
 the catch's completion. This does not support awaited catch, general
 exception objects, caller receipts, or nested catch/finally combinations.
+
+The /8 reader allows one intrinsic catch await. The lexical catch frame
+retains its numeric binding, private PC and entry origin across that
+reaction. A successful reaction resumes the same catch suffix; authored
+continue or rethrow then enters the existing finally transition. A rejected
+catch await skips that suffix and cannot select the same catch again;
+it enters finally directly with its own region and occurrence. The
+bounded module admits three declared sites, with an actual catch visit
+only after body rejection. No host events or public frames are added.
