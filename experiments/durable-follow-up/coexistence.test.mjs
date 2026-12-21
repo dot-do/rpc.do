@@ -27610,3 +27610,120 @@ test('owned resumable custom iterator closes only after the owned body resumes o
     assert.equal(status,latest.result.status);assert.deepEqual(ran,[...lanes.keys()])
   }finally{globalThis.fetch=saved}
 })
+
+test('owned custom async iterator splits method-await and consumer before publication over mixed wire',async()=>{
+  const reader=await load('owned-custom65-wire/linked-module-envelope.mjs')
+  const {compileStaticGraph:compile}=await load('owned-custom65-wire/static-esm-graph.mjs')
+  const {default:ts}=await import('typescript')
+  const oldReader=await load('owned-custom64-wire/linked-module-envelope.mjs')
+  const {compileStaticGraph:compileOld}=await load('owned-custom64-wire/static-esm-graph.mjs')
+  const entry='./entry.mjs',dir='owned-custom65-wire/lexical-callable-fixtures/owned-record/custom-async-iterator'
+  const read=(path,names)=>Object.fromEntries(names.map(name=>[name,readFileSync(resolve(root,path,name),'utf8')]))
+  const port=name=>({exportRead:{module:entry,export:name,cell:entry+':'+name,type:'number'}})
+  const options={ownedRecords:'owned-async-iterator'}
+  const capture=(runtime,compiler,source,options,selected)=>{
+    const envelope=runtime.lowerLinkedModuleEnvelope(compiler(source,entry,options))
+    const machine=runtime.createLinkedModuleStepper(envelope,selected),prefix=[]
+    for(let step;(step=machine.step());)prefix.push(step)
+    return {plan:{descriptor:runtime.describeLinkedModuleCapability(envelope),envelope},result:machine.result(),selected,
+      witness:{format:runtime.linkedReplayWitnessFormat,envelope,prefix:copy(prefix)}}
+  }
+  const priorSource=read('owned-custom64-wire/lexical-callable-fixtures/owned-record/custom-iterator-resume/break/emitted',[entry])
+  const previous={ownedRecords:'owned-iterator-resume'}
+  const prior=capture(reader,compile,priorSource,previous,port('latest'))
+  assert.equal(JSON.stringify(prior),JSON.stringify(capture(oldReader,compileOld,priorSource,previous,port('latest'))))
+  assert.equal(ts.version,'5.9.3')
+  const tsOptions={strict:true,types:[],lib:['lib.es2022.d.ts'],libReplacement:false,target:ts.ScriptTarget.ES2022,
+    module:ts.ModuleKind.ESNext,moduleResolution:ts.ModuleResolutionKind.Bundler,verbatimModuleSyntax:true,erasableSyntaxOnly:true,
+    isolatedModules:true,sourceMap:true,inlineSources:true,noEmitOnError:true}
+  const {execFileSync}=await import('node:child_process')
+  const lanes=new Map()
+  const sources=new Map(),common=[10,80,20,81,1,11,82,21,83,2]
+  for(const [mode,timeline,methods,reason,origin] of [
+    ['break',[...common,90,84,91,85,2],['open','next','next','return'],undefined,undefined],
+    ['break-reject',[...common,90,84,85],['open','next','next','return'],99,'return'],
+    ['body-throw',[...common,90,84,85],['open','next','next','return'],42,'owned-for-of'],
+    ['next-reject',[10,80,81,82,83,84,85],['open','next'],88,'next'],
+    ['exhaust',[...common,12,84,22,85,3,13,23,3],['open','next','next','next','next'],undefined,undefined],
+  ]){
+    const program=ts.createProgram([resolve(root,dir,mode,'typed/entry.mts')],tsOptions)
+    assert.deepEqual(ts.getPreEmitDiagnostics(program),[])
+    const source={}
+    assert.equal(program.emit(undefined,(file,data)=>{if(file.endsWith('.mjs'))source[entry]=data}).emitSkipped,false)
+    assert.deepEqual(source,read(dir+'/'+mode+'/emitted',[entry]))
+    sources.set(mode,source)
+    const native=JSON.parse(execFileSync('node',['--max-old-space-size=32',resolve(root,dir,'native.mjs'),mode],
+      {timeout:2000,maxBuffer:8192,env:{PATH:process.env.PATH}}))
+    assert.deepEqual(native.trace,timeline)
+    const lane=capture(reader,compile,source,options,port('latest')),prefix=lane.witness.prefix
+    assert.equal(lane.plan.descriptor.capability,'portable-linked-module-owned-async-iterator/1')
+    assert.equal(lane.plan.descriptor.reactions,'split')
+    assert.equal(lane.plan.descriptor.awaits,2)
+    const shape=lane.plan.descriptor.ownedComposition,signals=prefix.flatMap(step=>step.signals)
+    assert.deepEqual(native.methods,methods)
+    assert.deepEqual(signals.filter(signal=>signal.kind==='owned-async-iterator-call').map(signal=>signal.method),methods)
+    assert.deepEqual(signals.filter(signal=>signal.kind==='owned-async-iterator-turn').map(signal=>[signal.requestId,signal.method,signal.phase]),
+      methods.slice(1).flatMap((method,i)=>[[i+1,method,'method-await'],[i+1,method,'consumer']]))
+    if(origin){
+      const failure=signals.find(signal=>signal.kind==='owned-async-iterator-throw').completion
+      assert.deepEqual([failure.origin.phase??failure.origin.kind,failure.value],[origin,reason])
+    }
+    if(methods.includes('return')){
+      const held=prefix.find(step=>step.after.asyncIterator?.method==='return'&&step.after.asyncIterator.phase==='method-await')
+      assert.equal(held.after.asyncIterator.pending.kind,mode==='body-throw'?'throw':'break')
+      assert(!prefix.slice(0,prefix.indexOf(held)+1).flatMap(step=>step.signals).some(signal=>signal.kind==='owned-async-iterator-close'))
+      assert(signals.findIndex(signal=>signal.kind==='owned-async-iterator-close')>
+        signals.findIndex(signal=>signal.kind==='owned-async-iterator-turn'&&signal.method==='return'&&signal.phase==='consumer'))
+    }
+    assert.deepEqual(lane.result.trace.map(([,v])=>v),native.trace)
+    assert.equal(lane.result.output?.value,native.output)
+    assert.equal(lane.result.rejection,native.reason)
+    assert.equal(prefix.at(-1).after.cells.find(cell=>cell.id===shape.output).contents.value,native.latest)
+    lanes.set(mode,lane)
+  }
+  lanes.set('prior',prior)
+  const latest=lanes.get('break'),failed=lanes.get('body-throw'),closeFailure=lanes.get('break-reject')
+  const twin=capture(reader,compile,{[entry]:sources.get('body-throw')[entry].replace('throw 42','throw 99')},options,port('latest'))
+  lanes.set('same-reason',twin)
+  assert.deepEqual([twin.result.rejection,twin.result.trace],[closeFailure.result.rejection,closeFailure.result.trace])
+  assert.notDeepEqual(twin.witness.prefix,closeFailure.witness.prefix)
+  const forged=copy(latest.plan),definition=forged.envelope.modules[0].steps.find(step=>step[0]==='owned-async-iterator-def')[2]
+  definition[1]=definition[1].filter(([op])=>op!=='intrinsic-await')
+  assert.throws(()=>reader.createLinkedModuleStepper(forged.envelope),/Invalid linked bounded owned async iterator/)
+  const host={exportRead:{...latest.selected.exportRead,type:'iterator'}}
+  const changed=copy(failed.witness);changed.prefix[0].after.asyncIterator.requestId++
+  const retargeted=copy(closeFailure.witness);retargeted.prefix=copy(twin.witness.prefix)
+  const wrongSite=copy(latest.witness);wrongSite.prefix[0].after.asyncIterator.phase='consumer'
+  const ran=[]
+  function bind(name,plan){
+    const lane=lanes.get(name);assert(lane)
+    assert.deepEqual(plan,lane.plan,'wrong registered composed artifact');return lane
+  }
+  class Endpoint extends RpcTarget{
+    run(name,plan,selected){
+      const lane=bind(name,plan);assert.deepEqual(selected,lane.selected,'wrong scalar composition port')
+      const value=reader.runLinkedModuleDispatch(plan,selected);ran.push(name);return value
+    }
+    inspect(name,plan,witness){
+      const lane=bind(name,plan),accepted=reader.replayLinkedModulePrefix(plan.envelope,witness,lane.selected)
+      assert.deepEqual(accepted.result,lane.result);return accepted.result.status
+    }
+  }
+  const saved=globalThis.fetch,endpoint=new Endpoint();let requests=0
+  globalThis.fetch=(url,init)=>{requests++;return newHttpBatchRpcResponse(new Request(url,init),endpoint)}
+  try{
+    const rpc=RPC(http('https://fixture.invalid/owned-custom-async-iterator-mixed'))
+    const [results,status]=await Promise.all([
+      Promise.all([...lanes].map(([name,lane])=>rpc.run(name,lane.plan,lane.selected))),
+      rpc.inspect('break',latest.plan,latest.witness),
+      assert.rejects(async()=>rpc.inspect('break',latest.plan,failed.witness),/envelope mismatch/),
+      assert.rejects(async()=>rpc.inspect('body-throw',failed.plan,changed),/mismatch/i),
+      assert.rejects(async()=>rpc.inspect('break-reject',closeFailure.plan,retargeted),/mismatch/i),
+      assert.rejects(async()=>rpc.inspect('break',latest.plan,wrongSite),/mismatch/i),
+      assert.rejects(async()=>rpc.run('break',forged,latest.selected),/wrong registered composed artifact/),
+      assert.rejects(async()=>rpc.run('break',latest.plan,host),/wrong scalar composition port/),
+    ])
+    assert.equal(requests,1);assert.deepEqual(copy(results),[...lanes.values()].map(lane=>lane.result))
+    assert.equal(status,latest.result.status);assert.deepEqual(ran,[...lanes.keys()])
+  }finally{globalThis.fetch=saved}
+})
