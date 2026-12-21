@@ -2472,3 +2472,6 @@ Exact `309abe8feb24469ed567b953d4da5b72090bde71` runs with byte-identical prior 
 
 ### Owned thenable adoption
 Exact `791cec645010d60ae95691753fcfdae4d37e8725` coexists with byte-identical eager/deferred artifact, result and replay in one socketless Cap’n Web batch. Native effects and the modeled FIFO agree on one captured then/get and one invocation before queued resume, keeping the output cell uninitialized at adoption. A resolve callback wins over later rejection/throw, pre-callback throw rejects, and reject-first stays rejected even after a resolve call. The sibling completes independently; failed lanes publish no entry scalar. Incorrect resolver outcome, malformed resolver artifact, external host grant and foreign evidence are refused.
+
+### Owned then-property lookup
+Exact `3826423837d54624a987f5eaf81513d7adfefa87` coexists with byte-identical thenable v1 in one socketless Cap’n Web batch. Native and modeled Read/Get occurs synchronously once; a successful getter queues only its saved method, throwing lookup rejects without any then invocation or output, and noncallable then yields only the admitted scalar projection. v1 and v2 can both yield 7 despite different traces; v1 history substituted under the registered v2 envelope fails replay. The raw object projection, wrong reader and foreign evidence are refused.
