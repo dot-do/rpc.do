@@ -20663,3 +20663,101 @@ test('linked intrinsic sibling DAG publishes only after both internal owners fin
     assert.deepEqual(publications,['success'])
   }finally{globalThis.fetch=saved}
 })
+
+test('linked intrinsic sibling /2 keeps first root failure and distinct leaf failures on wire',async()=>{
+  const {compileStaticGraph:compile}=await load('competing-intrinsic-wire/static-esm-graph.mjs')
+  const reader=await load('competing-intrinsic-wire/linked-module-envelope.mjs')
+  const {compileStaticGraph:oldCompile}=await load('linked-intrinsic-siblings-wire/static-esm-graph.mjs')
+  const oldReader=await load('linked-intrinsic-siblings-wire/linked-module-envelope.mjs')
+  const dir='competing-intrinsic-wire/lexical-callable-fixtures/competing-rejections'
+  const priorDir='linked-intrinsic-siblings-wire/lexical-callable-fixtures/intrinsic-interleave'
+  const module=name=>'./'+name+'.mjs'
+  const read=(path,names)=>Object.fromEntries(names.map(name=>[module(name),readFileSync(resolve(root,path,module(name)),'utf8')]))
+  const v1={asyncDag:'intrinsic-siblings-dag',namespaces:true},v2={...v1,asyncDag:'intrinsic-competing-siblings-dag'}
+  const make=(sources,entry,options)=>reader.lowerLinkedModuleEnvelope(compile(sources,entry,options))
+  const port=entry=>({exportRead:{module:entry,export:'latest',type:'number',cell:entry+':latest'}})
+  const prep=(envelope,entry)=>({entry,request:{descriptor:reader.describeLinkedModuleCapability(envelope),envelope},read:port(entry)})
+  const lanes=new Map()
+  const {execFileSync}=await import('node:child_process')
+  const native=(path,file,mode)=>JSON.parse(execFileSync('node',['--max-old-space-size=32',resolve(root,path,file),mode],
+    {timeout:2000,maxBuffer:8192,env:{PATH:process.env.PATH}}))
+  for(const [mode,owners,value,winnerName] of [
+    ['slowfirst',['slow','fast'],42,'fast'],['fastfirst',['fast','slow'],42,'fast'],
+    ['fasttie',['fast','peer'],42,'fast'],['peertie',['peer','fast'],73,'peer'],
+  ]){
+    const entry=module(mode),sources=read(dir,[mode,...owners]),lane=prep(make(sources,entry,v2),entry),winner=module(winnerName)
+    assert.equal(lane.request.descriptor.capability,reader.linkedIntrinsicCompetingSiblingsFormat)
+    assert.throws(()=>make(sources,entry,v1),/sibling DAG topology/)
+    assert.throws(()=>reader.createLinkedModuleStepper(lane.request.envelope,{pendingReplies:[]}),/does not admit fixture replies/)
+    const machine=reader.createLinkedModuleStepper(lane.request.envelope,lane.read),records=[]
+    for(let step;(step=machine.step());)records.push(step)
+    assert.deepEqual(records[0].after.queue.map(job=>job.url),owners.map(module))
+    const terminal=machine.result(),failures=records.filter(record=>record.job.kind==='settle'&&record.job.outcome==='PromiseRejection')
+    assert.deepEqual(failures.map(record=>record.job.url),[winner,owners.map(module).find(id=>id!==winner)])
+    assert.deepEqual(failures.map(record=>record.after.records.find(body=>body.id===entry).failure),
+      [{value,origin:winner},{value,origin:winner}])
+    assert(!failures[1].transitions.some(([kind,id])=>kind==='reject'&&id===entry))
+    const final=records.at(-1).after
+    assert.equal(final.cells.find(cell=>cell.id===lane.read.exportRead.cell).contents.kind,'uninitialized')
+    assert.equal(terminal.output,undefined)
+    const leaf=owners.map(name=>final.records.find(record=>record.id===module(name)).failure)
+    assert(leaf.every((failure,index)=>failure.origin===module(owners[index])))
+    assert.notEqual(leaf[0].value,leaf[1].value)
+    assert.deepEqual({failure:terminal.rejection,siblingFailures:leaf.map(failure=>failure.value),
+      repeat:final.records.find(body=>body.id===entry).failure.value,trace:terminal.trace.map(([,value])=>value)},
+    native(dir,'native.mjs',mode))
+    const witness={format:reader.linkedReplayWitnessFormat,envelope:lane.request.envelope,prefix:copy(records)}
+    assert.deepEqual(reader.replayLinkedModulePrefix(lane.request.envelope,witness,lane.read).result,terminal)
+    const forged=copy(witness)
+    forged.prefix.at(-1).after.records.find(record=>record.id===entry).failure.origin=failures[1].job.url
+    lanes.set(mode,{...lane,terminal,witness,forged})
+  }
+  const earlier=read(priorDir,['entry','left','right']),entry=module('entry')
+  const legacy=oldReader.lowerLinkedModuleEnvelope(oldCompile(earlier,entry,v1))
+  const current=make(earlier,entry,v1)
+  assert.equal(JSON.stringify(current),JSON.stringify(legacy))
+  const basic=prep(current,entry)
+  assert.equal(basic.request.descriptor.capability,reader.linkedIntrinsicSiblingsFormat)
+  assert.deepEqual(basic.request.descriptor,oldReader.describeLinkedModuleCapability(legacy))
+  lanes.set('v1',{...basic,terminal:oldReader.runLinkedModuleEnvelope(legacy,basic.read)})
+  const rows=[...lanes],ran=[],inspected=[],published=[]
+  function registered(request){
+    const hit=rows.find(([,lane])=>JSON.stringify(lane.request.envelope)===JSON.stringify(request.envelope))
+    assert(hit,'unknown intrinsic artifact')
+    return hit
+  }
+  class Endpoint extends RpcTarget{
+    run(request,options){
+      const [owner,lane]=registered(request)
+      assert.deepEqual(options,lane.read,'no caller queue, receipt or changed port')
+      const out=reader.runLinkedModuleDispatch(request,options)
+      ran.push(owner)
+      if(out.output)published.push(owner)
+      return out
+    }
+    inspect(request,witness){
+      const [owner,lane]=registered(request)
+      const replay=reader.replayLinkedModulePrefix(lane.request.envelope,witness,lane.read)
+      inspected.push(owner)
+      return replay.result
+    }
+  }
+  const saved=globalThis.fetch,endpoint=new Endpoint();let requests=0
+  globalThis.fetch=(url,init)=>{requests++;return newHttpBatchRpcResponse(new Request(url,init),endpoint)}
+  try{
+    const rpc=RPC(http('https://fixture.invalid/intrinsic-competing'))
+    const a=lanes.get('slowfirst'),b=lanes.get('peertie')
+    const runs=rows.map(([,lane])=>rpc.run(lane.request,lane.read))
+    const rejected=[
+      assert.rejects(async()=>rpc.run({...a.request,descriptor:basic.request.descriptor},a.read),/descriptor mismatch/),
+      assert.rejects(async()=>rpc.run(a.request,{...a.read,pendingReplies:[]}),/no caller queue/),
+      assert.rejects(async()=>rpc.inspect(a.request,a.forged),/prefix mismatch/),
+      assert.rejects(async()=>rpc.inspect(b.request,a.witness),/envelope mismatch/)]
+    const [out]=await Promise.all([Promise.all(runs),Promise.all(rejected)])
+    assert.equal(requests,1)
+    assert.deepEqual(copy(out),rows.map(([,lane])=>lane.terminal))
+    assert.deepEqual(inspected,[])
+    assert.deepEqual(ran,rows.map(([owner])=>owner))
+    assert.deepEqual(published,['v1'])
+  }finally{globalThis.fetch=saved}
+})
