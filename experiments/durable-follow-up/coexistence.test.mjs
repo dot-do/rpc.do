@@ -6204,6 +6204,34 @@ test('registered typed numeric artifacts preserve BigInt precision and exception
   ]
   const plans=new Map(cases.map(([name,expr])=>[name,lower(typed(expr))]))
   const profile=plans.get('exact').format,observed=[]
+  const compare=await load('comparison-wire/portable-numeric.mjs')
+  const {emitTypeScriptModuleArtifact:emitCompare}=await load('comparison-wire/portable-ts.mjs')
+  const comparisonSource=(expr)=>{
+    const {entry,javascript}=emitCompare({'./state.ts':'export {};',
+      './types.ts':'export type Numeric = bigint | number | string;','./entry.ts':`import type {Numeric} from "./types.js";
+      export function run(): boolean { return ${expr}; }`}).moduleArtifact
+    return javascript[entry]
+  }
+  const pairs=[
+    ['exact-number','9007199254740993n','==','9007199254740993',()=>9007199254740993n==9007199254740993],
+    ['ordered-number','9007199254740993n','>','9007199254740993',()=>9007199254740993n>9007199254740993],
+    ['exact-decimal','9007199254740993n','==','"9007199254740993"',()=>9007199254740993n=="9007199254740993"],
+    ['ordered-decimal','9007199254740993n','<','"9007199254740994"',()=>9007199254740993n<"9007199254740994"],
+    ['big-fraction','2n','<','"2.5"',()=>2n<"2.5"],['number-fraction','2','<','"2.5"',()=>2<"2.5"],
+    ['lexical','"10"','<','"2"',()=>"10"<"2"],
+  ]
+  const comparisons=new Map(pairs.map(([owner,left,op,right])=>{
+    const expression=owner==='lexical'?`${left} ${op} ${right}`:op==='=='
+      ?`(${left} as Numeric) ${op} (${right} as Numeric)`
+      :`(${left} as unknown as number) ${op} (${right} as unknown as number)`
+    return [owner,compare.lowerNumeric(comparisonSource(expression))]
+  }))
+  const comparisonProfile='portable-numeric/2'
+  assert([...comparisons.values()].every(({format})=>format===comparisonProfile))
+  const comparisonRuns=[]
+  const comparisonRegistry=createRegisteredArtifacts([...comparisons].map(([owner,artifact])=>({owner,profile:comparisonProfile,artifact,
+    run:(operation)=>{const result=compare.runNumeric(operation);comparisonRuns.push(owner);return result},
+  })))
   const registry=createRegisteredArtifacts([...plans].map(([owner,artifact])=>({owner,profile,artifact,
     run:(plan)=>{
       const result=run(plan)
@@ -6215,7 +6243,7 @@ test('registered typed numeric artifacts preserve BigInt precision and exception
   class Endpoint extends RpcTarget{
     numeric(owner,reader,artifact,...extras){
       assert.equal(extras.length,0,'no caller operation extension')
-      return registry.run(owner,reader,artifact)
+      return reader===comparisonProfile?comparisonRegistry.run(owner,reader,artifact):registry.run(owner,reader,artifact)
     }
     previous(){return earlier.stepGenerator(old,earlier.startGenerator(old,31),
       {format:earlier.controlFormat,kind:'next',step:0,value:0}).result}
@@ -6234,16 +6262,32 @@ test('registered typed numeric artifacts preserve BigInt precision and exception
     assert.throws(()=>lower(typed('1n ** 200n')),/Outside/)
     const forged={format:profile,code:['bigint','01']}
     assert.throws(()=>run(forged),/Outside/)
+    assert.throws(()=>comparisonSource('9007199254740993n == 9007199254740993'),
+      (error)=>error.phase==='typecheck'&&error.codes.includes(2367))
+    for(const expr of ['1n < {}','+"2"','"2" + 3','(2<3)<4'])
+      assert.throws(()=>compare.lowerNumeric(`export function run(){return ${expr};}`),/Outside/)
+    const mismarked={...comparisons.get('ordered-number'),format:profile}
+    assert.throws(()=>compare.runNumeric(mismarked),/Outside/)
     assert.equal(requests,0)
+    await assert.rejects(async()=>rpc.numeric('ordered-number',profile,mismarked),/unregistered artifact owner or profile/)
+    await assert.rejects(async()=>rpc.numeric('exact-number',comparisonProfile,comparisons.get('ordered-number')),/artifact differs/)
+    await assert.rejects(async()=>rpc.numeric('exact-number',comparisonProfile,
+      {...comparisons.get('exact-number'),code:['==',['object',{}],['number','0']]}),/artifact differs/)
+    assert.deepEqual(comparisonRuns,[])
     await assert.rejects(async()=>rpc.numeric('exact',profile,forged),/artifact differs/)
     await assert.rejects(async()=>rpc.numeric('exact',profile,plans.get('negative-zero')),/artifact differs/)
     await assert.rejects(async()=>rpc.numeric('exact',old.format,plans.get('exact')),/unregistered artifact owner or profile/)
     await assert.rejects(async()=>rpc.numeric('mixed',profile,plans.get('mixed'),{coerce:true}),/no caller operation extension/)
     assert.deepEqual(observed,[])
     const before=requests
-    const all=await Promise.all([...plans].map(([owner,plan])=>rpc.numeric(owner,profile,plan)).concat(rpc.previous()))
+    const all=await Promise.all([...plans].map(([owner,plan])=>rpc.numeric(owner,profile,plan)).concat(
+      [...comparisons].map(([owner,plan])=>rpc.numeric(owner,comparisonProfile,plan)),rpc.previous()))
     assert.equal(requests-before,1)
     assert.deepEqual(all.pop(),{done:false,value:31})
+    const outcomes=all.splice(cases.length)
+    assert.deepEqual(outcomes,pairs.map(([, , , ,native])=>({kind:'normal',value:{type:'boolean',value:native()}})))
+    assert.deepEqual(outcomes.map(({value})=>value.value),[false,true,true,true,false,true,true])
+    assert.deepEqual(comparisonRuns,pairs.map(([owner])=>owner))
     assert.deepEqual(all,cases.map(([, ,native])=>asNative(native)))
     assert.deepEqual(all.slice(0,6).map(({value})=>value.value),['9007199254740997','-3','-0','NaN','-Infinity','Infinity'])
     assert.deepEqual(all.slice(6),[{kind:'throw',name:'TypeError'},{kind:'throw',name:'RangeError'}])

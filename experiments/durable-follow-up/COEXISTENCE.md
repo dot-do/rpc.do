@@ -911,3 +911,14 @@ No typed read succeeds during suspension; rejection publishes no export.
 Native traces match the unchanged bytes success/rejection; import attribute,
 wrong source scope, wrong capability, and substitution of another valid
 artifact under the original registration are rejected.
+
+Exact comparison reader `4dd0ef6` and unchanged typed emission
+`be34f87` add /2 primitive comparisons to the same wire batch as /1
+arithmetic. Native and wire agree above 2^53: rounded Number is unequal
+to the exact bigint, while the exact decimal string compares equal.
+BigInt, Number, and string comparisons return actual Boolean results.
+The typed frontend may forbid direct mixed types even when ECMAScript
+defines the runtime comparison; erased explicit assertions demonstrate
+that distinction. Arbitrary object operands, string arithmetic and
+nested comparison coercion are outside the profile. Relabeling and
+substituting other valid registered operations fail before the runner.

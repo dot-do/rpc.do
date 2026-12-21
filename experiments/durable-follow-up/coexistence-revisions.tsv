@@ -981,3 +981,6 @@ rpc	52176e2c06ee98ad33c2b4fc34e322ee771d5e0e	experiments/durable-follow-up/names
 rpc	52176e2c06ee98ad33c2b4fc34e322ee771d5e0e	experiments/durable-follow-up/namespace-async-fixtures/json/rated.mjs	async-json-ns/namespace-async-fixtures/json/rated.mjs
 rpc	52176e2c06ee98ad33c2b4fc34e322ee771d5e0e	experiments/durable-follow-up/namespace-async-fixtures/json/settings.json	async-json-ns/namespace-async-fixtures/json/settings.json
 rpc	52176e2c06ee98ad33c2b4fc34e322ee771d5e0e	experiments/durable-follow-up/namespace-async-fixtures/json/side.mjs	async-json-ns/namespace-async-fixtures/json/side.mjs
+rpc	4dd0ef64c321ea231eadd1795950b94d99772b57	experiments/durable-follow-up/portable-numeric.mjs	comparison-wire/portable-numeric.mjs
+rpc	be34f87a8c34ee69fbf424ad629d172c3c14a18a	experiments/durable-follow-up/portable-ts.mjs	comparison-wire/portable-ts.mjs
+rpc	be34f87a8c34ee69fbf424ad629d172c3c14a18a	experiments/durable-follow-up/portable-esm.mjs	comparison-wire/portable-esm.mjs
