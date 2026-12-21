@@ -2068,3 +2068,44 @@ test('typed Map emit preserves SameValueZero, absence, and reinsertion order', a
     assert.throws(() => lowerMap(emit(negative)), /Outside/)
   }, 'portable-map.mjs')
 })
+
+test('unchanged typed object-key Map distinguishes equal shape from aliased identity', async () => {
+  await withGenerator('2eb518c1a8e5d4f7431fbed6325f34d372e8b24b', ({ lowerMap, runMap }) => {
+    const typed = `
+      import type { Key } from "./types.js";
+      export function run(): unknown[] {
+        const m = new Map<Key, string>();
+        const a: Key = { n: 4 }, b: Key = { n: 4 }, alias: Key = a;
+        m.set(a, "a");
+        m.set(b, "b");
+        m.set(alias, "update");
+        return [m.size, m.get(a), m.get(b), m.get(alias), m.has(alias), Array.from(m.keys())];
+      }`
+    const emit = source => {
+      const { entry, javascript } = clone(emitTypeScriptModuleArtifact({
+        './state.ts': 'export {};', './types.ts': 'export interface Key { n: number }',
+        './entry.ts': source,
+      }).moduleArtifact)
+      assert.deepEqual(Object.keys(javascript), ['./entry.js'])
+      assert.match(javascript[entry], /new Map\(\)/)
+      assert.match(javascript[entry], /alias = a;/)
+      assert.doesNotMatch(javascript[entry], /import|Map<|: Key/)
+      return javascript[entry]
+    }
+    const plan = clone(lowerMap(emit(typed)))
+    const a = { n: 4 }, b = { n: 4 }, alias = a, map = new Map()
+    map.set(a, 'a'); map.set(b, 'b'); map.set(alias, 'update')
+    const keys = Array.from(map.keys(), key => ({ kind: 'object-key', id: key === a ? 0 : 1 }))
+    const expected = [map.size, map.get(a), map.get(b), map.get(alias), map.has(alias), keys]
+    assert.deepEqual(runMap(plan), expected)
+    assert.deepEqual(runMap(plan), [2, 'update', 'b', 'update', true,
+      [{ kind: 'object-key', id: 0 }, { kind: 'object-key', id: 1 }]])
+    const bad = clone(plan)
+    bad.writes[0][1] = ['ref', 20]
+    assert.throws(() => runMap(bad), /Outside/)
+    assert.throws(() => emit(typed.replace('m.set(a, "a")', 'm.set(a, b)')),
+      error => error.phase === 'typecheck' && error.codes.includes(2345))
+    const outside = emit(typed.replace('Map<Key, string>', 'Map<Key, Key | string>').replace('m.set(a, "a")', 'm.set(a, b)'))
+    assert.throws(() => lowerMap(outside), /Outside/)
+  }, 'portable-map.mjs')
+})
