@@ -572,3 +572,9 @@ A bounded array begins with an explicit null slot, then deletion creates a
 hole without changing length or alias identity. A paused fill keeps that
 hole until resume. Forged occupancy or length cannot publish. Native
 observations and final array records agree across the wire.
+
+Both-rejected allSettled fulfilled the bounded tagged aggregate and
+projected numeric own reason 7 into its live Module cell at resume. That
+declared output, not a caller scalar, starts the Values array-hole Function.
+Wrong own field and premature cell write are refused by admission and
+frontier checks respectively; native results agree.
