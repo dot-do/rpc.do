@@ -8232,3 +8232,5 @@ cursor-rpc	958378bb1cb90588530bb83c162e50341d96ff49	experiments/durable-follow-u
 cursor-rpc	958378bb1cb90588530bb83c162e50341d96ff49	experiments/durable-follow-up/lexical-callable-fixtures/function-hoist/lexical.mjs	hoisted-capture-diagnostic/lexical-callable-fixtures/function-hoist/lexical.mjs
 cursor-rpc	958378bb1cb90588530bb83c162e50341d96ff49	experiments/durable-follow-up/lexical-callable-fixtures/function-hoist/native.mjs	hoisted-capture-diagnostic/lexical-callable-fixtures/function-hoist/native.mjs
 cursor-rpc	958378bb1cb90588530bb83c162e50341d96ff49	experiments/durable-follow-up/lexical-callable-fixtures/function-hoist/side.mjs	hoisted-capture-diagnostic/lexical-callable-fixtures/function-hoist/side.mjs
+cursor-primitives	840dee1c5f504aa00f33906451d108d2a1b9df48	experiments/inline-program/coercion-cut.mjs	coercion-diagnostic/coercion-cut.mjs
+cursor-rpc	7f6b9e5b2be5987dd46217f688090e9114195bb4	experiments/durable-follow-up/coercion-fixtures/ordinary.mts	coercion-diagnostic/ordinary.mts

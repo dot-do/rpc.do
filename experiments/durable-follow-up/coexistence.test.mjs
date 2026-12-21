@@ -20025,6 +20025,16 @@ test('ordinary ToPrimitive fallback uses only registered receiver and hint over 
     return {result,trace}
   })
   const {execFileSync}=await import('node:child_process')
+  const check=await load('coercion-diagnostic/coercion-cut.mjs')
+  const encode=plan=>new TextEncoder().encode(JSON.stringify(plan))
+  const authored=readFileSync(resolve(root,'coercion-diagnostic/ordinary.mts'),'utf8')
+  assert.deepEqual(encode(accessor.lowerOrdinaryCoercion(js(authored))),encode(artifact))
+  const evidence=check.runOrdinaryCoercionReference(encode(artifact),rows[0])
+  const alternateEvidence=check.runOrdinaryCoercionReference(encode(alternate),rows[0])
+  assert.deepEqual(alternateEvidence.projected,evidence.projected)
+  const wrong=structuredClone(evidence)
+  wrong.effects.reverse()
+  assert.deepEqual(wrong.projected,evidence.projected)
   const expected=JSON.parse(execFileSync('node',['--max-old-space-size=32','--input-type=module','-e',
     'console.log(JSON.stringify(('+native.toString()+')('+JSON.stringify(rows)+')));'],
     {timeout:2000,maxBuffer:8192,env:{PATH:process.env.PATH}}))
@@ -20033,17 +20043,28 @@ test('ordinary ToPrimitive fallback uses only registered receiver and hint over 
   globalThis.fetch=(url,init)=>{requests++;return newHttpBatchRpcResponse(new Request(url,init),endpoint)}
   try{
     const rpc=RPC(http('https://fixture.invalid/ordinary-primitive'))
+    let submits=0
+    const submit=(plan,claim)=>{
+      const verified=check.runOrdinaryCoercionReference(encode(plan),rows[0])
+      assert.deepEqual(claim,verified,'private coercion order differs')
+      assert.deepEqual(verified.projected,expected[0])
+      submits++;return rpc.run('0',plan.format,plan)
+    }
+    assert.throws(()=>submit(artifact,wrong),/private coercion order differs/)
+    assert.equal(submits,0);assert.equal(requests,0)
     const jobs=plans.map(([owner,plan])=>rpc.run(owner,plan.format,plan))
     const rejected=[
-      assert.rejects(async()=>rpc.run('0',artifact.format,alternate),/artifact differs from receiver registration/),
+      assert.rejects(async()=>submit(alternate,alternateEvidence),/artifact differs from receiver registration/),
       assert.rejects(async()=>rpc.run('primitive',artifact.format,artifact),/reader|profile/i),
       assert.rejects(async()=>rpc.run('0',artifact.format,artifact,{}),/no caller object/)]
-    const [out]=await Promise.all([Promise.all(jobs),Promise.all(rejected)])
+    const [out]=await Promise.all([Promise.all(jobs.concat(submit(artifact,evidence))),Promise.all(rejected)])
+    assert.equal(submits,2)
+    assert.deepEqual(copy(out.at(-1)),expected[0])
     assert.equal(requests,1)
     assert.deepEqual(copy(out.slice(0,8)),expected)
     assert.deepEqual(copy(out[8]),primitive.runNumeric(primitivePlan))
     assert.deepEqual(copy(out[9]),descriptor.runDescriptor(descriptorPlan))
-    assert.deepEqual(observed,plans.map(([owner])=>owner))
+    assert.deepEqual(observed,plans.map(([owner])=>owner).concat('0'))
   }finally{globalThis.fetch=saved}
 })
 
