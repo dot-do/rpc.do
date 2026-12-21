@@ -15529,3 +15529,140 @@ test('ordinary string returns preserve composed and decomposed UTF-16 over wire'
     assert.deepEqual(published,[...lanes.keys()])
   }finally{globalThis.fetch=saved}
 })
+
+test('registered scalar reply v2 composes canonical ports and an explicit undefined fixture',async()=>{
+  const {emitTypeScriptModuleArtifact}=await load('scalar-reply-v2-wire/portable-ts.mjs')
+  const {lowerPause}=await load('scalar-reply-v2-wire/portable-pause.mjs')
+  const {startSteppedPauseFunction:start,resumeSteppedPauseFunction:resume,valueReplyFormat}=await load('scalar-reply-v2-wire/portable-step-state.mjs')
+  const {lowerPause:oldLower}=await load('stepped-function/portable-pause.mjs')
+  const {startSteppedPauseFunction:oldStart,resumeSteppedPauseFunction:oldResume}=await load('stepped-function/portable-step-state.mjs')
+  const {compileNamespaceSourceMapping:compile}=await load('string-result-wire/linked-source-manifest.mjs')
+  const {createLinkedModuleStepper:stepper}=await load('string-result-wire/linked-module-envelope.mjs')
+  const typed=`import type { Value } from "./types.js";
+    declare function pauseValue(label: "left" | "right"): Promise<Value>;
+    declare function observe(value: Value): void;
+    export async function run(cell: Value): Promise<Value> {
+      try { cell = (await pauseValue("left")) ?? ((await pauseValue("right")) ?? 7); return cell; }
+      finally { observe(cell); }
+    }`
+  const {entry:fnEntry,javascript}=emitTypeScriptModuleArtifact({
+    './entry.ts':typed,'./state.ts':'export {};','./types.ts':'export type Value = number | boolean | string | null | undefined;',
+  }).moduleArtifact
+  assert.deepEqual(Object.keys(javascript),['./entry.js'])
+  const opts={functionPort:true,settledAwait:true}
+  const program=lowerPause(javascript[fnEntry],opts)
+  const entry='./entry.mjs'
+  const source=prefix=>Object.fromEntries(['entry','side'].map(name=>['./'+name+'.mjs',
+    readFileSync(resolve(root,prefix,'lexical-callable-fixtures',prefix.replace('-wire',''),name+'.mjs'),'utf8')]))
+  const booleanNullPlan=compile(source('scalar-result-wire'),entry).envelope
+  const stringPlan=compile(source('string-result-wire'),entry).envelope
+  const port=(artifact,key,type)=>({artifact,read:{module:entry,export:key,cell:entry+':'+key,type}})
+  const linked={
+    boolean:port(booleanNullPlan,'eligible','boolean'),null:port(booleanNullPlan,'latest','null'),
+    string:port(stringPlan,'latest','string'),
+  }
+  const missing={type:'undefined',value:{kind:'undefined'}}
+  const lanes=new Map([
+    ['false',[linked.boolean,linked.string]],['string',[linked.string,missing]],['null',[linked.null,linked.string]],
+    ['tagged-undefined',[missing,linked.boolean]],['fallback',[linked.null,missing]],
+  ])
+  const scalarRecord=spec=>{
+    if(!spec.artifact)return spec
+    const machine=stepper(spec.artifact,{exportRead:spec.read})
+    while(machine.step()){}
+    const {output}=machine.result()
+    assert(output&&Object.hasOwn(output,'value')&&output.type===spec.read.type)
+    return {type:output.type,value:output.value}
+  }
+  const oldSource="export async function run(cell){try{const a=[cell,null,8],b=a;cell=(b.length=await pauseScalar('rhs'));observe(a.length);await pause('check');return cell;}finally{observe(cell);}}"
+  const oldPlan=oldLower(oldSource,opts)
+  assert.equal(JSON.stringify(lowerPause(oldSource,opts)),JSON.stringify(oldPlan))
+  const live=new Map(),published=[]
+  class Endpoint extends RpcTarget{
+    open(owner,format,artifact,...extra){
+      assert.equal(extra.length,0,'no caller port or scalar')
+      assert(lanes.has(owner)&&format===valueReplyFormat&&!live.has(owner),'wrong scalar2 reader or owner')
+      assert.deepEqual(artifact,program,'wrong scalar2 program')
+      const edge=start(program,0),receipt={owner,ordinal:1,step:edge.step}
+      live.set(owner,{edge,receipt})
+      return {receipt,label:edge.label,format:edge.replyFormat}
+    }
+    advance(owner,receipt,...extra){
+      assert.equal(extra.length,0,'no caller reply payload')
+      const state=live.get(owner)
+      assert(state?.receipt,'no owned scalar2 edge')
+      assert.deepEqual(receipt,state.receipt,'wrong scalar2 permit')
+      const {edge}=state,scalar=scalarRecord(lanes.get(owner)[receipt.ordinal-1])
+      const reply={format:valueReplyFormat,kind:'resolve',step:edge.step,...scalar}
+      assert(Object.hasOwn(reply,'value')&&reply.value!==undefined)
+      const out=resume(program,edge.checkpoint,reply)
+      if(out.kind==='pause'){
+        state.edge=out;state.receipt={owner,ordinal:receipt.ordinal+1,step:out.step}
+        return {receipt:state.receipt,label:out.label,format:out.replyFormat,delivered:reply,recorded:out.checkpoint.replies.at(-1)}
+      }
+      state.receipt=null;published.push(owner)
+      assert(Object.hasOwn(out.result,'value')&&out.result.value!==undefined)
+      return {terminal:out,delivered:reply}
+    }
+    legacy(format,artifact){
+      assert.equal(format,'portable-scalar-reply/1')
+      assert.deepEqual(artifact,oldPlan)
+      const check=(launch,advance)=>{
+        const edge=launch(oldPlan,4)
+        assert.equal(edge.replyFormat,format)
+        const held=advance(oldPlan,edge.checkpoint,{format,kind:'resolve',step:edge.step,type:'null',value:null})
+        return advance(oldPlan,held.checkpoint,{kind:'resolve',step:held.step,value:8})
+      }
+      const result=check(start,resume)
+      assert.deepEqual(result,check(oldStart,oldResume))
+      return result
+    }
+  }
+  const pending=start(program,0)
+  const omitted={format:valueReplyFormat,kind:'resolve',step:pending.step,type:'undefined'}
+  assert.throws(()=>resume(program,pending.checkpoint,omitted),/Outside/)
+  assert.throws(()=>resume(program,pending.checkpoint,{...omitted,value:undefined}),/Outside/)
+  const native=async()=>{
+    const outcomes=[]
+    for(const [left,right] of [[false,'é😀'],['é😀',undefined],[null,'é😀'],[undefined,false],[null,undefined]]){
+      const labels=[],observations=[]
+      const pause=async label=>{labels.push(label);return label==='left'?left:right}
+      let result
+      try{result=(await pause('left'))??((await pause('right'))??7)}finally{observations.push(result)}
+      outcomes.push({labels,terminal:{result:{kind:'return',value:result},observations}})
+    }
+    return outcomes
+  }
+  const {execFileSync}=await import('node:child_process')
+  const expected=JSON.parse(execFileSync('node',['--max-old-space-size=32','--input-type=module','-e',
+    'console.log(JSON.stringify(await ('+native.toString()+')()))'],
+    {timeout:2000,maxBuffer:8192,encoding:'utf8',env:{PATH:process.env.PATH}}))
+  const saved=globalThis.fetch,endpoint=new Endpoint();let requests=0
+  globalThis.fetch=(url,init)=>{requests++;return newHttpBatchRpcResponse(new Request(url,init),endpoint)}
+  try{
+    const rpc=RPC(http('https://fixture.invalid/scalar-reply-v2-composition'))
+    await assert.rejects(async()=>rpc.open('false','portable-scalar-reply/1',program),/wrong scalar2 reader/)
+    await assert.rejects(async()=>rpc.open('false',valueReplyFormat,program,missing),/no caller port or scalar/)
+    const before=requests,owners=[...lanes.keys()]
+    const initial=copy(await Promise.all(owners.map(owner=>rpc.open(owner,valueReplyFormat,program))
+      .concat(rpc.legacy('portable-scalar-reply/1',oldPlan))))
+    assert.equal(requests-before,1)
+    assert.deepEqual(initial.pop(),{result:{kind:'return',value:null},observations:[0,null]})
+    await assert.rejects(async()=>rpc.advance('false',initial[1].receipt),/wrong scalar2 permit/)
+    await assert.rejects(async()=>rpc.advance('false',initial[0].receipt,omitted),/no caller reply payload/)
+    assert.deepEqual(published,[])
+    const lefts=copy(await Promise.all(initial.map(({receipt})=>rpc.advance(receipt.owner,receipt))))
+    assert.deepEqual(lefts.map(({delivered:{type,value}})=>[type,value]),[
+      ['boolean',false],['string','é😀'],['null',null],['undefined',{kind:'undefined'}],['null',null],
+    ])
+    assert.deepEqual(published,['false','string'])
+    for(const left of lefts.slice(2))assert.deepEqual(left.recorded,left.delivered)
+    await assert.rejects(async()=>rpc.advance('null',initial[2].receipt),/wrong scalar2 permit/)
+    const settled=copy(await Promise.all(lefts.slice(2).map(({receipt})=>rpc.advance(receipt.owner,receipt))))
+    assert.deepEqual(settled.map(({delivered:{type,value}})=>[type,value]),
+      [['string','é😀'],['boolean',false],['undefined',{kind:'undefined'}]])
+    assert.deepEqual(lefts.map((left,i)=>({labels:[initial[i].label,...(left.label?[left.label]:[])],
+      terminal:left.terminal??settled[i-2].terminal})),expected)
+    assert.deepEqual(published,owners)
+  }finally{globalThis.fetch=saved}
+})

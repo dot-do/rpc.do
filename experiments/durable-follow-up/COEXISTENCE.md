@@ -1959,3 +1959,15 @@ Existing Boolean/null and numeric profiles remain byte-identical in
 the same batch. The narrower string-return profile rejects lone
 surrogates and oversize strings; broader JavaScript permits lone
 surrogates, and the separate numeric code-unit profile is unchanged.
+
+### Typed scalar reply v2 composition
+
+Pinned checked Values emission `576cbb55` with runtime `6d78982b`
+executes one nullish-composition program across all receiver-owned
+lanes. Real canonical ESM export values false, null and the Unicode string
+drive the operands directly. Undefined is an explicitly tagged fixture,
+not an ESM undefined export. Absence of the reply field and bare undefined
+fail admission; valid branded data is retained in the checkpoint and
+never escapes as a bare return. Native label visits distinguish
+short-circuiting from the fallback operand. The earlier scalar/1 program
+has an unchanged artifact and result in the same local batch.
