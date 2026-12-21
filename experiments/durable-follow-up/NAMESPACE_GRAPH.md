@@ -1574,3 +1574,17 @@ numeric executors with optional owned observations and later admitted
 intrinsic reaction stages. No pending executor, escaping resolver,
 lexical receiver capture, returned host Promise, or authority crosses
 the boundary.
+
+A computed allSettled/any input may call a private nullary async arrow
+whose source contains a synchronous observation prefix and genuinely
+`return`s a bounded owned thenable. Execution enters that function
+synchronously; its return performs the same synchronous Get("then") as
+other intrinsic resolution, then queues a distinct slot-owned adoption
+job. That job calls the saved method on its own receiver and only then
+releases the returned async promise's attached reactions. A throwing
+Get rejects without a call. A later admitted scalar catch can recover
+the rejection. The ESM caller still awaits the computed result before
+its observed binding changes. This is not an internal await or a
+general async-function executor; arbitrary bodies/parameters, objects
+escaping, host callbacks, external receipts, and race timing for this
+new seed type remain outside the contract.

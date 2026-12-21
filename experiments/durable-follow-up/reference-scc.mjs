@@ -1,4 +1,4 @@
-import { validOwnedThenable, resolveOwnedThenable, invokeOwnedThenable, hasOwnedNestedResolution, runOwnedPromiseExecutor } from './owned-thenable.mjs'
+import { validOwnedThenable, resolveOwnedThenable, invokeOwnedThenable, hasOwnedNestedResolution, runOwnedPromiseExecutor, runOwnedAsyncReturn } from './owned-thenable.mjs'
 import { reduceSettledAggregate, reducePendingAggregate, pendingAggregateSpec, pendingGroupSites, settledAggregateMode, projectComputedAnyRejection } from './settled-aggregate.mjs'
 import { boundedPromiseInteger, isScalarReaction, isBoundedScalarChain, isAdoptingScalarChain, isScalarFinalizer, isTwoSettledScalarInputs, transitionIntrinsicPromiseJob, validComputedAll, computedAllHandler, validComputedAggregateProgram, isComputedFinallyStage, retainIntrinsicFinallyOutcome } from './promise-reaction.mjs'
 
@@ -55,7 +55,7 @@ export function createSccTransitionStepper(entry, records, execute, splitReactio
         continue
       }
       if(Array.isArray(op)&&op[0]==='promise-computed-aggregate-bind'&&execute&&splitReactions&&
-          !manualReplies&&(op.length===4&&['allSettled','race'].includes(op[3])&&validComputedAll(op[1],op[3]==='allSettled',true)||
+          !manualReplies&&(op.length===4&&['allSettled','race'].includes(op[3])&&validComputedAll(op[1],op[3]==='allSettled',true,op[3]==='allSettled')||
             op.length===5&&op[3]==='any'&&validComputedAggregateProgram('any',op[1],op[4]))&&
           Number.isInteger(op[2])&&op[2]>=0&&op[2]<body.length){
         awaits++
@@ -165,13 +165,30 @@ export function createSccTransitionStepper(entry, records, execute, splitReactio
         // Construct every input in source order before registering any
         // aggregate reaction. Executor bodies never enter the job queue.
         const inputs=value.map(([kind,seed,chain],input)=>{
+          if(kind==='async-return'){
+            transitions.push(['computed-async-start',m.id,input])
+            const outcome=runOwnedAsyncReturn(seed,n=>execute(m.id,null,n,'computed-observe'),()=>{
+              transitions.push(['computed-async-return',m.id,input],['get-owned-async-return-then',m.id,input])
+            })
+            if(outcome.kind==='invoke'){
+              m.computedAggregate.returnReferences??=new Map()
+              m.computedAggregate.returnReferences.set(input,outcome.reference)
+              jobs.push([m,true,'computed-async-return-adopt',undefined,undefined,input,undefined,chain])
+              return null
+            }
+            if(outcome.kind!=='reject')throw Error('Expected owned async return adoption or rejection')
+            transitions.push(['computed-async-reject-get',m.id,input,outcome.scalar])
+            return [false,outcome.scalar,chain]
+          }
           if(kind!=='executor')return [kind,seed,chain]
           transitions.push(['computed-executor-start',m.id,input])
           const {fulfilled,scalar:value}=runOwnedPromiseExecutor(seed,n=>execute(m.id,null,n,'computed-observe'))
           transitions.push(['computed-executor-settle',m.id,input,fulfilled,value])
           return [fulfilled,value,chain]
         })
-        for(const [input,[fulfilled,seed,chain]] of inputs.entries()){
+        for(const [input,computation] of inputs.entries()){
+          if(!computation)continue
+          const [fulfilled,seed,chain]=computation
           jobs.push([m,fulfilled,legacy?'computed-all-then':'computed-aggregate-then',undefined,seed,input,chain[0],chain,0])
         }
         return
@@ -309,12 +326,12 @@ export function createSccTransitionStepper(entry, records, execute, splitReactio
   const describeJob = ([m, outcome, kind = 'settle', occurrence, scalar, increment, handlers, chain, stage, binding]) => ({
     kind, url: m.id, outcome, ...(manualReplies && kind === 'resume' ? { occurrence } : {}),
     ...(Array.isArray(scalar) ? { payload: structuredClone(scalar) } : scalar !== undefined ? { scalar: structuredClone(scalar) } : {}),
-    ...(['aggregate-input', 'pending-input-reaction','computed-all-then','computed-all-input','computed-aggregate-then','computed-aggregate-input','computed-finally-thunk','computed-finally-adopt','computed-finally-forward'].includes(kind) ? { inputIndex: increment } :
+    ...(['aggregate-input', 'pending-input-reaction','computed-all-then','computed-all-input','computed-aggregate-then','computed-aggregate-input','computed-finally-thunk','computed-finally-adopt','computed-finally-forward','computed-async-return-adopt'].includes(kind) ? { inputIndex: increment } :
       (kind === 'resume' || kind === 'resolve-owned-thenable') && increment !== undefined ? { bindingInstruction: increment } :
       increment !== undefined ? { increment: structuredClone(increment) } : {}),
     ...(kind === 'pending-input-reaction' || kind==='resolve-owned-thenable'&&occurrence!==undefined ? { occurrence } : {}),
     ...(handlers ? { handlers: structuredClone(handlers) } : {}),
-    ...(chain ? { stage: stage + 1 } : {}),
+    ...(chain && Number.isInteger(stage) ? { stage: stage + 1 } : {}),
     ...(binding !== undefined ? { bindingInstruction: binding } : {}),
   })
   function snapshot() {
@@ -401,6 +418,13 @@ export function createSccTransitionStepper(entry, records, execute, splitReactio
         if (completion && m.aggregateBinding !== undefined) {
           jobs.push([m, completion.fulfilled, 'resume', ++m.occurrences, completion.payload, m.aggregateBinding])
         } else if (completion) downstream(completion.fulfilled, completion.payload)
+      } else if(job.kind==='computed-async-return-adopt'){
+        const reference=m.computedAggregate?.returnReferences?.get(increment)
+        if(!reference)throw Error('Computed async return lost its owned then reference')
+        m.computedAggregate.returnReferences.delete(increment)
+        const result=invokeOwnedThenable(reference,value=>execute(m.id,null,value,'computed-observe'))
+        transitions.push(['computed-async-adopt-settle',m.id,increment,result.fulfilled,result.scalar])
+        jobs.push([m,result.fulfilled,'computed-aggregate-then',undefined,result.scalar,increment,chain[0],chain,0])
       } else if(job.kind==='computed-all-then'||job.kind==='computed-aggregate-then'){
         if(isComputedFinallyStage(handlers)){
           const [,marker,action,value]=handlers

@@ -647,3 +647,44 @@ test('intrinsic Promise executors run privately and synchronously before the fir
     }
   }finally{globalThis.fetch=saved}
 })
+
+test('private async function returns owned thenable: synchronous Get, queued call, then caller continuation',async()=>{
+  const base=new URL('./lexical-callable-fixtures/computed-async-return/',import.meta.url),entry='./entry.mjs'
+  const compile=source=>lowerLinkedModuleEnvelope(compileStaticGraph(source,entry,{asyncDag:'computed-aggregate-dag'}))
+  const port={exportRead:{module:entry,export:'latest',type:'number',cell:entry+':latest'}}
+  class Endpoint extends RpcTarget {run(request,options){return runLinkedModuleDispatch(request,options)}}
+  const saved=globalThis.fetch
+  globalThis.fetch=(url,init)=>{
+    assert.equal(String(url),'https://fixture.invalid/computed-async-return')
+    return newHttpBatchRpcResponse(new Request(url,init),new Endpoint())
+  }
+  try{
+    for(const [fixture,value] of [['fulfilled',8],['rejection',42],['recovered',43],['getthrow',46]]){
+      const source=Object.fromEntries(['entry','owner','sibling'].map(id=>['./'+id+'.mjs',readFileSync(new URL(fixture+'/'+id+'.mjs',base),'utf8')]))
+      const envelope=compile(source),descriptor=describeLinkedModuleCapability(envelope)
+      const machine=createLinkedModuleStepper(envelope,port),steps=[]
+      for(let step;(step=machine.step());)steps.push(step)
+      const start=steps[0]
+      assert.deepEqual(start.signals.map(s=>s.value.value),[1,3,5,2])
+      assert.deepEqual(start.transitions.filter(r=>r[0].startsWith('computed-async')||r[0]==='get-owned-async-return-then').map(r=>r[0]),
+        ['computed-async-start','computed-async-return','get-owned-async-return-then',...(fixture==='getthrow'?['computed-async-reject-get']:[])])
+      assert.equal(start.after.cells.find(c=>c.id==='./owner.mjs:result').contents.kind,'uninitialized')
+      assert.equal(steps.filter(r=>r.job.kind==='computed-async-return-adopt').length,fixture==='getthrow'?0:1)
+      if(fixture!=='getthrow'){
+        assert.equal(steps[1].job.kind,'computed-async-return-adopt')
+        assert.deepEqual(steps[1].signals.map(s=>s.value.value),[7])
+        assert.equal(steps[1].after.cells.find(c=>c.id==='./owner.mjs:result').contents.kind,'uninitialized')
+      }
+      const result=machine.result(),native=JSON.parse(execFileSync('node',['--max-old-space-size=32',fileURLToPath(new URL('native.mjs',base)),fixture],
+        {timeout:2000,maxBuffer:8192,env:{PATH:process.env.PATH}}))
+      assert.deepEqual({trace:result.trace.map(([,v])=>v),latest:result.output.value},native)
+      assert.equal(result.output.value,value)
+      assert.deepEqual(await RPC(http('https://fixture.invalid/computed-async-return')).run({descriptor,envelope},port),result)
+      assert.deepEqual(replayLinkedModulePrefix(envelope,{format:linkedReplayWitnessFormat,envelope,
+        prefix:JSON.parse(JSON.stringify(steps))},port).result,result)
+      assert.throws(()=>compile({...source,'./owner.mjs':source['./owner.mjs'].replace('return {','return await {')}),
+        /Expected an actual returned owned thenable/)
+      assert.throws(()=>createLinkedModuleStepper(envelope,{fixtureReplies:[]}),/does not admit fixture replies/)
+    }
+  }finally{globalThis.fetch=saved}
+})

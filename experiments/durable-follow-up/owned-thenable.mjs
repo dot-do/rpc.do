@@ -108,6 +108,22 @@ export function runOwnedPromiseExecutor(body,observe){
   return resolver.result()
 }
 
+export const validOwnedAsyncReturn=plan=>pair(plan)&&Array.isArray(plan[0])&&plan[0].length<=3&&
+  Array.from(plan[0]).every(integer)&&validOwnedThenable(plan[1],true)&&ownedThenableKind(plan[1])!=='noncallable'
+export function ownedAsyncReturnInitialOutcome([,thenable]){
+  const [receiver,slot]=thenable,accessor=ownedThenableKind(thenable)==='accessor'
+  if(accessor&&slot[1].at(-1)[0]==='throw')return [false,slot[1].at(-1)[1]]
+  const [tag,value]=(accessor?slot[1].at(-1)[1]:slot).find(([name])=>name!=='observe')
+  return [tag==='resolve',value==='this-value'?receiver:value]
+}
+export function runOwnedAsyncReturn(plan,observe,onReturn){
+  if(!validOwnedAsyncReturn(plan))throw Error('Invalid private async return')
+  const [prefix,thenable]=plan
+  for(const value of prefix)observe(value)
+  onReturn()
+  return resolveOwnedThenable(thenable,observe,true)
+}
+
 export function invokeOwnedThenable(reference,observe,adopt){
   const resolver=ownedResolvingFunctions(adopt)
   reduceOwnedMemberCall({

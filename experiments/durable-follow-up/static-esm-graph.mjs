@@ -1,5 +1,5 @@
 import { validComputedAll, validComputedAggregateProgram } from './promise-reaction.mjs'
-import { validOwnedThenable, ownedThenableKind, validOwnedPromiseExecutor } from './owned-thenable.mjs'
+import { validOwnedThenable, ownedThenableKind, validOwnedPromiseExecutor, validOwnedAsyncReturn } from './owned-thenable.mjs'
 import { validIntrinsicImportJoin, describeDeferredIntrinsicDag, describeSharedDeferredIntrinsicDag, describeEagerDeferredIntrinsicDag } from './intrinsic-import-topology.mjs'
 import { checkOwnedAsyncDirect, validOwnedAsyncGenerator, validOwnedAsyncHead, validOwnedEarlyAsyncBody, asyncPulseValues } from './owned-async-generator.mjs'
 import { validOwnedGeneratorPlan, ownedGeneratorInput, ownedGeneratorValue, ownedGeneratorRequestLimit } from './owned-generator-iterator.mjs'
@@ -258,10 +258,34 @@ function lowerComputedFinally(arrow){
   const [fulfilled,scalar]=boundIntrinsic(body)
   return ['finally',marker,fulfilled?'resolve':'reject',scalar]
 }
-function boundIntrinsicChain(call, adoption = false, observed=false, cleanup=false, executor=false) {
+function lowerComputedAsyncReturn(call){
+  if(!ts.isCallExpression(call)||!ts.isParenthesizedExpression(call.expression))return null
+  const arrow=call.expression.expression
+  if(!ts.isArrowFunction(arrow)||arrow.modifiers?.length!==1||arrow.modifiers[0].kind!==ts.SyntaxKind.AsyncKeyword)return null
+  check(!call.questionDotToken&&!call.typeArguments&&call.arguments.length===0&&arrow.parameters.length===0&&
+    !arrow.type&&!arrow.typeParameters?.length&&ts.isBlock(arrow.body),'Expected private nullary async function')
+  const body=arrow.body.statements,last=body.at(-1)
+  check(last&&ts.isReturnStatement(last)&&last.expression&&ts.isObjectLiteralExpression(last.expression),
+    'Expected an actual returned owned thenable')
+  const prefix=body.slice(0,-1).map(stmt=>{
+    const [,value]=ownedThenCall(stmt,['observe'])
+    return value
+  })
+  const plan=[prefix,lowerOwnedThenableObject(last.expression,true,false,false,true)]
+  check(validOwnedAsyncReturn(plan),'Invalid bounded private async return')
+  return plan
+}
+function boundIntrinsicChain(call, adoption = false, observed=false, cleanup=false, executor=false, asyncReturn=false) {
   const stages = []
   while (ts.isCallExpression(call) && ts.isPropertyAccessExpression(call.expression) &&
-    (call.expression.name.text === 'then'||cleanup&&call.expression.name.text==='finally')) {
+    (call.expression.name.text === 'then'||cleanup&&call.expression.name.text==='finally'||asyncReturn&&call.expression.name.text==='catch')) {
+    if(call.expression.name.text==='catch'){
+      check(stages.length<maxIntrinsicReactionStages&&!call.questionDotToken&&!call.typeArguments&&!call.expression.questionDotToken&&
+        call.arguments.length===1,'Expected one private catch callback')
+      stages.unshift([null,parseScalarReaction(call.arguments[0],true,false,false,true)])
+      call=call.expression.expression
+      continue
+    }
     if(call.expression.name.text==='finally'){
       check(stages.length<maxIntrinsicReactionStages&&!call.questionDotToken&&!call.typeArguments&&!call.expression.questionDotToken&&
         call.arguments.length===1,'Expected one computed finally callback')
@@ -277,6 +301,8 @@ function boundIntrinsicChain(call, adoption = false, observed=false, cleanup=fal
     call = call.expression.expression
   }
   check(observed || (adoption ? isAdoptingScalarChain(stages, true) : isBoundedScalarChain(stages)), 'Expected bounded awaited binding reaction chain')
+  const asyncPlan=asyncReturn&&lowerComputedAsyncReturn(call)
+  if(asyncPlan)return ['async-return',asyncPlan,stages]
   if(executor&&ts.isNewExpression(call)){
     check(ts.isIdentifier(call.expression)&&call.expression.text==='Promise'&&!call.typeArguments&&
       call.arguments?.length===1&&ts.isArrowFunction(call.arguments[0])&&ts.isBlock(call.arguments[0].body),
@@ -351,7 +377,7 @@ function boundAggregateProjection(source, statusOnly, computed=false, settledCom
     ts.isIdentifier(callee.expression) && callee.expression.text === 'Promise' &&
     call.arguments.length === 1 && ts.isArrayLiteralExpression(call.arguments[0]) &&
     call.arguments[0].elements.length === 2, computed?'Expected two bounded computed Promise.all inputs':'Expected two pristine settled Promise.all inputs')
-  const inputs = call.arguments[0].elements.map((input) => computed?boundIntrinsicChain(input,false,true,settledComputed,settledComputed):boundIntrinsic(input))
+  const inputs = call.arguments[0].elements.map((input) => computed?boundIntrinsicChain(input,false,true,settledComputed,settledComputed,settledComputed):boundIntrinsic(input))
   const index = Number(element.argumentExpression.text)
   const selector = field ? [index, source.name.text, ...(comparison ? ['fulfilled'] : [])] : index
   check(computed?(settledComputed?validComputedAggregateProgram('allSettled',inputs,selector):!field&&validComputedAll(inputs)):
@@ -390,7 +416,7 @@ function lowerComputedAggregate(initializer){
       !member.questionDotToken&&ts.isIdentifier(member.expression)&&member.expression.text==='Promise'&&
       ['race','any'].includes(member.name.text)&&call.arguments.length===1&&ts.isArrayLiteralExpression(call.arguments[0])&&
       call.arguments[0].elements.length===2,'Expected two intrinsic computed race or any inputs')
-    const mode=member.name.text,inputs=call.arguments[0].elements.map(input=>boundIntrinsicChain(input,false,true,mode==='any',true))
+    const mode=member.name.text,inputs=call.arguments[0].elements.map(input=>boundIntrinsicChain(input,false,true,mode==='any',true,mode==='any'))
     check(validComputedAggregateProgram(mode,inputs,selector),'Invalid computed aggregate inputs or catch projection')
     return [inputs,selector,mode]
   }

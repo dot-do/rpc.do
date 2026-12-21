@@ -1,4 +1,4 @@
-import { validOwnedThenable, ownedThenableRejection, validOwnedPromiseExecutor, ownedExecutorInitialOutcome } from './owned-thenable.mjs'
+import { validOwnedThenable, ownedThenableRejection, validOwnedPromiseExecutor, ownedExecutorInitialOutcome, validOwnedAsyncReturn, ownedAsyncReturnInitialOutcome } from './owned-thenable.mjs'
 export const boundedPromiseInteger = (n) => Number.isInteger(n) && n >= 0 && n <= 9999
 
 // A transportable recipe, not a callable reference.
@@ -77,13 +77,14 @@ function reduceComputedStage(ok,value,stage){
 }
 function computedInitialOutcome([kind,seed]){
   // Admission checks the first potential settlement without executing observations.
-  return kind==='executor'?ownedExecutorInitialOutcome(seed):[kind,seed]
+  return kind==='executor'?ownedExecutorInitialOutcome(seed):kind==='async-return'?ownedAsyncReturnInitialOutcome(seed):[kind,seed]
 }
-export function validComputedAll(inputs, allowFinally=false, allowExecutor=false){
+export function validComputedAll(inputs, allowFinally=false, allowExecutor=false, allowAsyncReturn=false){
   return Array.isArray(inputs)&&inputs.length===2&&Array.from(inputs).every(input=>{
     if(!Array.isArray(input)||input.length!==3||
       !(typeof input[0]==='boolean'&&boundedPromiseInteger(input[1]) ||
-        allowExecutor&&input[0]==='executor'&&validOwnedPromiseExecutor(input[1])))return false
+        allowExecutor&&input[0]==='executor'&&validOwnedPromiseExecutor(input[1]) ||
+        allowAsyncReturn&&input[0]==='async-return'&&validOwnedAsyncReturn(input[1])))return false
     const stages=input[2]
     if(!Array.isArray(stages)||stages.length<1||stages.length>maxIntrinsicReactionStages||
         !Array.from(stages).every(pair=>Array.isArray(pair)&&pair.length===2&&Array.from(pair).every(validComputedHandler)||
@@ -103,7 +104,7 @@ function computedInputRejected(input){
 }
 
 export function validComputedAggregateProgram(mode, inputs, selector){
-  if(!validComputedAll(inputs,mode!=='race',true))return false
+  if(!validComputedAll(inputs,mode!=='race',true,mode!=='race'))return false
   if(mode==='race')return selector===null
   if(mode==='any'){
     const allRejected=inputs.every(computedInputRejected)
