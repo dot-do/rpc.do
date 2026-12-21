@@ -44,10 +44,11 @@ export function lowerForAwait(source){
   return Object.freeze({format,start:Number(total.initializer.text),stop:Number(control.expression.right.text)})
 }
 
-function dataRecord(value,keys){
+function dataRecord(value,keys,alternative){
   need(value&&typeof value==='object'&&!types.isProxy(value)&&
     [Object.prototype,null].includes(Object.getPrototypeOf(value)))
   const descriptors=Object.getOwnPropertyDescriptors(value)
+  if(alternative&&Object.hasOwn(descriptors,alternative[1]))keys=alternative
   need(Reflect.ownKeys(descriptors).length===keys.length&&keys.every(k=>descriptors[k]?.enumerable&&Object.hasOwn(descriptors[k],'value')))
   return Object.fromEntries(keys.map(k=>[k,descriptors[k].value]))
 }
@@ -61,7 +62,7 @@ export function replayForAwait(artifact,journal){
   need(Array.isArray(journal)&&!types.isProxy(journal)&&journal.length<=5)
   const rows=Object.getOwnPropertyDescriptors(journal)
   need(Reflect.ownKeys(rows).length===journal.length+1)
-  let sum=plan.start,cursor=0,kind='next'
+  let sum=plan.start,cursor=0,kind='next',pendingError
   const trace=[]
   let request=null
   for(let id=0;id<=journal.length;id++){
@@ -70,13 +71,23 @@ export function replayForAwait(artifact,journal){
     trace.push(kind==='body'?['body',cursor]:kind)
     if(id===journal.length)break
     need(rows[id]&&Object.hasOwn(rows[id],'value'))
-    const row=dataRecord(rows[id].value,['id','value'])
-    need(row.id===id&&(kind==='body'?small(row.value):row.value===null))
+    const row=dataRecord(rows[id].value,['id','value'],['id','reject'])
+    const rejected=Object.hasOwn(row,'reject')
+    need(row.id===id&&(rejected?typeof row.reject==='string'&&row.reject.length<=80:
+      kind==='body'?small(row.value):row.value===null))
     request=null
-    if(kind==='close')kind=null
+    if(rejected){
+      // AsyncIteratorClose awaits return even for an outstanding throw.
+      // A rejected return replaces break, not the original throw.
+      if(pendingError===undefined)pendingError=row.reject
+      kind=kind==='body'?'close':null
+    }
+    else if(kind==='close')kind=null
     else if(kind==='next')kind=cursor===2?null:(cursor++,'body')
     else if(row.value===plan.stop)kind='close'
     else {sum+=row.value;kind='next'}
   }
-  return {request,result:kind===null?sum:null,trace}
+  const finished=kind===null
+  return {request,result:finished&&pendingError===undefined?sum:null,
+    ...(finished&&pendingError!==undefined?{error:pendingError}:{}),trace}
 }

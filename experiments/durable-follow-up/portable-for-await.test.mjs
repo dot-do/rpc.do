@@ -54,3 +54,38 @@ test('actual bounded for-await lowering, native serial acquisition and awaited e
   assert.throws(()=>replayForAwait(plan,[{id:0,value:null},{id:1,value:null}]))
   assert.deepEqual(replayForAwait(JSON.parse(JSON.stringify(plan)),[]),replayForAwait(plan,[]))
 })
+
+test('async close rejects break, original body throw wins, rejected next does not close',async()=>{
+  const cases=[
+    {replies:[null,0,'close error'], trace:['next',['body',1],'close'], error:'close error'},
+    {replies:[null,'body error','close error'], trace:['next',['body',1],'close'], error:'body error'},
+    {replies:['next error'],trace:['next'],error:'next error'},
+  ]
+  for(const {replies,trace,error} of cases){
+    const observed=[]
+    let cursor=0
+    const read=()=>{const v=replies[cursor++];if(typeof v==='string')throw v;return v}
+    const fixture=()=>({
+      [Symbol.asyncIterator](){return this},
+      async next(){observed.push('next');read();return {value:1,done:false}},
+      async return(){observed.push('close');read();return {done:true}},
+    })
+    const pause=async item=>{observed.push(['body',item]);return read()}
+    let nativeError
+    try {
+      for await(const item of fixture()) if(await pause(item)===0)break
+    } catch(e){nativeError=e}
+    assert.equal(nativeError,error)
+    assert.deepEqual(observed,trace)
+    const plan=lowerForAwait(source)
+    const journal=replies.map((value,id)=>typeof value==='string'?{id,reject:value}:{id,value})
+    const state=replayForAwait(plan,journal)
+    assert.deepEqual(state,{request:null,result:null,error,trace})
+    if(journal.length===3){
+      const waiting=replayForAwait(plan,journal.slice(0,2))
+      assert.equal(waiting.request.kind,'close')
+      assert.equal(waiting.result,null)
+      assert.equal(waiting.error,undefined)
+    }
+  }
+})
