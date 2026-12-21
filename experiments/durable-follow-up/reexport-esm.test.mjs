@@ -1,3 +1,4 @@
+import { lowerLinkedModuleEnvelope, runLinkedModuleEnvelope, createLinkedModuleStepper, requiredLinkedEnvelopeCapability, describeLinkedModuleCapability, replayLinkedModulePrefix, linkedReplayWitnessFormat, linkedSyncOpenFormat, linkedEnvelopeFormat } from './linked-module-envelope.mjs'
 import { execFileSync } from 'node:child_process'
 import { readFileSync, readdirSync } from 'node:fs'
 import { fileURLToPath } from 'node:url'
@@ -83,6 +84,7 @@ test('cyclic re-export preserves explicit precedence and defining-cell identity 
     'cycle-tdz': { status: 'ReferenceError', trace: [] },
   }
   const compile = (src) => compileStaticGraph(src, './entry.js', { reexports: true })
+  const lower = (src) => lowerLinkedModuleEnvelope(compileStaticGraph(src, './entry.js', { namespaces: true }), { syncOpen: true })
   const successful = [], rejected = [], effects = []
   for (const [name, expected] of Object.entries(cases)) {
     const native = JSON.parse(execFileSync('node',
@@ -95,6 +97,7 @@ test('cyclic re-export preserves explicit precedence and defining-cell identity 
       // Both source compilation and receiver-side portable source admission
       // reject before any module can evaluate, even when a star has that name.
       assert.throws(() => compile(src), /Missing named export/)
+      assert.throws(() => lower(src), /Missing named export/)
       const admitted = compile(fixture('cycle-precedence'))
       const forged = structuredClone(admitted)
       forged.modules.find(({ url }) => url === './barrel.js').exports.find(([kind]) => kind === 'indirect')[2] = './barrel.js'
@@ -105,12 +108,28 @@ test('cyclic re-export preserves explicit precedence and defining-cell identity 
       const plan = compile(src)
       assert.deepEqual(runStaticGraph(plan), expected)
       assert.deepEqual(runStaticGraph(JSON.parse(JSON.stringify(plan))), expected)
-      successful.push({ plan, expected })
+      const envelope = lower(src)
+      assert.equal(requiredLinkedEnvelopeCapability(envelope), linkedSyncOpenFormat)
+      assert.equal(describeLinkedModuleCapability(envelope).family, 'sync-open-scc')
+      assert.deepEqual(runLinkedModuleEnvelope(envelope), expected)
+      const machine = createLinkedModuleStepper(envelope), first = machine.step()
+      assert.deepEqual(replayLinkedModulePrefix(envelope, { format: linkedReplayWitnessFormat, envelope, prefix: [] }).next, first)
+      assert.equal(first.after.modules.find(({ url }) => url === './left.js').cycleRoot, './barrel.js')
+      assert.throws(() => createLinkedModuleStepper({ ...envelope, format: linkedEnvelopeFormat }), /closed two-module SCC/)
+      const forged = structuredClone(envelope)
+      forged.modules.find(({ url }) => url === './right.js').steps.push(['pause', 1])
+      assert.throws(() => createLinkedModuleStepper(forged), /requires synchronous evaluation/)
+      rejected.push(forged)
+      const falseCycle = structuredClone(envelope)
+      falseCycle.modules.find(({ url }) => url === './left.js').requests = []
+      assert.throws(() => requiredLinkedEnvelopeCapability(falseCycle), /Expected one reachable bounded open synchronous SCC/)
+      successful.push({ plan, envelope, expected })
     }
   }
   class Endpoint extends RpcTarget {
+    capabilities() { return [reexportGraphFormat, linkedSyncOpenFormat] }
     run(plan) {
-      const result = runStaticGraph(plan)
+      const result = plan.format === linkedSyncOpenFormat ? runLinkedModuleEnvelope(plan) : runStaticGraph(plan)
       effects.push(...result.trace)
       return result
     }
@@ -122,8 +141,12 @@ test('cyclic re-export preserves explicit precedence and defining-cell identity 
   }
   try {
     const rpc = RPC(http('https://fixture.invalid/cyclic-reexport'))
-    for (const bad of rejected) await assert.rejects(async () => rpc.run(bad), /Missing named export/)
+    assert.deepEqual(await rpc.capabilities(), [reexportGraphFormat, linkedSyncOpenFormat])
+    for (const bad of rejected) await assert.rejects(async () => rpc.run(bad), /Missing named export|requires synchronous evaluation/)
     assert.deepEqual(effects, [])
-    for (const { plan, expected } of successful) assert.deepEqual(await rpc.run(plan), expected)
+    for (const { plan, envelope, expected } of successful) {
+      assert.deepEqual(await rpc.run(plan), expected)
+      assert.deepEqual(await rpc.run(envelope), expected)
+    }
   } finally { globalThis.fetch = fetch }
 })
