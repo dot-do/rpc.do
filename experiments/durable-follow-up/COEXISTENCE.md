@@ -1726,3 +1726,16 @@ trace and leaves the final exported value equal. Both arms must validate:
 unknown source callee and a forged return-type mismatch fail before
 stepping or publishing. Prior conditional, paired, and ordinary plans stay
 byte-identical with unchanged projected outcomes in the same local batch.
+
+### Sparse spread into strict defaults and unmapped arguments
+
+Pins `a662ecb5de1c62fa94d4055b2cb75fdd97ecbf7a` and
+`b10da6b9fb4220e66d030ce5504a8a0e5cf8333d`. The local receiver lowers
+unchanged checked TypeScript emission and compares projected output against
+a separately authored strict native control. Sparse spread yields present
+undefined argument slots, omission leaves slots absent, explicit null
+skips defaults, and the second default sees the first parameter's default
+before the parameter is overwritten. Neither that overwrite nor a changed
+write value modifies the original argument slots. Legacy owned spread and
+Array.values results are identical in the same batch. No raw arguments
+object, cursor, callable, or array identity crosses the wire.

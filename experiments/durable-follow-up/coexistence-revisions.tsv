@@ -1720,3 +1720,10 @@ rpc	6739d92fd781640a893fd6dfe9e69e7b63480565	experiments/durable-follow-up/bound
 rpc	6739d92fd781640a893fd6dfe9e69e7b63480565	experiments/durable-follow-up/lexical-callable-fixtures/expression-call/entry.mjs	expression-call-wire/lexical-callable-fixtures/expression-call/entry.mjs
 rpc	6739d92fd781640a893fd6dfe9e69e7b63480565	experiments/durable-follow-up/lexical-callable-fixtures/expression-call/side.mjs	expression-call-wire/lexical-callable-fixtures/expression-call/side.mjs
 rpc	6739d92fd781640a893fd6dfe9e69e7b63480565	experiments/durable-follow-up/lexical-callable-fixtures/expression-call/native.mjs	expression-call-wire/lexical-callable-fixtures/expression-call/native.mjs
+rpc	a662ecb5de1c62fa94d4055b2cb75fdd97ecbf7a	experiments/durable-follow-up/portable-array-spread.mjs	default-spread-wire/portable-array-spread.mjs
+rpc	a662ecb5de1c62fa94d4055b2cb75fdd97ecbf7a	experiments/durable-follow-up/portable-array-cursor.mjs	default-spread-wire/portable-array-cursor.mjs
+rpc	a662ecb5de1c62fa94d4055b2cb75fdd97ecbf7a	experiments/durable-follow-up/portable-helper-location.mjs	default-spread-wire/portable-helper-location.mjs
+rpc	a662ecb5de1c62fa94d4055b2cb75fdd97ecbf7a	experiments/durable-follow-up/portable-completion.mjs	default-spread-wire/portable-completion.mjs
+rpc	a662ecb5de1c62fa94d4055b2cb75fdd97ecbf7a	experiments/durable-follow-up/portable-operators.mjs	default-spread-wire/portable-operators.mjs
+rpc	b10da6b9fb4220e66d030ce5504a8a0e5cf8333d	experiments/durable-follow-up/portable-ts.mjs	default-spread-wire/portable-ts.mjs
+rpc	b10da6b9fb4220e66d030ce5504a8a0e5cf8333d	experiments/durable-follow-up/portable-esm.mjs	default-spread-wire/portable-esm.mjs

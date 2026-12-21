@@ -13514,3 +13514,93 @@ test('typed call trees compose lazy branches and nested call operands on the pin
     assert.deepEqual(published,['original','modified','conditional-call','paired-calls','ordinary'])
   }finally{globalThis.fetch=save}
 })
+
+test('strict argument spread applies defaults without mutating original argument slots over wire',async()=>{
+  const runtime=await load('default-spread-wire/portable-array-spread.mjs')
+  const older=await load('argument-spread-wire/portable-array-spread.mjs')
+  const {emitTypeScriptModuleArtifact}=await load('default-spread-wire/portable-ts.mjs')
+  const typed=`import type { Args, Slot } from "./types.js";
+    export function run(): unknown[][] {
+      function collect(a: Slot = 2, b: Slot = a as number + 3, ...tail: Slot[]): unknown[] {
+        const prior = arguments[0];
+        a = 8;
+        return [prior, arguments[0], b, tail.length, 0 in tail, tail[0] === undefined,
+          tail[1] === null, arguments.length, 0 in arguments, a];
+      }
+      const sparse: Args = [, , , null], nulls: Args = [null, null, , null];
+      return [collect(...sparse), collect(...nulls), collect()];
+    }`
+  const emit=source=>{
+    const {entry,javascript}=emitTypeScriptModuleArtifact({
+      './state.ts':'export {};','./types.ts':'export type Slot = number | null | undefined; export type Args = [a?: Slot, b?: Slot, ...rest: Slot[]];',
+      './entry.ts':source,
+    }).moduleArtifact
+    assert.deepEqual(Object.keys(javascript),['./entry.js'])
+    return javascript[entry]
+  }
+  const plan=runtime.lowerDefaultsFromSpread(emit(typed))
+  const alt=runtime.lowerDefaultsFromSpread(emit(typed.replace('a = 8','a = 9')))
+  assert.notDeepEqual(plan,alt)
+  assert.throws(()=>emit(typed.replace('a as number + 3','a + 3')),
+    error=>error.phase==='typecheck'&&error.codes.includes(18047))
+  assert.throws(()=>runtime.runDefaultsFromSpread({...plan,first:null}),/Outside/)
+  const old=older.lowerArgumentSpread(`export async function run(){
+    const collect=(...args)=>args;const source=[,null,6],alias=source;
+    const result=collect((alias[2]=await pause('lead')),...source,(alias.push(8),9));
+    return [result.length,result[0],1 in result,result[1]===undefined,result[2]===null,result[3],result[4],source.length,source[3]];
+  }`)
+  const iterator=older.lowerLiveArrayIterator(`export async function run(){
+    const source=[4,,6],alias=source;const it=source.values();const first=it.next().value;
+    const length=await pause("length");alias.length=length;alias.push(9);
+    const a=it.next(),b=it.next(),c=it.next();alias.push(8);const later=it.next();
+    return [first,a.value,a.done,b.value,b.done,c.value,c.done,later.value,later.done];
+  }`)
+  const registrations=new Map([['original',plan],['alternate',alt],['spread',old],['iterator',iterator]])
+  const published=[]
+  class Endpoint extends RpcTarget{
+    run(owner,format,submitted,...extra){
+      const artifact=registrations.get(owner)
+      assert.equal(extra.length,0,'no caller arguments object or cursor')
+      assert(artifact&&artifact.format===format,'wrong default spread reader')
+      assert.deepEqual(submitted,artifact,'wrong registered default spread artifact')
+      let output
+      if(owner==='spread'){
+        const frame=runtime.beginArgumentSpread(artifact),reply={id:frame.request.id,value:15}
+        output=runtime.finishArgumentSpread(artifact,frame,reply)
+        assert.deepEqual(output,older.finishArgumentSpread(artifact,older.beginArgumentSpread(artifact),reply))
+      }else if(owner==='iterator'){
+        const frame=runtime.beginLiveArrayIterator(artifact),reply={id:frame.request.id,value:2}
+        output=runtime.finishLiveArrayIterator(artifact,frame,reply)
+        assert.deepEqual(output,older.finishLiveArrayIterator(artifact,older.beginLiveArrayIterator(artifact),reply))
+      }else output=runtime.runDefaultsFromSpread(artifact)
+      published.push(owner)
+      return output
+    }
+  }
+  const {execFileSync}=await import('node:child_process')
+  const expected=JSON.parse(execFileSync('node',['--max-old-space-size=32','--input-type=module','-e',
+    "function cases(write){function collect(a=2,b=a+3,...tail){const prior=arguments[0];a=write;return [prior,arguments[0],b,tail.length,0 in tail,tail[0]===undefined,tail[1]===null,arguments.length,0 in arguments,a]}return [collect(...[,,,null]),collect(...[null,null,,null]),collect()].map(row=>row.map(item=>item===undefined?{kind:'undefined'}:item))} console.log(JSON.stringify([cases(8),cases(9)]))"],
+    {timeout:2000,maxBuffer:8192,encoding:'utf8',env:{PATH:process.env.PATH}}))
+  const saved=globalThis.fetch,endpoint=new Endpoint();let requests=0
+  globalThis.fetch=(url,init)=>{requests++;return newHttpBatchRpcResponse(new Request(url,init),endpoint)}
+  try{
+    const rpc=RPC(http('https://fixture.invalid/strict-sparse-defaults'))
+    await assert.rejects(async()=>rpc.run('original',old.format,plan),/wrong default spread reader/)
+    await assert.rejects(async()=>rpc.run('original',plan.format,alt),/wrong registered default spread artifact/)
+    await assert.rejects(async()=>rpc.run('original',plan.format,plan,[null]),/no caller arguments object or cursor/)
+    assert.deepEqual(published,[])
+    const before=requests
+    const result=copy(await Promise.all([...registrations].map(([name,artifact])=>rpc.run(name,artifact.format,artifact))))
+    assert.equal(requests-before,1)
+    assert.deepEqual(result.slice(0,2),expected)
+    const undef={kind:'undefined'}
+    assert.deepEqual(result[0],[
+      [undef,undef,5,2,true,true,true,4,true,8],
+      [null,null,null,2,true,true,true,4,true,8],
+      [undef,undef,5,0,false,true,false,0,false,8],
+    ])
+    assert.deepEqual(result[2],[5,15,true,true,true,15,9,4,8])
+    assert.deepEqual(result[3],[4,undef,false,9,false,undef,true,undef,true])
+    assert.deepEqual(published,[...registrations.keys()])
+  }finally{globalThis.fetch=saved}
+})
