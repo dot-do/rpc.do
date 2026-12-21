@@ -20236,3 +20236,121 @@ test('independent translation diagnostics are distinct from actual local wire ad
     assert.deepEqual(events.slice(-2),['wire','run:ordinary'])
   }finally{globalThis.fetch=saved}
 })
+
+test('independent abrupt witness checks the throw masked by cleanup over local wire',async()=>{
+  const {compileNamespaceSourceMapping:compile}=await load('ordinary-abrupt-wire/linked-source-manifest.mjs')
+  const reader=await load('ordinary-abrupt-wire/linked-module-envelope.mjs')
+  const {createOrdinaryTranslationWitness:derive,verifyOrdinaryTranslationWitness:verify,projectOrdinaryTranslationSource:sourceProjection,projectOrdinaryTranslationTarget:targetProjection}=
+    await load('ordinary-abrupt-wire/ordinary-translation-witness.mjs')
+  const entry='./entry.mjs',selector={module:entry,binding:'f'},dir='ordinary-abrupt-wire/lexical-callable-fixtures/ordinary-witness-abrupt'
+  const read=path=>Object.fromEntries([entry,'./side.mjs'].map(name=>[name,readFileSync(resolve(root,path,name),'utf8')]))
+  const source=read(dir),paired=compile(source,entry),witness=copy(derive(source[entry],paired.envelope,selector))
+  assert.equal(witness.format,'portable-ordinary-translation/2')
+  const left=sourceProjection(source[entry],selector),right=targetProjection(paired.envelope,selector)
+  assert.equal(left.children[1].rule,'TryThrowFinallyReturn')
+  assert.deepEqual(right.tree.children[1].children.map(({op,type})=>[op,type]),[['throw-number','completion'],['choose','number']])
+  const changedSource={...source,[entry]:source[entry].replace('throw prior + 10','throw prior + 11')}
+  const changed=compile(changedSource,entry)
+  const changedWitness=copy(derive(changedSource[entry],changed.envelope,selector))
+  assert.notDeepEqual(changed.envelope,paired.envelope)
+  assert.equal(changed.manifest.capability,paired.manifest.capability)
+  const previous=await load('ordinary-witness-wire/linked-source-manifest.mjs')
+  const priorSources=read('ordinary-witness-wire/lexical-callable-fixtures/ordinary-witness')
+  const prior=previous.compileNamespaceSourceMapping(priorSources,entry)
+  assert.equal(JSON.stringify(compile(priorSources,entry)),JSON.stringify(prior))
+  const first=await load('ordinary-witness-wire/ordinary-translation-witness.mjs')
+  const priorWitness=first.createOrdinaryTranslationWitness(priorSources[entry],prior.envelope,selector)
+  assert.equal(priorWitness.format,'portable-ordinary-translation/1')
+  assert.equal(JSON.stringify(derive(priorSources[entry],prior.envelope,selector)),JSON.stringify(priorWitness))
+  const options={exportRead:{module:entry,export:'latest',cell:entry+':latest',type:'number'}}
+  const events=[]
+  const records=new Map([['ordinary',paired],['prior-v1',prior]])
+  const registry=createRegisteredArtifacts([...records].map(([owner,record])=>({
+    owner,artifact:record.envelope,profile:record.envelope.format,run(artifact){
+      events.push('run:'+owner)
+      const machine=reader.createLinkedModuleStepper(artifact,options),journal=[]
+      for(let step;(step=machine.step());)journal.push(step)
+      const result=machine.result()
+      if(owner==='ordinary'){
+        const calls=journal.flatMap(record=>record.signals.filter(signal=>signal.kind==='bounded-ordinary-call'))
+        assert.deepEqual(calls.map(call=>call.events.filter(([op])=>['initialize-local','throw-number','enter-finally','return-finally'].includes(op))),
+          [0,3].map(n=>[['initialize-local',entry+':f','prior',n+2],['throw-number',entry+':f',n+12],
+            ['enter-finally',entry+':f',{kind:'throw',reason:'number',value:n+12}],['return-finally',entry+':f',n<3?7:12]]))
+        const receipt={format:reader.linkedReplayWitnessFormat,envelope:artifact,prefix:copy(journal)}
+        assert.deepEqual(reader.replayLinkedModulePrefix(artifact,receipt,options).result,result)
+        const badReceipt=copy(receipt)
+        const event=badReceipt.prefix.flatMap(step=>step.signals).find(signal=>signal.kind==='bounded-ordinary-call')
+          .events.find(([op])=>op==='enter-finally')
+        event[2].value++
+        assert.throws(()=>reader.replayLinkedModulePrefix(artifact,badReceipt,options),/prefix mismatch/)
+      }
+      return {trace:result.trace.map(([,value])=>value),latest:result.output.value}
+    },
+  })))
+  const check=(body,artifact,reported)=>{
+    const outcome=verify(body,artifact,selector,reported)
+    events.push('checked')
+    return outcome
+  }
+  class Endpoint extends RpcTarget{
+    run(owner,profile,plan,...extra){
+      assert.equal(extra.length,0,'witness is not wire authority')
+      const canonical=records.get(owner)
+      assert(canonical?.manifest.capability===profile,'wrong registered declaration capability')
+      return registry.run(owner,plan.format,plan)
+    }
+  }
+  const saved=globalThis.fetch,endpoint=new Endpoint();let requests=0
+  globalThis.fetch=(url,init)=>{requests++;events.push('wire');return newHttpBatchRpcResponse(new Request(url,init),endpoint)}
+  try{
+    const rpc=RPC(http('https://fixture.invalid/ordinary-abrupt-diagnostic'))
+    const submitChecked=(owner,body,plan,capability,reported)=>{
+      assert.deepEqual(check(body,plan,reported),reported)
+      return rpc.run(owner,capability,plan)
+    }
+    const badWitness=copy(witness)
+    badWitness.rows.find(row=>row.type==='boolean').type='number'
+    const wrongTarget=copy(paired.envelope)
+    const tree=wrongTarget.modules.find(module=>module.url===entry).steps[witness.instruction][2][1][3]
+    ;[tree[1],tree[2]]=[tree[2],tree[1]]
+    assert.throws(()=>submitChecked('ordinary',source[entry],paired.envelope,paired.manifest.capability,badWitness),/witness mismatch/)
+    assert.throws(()=>submitChecked('ordinary',source[entry],wrongTarget,paired.manifest.capability,witness),/target relation mismatch/)
+    assert.throws(()=>submitChecked('ordinary',source[entry].replace('n < 3','n + 3'),paired.envelope,
+      paired.manifest.capability,witness),/conditional premises/)
+    assert.throws(()=>submitChecked('ordinary',source[entry],changed.envelope,changed.manifest.capability,witness),/target relation mismatch/)
+    assert.throws(()=>submitChecked('ordinary',changedSource[entry],changed.envelope,changed.manifest.capability,witness),/witness mismatch/)
+    assert.throws(()=>submitChecked('ordinary',source[entry].replace('throw prior','return prior'),paired.envelope,
+      paired.manifest.capability,witness),/numeric throw and finally return/)
+    assert.equal(requests,0)
+    assert.deepEqual(events,[])
+    const jobs=[
+      submitChecked('ordinary',source[entry],paired.envelope,paired.manifest.capability,witness),
+      rpc.run('prior-v1',prior.manifest.capability,prior.envelope),
+    ]
+    assert.deepEqual(events,['checked'])
+    const rejected=[
+      assert.rejects(async()=>submitChecked('ordinary',changedSource[entry],changed.envelope,changed.manifest.capability,changedWitness),
+        /artifact differs from receiver registration/),
+      assert.rejects(async()=>rpc.run('ordinary',paired.manifest.capability,paired.envelope,witness),/not wire authority/),
+    ]
+    const [wire]=await Promise.all([Promise.all(jobs),Promise.all(rejected)])
+    assert.equal(requests,1)
+    assert.deepEqual(events,['checked','checked','wire','run:ordinary','run:prior-v1'])
+    const {execFileSync}=await import('node:child_process')
+    const result=JSON.parse(execFileSync('node',['--max-old-space-size=32',resolve(root,dir,'native.mjs'),'entry'],
+      {timeout:2000,maxBuffer:8192,env:{PATH:process.env.PATH}}))
+    assert.deepEqual(copy(wire),[result,result])
+    const alternative=reader.runLinkedModuleEnvelope(changed.envelope,options)
+    assert.deepEqual({trace:alternative.trace.map(([,value])=>value),latest:alternative.output.value},result)
+    const nativeHiddenChange=n=>{
+      const prior=n+2
+      try{throw prior+11}finally{return n<3?prior+5:prior+7}
+    }
+    assert.deepEqual([nativeHiddenChange(0),nativeHiddenChange(3)],[result.trace.at(-1),result.latest])
+    assert.deepEqual(result,{trace:[9,7],latest:12})
+    // Same receiver reads the exact registered plan without a witness. The
+    // diagnostic is explicit and out-of-band, not a default wire check.
+    assert.deepEqual(copy(await rpc.run('ordinary',paired.manifest.capability,paired.envelope)),result)
+    assert.deepEqual(events.slice(-2),['wire','run:ordinary'])
+  }finally{globalThis.fetch=saved}
+})
