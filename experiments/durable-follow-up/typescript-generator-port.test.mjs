@@ -1760,3 +1760,57 @@ test('unchanged typed descriptor redefinition uses SameValue and distinguishes O
     assert.throws(() => lowerRedefinition(emit(typed('undefined', '-0', true))), /Outside/)
   }, 'portable-accessor.mjs')
 })
+
+test('typed own-key order sorts only array indices and projects symbol identity as strings', async () => {
+  await withGenerator('39bbc640eb6f065c6aef61028bf8f161f669f95c', ({ lowerOwnKeys, runOwnKeys }) => {
+    const typed = key => `
+      import type { Result } from "./types.js";
+      export function run(): Result {
+        const a: symbol = Symbol("same"), b: symbol = Symbol("same"),
+          c: symbol = Symbol.for("same"), d: symbol = Symbol.for("${key}");
+        const o: object = {};
+        Object.defineProperty(o, "z", { value: 0, enumerable: true });
+        Object.defineProperty(o, a, { value: 0, enumerable: true });
+        Object.defineProperty(o, "10", { value: 0, enumerable: true });
+        Object.defineProperty(o, "01", { value: 0, enumerable: true });
+        Object.defineProperty(o, b, { value: 0, enumerable: true });
+        Object.defineProperty(o, "2", { value: 0, enumerable: false });
+        Object.defineProperty(o, c, { value: 0, enumerable: true });
+        Object.defineProperty(o, "4294967295", { value: 0, enumerable: true });
+        Object.defineProperty(o, "4294967294", { value: 0, enumerable: true });
+        return [Object.getOwnPropertyNames(o), Object.keys(o),
+          Reflect.ownKeys(o).map(k => k === a ? "a" : k === b ? "b" : k === c ? "c" : k), c === d];
+      }`
+    const emit = source => {
+      const { entry, javascript } = clone(emitTypeScriptModuleArtifact({
+        './state.ts': 'export {};',
+        './types.ts': 'export type Result = [string[], string[], (string | symbol)[], boolean];',
+        './entry.ts': source,
+      }).moduleArtifact)
+      assert.deepEqual(Object.keys(javascript), ['./entry.js'])
+      assert.match(javascript[entry], /Reflect\.ownKeys\(o\)\.map/)
+      assert.doesNotMatch(javascript[entry], /import|Result|: symbol|: object/)
+      return javascript[entry]
+    }
+    for (const key of ['same', 'other']) {
+      const a = Symbol('same'), b = Symbol('same'), c = Symbol.for('same'), d = Symbol.for(key)
+      const o = {}
+      for (const [name, enumerable] of [['z', true], [a, true], ['10', true], ['01', true], [b, true],
+        ['2', false], [c, true], ['4294967295', true], ['4294967294', true]]) {
+        Object.defineProperty(o, name, { value: 0, enumerable })
+      }
+      const expected = [Object.getOwnPropertyNames(o), Object.keys(o),
+        Reflect.ownKeys(o).map(k => k === a ? 'a' : k === b ? 'b' : k === c ? 'c' : k), c === d]
+      const actual = runOwnKeys(clone(lowerOwnKeys(emit(typed(key)))))
+      assert.deepEqual(actual, expected)
+      assert.deepEqual(actual, [
+        ['2', '10', '4294967294', 'z', '01', '4294967295'],
+        ['10', '4294967294', 'z', '01', '4294967295'],
+        ['2', '10', '4294967294', 'z', '01', '4294967295', 'a', 'b', 'c'], key === 'same',
+      ])
+    }
+    assert.throws(() => emit(typed('same').replace('o, "01"', 'o, {}')),
+      error => error.phase === 'typecheck' && error.codes.includes(2345))
+    assert.throws(() => lowerOwnKeys(emit(typed('same').replace('o, "01"', 'o, "10"'))), /Outside/)
+  }, 'portable-accessor.mjs')
+})
