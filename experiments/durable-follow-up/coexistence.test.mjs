@@ -24861,3 +24861,105 @@ test('deferred condensation reverses lexical readiness by root over mixed wire',
     assert.deepEqual(ran,[...lanes.keys()])
   }finally{globalThis.fetch=saved}
 })
+
+test('active eager/deferred join attaches a second parent before shared leaf publication over mixed wire',async()=>{
+  const reader=await load('intrinsic-active38-wire/linked-module-envelope.mjs')
+  const {compileStaticGraph:compile}=await load('intrinsic-active38-wire/static-esm-graph.mjs')
+  const oldReader=await load('intrinsic-cond37-wire/linked-module-envelope.mjs')
+  const {compileStaticGraph:compileOld}=await load('intrinsic-cond37-wire/static-esm-graph.mjs')
+  const entry='./entry.mjs',target='./deferred.mjs',dir='intrinsic-active38-wire/dynamic-esm-fixtures/eager-deferred'
+  const op=id=>({exportRead:{module:id,export:'latest',cell:id+':latest',type:'number'}})
+  const read=(path,names)=>Object.fromEntries(names.map(name=>['./'+name+'.mjs',readFileSync(resolve(root,path,name+'.mjs'),'utf8')]))
+  const options={dynamic:'eager-deferred-intrinsic'}
+  const capture=(runtime,compiler,source,entry,options,port)=>{
+    const envelope=runtime.lowerLinkedModuleEnvelope(compiler(source,entry,options))
+    const machine=runtime.createLinkedModuleStepper(envelope,port),prefix=[]
+    for(let step;(step=machine.step());)prefix.push(step)
+    return {plan:{descriptor:runtime.describeLinkedModuleCapability(envelope),envelope},result:machine.result(),port,
+      witness:{format:runtime.linkedReplayWitnessFormat,envelope,prefix:copy(prefix)}}
+  }
+  const priorSource=read('intrinsic-cond37-wire/lexical-callable-fixtures/intrinsic-condensation/rootsuccess',['deferred','importleft','importright','entry','left','right','external'])
+  const priorOptions={dynamic:'intrinsic-condensation'}
+  const prior=capture(reader,compile,priorSource,target,priorOptions,op(target))
+  assert.equal(JSON.stringify(prior),JSON.stringify(capture(oldReader,compileOld,priorSource,target,priorOptions,op(target))))
+  const {execFileSync}=await import('node:child_process')
+  const lanes=new Map()
+  for(const mode of ['success','failure']){
+    const source=read(dir+'/'+mode,['entry','eager','requester','target','relay','leaf'])
+    const lane=capture(reader,compile,source,entry,options,op(entry)),success=mode==='success'
+    assert.equal(lane.plan.descriptor.capability,'portable-linked-module-eager-deferred-intrinsic-dag/1')
+    assert.equal(lane.plan.descriptor.deferredIntrinsicDag.eagerRoot,'./eager.mjs')
+    const prefix=lane.witness.prefix,signals=prefix.flatMap(step=>step.signals)
+    assert.equal(prefix[0].after.modules.find(module=>module.url==='./leaf.mjs').status,'intrinsic-import-await')
+    assert.equal(prefix[0].after.modules.find(module=>module.url==='./target.mjs').status,'unstarted')
+    const attached=prefix.find(step=>step.job.kind==='import-start')
+    assert(attached.signals.some(signal=>signal.kind==='intrinsic-import-dag-step'&&signal.transitions.some(row=>
+      row[0]==='parent'&&row[1]==='./relay.mjs'&&row[2]==='./target.mjs')))
+    assert.equal(attached.after.modules.find(module=>module.url==='./leaf.mjs').status,'intrinsic-import-await')
+    const keys=['./eager.mjs:visible','./target.mjs:value']
+    assert.deepEqual(keys.map(id=>attached.after.cells.find(cell=>cell.id===id).contents.kind),['uninitialized','uninitialized'])
+    assert.deepEqual(attached.after.namespaces,[])
+    assert.equal(lane.result.trace.filter(([id])=>id==='./leaf.mjs').length,1)
+    const final=prefix.at(-1).after,visible=keys.map(id=>final.cells.find(cell=>cell.id===id).contents)
+    const settled=signals.filter(signal=>signal.kind==='intrinsic-import-dag-settled')
+    assert.equal(settled.length,2)
+    assert.deepEqual(visible.map(cell=>cell.kind),success?['number','number']:['uninitialized','uninitialized'])
+    if(success)assert.deepEqual(final.namespaces.map(namespace=>namespace.module),['./target.mjs','./target.mjs'])
+    else{
+      assert(settled.every(signal=>signal.origin==='./leaf.mjs'&&signal.value===42))
+      assert.equal(lane.result.rejectionOrigin,'./leaf.mjs')
+      assert.equal(final.namespaces.length,0)
+      assert.equal(lane.result.output,undefined)
+    }
+    const native=JSON.parse(execFileSync('node',['--max-old-space-size=32',resolve(root,dir,'native.mjs'),mode],
+      {timeout:2000,maxBuffer:8192,env:{PATH:process.env.PATH}}))
+    assert.deepEqual(native,success?{trace:[20,3,6,7,30,8,8,8,21,8,true],entry:50,target:8}:
+      {trace:[20,3,21],entry:42,target:42})
+    assert.deepEqual({trace:lane.result.trace.map(([,value])=>value),entry:lane.result.output?.value??lane.result.rejection,
+      target:visible[1].value??settled.find(signal=>signal.module==='./target.mjs').value},native)
+    lane.witness.prefix=prefix.slice(0,17)
+    const checked=reader.replayLinkedModulePrefix(lane.plan.envelope,lane.witness,lane.port)
+    assert.deepEqual(checked.snapshot,lane.witness.prefix.at(-1).after)
+    assert.deepEqual(checked.next,prefix[17]??null)
+    lanes.set(mode,lane)
+  }
+  lanes.set('prior',prior)
+  const success=lanes.get('success'),failed=lanes.get('failure')
+  const wrong=copy(success.plan);wrong.descriptor.deferredIntrinsicDag.eagerRoot='./target.mjs'
+  assert.throws(()=>reader.runLinkedModuleDispatch(wrong,success.port),/descriptor mismatch/)
+  const changed=copy(success.witness)
+  changed.prefix.find(step=>step.job.kind==='import-start').job.url='./eager.mjs'
+  const host={...success.port,fixtureReply:{module:'./leaf.mjs',fulfilled:true}}
+  assert.throws(()=>reader.createLinkedModuleStepper(success.plan.envelope,host),/Invalid export read descriptor/)
+  const ran=[]
+  function bind(name,plan){
+    const lane=lanes.get(name);assert(lane)
+    assert.deepEqual(plan,lane.plan,'wrong registered eager root');return lane
+  }
+  class Endpoint extends RpcTarget{
+    run(name,plan,port){
+      const lane=bind(name,plan);assert.deepEqual(port,lane.port,'no external host receipt')
+      const value=reader.runLinkedModuleDispatch(plan,port);ran.push(name);return value
+    }
+    inspect(name,plan,witness){
+      const lane=bind(name,plan),accepted=reader.replayLinkedModulePrefix(plan.envelope,witness,lane.port)
+      return accepted.snapshot.queue.length
+    }
+  }
+  const saved=globalThis.fetch,endpoint=new Endpoint();let requests=0
+  globalThis.fetch=(url,init)=>{requests++;return newHttpBatchRpcResponse(new Request(url,init),endpoint)}
+  try{
+    const rpc=RPC(http('https://fixture.invalid/active-eager-deferred'))
+    const [results,remaining]=await Promise.all([
+      Promise.all([...lanes].map(([name,lane])=>rpc.run(name,lane.plan,lane.port))),
+      rpc.inspect('success',success.plan,success.witness),
+      assert.rejects(async()=>rpc.inspect('success',success.plan,failed.witness),/envelope mismatch/),
+      assert.rejects(async()=>rpc.inspect('success',success.plan,changed),/prefix mismatch/),
+      assert.rejects(async()=>rpc.run('success',wrong,success.port),/wrong registered eager root/),
+      assert.rejects(async()=>rpc.run('success',success.plan,host),/no external host receipt/),
+    ])
+    assert.equal(requests,1);assert.deepEqual(copy(results),[...lanes.values()].map(lane=>lane.result))
+    assert.equal(remaining,success.witness.prefix.at(-1).after.queue.length)
+    assert.deepEqual(ran,[...lanes.keys()])
+  }finally{globalThis.fetch=saved}
+})
