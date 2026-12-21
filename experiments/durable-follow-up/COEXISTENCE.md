@@ -561,3 +561,9 @@ Adoption and forwarding preserve the Module binding site without writing
 the cell. Only the owned resume writes; rejection leaves the prior cell
 and exposes no output. The adopted value 49 feeds the computed-heap
 Function through its declared port and yields the native result 57.
+
+Promise.all scalar projections 42 and 7 bind at the Module resume and feed
+Values deletion/recreation as actual declared exports. The field is absent
+while the RHS is paused, becomes present null or 7 only after success, and
+stays absent on rejection. Forged projection indices and early recreation
+snapshots are rejected before publication.

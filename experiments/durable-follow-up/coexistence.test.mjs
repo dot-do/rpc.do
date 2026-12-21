@@ -3632,3 +3632,117 @@ for(const mode of ['alias','reference','cycle','computed','adopt-computed']) tes
     assert.deepEqual(published,[...prior,expected,...bindings.map(({result})=>result)])
   }finally{globalThis.fetch=saved}
 })
+
+test('declared aggregate projection feeds deletion and paused recreation without early publication',async()=>{
+  const {execFileSync}=await import('node:child_process')
+  const {compileStaticGraph:compile}=await load('two-chord/static-esm-graph.mjs')
+  const {linkedIntrinsicBindProjectionFormat:cap,lowerLinkedModuleEnvelope:lower,createLinkedModuleStepper:stepper,
+    describeLinkedModuleCapability:describe}=await load('two-chord/linked-module-envelope.mjs')
+  const {lowerPause}=await load('stepped-function/portable-pause.mjs')
+  const {startSteppedPauseFunction:start,stepExplicitState:step}=await load('stepped-function/portable-step-state.mjs')
+  const names=['bind-all-first','bind-all-second','bind-all-reject']
+  const modules=names.map((dir)=>lower(compile(Object.fromEntries(
+    ['c','watch','sibling','m0','m1','m2','m3'].map((m)=>['./'+m+'.js',
+      readFileSync(resolve(root,'two-chord/ring-esm-fixtures',dir,m+'.js'),'utf8')])),
+    './c.js',{asyncDag:'intrinsic-bind-projection-scc',namespaces:true})))
+  const fns=[false,true].map((computed)=>lowerPause("export async function run(cell){try{const a={score:cell},b=a; delete a.score; "+
+    (computed?"b['score'] = await pause('rhs')":"b.score = await pause('rhs') && null")+
+    "; observe('score' in a); observe(a.score); await pause('after'); return a.score;}catch{return 99;}finally{observe(cell);}}",
+    {functionPort:true,settledAwait:true}))
+  const port={module:'./c.js',export:'latest',cell:'./m1.js:val',type:'number'}
+  const published=[],outputs=new Map()
+  let current
+  class Endpoint extends RpcTarget{
+    capabilities(){return [cap,'fixture-delete-recreate/1']}
+    module(plan){
+      assert.equal(describe(plan).capability,cap)
+      const m=stepper(plan,{exportRead:port}),jobs=[]
+      for(let job=m.step();job;job=m.step())jobs.push(job)
+      const result=m.result()
+      if(result.output)outputs.set(result.output.value,result.output)
+      published.push(result)
+      return {jobs,result}
+    }
+    startValue(value,computed){
+      assert(outputs.has(value),'no declared Module value')
+      const selected=outputs.get(value)
+      assert.deepEqual(selected,{...port,value})
+      const plan=fns[Number(computed)],edge=start(plan,selected.value)
+      current={plan,state:edge.checkpoint}
+      return edge
+    }
+    resume(snapshot,reply){
+      assert(current)
+      const {plan,state}=current
+      let front=step(plan,snapshot,reply)
+      assert.deepEqual(snapshot,state,'not the owned state')
+      for(let n=0;n<60&&front.kind==='continue';n++)front=step(plan,front.state)
+      if(front.kind==='complete'){
+        current=null
+        published.push(front.state.outcome)
+        return {heap:front.state.heap,result:front.state.outcome}
+      }
+      assert.equal(front.kind,'pause')
+      current.state=front.state
+      return {...front,checkpoint:front.state}
+    }
+  }
+  const saved=globalThis.fetch,endpoint=new Endpoint()
+  globalThis.fetch=(url,init)=>newHttpBatchRpcResponse(new Request(url,init),endpoint)
+  try{
+    const rpc=RPC(http('https://fixture.invalid/project-delete-recreate'))
+    assert.deepEqual(await rpc.capabilities(),[cap,'fixture-delete-recreate/1'])
+    const malformed=copy(modules[0])
+    malformed.modules.find(({url})=>url==='./m1.js').steps.find(([tag])=>tag==='promise-bind-projection-await')[4]=2
+    await assert.rejects(async()=>rpc.module(malformed),/Invalid linked intrinsic awaited binding/)
+    assert.deepEqual(published,[])
+    const results=await Promise.all(modules.map((p)=>rpc.module(p)))
+    for(const [i,{jobs,result}] of results.entries()){
+      const before=i===0?{kind:'uninitialized'}:{kind:'number',value:1}
+      const read=(j)=>j.after.cells.find(({id})=>id===port.cell).contents
+      assert.deepEqual(jobs.map(({job})=>job.kind),['start','aggregate-input','aggregate-input','resume','settle'])
+      for(const j of jobs.slice(0,3))assert.deepEqual(read(j),before)
+      assert.deepEqual(read(jobs[3]),i===2?before:{kind:'number',value:[42,7][i]})
+      assert.deepEqual(jobs[3].job.payload,i===2?undefined:[42,7])
+      const native=JSON.parse(execFileSync('node',['--max-old-space-size=32',
+        resolve(root,'two-chord/ring-esm-fixtures/native-await-binding.mjs'),names[i]],
+        {timeout:2000,maxBuffer:8192,env:{PATH:process.env.PATH}}))
+      const {trace,output,...completion}=result
+      assert.deepEqual({...completion,observed:trace.map(([,v])=>v),...(output?{latest:output.value}:{})},native)
+    }
+    await assert.rejects(async()=>rpc.startValue(1,false),/no declared Module value/)
+    const absent={id:0,field:'score',present:false}
+    for(const [i,input,computed,denied] of [[0,42,false,false],[1,7,true,false],[2,7,true,true]]){
+      const edge=await rpc.startValue(input,computed)
+      assert.equal(edge.label,'rhs')
+      assert.deepEqual(edge.checkpoint.heap.objects[0],absent)
+      assert.deepEqual(edge.checkpoint.cells,{entry:input})
+      const reply={kind:denied?'reject':'resolve',value:denied?'failure':7,step:edge.step}
+      const forged=copy(edge.checkpoint)
+      forged.heap.objects[0]={id:0,field:'score',value:null}
+      await assert.rejects(async()=>rpc.resume(forged,reply),/Outside/)
+      assert.equal(published.length,3+i)
+      let result=await rpc.resume(copy(edge.checkpoint),reply)
+      const expectedRecord=denied?absent:{id:0,field:'score',value:computed?7:null}
+      if(!denied){
+        assert.equal(result.label,'after')
+        assert.deepEqual(result.checkpoint.heap.objects[0],expectedRecord)
+        result=await rpc.resume(copy(result.checkpoint),{kind:'resolve',value:1,step:result.step})
+      }
+      const observations=[]
+      const native=async()=>{
+        try{
+          const a={score:input},b=a;delete a.score
+          if(computed)b['score']=await (denied?Promise.reject('failure'):Promise.resolve(7))
+          else b.score=await Promise.resolve(7)&&null
+          observations.push('score' in a,a.score)
+          return a.score
+        }catch{return 99}
+        finally{observations.push(input)}
+      }
+      assert.deepEqual(result.heap.objects[0],expectedRecord)
+      assert.deepEqual(result.result,{result:{kind:'return',value:await native()},observations})
+    }
+    assert.equal(published.length,6)
+  }finally{globalThis.fetch=saved}
+})
