@@ -942,3 +942,13 @@ Only Boolean comparisons, key strings, and tagged absence cross the
 wire; no Symbol, registry, or brand handles are accepted or returned.
 Independent exact registrations reject artifact swaps even though each
 artifact is valid for its own session. No host-wide registry is implied.
+
+Exact lexical callable `ec78a827` keeps two identical bodies bound to
+different immutable module cells. The second closure declaration precedes
+its cell initialization; creating it does not eagerly read the cell.
+Native matches [7,11,7] and a namespace route observes the original
+closure. Changing only the second capture under an independent
+registration yields [7,13,7]. Mutable and cross-owner captures refuse;
+source-site verification is separate and the wire rejects supplied
+mapping evidence. Prior hoisted-callable reader shares the batch, and
+no closure objects, environments, or source positions are returned.

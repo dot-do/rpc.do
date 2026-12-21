@@ -6523,3 +6523,75 @@ test('registered Symbol runs project local identity and keyFor without exporting
     assert.deepEqual(calls,['first-session','second-session'])
   }finally{globalThis.fetch=saved}
 })
+
+test('owned lexical callables capture distinct live cells and decline caller source evidence',async()=>{
+  const {execFileSync}=await import('node:child_process')
+  const {compileNamespaceSourceMapping:compile,verifyNamespaceSourceMapping:verify}=await load('lexical-wire/linked-source-manifest.mjs')
+  const {createLinkedModuleStepper:stepper,requiredLinkedEnvelopeCapability:required}=await load('lexical-wire/linked-module-envelope.mjs')
+  const olderCompiler=await load('linked-callable/static-esm-graph.mjs'),olderReader=await load('linked-callable/linked-module-envelope.mjs')
+  const dir=resolve(root,'lexical-wire/lexical-callable-fixtures')
+  const source=Object.fromEntries(['entry','a','b'].map((n)=>['./'+n+'.mjs',readFileSync(resolve(dir,n+'.mjs'),'utf8')]))
+  const entry='./entry.mjs',pair=compile(source,entry),plan=pair.envelope,profile=required(plan)
+  assert.match(profile,/\+lexical-callable$/)
+  const altered=compile({...source,'./b.mjs':source['./b.mjs'].replace('11','13')},entry)
+  assert.equal(required(altered.envelope),profile)
+  assert.deepEqual(verify(source,entry,pair).sites.filter(({kind})=>kind==='callable-capture').map(({capture})=>capture),
+    ['./a.mjs:closed','./b.mjs:closed'])
+  assert.throws(()=>compile({...source,'./a.mjs':source['./a.mjs'].replace('const','let')},entry),/immutable scalar capture/)
+  const wrong=copy(plan)
+  wrong.modules.find(({url})=>url==='./a.mjs').steps.find(([tag])=>tag==='eval-default-callable')[2][1]='./b.mjs:closed'
+  assert.throws(()=>stepper(wrong),/Invalid linked defining/)
+  const legacySources=Object.fromEntries(['entry','consumer','barrel'].map((n)=>['./'+n+'.mjs',
+    readFileSync(resolve(root,'default-callable/default-callable-fixtures/hoisted',n+'.mjs'),'utf8')]))
+  const legacy=olderReader.lowerLinkedModuleEnvelope(olderCompiler.compileStaticGraph(legacySources,entry,{defaultCallable:true}))
+  const port={module:entry,export:'answer',type:'number',cell:entry+':answer'}
+  const run=(artifact)=>{
+    const b=artifact.modules.find(({url})=>url==='./b.mjs')
+    assert(b.steps.findIndex(([tag])=>tag==='eval-default-callable')<b.steps.findIndex(([tag,key])=>tag==='init'&&key==='./b.mjs:closed'))
+    const machine=stepper(artifact,{exportRead:port}),initial=machine.snapshot()
+    const before=initial.cells.filter(({id})=>['./a.mjs:closed','./b.mjs:closed'].includes(id))
+      .map(({id,contents})=>[id,contents.kind])
+    assert.deepEqual(before,[['./a.mjs:closed','uninitialized'],['./b.mjs:closed','uninitialized']])
+    while(machine.step()){}
+    return {initial:before,...machine.result()}
+  }
+  // The source mapping is verified locally, never added to the receiver registry.
+  const runtime=createRegisteredArtifacts([['lexical',plan],['alternate',altered.envelope]].map(([owner,artifact])=>({
+    owner,profile:artifact.format,artifact,run,
+  })))
+  const sent=[]
+  let requests=0
+  class Endpoint extends RpcTarget{
+    evaluate(owner,capability,artifact,...extras){
+      assert.equal(extras.length,0,'source mapping cannot grant execution')
+      assert.equal(capability,profile,'wrong lexical callable capability')
+      const result=runtime.run(owner,artifact.format,artifact)
+      sent.push(owner)
+      return result
+    }
+    previous(){return olderReader.runLinkedModuleEnvelope(legacy)}
+  }
+  const saved=globalThis.fetch,endpoint=new Endpoint()
+  globalThis.fetch=(url,init)=>{requests++;return newHttpBatchRpcResponse(new Request(url,init),endpoint)}
+  try{
+    const rpc=RPC(http('https://fixture.invalid/owned-lexical-callable'))
+    await assert.rejects(async()=>rpc.evaluate('lexical',profile,wrong),/artifact differs/)
+    await assert.rejects(async()=>rpc.evaluate('lexical',profile,altered.envelope),/artifact differs/)
+    await assert.rejects(async()=>rpc.evaluate('lexical',legacy.format,plan),/wrong lexical callable capability/)
+    await assert.rejects(async()=>rpc.evaluate('lexical',profile,plan,pair.manifest),/source mapping cannot grant/)
+    await assert.rejects(async()=>rpc.evaluate('unregistered',profile,plan),/unregistered artifact owner/)
+    assert.deepEqual(sent,[])
+    const before=requests
+    const [a,b,c]=await Promise.all([rpc.evaluate('lexical',profile,plan),rpc.evaluate('alternate',profile,altered.envelope),rpc.previous()])
+    assert.equal(requests-before,1)
+    const native=JSON.parse(execFileSync('node',['--max-old-space-size=32',resolve(dir,'native.mjs')],
+      {timeout:2000,maxBuffer:8192,env:{PATH:process.env.PATH}}))
+    assert.deepEqual(native,{trace:[7,11,7],answer:11})
+    assert.deepEqual({trace:a.trace.map(([,v])=>v),answer:a.output.value},native)
+    assert.deepEqual({trace:b.trace.map(([,v])=>v),answer:b.output.value},{trace:[7,13,7],answer:13})
+    assert.deepEqual(a.initial,b.initial)
+    assert.deepEqual(Object.keys(a).sort(),['initial','output','status','trace'])
+    assert.deepEqual(c.trace.map(([,v])=>v),[2,7,3,4])
+    assert.deepEqual(sent,['lexical','alternate'])
+  }finally{globalThis.fetch=saved}
+})

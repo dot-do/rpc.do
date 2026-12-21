@@ -1003,3 +1003,16 @@ rpc	b05b8b7d37169eee56dc3f5f77ef5daf5c48d465	experiments/durable-follow-up/names
 rpc	f4a91fa46a75bc393d952ed260777ac9bdc783fe	experiments/durable-follow-up/portable-symbol.mjs	symbol-wire/portable-symbol.mjs
 rpc	1b4931e9399bf48ea131567ded89da6c1b746921	experiments/durable-follow-up/portable-ts.mjs	symbol-wire/portable-ts.mjs
 rpc	1b4931e9399bf48ea131567ded89da6c1b746921	experiments/durable-follow-up/portable-esm.mjs	symbol-wire/portable-esm.mjs
+rpc	ec78a827312b05c5518fe3b69dcfe8da0fc48bed	experiments/durable-follow-up/import-meta.mjs	lexical-wire/import-meta.mjs
+rpc	ec78a827312b05c5518fe3b69dcfe8da0fc48bed	experiments/durable-follow-up/json-import.mjs	lexical-wire/json-import.mjs
+rpc	ec78a827312b05c5518fe3b69dcfe8da0fc48bed	experiments/durable-follow-up/static-esm-graph.mjs	lexical-wire/static-esm-graph.mjs
+rpc	ec78a827312b05c5518fe3b69dcfe8da0fc48bed	experiments/durable-follow-up/linked-module-envelope.mjs	lexical-wire/linked-module-envelope.mjs
+rpc	ec78a827312b05c5518fe3b69dcfe8da0fc48bed	experiments/durable-follow-up/linked-source-manifest.mjs	lexical-wire/linked-source-manifest.mjs
+rpc	ec78a827312b05c5518fe3b69dcfe8da0fc48bed	experiments/durable-follow-up/module-scalar.mjs	lexical-wire/module-scalar.mjs
+rpc	ec78a827312b05c5518fe3b69dcfe8da0fc48bed	experiments/durable-follow-up/promise-reaction.mjs	lexical-wire/promise-reaction.mjs
+rpc	ec78a827312b05c5518fe3b69dcfe8da0fc48bed	experiments/durable-follow-up/settled-aggregate.mjs	lexical-wire/settled-aggregate.mjs
+rpc	ec78a827312b05c5518fe3b69dcfe8da0fc48bed	experiments/durable-follow-up/reference-scc.mjs	lexical-wire/reference-scc.mjs
+rpc	ec78a827312b05c5518fe3b69dcfe8da0fc48bed	experiments/durable-follow-up/lexical-callable-fixtures/a.mjs	lexical-wire/lexical-callable-fixtures/a.mjs
+rpc	ec78a827312b05c5518fe3b69dcfe8da0fc48bed	experiments/durable-follow-up/lexical-callable-fixtures/b.mjs	lexical-wire/lexical-callable-fixtures/b.mjs
+rpc	ec78a827312b05c5518fe3b69dcfe8da0fc48bed	experiments/durable-follow-up/lexical-callable-fixtures/entry.mjs	lexical-wire/lexical-callable-fixtures/entry.mjs
+rpc	ec78a827312b05c5518fe3b69dcfe8da0fc48bed	experiments/durable-follow-up/lexical-callable-fixtures/native.mjs	lexical-wire/lexical-callable-fixtures/native.mjs
