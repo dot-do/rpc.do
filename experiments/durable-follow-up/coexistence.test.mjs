@@ -29493,3 +29493,135 @@ test('closed intrinsic TLA bytes agree on typed causal state before mixed wire p
       .concat([['success',rejection.bytes],['rejection',success.bytes],['success',injected]]))
   }finally{globalThis.fetch=saved}
 })
+
+test('owned resumed receiver and sparse arrays agree before mixed wire publication',async()=>{
+  const pin='owned-resume82-wire',prior='abrupt-cut80-wire',fixtures=pin+'/owned-resume-program-fixtures'
+  const {compileStaticGraph}=await load(pin+'/static-esm-graph.mjs')
+  const runtime=await load(pin+'/linked-module-envelope.mjs')
+  const {createOwnedResumeProgramReference,encodeOwnedResumeProgramCut,readOwnedResumeProgramCut}=
+    await load(pin+'/owned-resume-program-cut.mjs')
+  const {inspectOwnedResumeProgramCutAdapter,runOwnedResumeProgramCut}=await load(pin+'/owned-resume-program-cut-adapter.mjs')
+  const {deriveInlineOrdinaryDiagnostic,deriveInlineAbruptDiagnostic}=await load(prior+'/inline-graphdl-certificate.mjs')
+  const {ordinaryProgramCutFormat,abruptProgramCutFormat,encodeOrdinaryProgramCut,readOrdinaryProgramCut}=await load(prior+'/ordinary-program-cut.mjs')
+  const {runOrdinaryProgramCut}=await load(prior+'/ordinary-program-cut-adapter.mjs')
+  const {readSource}=await load('inline-graphdl78-wire/contract.mjs')
+  const yamlRoot=process.env.COEXISTENCE_YAML_ROOT??resolve(import.meta.dirname,'../../node_modules/.pnpm/yaml@2.8.2/node_modules/yaml')
+  assert.equal(JSON.parse(readFileSync(resolve(yamlRoot,'package.json'),'utf8')).version,'2.8.2')
+  const {parse}=await import(pathToFileURL(resolve(yamlRoot,'dist/index.js')))
+  const entry='./entry.mjs',cell=name=>entry+':'+name
+  const port={exportRead:{module:entry,export:'withHole',cell:cell('withHole'),type:'number'}}
+  const {execFileSync}=await import('node:child_process'),{default:ts}=await import('typescript')
+  const options={strict:true,types:[],lib:['lib.es2022.d.ts'],libReplacement:false,target:ts.ScriptTarget.ES2022,
+    module:ts.ModuleKind.ESNext,moduleResolution:ts.ModuleResolutionKind.Bundler,verbatimModuleSyntax:true,erasableSyntaxOnly:true,
+    isolatedModules:true,sourceMap:true,inlineSources:true,noEmitOnError:true}
+  const records=new Map(),reader={readOwnedResumeProgramCut}
+  for(const mode of ['success','failure']){
+    const compiler=ts.createProgram([resolve(root,fixtures,mode,'typed/entry.mts')],options)
+    assert.equal(ts.version,'5.9.3')
+    assert.deepEqual(ts.getPreEmitDiagnostics(compiler),[])
+    let js
+    assert.equal(compiler.emit(undefined,(file,data)=>{if(file.endsWith('.mjs'))js=data}).emitSkipped,false)
+    assert.equal(js,readFileSync(resolve(root,fixtures,mode,'emitted/entry.mjs'),'utf8'))
+    const envelope=runtime.lowerLinkedModuleEnvelope(compileStaticGraph({[entry]:js},entry,{ownedRecords:'class-array-owned-resume'}))
+    const bytes=encodeOwnedResumeProgramCut(envelope),packet=readOwnedResumeProgramCut(bytes)
+    assert.deepEqual(packet.program,envelope)
+    const independent=createOwnedResumeProgramReference(bytes)
+    const linked=inspectOwnedResumeProgramCutAdapter(bytes,reader)
+    const direct=runtime.createLinkedModuleStepper(envelope,port),steps=[]
+    for(const phase of ['start','resume','settle']){
+      const step=independent.step()
+      assert.equal(step.job[0],phase)
+      assert(direct.step())
+      steps.push(step)
+      if(phase!=='settle'){
+        assert.throws(()=>independent.result(),/pending owned continuation/)
+        assert.throws(()=>direct.result(),/still has queued/)
+      }
+    }
+    assert.equal(independent.step(),null);assert.equal(direct.step(),null)
+    assert.deepEqual(steps,linked.steps)
+    assert.deepEqual(independent.result(),linked.outcome)
+    const [start,resume,settle]=steps,success=mode==='success'
+    assert.deepEqual(start.after,{suspended:[entry,6,1],queue:[['resume',entry,success,success?1:42]],
+      receiverField:7,arrays:[[cell('empty'),0],[cell('hole'),1]],
+      outputs:[[cell('omitted'),['uninitialized']],[cell('withHole'),['uninitialized']]],publishable:false})
+    assert.deepEqual(start.events.filter(event=>event[0]==='receiver-allocate'),[['receiver-allocate',cell('point'),1,7]])
+    assert.deepEqual(resume.after.arrays,start.after.arrays)
+    assert.equal(resume.after.receiverField,success?0:7)
+    assert.deepEqual([resume.after.publishable,settle.after.publishable],[false,success])
+    assert.deepEqual(resume.events.filter(event=>['receiver-write','member-reference','spread','call'].includes(event[0])),
+      success?[['receiver-write',cell('point'),1,'raw',0],['spread',cell('empty'),[]],['call',cell('pair'),[0],4],
+        ['spread',cell('hole'),[{kind:'undefined'}]],['call',cell('pair'),[0,{kind:'undefined'}],5],
+        ['member-reference',cell('point'),1,'size']]:[])
+    const native=JSON.parse(execFileSync('node',['--max-old-space-size=32',resolve(root,fixtures,'native.mjs'),mode],
+      {timeout:2000,maxBuffer:8192,env:{PATH:process.env.PATH}}))
+    assert.deepEqual(native.trace,success?[10,'pulse',4,5]:[10,'pulse'])
+    assert.deepEqual(linked.outcome.effects.map(effect=>effect[2]),native.trace.filter(value=>typeof value==='number'))
+    assert.deepEqual(linked.outcome,success?{status:'ok',result:native.ports.withHole,effects:linked.outcome.effects}:
+      {status:'SourceThrow',rejection:native.reason,effects:linked.outcome.effects})
+    records.set(mode,{bytes,format:packet.format,expected:linked.outcome,run:payload=>runOwnedResumeProgramCut(payload,reader)})
+  }
+  const priorReader={readOrdinaryProgramCut}
+  for(const [name,fixture,format,derive] of [
+    ['pure','choose',ordinaryProgramCutFormat,deriveInlineOrdinaryDiagnostic],
+    ['abrupt','abrupt-a',abruptProgramCutFormat,deriveInlineAbruptDiagnostic],
+  ]){
+    const yaml=readFileSync(resolve(root,prior,'inline-ordinary-fixtures',fixture+'.yaml'),'utf8')
+    const diagnostic=derive(yaml,{entry,functionName:'choose'},{parse,readSource})
+    const bytes=encodeOrdinaryProgramCut(diagnostic.envelope,format)
+    assert.equal(JSON.stringify(readOrdinaryProgramCut(bytes).program),JSON.stringify(diagnostic.envelope))
+    records.set(name,{bytes,format,expected:{result:12,effects:[['observe',7]]},run:payload=>runOrdinaryProgramCut(payload,priorReader)})
+  }
+  const intrinsic='intrinsic-cut81-wire',intrinsicDir=intrinsic+'/intrinsic-tla-program-fixtures'
+  const {compileStaticGraph:compileIntrinsic}=await load(intrinsic+'/static-esm-graph.mjs')
+  const {lowerLinkedModuleEnvelope:lowerIntrinsic}=await load(intrinsic+'/linked-module-envelope.mjs')
+  const {readIntrinsicTlaProgramCut,encodeIntrinsicTlaProgramCut,createIntrinsicTlaProgramReference}=
+    await load(intrinsic+'/intrinsic-tla-program-cut.mjs')
+  const {runIntrinsicTlaProgramCut}=await load(intrinsic+'/intrinsic-tla-program-cut-adapter.mjs')
+  const sources=Object.fromEntries([entry,'./core.mjs','./await.mjs','./side.mjs'].map(id=>
+    [id,readFileSync(resolve(root,intrinsicDir,'success',id),'utf8')]))
+  const priorTLA=encodeIntrinsicTlaProgramCut(lowerIntrinsic(compileIntrinsic(sources,entry,{asyncDag:'intrinsic-bind-scc',namespaces:true})))
+  const independentTLA=createIntrinsicTlaProgramReference(priorTLA)
+  while(independentTLA.step()){}
+  records.set('intrinsic',{bytes:priorTLA,format:readIntrinsicTlaProgramCut(priorTLA).format,expected:independentTLA.result(),
+    run:payload=>runIntrinsicTlaProgramCut(payload,{readIntrinsicTlaProgramCut})})
+  const success=records.get('success'),rejection=records.get('failure')
+  const changed=readOwnedResumeProgramCut(success.bytes)
+  changed.receipt={owner:entry,site:6,value:1}
+  const injected=new TextEncoder().encode(JSON.stringify(changed))
+  assert.throws(()=>createOwnedResumeProgramReference(injected),/Invalid owned resume Program/)
+  assert.throws(()=>runOwnedResumeProgramCut(injected,reader),/Invalid owned resume Program/)
+  const ran=[],seen=[]
+  const pack=(format,bytes)=>({format,bytes})
+  const registry=createRegisteredArtifacts([...records].map(([owner,record])=>({
+    owner,profile:record.format,artifact:pack(record.format,record.bytes),run(artifact){
+      ran.push(owner);assert.deepEqual(artifact.bytes,record.bytes);return record.run(artifact.bytes)
+    },
+  })))
+  class Endpoint extends RpcTarget{
+    run(owner,profile,bytes,...extra){
+      assert.equal(extra.length,0,'no external owned receipt')
+      assert(bytes instanceof Uint8Array)
+      seen.push([owner,bytes])
+      return registry.run(owner,profile,pack(profile,bytes))
+    }
+  }
+  const saved=globalThis.fetch,endpoint=new Endpoint();let requests=0
+  globalThis.fetch=(url,init)=>{requests++;return newHttpBatchRpcResponse(new Request(url,init),endpoint)}
+  try{
+    const rpc=RPC(http('https://fixture.invalid/registered-owned-resume-program'))
+    const [results]=await Promise.all([
+      Promise.all([...records].map(([name,record])=>rpc.run(name,record.format,record.bytes))),
+      assert.rejects(async()=>rpc.run('success',success.format,rejection.bytes),/artifact differs from receiver registration/),
+      assert.rejects(async()=>rpc.run('failure',rejection.format,success.bytes),/artifact differs from receiver registration/),
+      assert.rejects(async()=>rpc.run('success',success.format,injected),/artifact differs from receiver registration/),
+      assert.rejects(async()=>rpc.run('success',success.format,success.bytes,{owner:entry,occurrence:1,value:1}),/no external owned receipt/),
+    ])
+    assert.equal(requests,1)
+    assert.deepEqual(copy(results),[...records.values()].map(record=>record.expected))
+    assert(results.slice(0,2).every(outcome=>!Object.hasOwn(outcome,'steps')&&!Object.hasOwn(outcome,'receiverField')&&!Object.hasOwn(outcome,'arrays')&&!Object.hasOwn(outcome,'queue')))
+    assert.deepEqual(ran,[...records.keys()])
+    assert.deepEqual(seen,[...records].map(([name,record])=>[name,record.bytes])
+      .concat([['success',rejection.bytes],['failure',success.bytes],['success',injected]]))
+  }finally{globalThis.fetch=saved}
+})
