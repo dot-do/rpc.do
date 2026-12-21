@@ -2,6 +2,7 @@ import ts from 'typescript'
 import {types} from 'node:util'
 
 const format='portable-map/1'
+const objectFormat='portable-map/2'
 const need=ok=>{if(!ok)throw Error('Outside the portable Map profile')}
 const name=n=>n&&ts.isIdentifier(n)?n.text:undefined
 const int=x=>Number.isSafeInteger(x)&&x>=0&&x<=999&&!Object.is(x,-0)
@@ -32,13 +33,40 @@ export function lowerMap(source){
     need(ts.isStringLiteral(n)&&text(n.text))
     return ['string',n.text]
   }
+  const objects=[],names=new Map()
+  if(tail[0]&&ts.isVariableStatement(tail[0])){
+    const block=tail.shift()
+    need(!block.modifiers&&(block.declarationList.flags&ts.NodeFlags.BlockScoped)===ts.NodeFlags.Const)
+    for(const binding of block.declarationList.declarations){
+      const n=name(binding.name),initial=binding.initializer
+      need(n&&n!==id&&!['Map','Array','NaN'].includes(n)&&!names.has(n)&&
+        !binding.type&&!binding.exclamationToken&&initial&&objects.length<4)
+      let row
+      if(ts.isObjectLiteralExpression(initial)){
+        need(initial.properties.length===1)
+        const [prop]=initial.properties
+        need(ts.isPropertyAssignment(prop)&&name(prop.name)==='n')
+        row=['new',scalar(prop.initializer)]
+      }else{
+        const previous=names.get(name(initial))
+        need(previous!==undefined)
+        row=['alias',previous]
+      }
+      names.set(n,objects.length)
+      objects.push(row)
+    }
+  }
+  const keyOperand=n=>{
+    const ref=names.get(name(n))
+    return ref===undefined?scalar(n):['ref',ref]
+  }
   const writes=tail.map(stmt=>{
     need(ts.isExpressionStatement(stmt))
     const e=stmt.expression
     need(ts.isCallExpression(e)&&member(e.expression,id))
     const op=name(e.expression.name)
     need(op==='set'?call(e,2):op==='delete'&&call(e,1))
-    return [op,...e.arguments.map(scalar)]
+    return [op,keyOperand(e.arguments[0]),...(op==='set'?[scalar(e.arguments[1])]:[])]
   })
   need(ts.isReturnStatement(ret)&&ret.expression&&ts.isArrayLiteralExpression(ret.expression)&&
     ret.expression.elements.length>=1&&ret.expression.elements.length<=12)
@@ -50,9 +78,9 @@ export function lowerMap(source){
       return ['keys']
     }
     need(call(e,1)&&member(e.expression,id)&&['get','has'].includes(name(e.expression.name)))
-    return [name(e.expression.name),scalar(e.arguments[0])]
+    return [name(e.expression.name),keyOperand(e.arguments[0])]
   })
-  return {format,writes,reads}
+  return objects.length?{format:objectFormat,objects,writes,reads}:{format,writes,reads}
 }
 
 function fields(value,keys){
@@ -78,18 +106,35 @@ const same=(a,b)=>a===b||Number.isNaN(a)&&Number.isNaN(b)
 export function runMap(artifact){
   need(artifact&&typeof artifact==='object'&&!types.isProxy(artifact)&&
     [Object.prototype,null].includes(Object.getPrototypeOf(artifact)))
-  const [version,rawWrites,rawReads]=fields(artifact,['format','writes','reads'])
-  need(version===format)
+  const extended=Object.hasOwn(artifact,'objects')
+  const [version,rawWrites,rawReads,objects]=fields(artifact,extended?['format','writes','reads','objects']:['format','writes','reads'])
+  need(version===(extended?objectFormat:format))
+  const bindings=[]
+  let nextObject=0
+  if(extended)for(const row of array(objects,1,4)){
+    const [op,value]=array(row,2,2)
+    if(op==='new')bindings.push({id:nextObject++,n:decode(value)})
+    else{
+      need(op==='alias'&&int(value)&&value<bindings.length)
+      bindings.push(bindings[value])
+    }
+  }
+  const keyOf=row=>{
+    const [op,ref]=array(row,2,2)
+    if(op!=='ref')return decode(row)
+    need(int(ref)&&ref<bindings.length)
+    return bindings[ref]
+  }
   const writes=array(rawWrites,0,12).map(row=>{
     const args=array(row,2,3),[op,key,value]=args
     need(op==='set'?args.length===3:op==='delete'&&args.length===2)
-    return [op,decode(key),...(op==='set'?[decode(value)]:[])]
+    return [op,keyOf(key),...(op==='set'?[decode(value)]:[])]
   })
   const reads=array(rawReads,1,12).map(row=>{
     const args=array(row,1,2),[op,key]=args
     if(op==='size'||op==='keys'){need(args.length===1);return args}
     need(args.length===2&&(op==='get'||op==='has'))
-    return [op,decode(key)]
+    return [op,keyOf(key)]
   })
   const entries=[],index=key=>entries.findIndex(([k])=>same(k,key))
   for(const [op,key,value] of writes){
@@ -100,7 +145,7 @@ export function runMap(artifact){
   }
   return reads.map(([op,key])=>{
     if(op==='size')return entries.length
-    if(op==='keys')return entries.map(([k])=>encode(k))
+    if(op==='keys')return entries.map(([k])=>typeof k==='object'?{kind:'object-key',id:k.id}:encode(k))
     const i=index(key)
     return op==='has'?i!==-1:encode(entries[i]?.[1])
   })

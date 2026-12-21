@@ -39,3 +39,25 @@ test('Map SameValueZero, insertion order, and key type survive portable lowering
  forged.writes[0][1]=['number',NaN]
  assert.throws(()=>runMap(forged),/Outside/)
 })
+
+test('same-shaped object keys differ by identity and a source alias updates one key',()=>{
+ const source=`export function run(){
+   const m=new Map();
+   const a={n:4}, b={n:4}, alias=a;
+   m.set(a,'a');
+   m.set(b,'b');
+   m.set(alias,'update');
+   return [m.size,m.get(a),m.get(b),m.get(alias),m.has(alias),Array.from(m.keys())];
+ }`
+ const a={n:4},b={n:4},alias=a,m=new Map()
+ m.set(a,'a');m.set(b,'b');m.set(alias,'update')
+ const plan=JSON.parse(JSON.stringify(lowerMap(source)))
+ const expected=[m.size,m.get(a),m.get(b),m.get(alias),m.has(alias),
+  Array.from(m.keys(),key=>({kind:'object-key',id:key===a?0:1}))]
+ assert.deepEqual(runMap(plan),expected)
+ assert.deepEqual(runMap(plan),expected)
+ assert.throws(()=>lowerMap(source.replace('alias=a','alias=injected')),/Outside/)
+ assert.throws(()=>lowerMap(source.replace("m.set(a,'a')","m.set(a,b)")),/Outside/)
+ const forged=structuredClone(plan);forged.writes[0][1]=['ref',20]
+ assert.throws(()=>runMap(forged),/Outside/)
+})
