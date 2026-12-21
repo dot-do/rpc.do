@@ -21318,3 +21318,124 @@ test('nested owned record wire keeps child allocation and own undefined distinct
     assert.deepEqual(inspected,[])
   }finally{globalThis.fetch=saved}
 })
+
+test('owned callable identity and byte-exact function namespace merge coexist on actual wire',async()=>{
+  const {compileStaticGraph:compile}=await load('owned-callable-wire/static-esm-graph.mjs')
+  const reader=await load('owned-callable-wire/linked-module-envelope.mjs')
+  const {emitTypeScriptModuleArtifact:emit,explicitEmitProfile}=await load('owned-callable-wire/portable-ts.mjs')
+  const oldCompiler=await load('owned-nested-wire/static-esm-graph.mjs')
+  const oldReader=await load('owned-nested-wire/linked-module-envelope.mjs')
+  const entry='./entry.mjs',state='./state.mjs',dir='owned-callable-wire/lexical-callable-fixtures/owned-record'
+  const earlier='owned-nested-wire/lexical-callable-fixtures/owned-record'
+  const read=(path,names)=>Object.fromEntries(names.map(name=>[name,readFileSync(resolve(root,path,name),'utf8')]))
+  const port={exportRead:{module:entry,export:'latest',cell:entry+':latest',type:'number'}}
+  const make=(source,ownedRecords='callable')=>reader.lowerLinkedModuleEnvelope(compile(source,entry,{ownedRecords}))
+  const asRequest=envelope=>({envelope,descriptor:reader.describeLinkedModuleCapability(envelope)})
+  const checked=emit(read(dir+'/functionmerge/typed',['./entry.mts','./state.mts']),{emitProfile:explicitEmitProfile})
+  assert.equal(checked.checkerGraph.compiler,'typescript@5.9.3')
+  assert.equal(checked.checkerGraph.emitProfile,'ts-5.9.3-program-emit/1')
+  assert.deepEqual(checked.moduleArtifact.javascript,read(dir+'/functionmerge/emitted',[entry,state]))
+  const fixtures=[
+    ['authored',read(dir+'/callable',[entry]),'callable',entry+':run'],
+    ['merged',checked.moduleArtifact.javascript,'callable',state+':total'],
+    ['nested',read(earlier+'/nestedmerge/emitted',[entry,state]),'nested',null],
+  ]
+  const {execFileSync}=await import('node:child_process')
+  const node=args=>JSON.parse(execFileSync('node',['--max-old-space-size=32',...args],
+    {timeout:2000,maxBuffer:8192,env:{PATH:process.env.PATH}}))
+  const control=()=>{
+    function total(n){return n}
+    total.base=7
+    return {observed:[total(4),total.base],latest:total(9)}
+  }
+  const native={
+    authored:node([resolve(root,dir,'native/callable.mjs')]),
+    merged:node(['--input-type=module','-e','console.log(JSON.stringify(('+control.toString()+')()));']),
+  }
+  const routes=new Map(fixtures.map(([name,source,ownedRecords,id])=>{
+    const request=asRequest(make(source,ownedRecords)),machine=reader.createLinkedModuleStepper(request.envelope,port),records=[]
+    if(id){
+      assert.equal(request.descriptor.capability,'portable-linked-module-owned-record/4')
+      assert.deepEqual(machine.snapshot().cells.find(cell=>cell.id===id).contents,{kind:'owned-callable-record',fields:[]})
+    }else{
+      const old=oldReader.lowerLinkedModuleEnvelope(oldCompiler.compileStaticGraph(source,entry,{ownedRecords}))
+      assert.equal(JSON.stringify(request.envelope),JSON.stringify(old))
+    }
+    for(let step;(step=machine.step());)records.push(step)
+    const result=machine.result()
+    if(id){
+      const signals=records.flatMap(record=>record.signals).filter(signal=>['owned-call','owned-record-write'].includes(signal.kind))
+      assert.deepEqual(signals.map(signal=>signal.kind==='owned-call'?['call',signal.cell,signal.argument,signal.result]:
+        ['write',signal.cell,signal.key,signal.value.value]),
+      name==='authored'?[
+        ['call',id,4,4],['write',entry+':alias','level',7],['call',entry+':alias',9,9],['write',id,'level',11],
+        ['call',entry+':alias',12,12],
+      ]:[['write',id,'base',7],['call',id,4,4],['call',id,9,9]])
+      const snapshot=records.at(-1).after.cells,contents=snapshot.find(cell=>cell.id===id).contents
+      assert.deepEqual(contents,{kind:'owned-callable-record',
+        fields:[[name==='authored'?'level':'base',{kind:'number',value:name==='authored'?11:7}]]})
+      if(name==='authored')assert.deepEqual(snapshot.find(cell=>cell.id===entry+':alias').contents,contents)
+      assert.deepEqual({observed:result.trace.map(([,value])=>value),latest:result.output.value},native[name])
+    }
+    assert(result.trace.every(([,value])=>typeof value==='number'))
+    assert.equal(result.output.type,'number')
+    const witness={format:reader.linkedReplayWitnessFormat,envelope:request.envelope,prefix:copy(records)}
+    assert.deepEqual(reader.replayLinkedModulePrefix(request.envelope,witness,port).result,result)
+    return [name,{request,result,witness}]
+  }))
+  const authored=routes.get('authored'),merged=routes.get('merged')
+  const scalar={...fixtures[0][1],[entry]:fixtures[0][1][entry].replace('function run(n) { return n; }','const run = {};')}
+  assert.throws(()=>make(scalar),/Invalid owned call operand/)
+  const masquerade=copy(authored.request.envelope)
+  const steps=masquerade.modules[0].steps,index=steps.findIndex(op=>op[0]==='owned-record-def'&&op[2]==='callable')
+  assert(index>=0)
+  steps[index][2]='var'
+  assert.throws(()=>reader.createLinkedModuleStepper(masquerade,port),/Invalid linked owned call operand|Invalid linked owned record declaration/)
+  const foreign=make({[entry]:'import { run } from "./state.mjs"; observe(run(1));',
+    [state]:'function secret(x){return x;} export function run(x){return x;}'})
+  foreign.modules.find(module=>module.url===entry).aliases[0][1]=state+':secret'
+  assert.throws(()=>reader.createLinkedModuleStepper(foreign),/Linked foreign owned reference must be exported/)
+  const invalid=asRequest(make({[entry]:'function fn(x){return x;} (f=>{f.length=7;})(fn); export const latest=7;'}))
+  assert.throws(()=>reader.runLinkedModuleDispatch(invalid,port),/Intrinsic callable property outside owned profile/)
+  routes.set('invalid',{request:invalid})
+  const published=[],inspected=[]
+  function bound(owner,request){
+    const lane=routes.get(owner)
+    assert(lane,'unknown callable owner')
+    assert.deepEqual(request,lane.request,'wrong registered owned callable artifact')
+    return lane
+  }
+  class Endpoint extends RpcTarget{
+    run(owner,request,options,...extra){
+      bound(owner,request)
+      assert.equal(extra.length,0,'no caller callable or heap handle')
+      assert.deepEqual(options,port,'no raw callable projection')
+      const out=reader.runLinkedModuleDispatch(request,options)
+      if(out.output)published.push(owner)
+      return out
+    }
+    inspect(owner,request,witness){
+      bound(owner,request)
+      const output=reader.replayLinkedModulePrefix(request.envelope,witness,port).result
+      inspected.push(owner)
+      return output.output.value
+    }
+  }
+  const saved=globalThis.fetch,endpoint=new Endpoint();let requests=0
+  globalThis.fetch=(url,init)=>{requests++;return newHttpBatchRpcResponse(new Request(url,init),endpoint)}
+  try{
+    const rpc=RPC(http('https://fixture.invalid/owned-callable'))
+    const names=fixtures.map(([name])=>name),jobs=names.map(name=>rpc.run(name,routes.get(name).request,port))
+    const denied=[
+      assert.rejects(async()=>rpc.run('authored',{...authored.request,envelope:masquerade},port),/wrong registered owned callable artifact/),
+      assert.rejects(async()=>rpc.run('merged',{...merged.request,envelope:foreign},port),/wrong registered owned callable artifact/),
+      assert.rejects(async()=>rpc.run('authored',authored.request,{exportRead:{module:entry,export:'run',cell:entry+':run',type:'number'}}),/no raw callable/),
+      assert.rejects(async()=>rpc.inspect('merged',merged.request,authored.witness),/envelope mismatch/),
+      assert.rejects(async()=>rpc.run('invalid',invalid,port),/Intrinsic callable property outside owned profile/)]
+    const [outputs]=await Promise.all([Promise.all(jobs),Promise.all(denied)])
+    assert.equal(requests,1)
+    assert.deepEqual(copy(outputs),names.map(name=>routes.get(name).result))
+    assert.deepEqual(inspected,[])
+    assert.deepEqual(published,names)
+  }finally{globalThis.fetch=saved}
+})
