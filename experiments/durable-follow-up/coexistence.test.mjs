@@ -5017,3 +5017,123 @@ test('decoded quoted export identity coexists with ordinary namespace routes on 
     assert.equal(published.length,5)
   }finally{globalThis.fetch=saved}
 })
+
+test('owned async generator queues two wire requests until its own fixture settles',async()=>{
+  const {eventFormat,lowerAsyncGenerator:lower,startAsyncGenerator:start,stepAsyncGenerator:step}
+    =await load('async-generator-wire/portable-async-generator.mjs')
+  const {emitTypeScriptModuleArtifact}=await load('async-generator-wire/portable-ts.mjs')
+  const previous=await load('generator-wire/portable-generator.mjs')
+  const priorPlan=previous.lowerGenerator('export function* run(cell){try{yield cell;return cell;}finally{observe(cell);}}')
+  const typed=`
+    import type {Count} from './types.js';
+    declare function observe(value: Count): void;
+    declare function pause(label: "load"): Promise<Count>;
+    export async function* run(cell: Count): AsyncGenerator<Count, Count, Count> {
+      try { cell = await pause("load"); yield cell; cell = yield cell + 1; return cell; }
+      finally { observe(cell); }
+    }`
+  const {entry,javascript}=emitTypeScriptModuleArtifact({'./state.ts':'export {};',
+    './types.ts':'export type Count = number;','./entry.ts':typed}).moduleArtifact
+  assert.deepEqual(Object.keys(javascript),[entry])
+  const plan=lower(javascript[entry])
+  const reader='portable-owned-async-generator-fixture/1'
+  const ownerValues=new Map([['left',5],['right',15]])
+  const active=new Map(),journal=[]
+  let requests=0
+  const advance=(owner,ticket,event)=>{
+    const session=active.get(owner)
+    assert(session,'unknown async generator owner')
+    assert.deepEqual(ticket,{owner,cursor:session.cursor},'wrong async generator cursor')
+    const next=step(plan,session.state,{format:eventFormat,...event})
+    const results=next.state.results.slice(session.state.results.length)
+    const delta=next.state.observations.slice(session.state.observations.length)
+    session.state=next.state;session.cursor++
+    if(next.request)session.receipt={owner,step:next.request.step,label:next.request.label}
+    if(event.kind==='fixture-resolve')session.receipt=undefined
+    journal.push(...results.map((result)=>[owner,result]))
+    return {ticket:{owner,cursor:session.cursor},results,delta,...(next.request?{receipt:session.receipt}:{})}
+  }
+  class Endpoint extends RpcTarget{
+    open(version,owner,submitted){
+      assert.equal(version,reader,'wrong async generator reader')
+      assert(ownerValues.has(owner)&&!active.has(owner),'unknown async generator owner')
+      assert.deepEqual(submitted,plan,'wrong async generator plan')
+      active.set(owner,{state:start(plan,1),cursor:0})
+      return {owner,cursor:0}
+    }
+    next(owner,ticket,id,value){return advance(owner,ticket,{kind:'next',id,value})}
+    tick(owner,ticket){return advance(owner,ticket,{kind:'tick'})}
+    deliver(owner,ticket,receipt,...extras){
+      assert.equal(extras.length,0,'external reply cannot override fixture')
+      const expected=active.get(owner)?.receipt
+      assert(expected,'no pending owned await')
+      assert.deepEqual(receipt,expected,'wrong async generator receipt')
+      return advance(owner,ticket,{kind:'fixture-resolve',step:expected.step,value:ownerValues.get(owner)})
+    }
+    previous(){
+      return previous.stepGenerator(priorPlan,previous.startGenerator(priorPlan,22),
+        {format:previous.controlFormat,kind:'next',value:0,step:0}).result
+    }
+  }
+  const native=()=>{
+    let release
+    const wait=new Promise((resolve)=>{release=resolve}),tape=[]
+    async function* model(cell){try{cell=await wait;yield cell;cell=yield cell+1;return cell}finally{tape.push(cell)}}
+    const machine=model(1),results=[]
+    const promises=[90,91].map((v,id)=>machine.next(v).then((outcome)=>results.push({id,...outcome})))
+    return {machine,tape,results,release,promises}
+  }
+  const references=[native(),native()]
+  const saved=globalThis.fetch,endpoint=new Endpoint()
+  globalThis.fetch=(url,init)=>{requests++;return newHttpBatchRpcResponse(new Request(url,init),endpoint)}
+  try{
+    const rpc=RPC(http('https://fixture.invalid/async-generator'))
+    await assert.rejects(async()=>rpc.open('wrong','left',plan),/wrong async generator reader/)
+    const before=requests
+    const [left,right,old]=await Promise.all([rpc.open(reader,'left',plan),rpc.open(reader,'right',plan),rpc.previous()])
+    assert.equal(requests-before,1)
+    assert.deepEqual(old,{done:false,value:22})
+    let edges=await Promise.all([left,right].map((t)=>rpc.next(t.owner,t,0,90)))
+    edges=await Promise.all(edges.map(({ticket:t})=>rpc.tick(t.owner,t)))
+    const receipts=edges.map(({receipt})=>receipt)
+    edges=await Promise.all(edges.map(({ticket:t})=>rpc.next(t.owner,t,1,91)))
+    assert.deepEqual(edges.map(({results})=>results),[[],[]])
+    assert.deepEqual(references.map(({results})=>results),[[],[]])
+    const lt=edges[0].ticket,rt=edges[1].ticket
+    await assert.rejects(async()=>rpc.deliver('left',lt,receipts[1]),/wrong async generator receipt/)
+    await assert.rejects(async()=>rpc.deliver('left',rt,receipts[0]),/wrong async generator cursor/)
+    await assert.rejects(async()=>rpc.deliver('left',lt,receipts[0],1000),/external reply/)
+    assert.deepEqual(journal,[])
+    const drain=async(initial)=>{
+      const all=[],tape=[]
+      let edge=initial
+      for(let i=0;i<16;i++){
+        all.push(...edge.results);tape.push(...edge.delta)
+        if(!active.get(edge.ticket.owner).state.jobs.length)return {edge,all,tape}
+        edge=await rpc.tick(edge.ticket.owner,edge.ticket)
+      }
+      assert.fail('fixture scheduler did not quiesce')
+    }
+    const deliveredLeft=await rpc.deliver('left',lt,receipts[0])
+    assert.deepEqual(deliveredLeft.results,[])
+    await assert.rejects(async()=>rpc.deliver('left',deliveredLeft.ticket,receipts[0]),/no pending owned await/)
+    const a=await drain(deliveredLeft)
+    const A=references[0],B=references[1]
+    A.release(5);await Promise.all(A.promises)
+    assert.deepEqual(a.all,A.results)
+    assert.deepEqual(a.all,[{id:0,done:false,value:5},{id:1,done:false,value:6}])
+    assert.deepEqual(B.results,[])
+    assert(journal.every(([owner])=>owner==='left'))
+    const b=await drain(await rpc.deliver('right',rt,receipts[1]))
+    B.release(15);await Promise.all(B.promises)
+    assert.deepEqual(b.all,B.results)
+    assert.deepEqual(b.all,[{id:0,done:false,value:15},{id:1,done:false,value:16}])
+    const ending=await Promise.all([a,b].map(({edge:{ticket:t}},i)=>rpc.next(t.owner,t,2,7+i)))
+    for(const [i,edge] of ending.entries()){
+      const end=await drain(edge)
+      const ref=references[i]
+      assert.deepEqual(end.all,[{id:2,...await ref.machine.next(7+i)}])
+      assert.deepEqual(end.tape,ref.tape)
+    }
+  }finally{globalThis.fetch=saved}
+})

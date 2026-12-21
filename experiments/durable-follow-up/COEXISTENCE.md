@@ -759,3 +759,12 @@ name that resolves to the same live cell is structurally valid and returns
 the same trace on the unpinned reader. The receiver-registered route still
 rejects that distinct artifact. Structural admission and authorization
 of a specific compiled operation are separate checks.
+
+The bounded async-generator wire fixture pins `f17063d6` and unchanged
+TypeScript emission from `4d29e3d`. The previous synchronous reader shares
+the opening batch. Two queued next requests stay pending independently in
+each lane. Delivering one lane's owned load releases its requests in order,
+without settling the sibling; native controls confirm both values and final
+cleanup deltas. Cross-owner receipts/cursors, duplicate delivery and an
+external attempt to select the fixture reply are refused. No raw frame or
+ambient operation is part of the transport.

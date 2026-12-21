@@ -851,3 +851,7 @@ rpc	aaee9bc1ff8510a73393dcc319fa0f0cc42c146c	experiments/durable-follow-up/quote
 rpc	aaee9bc1ff8510a73393dcc319fa0f0cc42c146c	experiments/durable-follow-up/quoted-export-fixtures/valid/barrel.mjs	quoted-ns/quoted-export-fixtures/valid/barrel.mjs
 rpc	aaee9bc1ff8510a73393dcc319fa0f0cc42c146c	experiments/durable-follow-up/quoted-export-fixtures/valid/core.mjs	quoted-ns/quoted-export-fixtures/valid/core.mjs
 rpc	aaee9bc1ff8510a73393dcc319fa0f0cc42c146c	experiments/durable-follow-up/quoted-export-fixtures/valid/entry.mjs	quoted-ns/quoted-export-fixtures/valid/entry.mjs
+rpc	f17063d6b33cdf0169decb2474d2e80f9b8c79c2	experiments/durable-follow-up/portable-async-generator.mjs	async-generator-wire/portable-async-generator.mjs
+rpc	f17063d6b33cdf0169decb2474d2e80f9b8c79c2	experiments/durable-follow-up/portable-operators.mjs	async-generator-wire/portable-operators.mjs
+rpc	4d29e3d2a097bbf19d858652610646a926c1584e	experiments/durable-follow-up/portable-ts.mjs	async-generator-wire/portable-ts.mjs
+rpc	4d29e3d2a097bbf19d858652610646a926c1584e	experiments/durable-follow-up/portable-esm.mjs	async-generator-wire/portable-esm.mjs
