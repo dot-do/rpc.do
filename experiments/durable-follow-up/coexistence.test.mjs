@@ -12010,3 +12010,98 @@ test('registered array spread densifies holes while exposing only shallow identi
     assert.deepEqual(observed,['spread','alternate'])
   }finally{globalThis.fetch=saved}
 })
+
+test('unified staged continuation readers preserve all prior family artifacts in one local batch',async()=>{
+  const {execFileSync}=await import('node:child_process')
+  const {compileNamespaceSourceMapping:compile}=await load('legacy-graph-wire/linked-source-manifest.mjs')
+  const {closureContinuationGraph,stepClosureContinuation}=await load('legacy-graph-wire/closure-transition.mjs')
+  const {createLinkedModuleStepper:stepper,requiredLinkedEnvelopeCapability:required}=await load('legacy-graph-wire/linked-module-envelope.mjs')
+  const entry='./entry.mjs',producer='./producer.mjs',left='./left.mjs',right='./right.mjs'
+  const names=[entry,producer,'./barrel.mjs','./side.mjs']
+  const sources=(path,names)=>Object.fromEntries(names.map(name=>[name,readFileSync(resolve(root,path,name),'utf8')]))
+  const path=(prefix,fixture)=>prefix+'/lexical-callable-fixtures/'+fixture
+  const extract=(artifact,module)=>artifact.modules.find(({url})=>url===module).steps.find(([, ,op])=>op?.[0]==='factory-create')[2][2]
+  const exportRead={module:entry,export:'latest',type:'number',cell:entry+':latest'}
+  const reply=(site,i,value)=>({owner:producer,occurrence:i+1,site,fulfilled:true,value})
+  const rows=[
+    ['three-closure-wire','three','local-control',[[1,4],[2,2],[3,5]],22,false],
+    ['guarded-closure-wire','branch-await','local-control',[[1,2],[2,5]],15,false],
+    ['joined-closure-wire','join-await','local-control',[[1,4],[3,1]],11,true],
+    ['loop-closure-wire','loop','local-control',[[1,2],[1,5],[1,1]],18,true],
+    ['loop-finally-wire','loop-finally','loop-handlers',[[1,2],[2,3],[1,1],[2,4]],19,true],
+    ['closure-finally-wire','finally','finally-only',[[1,4],[2,2]],16,true],
+    ['closure-return-wire','finally-return','finally-only',[[1,4],[2,2]],7,true],
+    ['closure-catch-wire','catch','catch-only',[[1,4],[2,2]],9,true],
+    ['closure-catch-finally-wire','catch-finally','catch-finally',[[1,4],[2,2],[3,5]],9,true],
+    ['closure-nested-wire','nested','nested-handlers',[[1,4],[2,5],[3,2]],9,true],
+  ]
+  const prior=[]
+  for(const [prefix,fixture,family,inputs,expected,explicitSite] of rows){
+    const oldCompiler=await load(prefix+'/linked-source-manifest.mjs')
+    const old=await load(prefix+'/linked-module-envelope.mjs')
+    const source=sources(path(prefix,fixture),names)
+    const artifact=oldCompiler.compileNamespaceSourceMapping(source,entry).envelope
+    assert.equal(JSON.stringify(compile(source,entry).envelope),JSON.stringify(artifact),fixture)
+    const graph=closureContinuationGraph(extract(artifact,producer)),profile=required(artifact)
+    assert.equal(graph.family,family,fixture)
+    assert.equal(profile,old.requiredLinkedEnvelopeCapability(artifact))
+    const options={exportRead,fixtureReplies:inputs.map(([site,value],i)=>explicitSite?reply(site,i,value):
+      {owner:producer,occurrence:i+1,fulfilled:true,value})}
+    prior.push({owner:fixture,expected,old,artifact,profile,options})
+  }
+  const oldCompiler=await load('reply-wire/linked-source-manifest.mjs'),oneShotReader=await load('reply-wire/linked-module-envelope.mjs')
+  const oldSource=sources(path('reply-wire','reply'),[entry,left,right])
+  const oneShot=oldCompiler.compileNamespaceSourceMapping(oldSource,entry).envelope
+  assert.equal(JSON.stringify(compile(oldSource,entry).envelope),JSON.stringify(oneShot))
+  assert.equal(closureContinuationGraph(extract(oneShot,left)),null)
+  const oneOptions={exportRead,fixtureReplyBatch:[{owner:right,occurrence:1,fulfilled:true,value:9},
+    {owner:left,occurrence:1,fulfilled:true,value:4}]}
+  prior.push({owner:'one-shot',expected:25,old:oneShotReader,artifact:oneShot,profile:required(oneShot),options:oneOptions})
+  const dir=path('legacy-graph-wire','legacy-graph')
+  const artifact=compile(sources(dir,names),entry).envelope,profile=required(artifact),delta=extract(artifact,producer)
+  assert.deepEqual(closureContinuationGraph(delta),{version:1,family:'catch-only',entry:1,budget:2,maximumHandlerDepth:1,
+    sites:[{id:1,successors:[2,null]},{id:2,successors:[null]}]})
+  const options={exportRead,fixtureReplies:[{...reply(1,0,7),fulfilled:false},reply(2,1,2)]}
+  assert.throws(()=>stepClosureContinuation(delta,{site:2,occurrence:3,argument:2,local:3,fulfilled:true,reply:2,
+    caught:{kind:'fixture-rejection',site:1,value:7}}),/graph step/)
+  let requests=0,runs=0
+  class Endpoint extends RpcTarget{
+    run(owner,reader,submitted,...state){
+      assert.equal(state.length,0,'no caller continuation graph or completion')
+      const route=owner==='new-catch'?{artifact,profile,options}:prior.find(item=>item.owner===owner)
+      assert(route?.profile===reader,'wrong continuation reader')
+      assert.deepEqual(submitted,route.artifact,'wrong exact legacy or catch artifact')
+      const machine=stepper(route.artifact,route.options),checkpoints=[],trace=[]
+      for(let event;(event=machine.step());){
+        if(event.job.kind==='deliver-namespace-fixture')checkpoints.push([...trace])
+        trace.push(...event.signals.filter(s=>s.kind==='observe').map(s=>s.value.value))
+      }
+      const latest=machine.result()
+      runs++
+      if(route.old)return {latest,earlier:route.old.runLinkedModuleEnvelope(route.artifact,route.options)}
+      return {latest,checkpoints,trace}
+    }
+  }
+  const saved=globalThis.fetch,endpoint=new Endpoint()
+  globalThis.fetch=(url,init)=>{requests++;return newHttpBatchRpcResponse(new Request(url,init),endpoint)}
+  try{
+    const rpc=RPC(http('https://fixture.invalid/common-staged-continuation-graph'))
+    const oldCatch=prior.find(item=>item.owner==='catch')
+    await assert.rejects(async()=>rpc.run('new-catch',profile,oldCatch.artifact),/wrong exact legacy or catch artifact/)
+    await assert.rejects(async()=>rpc.run('new-catch',prior[0].profile,artifact),/wrong continuation reader/)
+    await assert.rejects(async()=>rpc.run('new-catch',profile,artifact,closureContinuationGraph(delta)),/no caller continuation graph or completion/)
+    assert.equal(runs,0)
+    const before=requests
+    const [next,...results]=await Promise.all([rpc.run('new-catch',profile,artifact),
+      ...prior.map(lane=>rpc.run(lane.owner,lane.profile,lane.artifact))])
+    assert.equal(requests-before,1)
+    for(const [i,result] of results.entries()){
+      assert.deepEqual(copy(result.latest),copy(result.earlier),prior[i].owner)
+      assert.equal(result.latest.output.value,prior[i].expected,prior[i].owner)
+    }
+    const native=JSON.parse(execFileSync('node',['--max-old-space-size=32',resolve(root,dir,'native.mjs'),'fixture'],
+      {timeout:2000,maxBuffer:8192,env:{PATH:process.env.PATH}}))
+    assert.deepEqual({trace:next.trace,checkpoints:next.checkpoints,latest:next.latest.output.value,awaits:next.checkpoints.length},native)
+    assert.equal(next.latest.output.value,10)
+  }finally{globalThis.fetch=saved}
+})

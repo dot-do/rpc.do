@@ -1525,3 +1525,18 @@ Identity crosses the wire as booleans only. Native Node agrees on
 two registered scalar variations. Generic iterator syntax, alternate
 or malformed artifact, caller handles and crossed readers refuse.
 Earlier array-length and object-spread readers coexist.
+
+### Shared staged graph compatibility cohort
+
+Exact `13676e9c` tests ten existing staged source variants in
+one receiver batch. Original and latest compilers yield identical
+serialized envelopes and unchanged reader capabilities; old and
+new readers return exact matching complete results. The cohort
+covers linear stages, guarded await, site join, repeated loop,
+loop/finally, finally and pending return, catch, catch/finally, and
+nested handlers. A newly authored fixture-reject catch transforms
+7 and its reply 2 into 10, including native Node checkpoints.
+Its admitted catch graph rejects out-of-budget steps. The old
+parallel one-shot still works but has no continuation graph;
+neither caller-supplied graph nor a crossed artifact/reader
+grants authority.
