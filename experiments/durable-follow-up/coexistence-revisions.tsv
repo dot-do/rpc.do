@@ -1044,3 +1044,6 @@ rpc	c8c5b40f750dddd324bfc59279402fa9584b676a	experiments/durable-follow-up/lexic
 rpc	c8c5b40f750dddd324bfc59279402fa9584b676a	experiments/durable-follow-up/lexical-callable-fixtures/mutable/entry.mjs	mutable-factory/lexical-callable-fixtures/mutable/entry.mjs
 rpc	c8c5b40f750dddd324bfc59279402fa9584b676a	experiments/durable-follow-up/lexical-callable-fixtures/mutable/maker.mjs	mutable-factory/lexical-callable-fixtures/mutable/maker.mjs
 rpc	c8c5b40f750dddd324bfc59279402fa9584b676a	experiments/durable-follow-up/lexical-callable-fixtures/mutable/native.mjs	mutable-factory/lexical-callable-fixtures/mutable/native.mjs
+rpc	bf2c094dbd585cfb317a0f5f4be5079c7cac5245	experiments/durable-follow-up/portable-regexp.mjs	regexp-wire/portable-regexp.mjs
+rpc	d93572955147e99af01abb81a89466e1aa7c3262	experiments/durable-follow-up/portable-ts.mjs	regexp-wire/portable-ts.mjs
+rpc	d93572955147e99af01abb81a89466e1aa7c3262	experiments/durable-follow-up/portable-esm.mjs	regexp-wire/portable-esm.mjs

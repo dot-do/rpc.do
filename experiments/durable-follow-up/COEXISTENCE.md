@@ -970,3 +970,13 @@ provenance fails offline replay, and the wire accepts no replay witness or
 mutation command from callers. A separately registered source adds 4
 instead and yields [11,11,15]. Both prior lexical readers share the batch;
 only scalar trace and typed output cross the wire.
+
+Exact `bf2c094` RegExp with unchanged typed emission from `d935729`
+shares the wire batch with prior numeric execution. Native literal
+fixtures confirm global/sticky alias mutations to lastIndex, fresh
+literals, and failed-match resets. Two independently registered runs of
+the same artifact begin fresh. This is the fixed bounded ASCII literal
+grammar, not an arbitrary regex engine or callback interface. Unsupported
+grammar and invalid binding fail before execution, and another valid
+artifact or caller override cannot replace the registration. Only
+Boolean and numeric observations cross the wire.

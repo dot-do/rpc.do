@@ -6739,3 +6739,75 @@ test('owned mutable closure factories preserve distinct cells at equal values wi
     assert.deepEqual(executions,['original','alternate'])
   }finally{globalThis.fetch=saved}
 })
+
+test('registered RegExp runs preserve alias state and allocate fresh cases without returning regex objects',async()=>{
+  const {lowerRegExp:lower,runRegExp:run}=await load('regexp-wire/portable-regexp.mjs')
+  const {emitTypeScriptModuleArtifact}=await load('regexp-wire/portable-ts.mjs')
+  const numeric=await load('numeric-wire/portable-numeric.mjs')
+  const prior=numeric.lowerNumeric('export function run(){return 3+4;}')
+  const typed=(pattern,input)=>`
+    import type { Result } from "./types.js";
+    export function run(): Result {
+      const a: RegExp = ${pattern}, alias: RegExp = a, fresh: RegExp = ${pattern};
+      return [a.test("${input}"), alias.lastIndex, alias.test("${input}"), a.lastIndex,
+        fresh.lastIndex, fresh.test("no"), alias.test("${input}"), a.lastIndex];
+    }`
+  const build=(source)=>{
+    const {entry,javascript}=emitTypeScriptModuleArtifact({'./state.ts':'export {};',
+      './types.ts':'export type Result = [boolean, number, boolean, number, number, boolean, boolean, number];',
+      './entry.ts':source}).moduleArtifact
+    assert.match(javascript[entry],/alias = a, fresh = \//)
+    return lower(javascript[entry])
+  }
+  const global=build(typed('/ab/g','zabab')),sticky=build(typed('/ab/y','abab')),
+    miss=build(typed('/ab/y','zabab')),partial=build(typed('/ab/g','zaab'))
+  const readers=[['global-first',global],['global-second',global],['sticky',sticky],['miss',miss],['partial',partial]]
+  const profile=global.format,calls=[]
+  const registration=createRegisteredArtifacts(readers.map(([owner,artifact])=>({owner,profile,artifact,
+    run:(plan)=>{
+      const result=run(plan)
+      assert(result.every((v)=>typeof v==='number'||typeof v==='boolean'))
+      calls.push(owner)
+      return {observations:result}
+    },
+  })))
+  let requests=0
+  class Endpoint extends RpcTarget{
+    check(owner,reader,artifact,...extra){
+      assert.equal(extra.length,0,'no caller regex callback or object')
+      return registration.run(owner,reader,artifact)
+    }
+    old(){return numeric.runNumeric(prior)}
+  }
+  const native=(a,fresh,input)=>{
+    const alias=a
+    return [a.test(input),alias.lastIndex,alias.test(input),a.lastIndex,fresh.lastIndex,fresh.test('no'),alias.test(input),a.lastIndex]
+  }
+  const saved=globalThis.fetch,endpoint=new Endpoint()
+  globalThis.fetch=(url,init)=>{requests++;return newHttpBatchRpcResponse(new Request(url,init),endpoint)}
+  try{
+    const rpc=RPC(http('https://fixture.invalid/bounded-regexp'))
+    assert.throws(()=>build(typed('/a[b]/y','ab')),/Outside/)
+    assert.throws(()=>build(typed('/ab/g','abab').replace('a.test("abab")','a.test(3)')),
+      (error)=>error.phase==='typecheck'&&error.codes.includes(2345))
+    const unknown=copy(global);unknown.bindings[0]=['alias',1]
+    assert.throws(()=>run(unknown),/Outside/)
+    assert.equal(requests,0)
+    await assert.rejects(async()=>rpc.check('global-first',profile,unknown),/artifact differs/)
+    await assert.rejects(async()=>rpc.check('global-first',profile,partial),/artifact differs/)
+    await assert.rejects(async()=>rpc.check('global-first',prior.format,global),/unregistered artifact owner or profile/)
+    await assert.rejects(async()=>rpc.check('global-first',profile,global,{lastIndex:9}),/no caller regex callback or object/)
+    assert.deepEqual(calls,[])
+    const before=requests
+    const outputs=await Promise.all(readers.map(([owner,artifact])=>rpc.check(owner,profile,artifact)).concat(rpc.old()))
+    assert.equal(requests-before,1)
+    assert.deepEqual(copy(outputs.pop()),{kind:'normal',value:{type:'number',value:7}})
+    assert.deepEqual(outputs.map(({observations})=>observations),[
+      native(/ab/g,/ab/g,'zabab'),native(/ab/g,/ab/g,'zabab'),native(/ab/y,/ab/y,'abab'),native(/ab/y,/ab/y,'zabab'),
+      native(/ab/g,/ab/g,'zaab'),
+    ])
+    assert.deepEqual(outputs[0].observations,[true,3,true,5,0,false,false,0])
+    assert.deepEqual(outputs[0].observations,outputs[1].observations)
+    assert.deepEqual(calls,readers.map(([owner])=>owner))
+  }finally{globalThis.fetch=saved}
+})
