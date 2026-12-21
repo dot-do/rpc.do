@@ -1402,3 +1402,42 @@ test('unchanged checked TypeScript tuple-spread emit reaches the same raw defaul
     assert.equal(stepper.result().output.value, expected)
   }
 })
+
+test('array patterns share the owned cursor, lazy defaults, scalar init and dense rest allocation', async () => {
+  const base = new URL('./lexical-callable-fixtures/owned-record/', import.meta.url), entry = './entry.mjs'
+  const port = { exportRead: { module: entry, export: 'latest', type: 'number', cell: entry + ':latest' } }
+  const compile = source => lowerLinkedModuleEnvelope(compileStaticGraph({ [entry]: source }, entry, { ownedRecords: 'array-binding' }))
+  const envelope = compile(readFileSync(new URL('array-binding/entry.mjs', base), 'utf8'))
+  const descriptor = describeLinkedModuleCapability(envelope), stepper = createLinkedModuleStepper(envelope, port), records = []
+  assert.equal(descriptor.capability, 'portable-linked-module-owned-record/24')
+  for (let step; (step = stepper.step());) records.push(step)
+  const actual = stepper.result()
+  const native = JSON.parse(execFileSync('node', ['--max-old-space-size=32', fileURLToPath(new URL('native/array-binding.mjs', base))],
+    { timeout: 2000, maxBuffer: 8192, env: { PATH: process.env.PATH } }))
+  assert.deepEqual(native, {trace: [7,0,9,{kind:'undefined'},12,true,true,6,0,6,0,1],latest:6})
+  assert.deepEqual({trace:actual.trace.map(([,v])=>v),latest:actual.output.value}, native)
+  const signals = records.flatMap(r=>r.signals)
+  assert.deepEqual(signals.filter(s=>s.kind==='owned-array-binding-default').map(s=>[s.cell,s.exhausted,s.value.value]),
+    [[entry+':first',false,7],[entry+':next',false,9],[entry+':absent',true,6]])
+  assert.deepEqual(replayLinkedModulePrefix(envelope, { format: linkedReplayWitnessFormat, envelope,
+    prefix: JSON.parse(JSON.stringify(records)) }, port).result, actual)
+  const wrong = structuredClone(envelope)
+  wrong.format = 'portable-linked-module-owned-record/23'
+  assert.throws(() => createLinkedModuleStepper(wrong, port), /Invalid linked owned array binding declaration/)
+  assert.throws(() => compile('const a=[1];const [x=y+1,y]=a;'), /Invalid bounded array binding pattern/)
+  assert.throws(() => compile('const a={};const [x]=a;'), /Invalid owned array binding operands/)
+  const forged = structuredClone(envelope)
+  // The initializer may read a prior binding in this pattern, not a
+  // visible cell elsewhere in the same module.
+  forged.modules[0].steps.find(s=>s[0]==='owned-array-bind')[2][3][2][1] = entry+':absent'
+  assert.throws(() => createLinkedModuleStepper(forged, port), /Invalid linked owned array binding declaration/)
+  class Endpoint extends RpcTarget { run(request, options) { return runLinkedModuleDispatch(request, options) } }
+  const saved = globalThis.fetch
+  globalThis.fetch = (url, init) => {
+    assert.equal(String(url), 'https://fixture.invalid/owned-record')
+    return newHttpBatchRpcResponse(new Request(url, init), new Endpoint())
+  }
+  try {
+    assert.deepEqual(await RPC(http('https://fixture.invalid/owned-record')).run({ descriptor, envelope }, port), actual)
+  } finally { globalThis.fetch = saved }
+})

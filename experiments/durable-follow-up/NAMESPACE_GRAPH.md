@@ -1162,3 +1162,23 @@ profile from `f0eec2223fef24ecba4c4e7d729d17e9a365402b`) plus native
 comparison. Older profiles do not start accepting this descriptor. No new
 transport command, host authority, arbitrary default expression, rest
 behavior or parameter object is implied.
+
+The opt-in `ownedRecords: 'array-binding'` profile (`/24`) also
+admits flat `const [x, , y = 7, ...rest] = alias` patterns over a
+previously initialized owned array or alias. A versioned binding
+instruction checks all destination cells and prior-binding references.
+At runtime one cursor consumes items left to right. An elision advances
+without allocating a cell; rest drains into a new dense owned Array.
+Missing values use the same lazy undefined-default selection as formal
+parameters; zero is a present value. Scalar bindings initialize in order
+through the normal module cell operation. Primitive literal defaults
+and bounded integer addition over one earlier binding in that same
+pattern are admitted. Patterns have at most eight slots, with at most
+one terminal rest; no nested/assignment patterns, arbitrary default
+expressions, custom iterators or observable iterator closing. The
+built-in finite owned cursor has no user-defined `return` method. Native
+fixtures distinguish sparse from dense rest, distinguish consumed holes
+from exhaustion, and leave the input and its length untouched. No new
+wire commands or source authority.
+The relevant language operation is
+[IteratorBindingInitialization](https://tc39.es/ecma262/2026/multipage/ecmascript-language-statements-and-declarations.html#sec-runtime-semantics-iteratorbindinginitialization).

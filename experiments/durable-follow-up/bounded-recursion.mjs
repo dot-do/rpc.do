@@ -1,3 +1,4 @@
+import { withUndefinedBindingDefault } from './undefined-default.mjs'
 import { normalCompletion, returnCompletion, throwCompletion, completeFinally, selectCatchValue, controlCompletion } from './language-completion.mjs'
 import { closureNumber, closureArgumentName } from './closure-transition.mjs'
 
@@ -574,21 +575,20 @@ export function runBoundedOrdinaryCall(id, body, resolveEarlier, argument, deriv
           }
           if (!(nullable && a === 1 ? nullableScalar(frame.formals[a]) : Number.isSafeInteger(frame.formals[a]))) throw Error('Uninitialized bounded parameter')
           return frame.formals[a]
-        case 'default-parameter':
+        case 'default-parameter': {
+          const applyDefault = (index, value, initializer) => withUndefinedBindingDefault(value, () => {
+            const initialized = evaluate(initializer)
+            frame.formals[index] = initialized
+            record(['default-parameter', id, index, initialized])
+            return initialized
+          })
           if (c) {
-            if (!Number.isSafeInteger(frame.formals[0])) {
-              const value = evaluate(c)
-              frame.formals[0] = value
-              record(['default-parameter', id, 0, value])
-            }
+            applyDefault(0, Number.isSafeInteger(frame.formals[0]) ? frame.formals[0] : undefined, c)
             frame.initializingParameters = false
           }
-          if (frame.formals.length === 1 || frame.formals[1] === explicitUndefined) {
-            const value = evaluate(a)
-            frame.formals[1] = value
-            record(['default-parameter', id, 1, value])
-          }
+          applyDefault(1, frame.formals.length === 1 || frame.formals[1] === explicitUndefined ? undefined : frame.formals[1], a)
           return evaluate(b)
+        }
         case 'local':
           if (!locals.has(a) || locals.get(a).uninitialized) throw Error('Uninitialized bounded local')
           return locals.get(a).value
