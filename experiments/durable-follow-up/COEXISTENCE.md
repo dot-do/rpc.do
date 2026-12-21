@@ -1282,3 +1282,15 @@ ordinary strict assignment catches TypeError. Reader crossover,
 alternate valid registered inputs, malformed receiver data, and
 caller receiver/key proposals refuse before observations. Reflect.get
 and the earlier descriptor reader still work in the same batch.
+
+### Owned loop break and continue
+
+Pinned `89da83d5` admits the explicit authored control edge. At
+occurrence 2 both break and continue leave the local at 5. Break ends
+the loop with output 12 and no third permit; continue makes the third
+occurrence eligible, then applies its update and outputs 17. Rejected
+occurrence 2 leaves capture 7 and produces neither a third permit
+nor output. Native Node corroborates the visible traces. Internal
+step signals distinguish the skipped update, terminal/stale and
+foreign permits are refused, and the old linear, guarded, and bounded
+loop readers still share the batch.
