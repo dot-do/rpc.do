@@ -74,6 +74,20 @@ function admit(plan) {
         depth++
         continue
       }
+      if (op === 'heapDestructureRead') {
+        need(rows === plan.instructions && heap && heap !== 3 && row.length === 2 &&
+          Array.isArray(arg) && arg.length === 2 && binding(arg[0]) && field(arg[1]))
+        depth++
+        continue
+      }
+      if (op === 'defaultUndefined') {
+        need(rows === plan.instructions && heap && heap !== 3 && row.length === 2 && depth >= 1 &&
+          Number.isInteger(arg) && arg > index+1 && arg < rows.length && rows[arg]?.[0] === 'setCell' &&
+          (!joinDepth.has(arg) || joinDepth.get(arg) === depth))
+        joinDepth.set(arg,depth)
+        depth--
+        continue
+      }
       if (['lexEnter','lexInit','lexRead','lexWrite','lexLeave'].includes(op)) {
         need(rows === plan.instructions && row.length === (op === 'lexEnter' ? 2 : 1))
         if (op === 'lexEnter') {
@@ -594,7 +608,14 @@ function advance(plan, state, reply) {
       for(let i=0;i<depth;i++) id = state.heap.objects[id].reference.target
       return id
     }
-    if (op === 'lexEnter') {
+    if (op === 'heapDestructureRead') {
+      const object=state.heap.objects[objectId(arg[0])]
+      need(object.reference?.field !== arg[1] && object.method?.field !== arg[1])
+      operands.push(object.field === arg[1] && object.present !== false ? object.value : undefinedScalar)
+    } else if (op === 'defaultUndefined') {
+      if (!isUndefinedScalar(operands.at(-1))) state.frame.pc=arg-1
+      else operands.pop()
+    } else if (op === 'lexEnter') {
       state.frame.lexical={kind:arg,initialized:false}
     } else if (op === 'lexLeave') delete state.frame.lexical
     else if (op === 'lexInit') {

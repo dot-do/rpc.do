@@ -699,6 +699,29 @@ export function lowerPause(source, { functionPort = false, sync = false, settled
     function statementEffect(stmt) {
       need(ts.isExpressionStatement(stmt))
       const call = stmt.expression
+      const pattern = ts.isParenthesizedExpression(call) ? call.expression : null
+      if (heapField && pattern && ts.isBinaryExpression(pattern) &&
+          pattern.operatorToken.kind === ts.SyntaxKind.EqualsToken && ts.isObjectLiteralExpression(pattern.left)) {
+        const binding=heapBinding(pattern.right)
+        need(binding >= 0 && pattern.left.properties.length === 2)
+        const fields=new Set()
+        for (const property of pattern.left.properties) {
+          need(ts.isPropertyAssignment(property) && ts.isIdentifier(property.name) &&
+            isOwnHeapField(property.name.text) && property.name.text !== heapLink && property.name.text !== heapMethod &&
+            !fields.has(property.name.text))
+          fields.add(property.name.text)
+          const entry=property.initializer
+          need(ts.isBinaryExpression(entry) && entry.operatorToken.kind === ts.SyntaxKind.EqualsToken &&
+            named(entry.left,cellName) && !lexicalActive)
+          code.push(['heapDestructureRead',[binding,property.name.text]])
+          const branch=['defaultUndefined',-1]
+          code.push(branch)
+          emit(code,entry.right,0)
+          branch[1]=code.length
+          code.push(['setCell'],['drop'])
+        }
+        return
+      }
       if (heapLink && ts.isBinaryExpression(call) && call.operatorToken.kind === ts.SyntaxKind.EqualsToken &&
           ts.isPropertyAccessExpression(call.left) && call.left.name.text === heapLink && heapBinding(call.left.expression) === 0) {
         need(!heapForwarded && !call.left.questionDotToken && heapBinding(call.right) === 1)
@@ -1101,6 +1124,13 @@ function validatePlan(plan, functionPort = false, settledAwait = false) {
       } else if (op === 'setCell') {
         need(row.length === 1 && (functionPort || plan.initial !== null) && depth >= 1)
         next(depth)
+      } else if (op === 'heapDestructureRead') {
+        need(functionPort && settledAwait && row.length === 2)
+        next(depth+1)
+      } else if (op === 'defaultUndefined') {
+        need(functionPort && settledAwait && depth >= 1)
+        target(depth)
+        next(depth-1)
       } else if (['lexEnter','lexInit','lexRead','lexWrite','lexLeave'].includes(op)) {
         need(functionPort && settledAwait && row.length === (op === 'lexEnter' ? 2 : 1) &&
           (op === 'lexInit' || op === 'lexWrite' ? depth >= 1 : true))

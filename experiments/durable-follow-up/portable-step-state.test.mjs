@@ -2777,3 +2777,36 @@ test('scoped lexical TDZ and const errors remain distinct across paused evaluati
     assert.deepEqual(resumeSteppedPauseFunction(plan,clone(edge.checkpoint),reply),expected)
   }
 })
+
+test('bounded object destructuring reads in order and defaults only on missing own values', async () => {
+  const {startSteppedPauseFunction,resumeSteppedPauseFunction}=await import('./portable-step-state.mjs')
+  const options={functionPort:true,settledAwait:true}
+  for(const mutate of [false,true]){
+    const source="export async function run(cell){try{const a={score:null},b=a; ({missing:cell="+
+      (mutate?"(b.score=await pause('missing'))":"await pause('missing')")+
+      ",score:cell=await pause('must-skip')}=a); return cell;}finally{observe(cell);}}"
+    const plan=clone(lowerPause(source,options))
+    const labels=[],tape=[]
+    const pause=async label=>{labels.push(label);return 9}
+    const observe=v=>tape.push(v)
+    const native=async(cell)=>{
+      try{const a={score:null},b=a
+        if(mutate)({missing:cell=(b.score=await pause('missing')),score:cell=await pause('must-skip')}=a)
+        else ({missing:cell=await pause('missing'),score:cell=await pause('must-skip')}=a)
+        return cell
+      }finally{observe(cell)}
+    }
+    const expected={result:{kind:'return',value:await native(4)},observations:tape}
+    assert.deepEqual(labels,['missing'])
+    const edge=startSteppedPauseFunction(plan,4)
+    assert.equal(edge.label,'missing')
+    assert.deepEqual(edge.checkpoint.cells,{entry:4})
+    const reply={step:edge.step,kind:'resolve',value:9}
+    const bad=clone(edge.checkpoint);bad.heap.objects[0].value=5
+    assert.throws(()=>resumeSteppedPauseFunction(plan,bad,reply),/Outside/)
+    assert.deepEqual(resumeSteppedPauseFunction(plan,clone(edge.checkpoint),reply),expected)
+    for(const excluded of [source.replace('missing:cell','...cell, missing:cell'),source.replace('score:cell','["score"]:cell'),
+      source.replace('score:cell','constructor:cell')])
+      assert.throws(()=>lowerPause(excluded,options),/Outside/)
+  }
+})

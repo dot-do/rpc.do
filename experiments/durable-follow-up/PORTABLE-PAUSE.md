@@ -753,3 +753,12 @@ lexical record and outer cell independently. The authored Node control
 checks the const case because Bun's transpiler rejects that source
 statically. General block nesting, declarations, and cross-profile
 combinations remain out of scope.
+
+A bounded object destructuring assignment statement may read two
+distinct static own names into the entry cell, each with a default.
+The property reads and assignments occur left to right. A missing
+field's internal undefined marker evaluates its default (which may
+pause), while an own null value skips it. A default can change the
+object before the next read. Object rest, computed property keys,
+accessors, inherited fields, and an escaping assignment expression
+are not admitted.
