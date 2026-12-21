@@ -83,23 +83,23 @@ test('typed optional access preserves null receiver, missing own field and own n
   })
 })
 
-async function withBackend(revision, check) {
+async function withBackend(revision, check, dependencies = []) {
   const scratch = mkdtempSync(join(root, '.typed-optional-'))
   try {
     for (const name of [
       'portable-pause.mjs', 'portable-loop-shape.mjs', 'portable-helper-location.mjs',
       'portable-eager-lowering.mjs', 'portable-operators.mjs', 'portable-completion.mjs',
       'portable-function-port.mjs', 'portable-step-state.mjs', 'portable-promise-reaction.mjs',
-      'settled-aggregate.mjs', 'promise-reaction.mjs',
+      'settled-aggregate.mjs', 'promise-reaction.mjs', ...dependencies,
     ]) {
       const bytes = execFileSync('git', ['--no-replace-objects', 'show', revision + ':' + prefix + name],
         { cwd: root, timeout: 2000, maxBuffer: 131072 })
       writeFileSync(join(scratch, name), bytes, { flag: 'wx' })
     }
     const { lowerPause } = await import(pathToFileURL(join(scratch, 'portable-pause.mjs')))
-    const { scalarReplyFormat, startExplicitState, stepExplicitState, startSteppedPauseFunction, resumeSteppedPauseFunction } =
+    const { scalarReplyFormat, valueReplyFormat, startExplicitState, stepExplicitState, startSteppedPauseFunction, resumeSteppedPauseFunction } =
       await import(pathToFileURL(join(scratch, 'portable-step-state.mjs')))
-    await check({ lowerPause, scalarReplyFormat, startExplicitState, stepExplicitState,
+    await check({ lowerPause, scalarReplyFormat, valueReplyFormat, startExplicitState, stepExplicitState,
       startSteppedPauseFunction, resumeSteppedPauseFunction })
   } finally {
     rmSync(scratch, { recursive: true, force: true })
@@ -846,4 +846,72 @@ test('unchanged typed for-of preserves close rules across loop body pauses', asy
     const unadmitted = emit(typed('break', true).replace('observe(42);', 'observe(42); observe(43);'))
     assert.throws(() => lowerPause(unadmitted, options), /Outside/)
   })
+})
+
+test('typed pauseValue keeps actual undefined separate from null and missing reply payload', async () => {
+  await withBackend('6d78982b4cd3d86f569359d2e66d6113134f6b3a', async ({
+    lowerPause, valueReplyFormat, startSteppedPauseFunction, resumeSteppedPauseFunction,
+  }) => {
+    const typed = `
+      import type { Value } from "./types.js";
+      declare function pauseValue(label: "left" | "right" | "inspect"): Promise<Value>;
+      declare function observe(value: Value): void;
+      export async function run(cell: Value): Promise<Value> {
+        try { cell = (await pauseValue("left")) ?? ((await pauseValue("right")) ?? 7); return cell; }
+        finally { observe(cell); }
+      }`
+    const emit = source => {
+      const { entry, javascript } = clone(emitTypeScriptModuleArtifact({
+        ...fixture, './entry.ts': source,
+        './types.ts': 'export type Value = number | boolean | string | null | undefined;',
+      }).moduleArtifact)
+      assert.deepEqual(Object.keys(javascript), ['./entry.js'])
+      assert.doesNotMatch(javascript[entry], /import|declare|: Value|Promise</)
+      return javascript[entry]
+    }
+    const options = { functionPort: true, settledAwait: true }
+    const js = emit(typed)
+    assert.match(js, /\?\? \(\(await pauseValue\("right"\)\) \?\? 7\)/)
+    const plan = clone(lowerPause(js, options))
+    const branded = { kind: 'undefined' }
+    const reply = (edge, value) => ({
+      format: valueReplyFormat, kind: 'resolve', step: edge.step,
+      type: value === null ? 'null' : typeof value, value: value === undefined ? branded : value,
+    })
+    for (const [left, right] of [[false, null], ['', undefined], [undefined, 'hello 🌍'], [null, undefined]]) {
+      const labels = []
+      const pause = async label => { labels.push(label); return label === 'left' ? left : right }
+      const native = (await pause('left')) ?? ((await pause('right')) ?? 7)
+      const first = startSteppedPauseFunction(plan, 0)
+      assert.equal(first.replyFormat, 'portable-scalar-reply/2')
+      const actualLabels = [first.label]
+      let result = resumeSteppedPauseFunction(plan, clone(first.checkpoint), reply(first, left))
+      if (result.kind === 'pause') {
+        actualLabels.push(result.label)
+        result = resumeSteppedPauseFunction(plan, clone(result.checkpoint), reply(result, right))
+      }
+      assert.deepEqual(actualLabels, labels)
+      assert.deepEqual(result, { result: { kind: 'return', value: native }, observations: [native] })
+    }
+    const inspect = emit(typed.replace(
+      /try \{ cell =[^\n]+\n\s*finally \{ observe\(cell\); \}/,
+      'return (await pauseValue("inspect")) === undefined;',
+    ))
+    assert.match(inspect, /=== undefined;/)
+    const conditional = emit(typed.replace(
+      /try \{ cell =[^\n]+\n\s*finally \{ observe\(cell\); \}/,
+      'return (await pauseValue("inspect")) === undefined ? true : false;',
+    ))
+    assert.throws(() => startSteppedPauseFunction(lowerPause(conditional, options), 0), /Outside/)
+    const check = lowerPause(inspect, options)
+    const pending = startSteppedPauseFunction(check, 0)
+    for (const value of [undefined, null]) {
+      assert.equal(resumeSteppedPauseFunction(check, clone(pending.checkpoint), reply(pending, value)).result.value,
+        value === undefined)
+    }
+    const { value: _required, ...omitted } = reply(pending, undefined)
+    assert.throws(() => resumeSteppedPauseFunction(check, clone(pending.checkpoint), omitted), /Outside/)
+    assert.throws(() => resumeSteppedPauseFunction(check, clone(pending.checkpoint),
+      { ...omitted, value: undefined }), /Outside/)
+  }, ['portable-array-cursor.mjs'])
 })
