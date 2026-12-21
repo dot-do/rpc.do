@@ -960,3 +960,6 @@ rpc	12f9e2456204818cfe368405fe7958b38519219d	experiments/durable-follow-up/names
 rpc	35a91e60e7fdd4eff7fb3211e97b5081ea9ac26a	experiments/durable-follow-up/portable-class.mjs	private-inherit-wire/portable-class.mjs
 rpc	fcbb2a743ea55b37d1528ef1428312dbdc457462	experiments/durable-follow-up/portable-ts.mjs	private-inherit-wire/portable-ts.mjs
 rpc	fcbb2a743ea55b37d1528ef1428312dbdc457462	experiments/durable-follow-up/portable-esm.mjs	private-inherit-wire/portable-esm.mjs
+rpc	4fd9f867be62a138a88b0bbb21189082e1c53046	experiments/durable-follow-up/portable-class.mjs	static-class-wire/portable-class.mjs
+rpc	e095d4be7692c28919bc855cd4c23aeee63b1c67	experiments/durable-follow-up/portable-ts.mjs	static-class-wire/portable-ts.mjs
+rpc	e095d4be7692c28919bc855cd4c23aeee63b1c67	experiments/durable-follow-up/portable-esm.mjs	static-class-wire/portable-esm.mjs

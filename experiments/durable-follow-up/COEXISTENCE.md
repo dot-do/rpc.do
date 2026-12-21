@@ -884,3 +884,12 @@ yield equal values [7,7] without collapsing the slots. Native traces
 agree, and opposing valid artifacts are refused under the other
 registration. The wire projects only scalar reads and base/derived
 event labels, not opaque receiver or brand identifiers.
+
+Exact static initialization `4fd9f86` with unchanged typed emission from
+`e095d4b` joins the class batch. The normal static fields and block run
+once before two native-matched instance initializations. Abrupt static
+completion preserves the first bounded observation [3] and catches 17,
+but has no later static observation, instance allocation, or class
+publication. Only the scalar result and diagnostic trace are returned.
+The receiver owns the fixture selector; caller selectors, callbacks
+and extra artifacts are refused, and external source calls do not lower.

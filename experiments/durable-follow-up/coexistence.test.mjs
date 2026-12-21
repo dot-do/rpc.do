@@ -5802,6 +5802,41 @@ test('owned class argument must settle before allocation and only scalar receive
     {owner:'inherited',profile:inheritedProfile,artifact:inheritance,run:runInherited},
     {owner:'inherited-shift',profile:inheritedProfile,artifact:shiftedInheritance,run:runInherited},
   ])
+  const staticReader=await load('static-class-wire/portable-class.mjs')
+  const {emitTypeScriptModuleArtifact:emitStatic}=await load('static-class-wire/portable-ts.mjs')
+  const typedStatic=`
+    import type { Count } from "./types.js";
+    declare function observe(value: Count): Count;
+    declare function external(value: Count): Count;
+    export function run(fail: boolean): boolean | Count {
+      try {
+        class A {
+          static first: Count = observe(3);
+          static { if (fail) throw 17; observe(this.first + 2); }
+          static second: Count = observe(this.first + 4);
+          own: Count = observe(7);
+          constructor() { observe(this.own + 8); }
+        }
+        const a = new A(), b = new A();
+        return a === b;
+      } catch (error: unknown) { return error as Count; }
+    }`
+  const compileStaticClass=(source)=>{
+    const {entry:which,javascript:emission}=emitStatic({'./state.ts':'export {};',
+      './types.ts':'export type Count = number;','./entry.ts':source}).moduleArtifact
+    return staticReader.lowerStaticClass(emission[which])
+  }
+  const staticPlan=compileStaticClass(typedStatic),staticProfile=staticPlan.format,staticPublications=[],staticAllocations=[]
+  assert.throws(()=>compileStaticClass(typedStatic.replace('observe(this.first + 2)','external(this.first + 2)')),/Outside/)
+  const staticRegistration=createRegisteredArtifacts([false,true].map((fail)=>({
+    owner:fail?'static-abrupt':'static-normal',profile:staticProfile,artifact:staticPlan,
+    run:(plan)=>{
+      const {result,trace,heap,classState}=staticReader.runStaticClass(plan,fail)
+      staticAllocations.push(heap.length)
+      if(classState!==null)staticPublications.push('static-normal')
+      return {result,trace}
+    },
+  })))
   const superRunner=await load('super-wire/portable-class.mjs')
   const {emitTypeScriptModuleArtifact:emitSuper}=await load('super-wire/portable-ts.mjs')
   const typedSuper=typedDerived
@@ -5862,6 +5897,10 @@ test('owned class argument must settle before allocation and only scalar receive
     inherited(owner,reader,artifact,...extras){
       assert.equal(extras.length,0,'no external inherited brand descriptor')
       return inheritanceRegistration.run(owner,reader,artifact)
+    }
+    staticClass(owner,reader,artifact,...extras){
+      assert.equal(extras.length,0,'no external static callback or selector')
+      return staticRegistration.run(owner,reader,artifact)
     }
     earlier(){
       return earlier.stepGenerator(priorPlan,earlier.startGenerator(priorPlan,22),
@@ -5926,13 +5965,37 @@ test('owned class argument must settle before allocation and only scalar receive
     await assert.rejects(async()=>rpc.inherited('inherited',privateProfile,inheritance),/unregistered artifact owner or profile/)
     await assert.rejects(async()=>rpc.inherited('inherited',inheritedProfile,inheritance,{brands:[0,0]}),/no external inherited brand descriptor/)
     assert.deepEqual(inheritedRuns,[])
+    await assert.rejects(async()=>rpc.staticClass('static-abrupt',staticProfile,staticPlan,false),/no external static callback or selector/)
+    await assert.rejects(async()=>rpc.staticClass('static-normal',newer,staticPlan),/unregistered artifact owner or profile/)
+    await assert.rejects(async()=>rpc.staticClass('static-abrupt',staticProfile,{...staticPlan,callback:'external'}),/artifact differs/)
+    assert.deepEqual(staticAllocations,[]);assert.deepEqual(staticPublications,[])
     const startRequests=requests
-    const [a,b,c,d,e,f,g,h,p,brandSame,brandAlt,own,ownShift]=await Promise.all([...owners.map((owner)=>rpc.open(owner,
+    const [a,b,c,d,e,f,g,h,p,brandSame,brandAlt,own,ownShift,staticOK,staticFail]=await Promise.all([...owners.map((owner)=>rpc.open(owner,
       superOwners.has(owner)?superProfile:derivedPlans.has(owner)?newer:profile,
       superOwners.has(owner)?method:derivedPlans.get(owner)??plan)),rpc.earlier(),rpc.privateBrand('private-same',privateProfile,sameBrandValues),
       rpc.privateBrand('private-alt',privateProfile,changedBrandValues),rpc.inherited('inherited',inheritedProfile,inheritance),
-      rpc.inherited('inherited-shift',inheritedProfile,shiftedInheritance)])
+      rpc.inherited('inherited-shift',inheritedProfile,shiftedInheritance),
+      rpc.staticClass('static-normal',staticProfile,staticPlan),rpc.staticClass('static-abrupt',staticProfile,staticPlan)])
     assert.equal(requests-startRequests,1)
+    function nativeStatic(fail){
+      const trace=[]
+      const observe=(x)=>{trace.push(x);return x}
+      try{
+        class A{
+          static first=observe(3)
+          static{if(fail)throw 17;observe(this.first+2)}
+          static second=observe(this.first+4)
+          own=observe(7)
+          constructor(){observe(this.own+8)}
+        }
+        const a=new A(),b=new A()
+        return {result:a===b,trace}
+      }catch(error){return {result:error,trace}}
+    }
+    assert.deepEqual([staticOK,staticFail],[nativeStatic(false),nativeStatic(true)])
+    assert.deepEqual(staticOK,{result:false,trace:[3,5,7,7,15,7,15]})
+    assert.deepEqual(staticFail,{result:17,trace:[3]})
+    assert.deepEqual(staticAllocations,[2,0]);assert.deepEqual(staticPublications,['static-normal'])
     function nativeInherited(arg,offset){
       const trace=[]
       class A{
