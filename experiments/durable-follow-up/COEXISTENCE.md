@@ -1162,3 +1162,17 @@ Node parity claim: the separate earlier controlled comparison documents
 Node v26.9.0's extra success-path coercion. This is an in-memory fixture
 with validated checkpoint reconstruction, not durable or exactly-once
 execution.
+
+### Sequential owned closure awaits
+
+Exact `4d0537da` opens one bounded closure invocation with a retained
+local initialized to 3. The first fulfillment updates it to 7 and
+creates occurrence 2 while the outer capture remains 7 and no product
+output is ready. Only the second successful continuation can take the
+capture to 16 and allow publication. First-occurrence rejection never
+reaches occurrence 2, while second-occurrence rejection leaves the
+already advanced local but publishes no value. Native fixture traces
+and delivery checkpoints match. A genuine earlier permit and another
+invocation’s current permit are refused; fixture scheduling is owned
+by the receiver. The earlier parallel-retained reader is still
+negotiated in the same opening batch.
