@@ -1124,3 +1124,14 @@ Node matches the wire summaries, which contain no receiver, descriptor,
 or callback handles. Both earlier data integrity readers run in the same
 batch; alternate valid input, malformed artifact, wrong reader, and
 caller-proposed receiver/handler all refuse before observations.
+
+### Owned scoped lexical statements
+
+Exact `a4b0da64` typed closure IR introduces a scoped local declaration
+and conditional assignment. Wire observations separate lexical init from the
+conditional write and from the outer capture write. Node corroborates
+visible trace and terminal success or fixture rejection, not internal
+cell activity. The prior grouped and conditional readers still run in
+the mixed batch. A shape-valid edit to a dormant branch has the same
+tested direct result but is not an authorized substitute. Caller local
+state and crossed readers reject before publication.

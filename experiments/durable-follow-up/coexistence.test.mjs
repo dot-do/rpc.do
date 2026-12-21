@@ -8128,3 +8128,78 @@ test('frozen accessor retains receiver-bound lexical writes on the registered wi
     assert.deepEqual(observed,cases.map(({owner})=>owner))
   }finally{globalThis.fetch=saved}
 })
+
+test('scoped lexical init and conditional assignment stay within their owned closure over wire',async()=>{
+  const {execFileSync}=await import('node:child_process')
+  const {compileNamespaceSourceMapping:compile}=await load('scoped-local-wire/linked-source-manifest.mjs')
+  const {createLinkedModuleStepper:stepper,requiredLinkedEnvelopeCapability:required}=await load('scoped-local-wire/linked-module-envelope.mjs')
+  const dir='scoped-local-wire/lexical-callable-fixtures/local'
+  const entry='./entry.mjs',left='./left.mjs',right='./right.mjs'
+  const sources=path=>Object.fromEntries([entry,left,right].map(name=>[name,readFileSync(resolve(root,path,name),'utf8')]))
+  const source=sources(dir),{envelope:plan,manifest}=compile(source,entry),profile=required(plan)
+  assert.match(profile,/\+scoped-local-program$/)
+  assert.deepEqual(manifest.sites.filter(site=>site.kind==='factory-create').map(site=>site.captureWrite.local),['next','next'])
+  const exportRead={module:entry,export:'latest',type:'number',cell:entry+':latest'}
+  const options=reject=>({exportRead,fixtureReplyBatch:[reject?{owner:right,occurrence:1,fulfilled:false}:
+    {owner:right,occurrence:1,fulfilled:true,value:9},{owner:left,occurrence:1,fulfilled:true,value:4}]})
+  const run=(artifact,reject)=>{
+    const machine=stepper(artifact,options(reject)),writes=[]
+    for(let event;(event=machine.step());){
+      for(const {kind,before,after,localWrites} of event.signals)
+        if(kind==='write-parameter-cell')writes.push([before,after,localWrites])
+    }
+    const result=machine.result()
+    return {trace:result.trace.map(([,value])=>value),writes,...(result.output?{latest:result.output.value}:{status:result.status})}
+  }
+  const altered=compile({...source,[right]:source[right].replace('next + delta','next + (delta + 1)')},entry).envelope
+  assert.equal(required(altered),profile)
+  assert.notDeepEqual(altered,plan)
+  assert.deepEqual(run(altered,false),run(plan,false))
+  assert.throws(()=>compile({...source,[right]:source[right].replace('next + delta','outside(delta)')},entry),/bounded lexical factory/)
+  const older=[]
+  for(const [outer,inner] of [['expression','expression'],['conditional','conditional']]){
+    const {compileNamespaceSourceMapping:oldCompile}=await load(outer+'-wire/linked-source-manifest.mjs')
+    const reader=await load(outer+'-wire/linked-module-envelope.mjs')
+    const artifact=oldCompile(sources(outer+'-wire/lexical-callable-fixtures/'+inner),entry).envelope
+    older.push({owner:outer,reader:reader.requiredLinkedEnvelopeCapability(artifact),artifact,
+      run:a=>reader.runLinkedModuleEnvelope(a,options(false))})
+  }
+  const observed=[]
+  const owned=[...older,...['good','reject'].map(owner=>({owner,reader:profile,artifact:plan,
+    run(a){const out=run(a,owner==='reject');observed.push(owner);return out}}))]
+  const registry=createRegisteredArtifacts(owned.map(reg=>({...reg,profile:reg.artifact.format})))
+  let requests=0
+  class Endpoint extends RpcTarget{
+    run(owner,reader,artifact,...extra){
+      assert.equal(extra.length,0,'no caller local frame or branch authority')
+      const route=owned.find(candidate=>candidate.owner===owner&&candidate.reader===reader)
+      assert(route,'wrong owned lexical reader')
+      return registry.run(owner,route.artifact.format,artifact)
+    }
+  }
+  const saved=globalThis.fetch,endpoint=new Endpoint()
+  globalThis.fetch=(url,init)=>{requests++;return newHttpBatchRpcResponse(new Request(url,init),endpoint)}
+  try{
+    const rpc=RPC(http('https://fixture.invalid/scoped-local-closure'))
+    await assert.rejects(async()=>rpc.run('good',profile,altered),/artifact differs/)
+    await assert.rejects(async()=>rpc.run('good',older[1].reader,plan),/wrong owned lexical reader/)
+    await assert.rejects(async()=>rpc.run('conditional',profile,older[1].artifact),/wrong owned lexical reader/)
+    await assert.rejects(async()=>rpc.run('good',profile,plan,{next:99,branch:'taken'}),/no caller local frame or branch authority/)
+    assert.deepEqual(observed,[])
+    const before=requests
+    const [good,bad,expression,conditional]=await Promise.all(owned.slice(2).concat(older).map(({owner,reader,artifact})=>rpc.run(owner,reader,artifact)))
+    assert.equal(requests-before,1)
+    assert.equal(expression.output.value,30);assert.equal(conditional.output.value,26)
+    const leftWrite=[7,13,[{kind:'let',value:2},{kind:'set',value:6}]]
+    assert.deepEqual(good.writes,[[11,20,[{kind:'let',value:9}]],leftWrite])
+    assert.deepEqual(bad.writes,[leftWrite])
+    assert.equal(bad.status,'FixtureRejection');assert(!Object.hasOwn(bad,'latest'))
+    for(const [i,out] of [good,bad].entries()){
+      const native=JSON.parse(execFileSync('node',['--max-old-space-size=32',resolve(root,dir,'native.mjs'),i?'reject-right':'reverse','same-turn'],
+        {timeout:2000,maxBuffer:8192,env:{PATH:process.env.PATH}}))
+      assert.deepEqual({trace:out.trace,...(i?{reason:'fixture'}:{latest:out.latest})},
+        {trace:native.trace,...(i?{reason:native.reason}:{latest:native.latest})})
+    }
+    assert.deepEqual(observed,['good','reject'])
+  }finally{globalThis.fetch=saved}
+})
