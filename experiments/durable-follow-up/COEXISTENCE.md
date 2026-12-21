@@ -1716,3 +1716,13 @@ The false-arm edit changes only the false-case trace; true cases and the
 exported scalar stay the same, but a valid changed artifact cannot run
 under the original registration. Prior paired and ordinary call profiles
 coexist in the same local batch. Only scalar observations leave the runner.
+
+### Common typed ordinary-call tree
+
+Pin `6739d92fd781640a893fd6dfe9e69e7b63480565`. Native trace controls
+cover a pair of left-to-right calls in one arm and a call-valued argument
+in the other. A separately authored false-arm change changes only its
+trace and leaves the final exported value equal. Both arms must validate:
+unknown source callee and a forged return-type mismatch fail before
+stepping or publishing. Prior conditional, paired, and ordinary plans stay
+byte-identical with unchanged projected outcomes in the same local batch.

@@ -1706,3 +1706,17 @@ rpc	2685a34b761e394ad90883b10e53d82e0756f9d0	experiments/durable-follow-up/bound
 rpc	2685a34b761e394ad90883b10e53d82e0756f9d0	experiments/durable-follow-up/lexical-callable-fixtures/conditional-call/entry.mjs	conditional-call-wire/lexical-callable-fixtures/conditional-call/entry.mjs
 rpc	2685a34b761e394ad90883b10e53d82e0756f9d0	experiments/durable-follow-up/lexical-callable-fixtures/conditional-call/side.mjs	conditional-call-wire/lexical-callable-fixtures/conditional-call/side.mjs
 rpc	2685a34b761e394ad90883b10e53d82e0756f9d0	experiments/durable-follow-up/lexical-callable-fixtures/conditional-call/native.mjs	conditional-call-wire/lexical-callable-fixtures/conditional-call/native.mjs
+rpc	6739d92fd781640a893fd6dfe9e69e7b63480565	experiments/durable-follow-up/import-meta.mjs	expression-call-wire/import-meta.mjs
+rpc	6739d92fd781640a893fd6dfe9e69e7b63480565	experiments/durable-follow-up/json-import.mjs	expression-call-wire/json-import.mjs
+rpc	6739d92fd781640a893fd6dfe9e69e7b63480565	experiments/durable-follow-up/static-esm-graph.mjs	expression-call-wire/static-esm-graph.mjs
+rpc	6739d92fd781640a893fd6dfe9e69e7b63480565	experiments/durable-follow-up/linked-module-envelope.mjs	expression-call-wire/linked-module-envelope.mjs
+rpc	6739d92fd781640a893fd6dfe9e69e7b63480565	experiments/durable-follow-up/linked-source-manifest.mjs	expression-call-wire/linked-source-manifest.mjs
+rpc	6739d92fd781640a893fd6dfe9e69e7b63480565	experiments/durable-follow-up/module-scalar.mjs	expression-call-wire/module-scalar.mjs
+rpc	6739d92fd781640a893fd6dfe9e69e7b63480565	experiments/durable-follow-up/promise-reaction.mjs	expression-call-wire/promise-reaction.mjs
+rpc	6739d92fd781640a893fd6dfe9e69e7b63480565	experiments/durable-follow-up/settled-aggregate.mjs	expression-call-wire/settled-aggregate.mjs
+rpc	6739d92fd781640a893fd6dfe9e69e7b63480565	experiments/durable-follow-up/reference-scc.mjs	expression-call-wire/reference-scc.mjs
+rpc	6739d92fd781640a893fd6dfe9e69e7b63480565	experiments/durable-follow-up/closure-transition.mjs	expression-call-wire/closure-transition.mjs
+rpc	6739d92fd781640a893fd6dfe9e69e7b63480565	experiments/durable-follow-up/bounded-recursion.mjs	expression-call-wire/bounded-recursion.mjs
+rpc	6739d92fd781640a893fd6dfe9e69e7b63480565	experiments/durable-follow-up/lexical-callable-fixtures/expression-call/entry.mjs	expression-call-wire/lexical-callable-fixtures/expression-call/entry.mjs
+rpc	6739d92fd781640a893fd6dfe9e69e7b63480565	experiments/durable-follow-up/lexical-callable-fixtures/expression-call/side.mjs	expression-call-wire/lexical-callable-fixtures/expression-call/side.mjs
+rpc	6739d92fd781640a893fd6dfe9e69e7b63480565	experiments/durable-follow-up/lexical-callable-fixtures/expression-call/native.mjs	expression-call-wire/lexical-callable-fixtures/expression-call/native.mjs
