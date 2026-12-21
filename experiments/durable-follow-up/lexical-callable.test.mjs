@@ -3111,3 +3111,30 @@ test('a ready hoisted function enters before its captured lexical binding throws
   assert.match(requiredLinkedEnvelopeCapability(compileNamespaceSourceMapping(post, entry).envelope), /\+bounded-local-function-live\+/)
   assert.throws(() => verifyNamespaceSourceMapping(post, entry, paired), /mismatch/i)
 })
+
+test('the outer caller catches captured TDZ and the same helper later reads the initialized cell', () => {
+  const entry = './entry.mjs', files = new URL('./lexical-callable-fixtures/function-capture-recovery/', import.meta.url)
+  const sources = Object.fromEntries([entry, './side.mjs'].map(name => [name, readFileSync(new URL(name, files), 'utf8')]))
+  const paired = compileNamespaceSourceMapping(sources, entry), { envelope } = paired
+  assert.match(verifyNamespaceSourceMapping(sources, entry, paired).capability, /\+bounded-local-capture-recovery\+/)
+  const options = { exportRead: { module: entry, export: 'latest', type: 'number', cell: entry + ':latest' } }
+  const machine = createLinkedModuleStepper(envelope, options), records = []
+  for (let r; (r = machine.step());) records.push(r)
+  const result = machine.result()
+  const native = JSON.parse(execFileSync('node', ['--max-old-space-size=32',
+    fileURLToPath(new URL('native.mjs', files)), 'entry'], { timeout: 2000, maxBuffer: 8192, env: { PATH: process.env.PATH } }))
+  assert.deepEqual({ trace: result.trace.map(([, v]) => v), latest: result.output.value }, native)
+  assert.deepEqual(native, { trace: [9, 0, 3, 8, 3, 6], latest: 11 })
+  const calls = records.flatMap(r => r.signals.filter(s => s.kind === 'bounded-ordinary-call'))
+  assert.deepEqual(calls.map(c => c.events.filter(([kind, id]) => ['throw-captured-reference-error', 'catch-captured-reference-error',
+    'initialize-local', 'set-local', 'observe'].includes(kind) || kind === 'enter' && id.endsWith('#helper')).map(([kind, , ...args]) => [kind, ...args])),
+    [0, 3].map(n => [
+      ['enter', { kind: 'uninitialized-capture', binding: 'value' }], ['throw-captured-reference-error', 'value'],
+      ['catch-captured-reference-error', 'value'], ['observe', n], ['initialize-local', 'value', n],
+      ['set-local', 'value', n, n + 3], ['enter', n + 3], ['observe', n + 3],
+    ]))
+  assert.deepEqual(replayLinkedModulePrefix(envelope, { format: linkedReplayWitnessFormat, envelope,
+    prefix: JSON.parse(JSON.stringify(records)) }, options).result, result)
+  assert.throws(() => compileNamespaceSourceMapping({ ...sources, [entry]: sources[entry].replace('catch (error) { observe(n) }', 'catch (error) { observe(error) }') }, entry),
+    /bounded live local function capture/)
+})

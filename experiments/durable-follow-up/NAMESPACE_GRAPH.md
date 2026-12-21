@@ -544,3 +544,9 @@ its first read throws in the helper before observing a value or returning.
 That differs from a lexical function expression in TDZ, where the helper
 does not enter. The same internal dispatcher checks captured reads in both
 the initialized and uninitialized fixtures.
+
+The capture recovery fixture catches the modeled ReferenceError in the
+ordinary outer caller, not a runtime admission failure. On recovery, the
+caller observes its input, initializes and updates the same cell, then calls
+the same retained helper again. Both call frames count toward its mandatory
+budget; the failed call never produces a read observation.

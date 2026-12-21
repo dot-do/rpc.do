@@ -585,7 +585,7 @@ function lowerOrdinaryTree([op, a, b, c, d, e], map) {
   if (op === 'switch-number' || op === 'switch-number-tests') return [op, a, lowerOrdinaryTree(b, map),
     c.map(([label, rhs, breaks]) => [op === 'switch-number-tests' && label !== null ? lowerOrdinaryTree(label, map) : label,
       lowerOrdinaryTree(rhs, map), breaks])]
-  if (op === 'local-function-live' || op === 'local-function-capture-tdz') return [op, a, b, c, d, e]
+  if (['local-function-live', 'local-function-capture-tdz', 'local-function-capture-recovery'].includes(op)) return [op, a, b, c, d, e]
   if (op === 'local-function-hoist') return [op, a, b, c, d]
   if (op === 'declaration-observation') return [op, a, b, lowerOrdinaryTree(c, map), lowerOrdinaryTree(d, map)]
   if (op === 'iteration-captures') return [op, a, b, map(c), map(d)]
@@ -1124,15 +1124,18 @@ export function compileStaticGraph(sources, entry, { asyncDag = false, reexports
                   continue
                 }
               }
-              if (first && ts.isVariableStatement(first) && initializer.body.statements.length === 5 &&
-                  ts.isFunctionDeclaration(initializer.body.statements[3])) {
-                const [head, next, update, fn, finish] = initializer.body.statements
+              if (first && ts.isVariableStatement(first) && [5, 6].includes(initializer.body.statements.length) &&
+                  ts.isFunctionDeclaration(initializer.body.statements.at(-2))) {
+                const recovery = initializer.body.statements.length === 6
+                const [head, next, update, fn, finish] = recovery ?
+                  [first, ...initializer.body.statements.slice(2)] : initializer.body.statements
+                const guarded = recovery && initializer.body.statements[1]
                 const decl = (stmt, flag) => ts.isVariableStatement(stmt) && !stmt.modifiers?.length &&
                   stmt.declarationList.flags & flag && stmt.declarationList.declarations.length === 1 &&
                   stmt.declarationList.declarations[0]
-                const captureBeforeDeclaration = Boolean(decl(head, ts.NodeFlags.Const))
+                const captureBeforeDeclaration = recovery || Boolean(decl(head, ts.NodeFlags.Const))
                 const cell = decl(captureBeforeDeclaration ? next : head, ts.NodeFlags.Let)
-                const before = decl(captureBeforeDeclaration ? head : next, ts.NodeFlags.Const)
+                const before = recovery ? decl(head, ts.NodeFlags.Let) : decl(captureBeforeDeclaration ? head : next, ts.NodeFlags.Const)
                 const name = cell && ts.isIdentifier(cell.name) && cell.name.text
                 const firstResult = before && ts.isIdentifier(before.name) && before.name.text
                 const helper = fn.name && ts.isIdentifier(fn.name) && fn.name.text
@@ -1148,12 +1151,27 @@ export function compileStaticGraph(sources, entry, { asyncDag = false, reexports
                 const observeCall = body?.length === 2 && ts.isExpressionStatement(body[0]) && body[0].expression
                 const result = body?.at(-1), valueExpr = result && ts.isReturnStatement(result) && result.expression
                 const returned = ts.isReturnStatement(finish) && finish.expression
+                function admissibleRecovery() {
+                  if (!ts.isTryStatement(guarded) || guarded.finallyBlock || !guarded.catchClause ||
+                      guarded.tryBlock.statements.length !== 1 || guarded.catchClause.block.statements.length !== 1) return false
+                  const [initial] = guarded.tryBlock.statements, [recover] = guarded.catchClause.block.statements
+                  const assignment = ts.isExpressionStatement(initial) && initial.expression
+                  const effect = ts.isExpressionStatement(recover) && recover.expression
+                  const binding = guarded.catchClause.variableDeclaration
+                  return binding && !binding.type && !binding.initializer && ts.isIdentifier(binding.name) &&
+                    closureArgumentName(binding.name.text) && ![name, firstResult, helper, formal, n].includes(binding.name.text) &&
+                    before.initializer && ts.isNumericLiteral(before.initializer) && Number(before.initializer.text) === 0 &&
+                    assignment && ts.isBinaryExpression(assignment) && assignment.operatorToken.kind === ts.SyntaxKind.EqualsToken &&
+                    named(assignment.left, firstResult) && call(assignment.right) && effect && ts.isCallExpression(effect) &&
+                    !effect.questionDotToken && !effect.typeArguments && named(effect.expression, 'observe') &&
+                    effect.arguments.length === 1 && named(effect.arguments[0], formal)
+                }
                 check([name, firstResult, helper, formal].every(closureArgumentName) &&
                   new Set([name, firstResult, helper, formal, n]).size === 5 &&
                   !initializer.type && !initializer.typeParameters && !parameter.initializer && !parameter.dotDotDotToken &&
                   !parameter.type && !parameter.questionToken && !parameter.modifiers?.length &&
                   !cell.type && !cell.exclamationToken && !before.type && !before.exclamationToken &&
-                  named(cell.initializer, formal) && call(before.initializer) &&
+                  named(cell.initializer, formal) && (recovery ? admissibleRecovery() : call(before.initializer)) &&
                   plus(rhs) && named(rhs.left, formal) && ts.isNumericLiteral(rhs.right) &&
                   !fn.modifiers?.length && !fn.asteriskToken && !fn.parameters.length && !fn.type && !fn.typeParameters &&
                   [1, 2].includes(body?.length) && (body.length === 1 || observeCall && ts.isCallExpression(observeCall) &&
@@ -1162,7 +1180,7 @@ export function compileStaticGraph(sources, entry, { asyncDag = false, reexports
                   plus(valueExpr) && named(valueExpr.left, name) && ts.isNumericLiteral(valueExpr.right) &&
                   plus(returned) && named(returned.left, firstResult) && call(returned.right),
                 'Expected bounded live local function capture')
-                const descriptor = ['bounded-ordinary-expression', [captureBeforeDeclaration ? 'local-function-capture-tdz' : 'local-function-live', helper, name, value(rhs.right)[1],
+                const descriptor = ['bounded-ordinary-expression', [recovery ? 'local-function-capture-recovery' : captureBeforeDeclaration ? 'local-function-capture-tdz' : 'local-function-live', helper, name, value(rhs.right)[1],
                   value(valueExpr.right)[1], body.length === 2]]
                 check(isBoundedExpressionBody(descriptor), 'Expected typed live local function capture')
                 bindings.push([n, false, modifiers.length !== 0])
