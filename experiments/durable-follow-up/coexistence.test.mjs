@@ -29390,3 +29390,106 @@ test('certified abrupt Program bytes keep equal public output and distinct priva
     assert.deepEqual(received,[['a',a.bytes],['b',b.bytes],['pure',pureBytes],['a',b.bytes],['b',a.bytes],['a',invalid]])
   }finally{globalThis.fetch=saved}
 })
+
+test('closed intrinsic TLA bytes agree on typed causal state before mixed wire publication',async()=>{
+  const pin='intrinsic-cut81-wire',prior='abrupt-cut80-wire',fixtures=pin+'/intrinsic-tla-program-fixtures'
+  const {compileStaticGraph}=await load(pin+'/static-esm-graph.mjs')
+  const runtime=await load(pin+'/linked-module-envelope.mjs')
+  const {readIntrinsicTlaProgramCut,encodeIntrinsicTlaProgramCut,createIntrinsicTlaProgramReference}=
+    await load(pin+'/intrinsic-tla-program-cut.mjs')
+  const {inspectIntrinsicTlaProgramCutAdapter,runIntrinsicTlaProgramCut}=await load(pin+'/intrinsic-tla-program-cut-adapter.mjs')
+  const {deriveInlineOrdinaryDiagnostic,deriveInlineAbruptDiagnostic}=await load(prior+'/inline-graphdl-certificate.mjs')
+  const {ordinaryProgramCutFormat,abruptProgramCutFormat,encodeOrdinaryProgramCut,readOrdinaryProgramCut}=await load(prior+'/ordinary-program-cut.mjs')
+  const {runOrdinaryProgramCut}=await load(prior+'/ordinary-program-cut-adapter.mjs')
+  const {readSource}=await load('inline-graphdl78-wire/contract.mjs')
+  const yamlRoot=process.env.COEXISTENCE_YAML_ROOT??resolve(import.meta.dirname,'../../node_modules/.pnpm/yaml@2.8.2/node_modules/yaml')
+  assert.equal(JSON.parse(readFileSync(resolve(yamlRoot,'package.json'),'utf8')).version,'2.8.2')
+  const {parse}=await import(pathToFileURL(resolve(yamlRoot,'dist/index.js')))
+  const entry='./entry.mjs',core='./core.mjs',owner='./await.mjs',side='./side.mjs'
+  const port={exportRead:{module:entry,export:'latest',cell:core+':outcome',type:'number'}}
+  const {execFileSync}=await import('node:child_process')
+  const records=new Map(),reader={readIntrinsicTlaProgramCut}
+  for(const mode of ['success','rejection']){
+    const sources=Object.fromEntries([entry,core,owner,side].map(id=>[id,readFileSync(resolve(root,fixtures,mode,id),'utf8')]))
+    const envelope=runtime.lowerLinkedModuleEnvelope(compileStaticGraph(sources,entry,{asyncDag:'intrinsic-bind-scc',namespaces:true}))
+    const bytes=encodeIntrinsicTlaProgramCut(envelope),packet=readIntrinsicTlaProgramCut(bytes)
+    assert.deepEqual(packet.program,envelope)
+    const independent=createIntrinsicTlaProgramReference(bytes)
+    const linked=inspectIntrinsicTlaProgramCutAdapter(bytes,reader)
+    const direct=runtime.createLinkedModuleStepper(envelope,port),steps=[]
+    for(const phase of ['start','resume','settle']){
+      const step=independent.step()
+      assert.equal(step.job[0],phase)
+      assert.equal(direct.step().job.kind,phase)
+      steps.push(step)
+      if(phase!=='settle'){
+        assert.throws(()=>independent.result(),/pending intrinsic reaction/)
+        assert.throws(()=>direct.result(),/still has queued jobs/)
+      }
+    }
+    assert.equal(independent.step(),null);assert.equal(direct.step(),null)
+    assert.deepEqual(steps,linked.steps)
+    assert.deepEqual(independent.result(),linked.outcome)
+    const [start,resume,settle]=steps,fulfilled=mode==='success'
+    assert.deepEqual(start.after,{queue:[['resume',owner,1,fulfilled,7]],binding:['uninitialized'],dependent:['uninitialized'],publishable:false})
+    assert.deepEqual(resume.after.binding,fulfilled?['number',7]:['uninitialized'])
+    assert.deepEqual(resume.after.dependent,['uninitialized'])
+    assert.deepEqual([resume.after.publishable,settle.after.publishable],[false,fulfilled])
+    assert.deepEqual(settle.events.filter(event=>event[0]==='publish'),fulfilled?[['publish',entry,'latest',core+':outcome',7]]:[])
+    const {effects,...terminal}=linked.outcome
+    const native=JSON.parse(execFileSync('node',['--max-old-space-size=32',resolve(root,fixtures,'native.mjs'),mode],
+      {timeout:2000,maxBuffer:8192,env:{PATH:process.env.PATH}}))
+    assert.deepEqual({...terminal,seen:effects.map(effect=>effect[2])},native)
+    records.set(mode,{bytes,format:packet.format,expected:linked.outcome,run:payload=>runIntrinsicTlaProgramCut(payload,reader)})
+  }
+  const priorReader={readOrdinaryProgramCut}
+  for(const [name,fixture,format,derive] of [
+    ['pure','choose',ordinaryProgramCutFormat,deriveInlineOrdinaryDiagnostic],
+    ['abrupt','abrupt-a',abruptProgramCutFormat,deriveInlineAbruptDiagnostic],
+  ]){
+    const yaml=readFileSync(resolve(root,prior,'inline-ordinary-fixtures',fixture+'.yaml'),'utf8')
+    const diagnostic=derive(yaml,{entry,functionName:'choose'},{parse,readSource})
+    const bytes=encodeOrdinaryProgramCut(diagnostic.envelope,format)
+    assert.equal(JSON.stringify(readOrdinaryProgramCut(bytes).program),JSON.stringify(diagnostic.envelope))
+    records.set(name,{bytes,format,expected:{result:12,effects:[['observe',7]]},run:payload=>runOrdinaryProgramCut(payload,priorReader)})
+  }
+  const success=records.get('success'),rejection=records.get('rejection')
+  const changed=readIntrinsicTlaProgramCut(success.bytes)
+  changed.receipt={owner,site:1,value:7}
+  const injected=new TextEncoder().encode(JSON.stringify(changed))
+  assert.throws(()=>createIntrinsicTlaProgramReference(injected),/Invalid intrinsic TLA Program/)
+  assert.throws(()=>runIntrinsicTlaProgramCut(injected,reader),/Invalid intrinsic TLA Program/)
+  const ran=[],seen=[]
+  const pack=(format,bytes)=>({format,bytes})
+  const registry=createRegisteredArtifacts([...records].map(([owner,record])=>({
+    owner,profile:record.format,artifact:pack(record.format,record.bytes),run(artifact){
+      ran.push(owner);assert.deepEqual(artifact.bytes,record.bytes);return record.run(artifact.bytes)
+    },
+  })))
+  class Endpoint extends RpcTarget{
+    run(owner,profile,bytes,...extra){
+      assert.equal(extra.length,0,'no external TLA receipt')
+      assert(bytes instanceof Uint8Array)
+      seen.push([owner,bytes])
+      return registry.run(owner,profile,pack(profile,bytes))
+    }
+  }
+  const saved=globalThis.fetch,endpoint=new Endpoint();let requests=0
+  globalThis.fetch=(url,init)=>{requests++;return newHttpBatchRpcResponse(new Request(url,init),endpoint)}
+  try{
+    const rpc=RPC(http('https://fixture.invalid/registered-intrinsic-tla-program'))
+    const [results]=await Promise.all([
+      Promise.all([...records].map(([name,record])=>rpc.run(name,record.format,record.bytes))),
+      assert.rejects(async()=>rpc.run('success',success.format,rejection.bytes),/artifact differs from receiver registration/),
+      assert.rejects(async()=>rpc.run('rejection',rejection.format,success.bytes),/artifact differs from receiver registration/),
+      assert.rejects(async()=>rpc.run('success',success.format,injected),/artifact differs from receiver registration/),
+      assert.rejects(async()=>rpc.run('success',success.format,success.bytes,{owner,occurrence:1,value:7}),/no external TLA receipt/),
+    ])
+    assert.equal(requests,1)
+    assert.deepEqual(copy(results),[...records.values()].map(record=>record.expected))
+    assert(results.slice(0,2).every(outcome=>!Object.hasOwn(outcome,'steps')&&!Object.hasOwn(outcome,'binding')&&!Object.hasOwn(outcome,'queue')))
+    assert.deepEqual(ran,[...records.keys()])
+    assert.deepEqual(seen,[...records].map(([name,record])=>[name,record.bytes])
+      .concat([['success',rejection.bytes],['rejection',success.bytes],['success',injected]]))
+  }finally{globalThis.fetch=saved}
+})
