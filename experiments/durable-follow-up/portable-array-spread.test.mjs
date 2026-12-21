@@ -24,3 +24,37 @@ test('array iterator spread densifies holes and copies shallow aliases',()=>{
  assert.throws(()=>lowerArraySpread(input.replace('[,null,child]','[0,null,child]')),/Outside/)
  assert.throws(()=>runArraySpread({...plan,initial:'object'}),/Outside/)
 })
+
+test('built-in Array.values reads current length and holes, with sticky done after growth',async()=>{
+ const {lowerLiveArrayIterator,beginLiveArrayIterator,finishLiveArrayIterator}=await import('./portable-array-spread.mjs')
+ const source=`export async function run(){
+   const source=[4,,6],alias=source;
+   const it=source.values();
+   const first=it.next().value;
+   const length=await pause('length');
+   alias.length=length;
+   alias.push(9);
+   const a=it.next(),b=it.next(),c=it.next();
+   alias.push(8);
+   const later=it.next();
+   return [first,a.value,a.done,b.value,b.done,c.value,c.done,later.value,later.done];
+ }`
+ const plan=JSON.parse(JSON.stringify(lowerLiveArrayIterator(source)))
+ const frame=beginLiveArrayIterator(plan)
+ assert.deepEqual(frame.request,{id:0,label:'length'})
+ assert.equal(frame.index,1)
+ for(const value of [0,1,2,3,4]){
+  const source=[4,,6],alias=source,it=source.values(),first=it.next().value
+  alias.length=await Promise.resolve(value)
+  alias.push(9)
+  const a=it.next(),b=it.next(),c=it.next()
+  alias.push(8)
+  const later=it.next()
+  const expected=[first,a.value,a.done,b.value,b.done,c.value,c.done,later.value,later.done]
+    .map(v=>v===undefined?{kind:'undefined'}:v)
+  assert.deepEqual(finishLiveArrayIterator(plan,JSON.parse(JSON.stringify(frame)),{id:0,value}),expected)
+ }
+ assert.throws(()=>finishLiveArrayIterator(plan,{...frame,index:0},{id:0,value:4}),/Outside/)
+ assert.throws(()=>finishLiveArrayIterator(plan,frame,{id:0,value:5}),/Outside/)
+ assert.throws(()=>lowerLiveArrayIterator(source.replace('source.values()','source.keys()')),/Outside/)
+})

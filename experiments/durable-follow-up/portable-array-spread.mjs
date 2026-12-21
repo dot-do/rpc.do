@@ -1,6 +1,6 @@
 import ts from 'typescript'
 import {types} from 'node:util'
-import {drainArrayCursor} from './portable-array-cursor.mjs'
+import {advanceArrayCursor,drainArrayCursor} from './portable-array-cursor.mjs'
 
 const format='portable-array-spread/1'
 const need=ok=>{if(!ok)throw Error('Outside the portable array spread profile')}
@@ -47,11 +47,14 @@ export function lowerArraySpread(source){
   return Object.freeze({format,initial,next,sourceWrite})
 }
 
-function admit(plan){
+function fields(plan,keys){
   need(plan&&typeof plan==='object'&&!types.isProxy(plan)&&[Object.prototype,null].includes(Object.getPrototypeOf(plan)))
-  const d=Object.getOwnPropertyDescriptors(plan),keys=['format','initial','next','sourceWrite']
+  const d=Object.getOwnPropertyDescriptors(plan)
   need(Reflect.ownKeys(d).length===keys.length&&keys.every(k=>d[k]&&Object.hasOwn(d[k],'value')))
-  const [version,initial,next,sourceWrite]=keys.map(k=>d[k].value)
+  return keys.map(k=>d[k].value)
+}
+function admit(plan){
+  const [version,initial,next,sourceWrite]=fields(plan,['format','initial','next','sourceWrite'])
   need(version===format&&[initial,next,sourceWrite].every(integer))
   return {initial,next,sourceWrite}
 }
@@ -74,4 +77,86 @@ export function runArraySpread(plan){
   need(child.id===record.id)
   return [source.slots[0].present,copy.slots[0].present,read(copy,0)===undefinedValue,read(copy,1)===null,
     source.length,copy.length,same(child,read(copy,3)),same(child,ref),record.n,same(source,copy),read(source,1),read(copy,1)]
+}
+
+const liveFormat='portable-live-array-iterator/1'
+const liveFrame='portable-live-array-iterator-frame/1'
+const requestLabel=x=>typeof x==='string'&&/^[a-z][a-z0-9-]{0,15}$/.test(x)
+const liveGrammar=parse(`export async function run(){
+  const source=[0,,0],alias=source;
+  const it=source.values();
+  const first=it.next().value;
+  const length=await pause('length');
+  alias.length=length;
+  alias.push(0);
+  const a=it.next(),b=it.next(),c=it.next();
+  alias.push(0);
+  const later=it.next();
+  return [first,a.value,a.done,b.value,b.done,c.value,c.done,later.value,later.done];
+}`)
+
+export function lowerLiveArrayIterator(source){
+  need(typeof source==='string'&&source.length<=900)
+  const file=parse(source),values=[]
+  let label
+  function compare(want,got){
+    need(want.kind===got.kind)
+    if(ts.isNumericLiteral(want)){
+      need(/^(0|[1-9][0-9]{0,2})$/.test(got.getText()))
+      values.push(Number(got.text))
+      return
+    }
+    if(ts.isStringLiteral(want)){need(requestLabel(got.text));label=got.text;return}
+    if(ts.isIdentifier(want))need(want.text===got.text)
+    const a=want.getChildren(liveGrammar),b=got.getChildren(file)
+    need(a.length===b.length)
+    for(let i=0;i<a.length;i++)compare(a[i],b[i])
+  }
+  compare(liveGrammar,file)
+  const [first,last,pushed,later]=values
+  return Object.freeze({format:liveFormat,first,last,pushed,later,label})
+}
+
+function livePlan(artifact){
+  const [format,first,last,pushed,later,label]=fields(artifact,['format','first','last','pushed','later','label'])
+  need(format===liveFormat&&[first,last,pushed,later].every(integer)&&requestLabel(label))
+  return {format,first,last,pushed,later,label}
+}
+
+const present=value=>({present:true,value})
+const undefinedValue=Object.freeze({kind:'undefined'})
+function preLive(plan){
+  const source={length:3,slots:[present(plan.first),{present:false},present(plan.last)]}
+  const cursor={index:0,done:false}
+  const first=advanceArrayCursor(source,cursor,undefinedValue).value
+  return {source,cursor,frame:{format:liveFrame,plan:JSON.stringify(plan),first,index:cursor.index,done:cursor.done,
+    request:{id:0,label:plan.label}}}
+}
+
+export function beginLiveArrayIterator(artifact){
+  return preLive(livePlan(artifact)).frame
+}
+
+export function finishLiveArrayIterator(artifact,checkpoint,reply){
+  const plan=livePlan(artifact),{source,cursor,frame}=preLive(plan)
+  const [version,pin,first,index,done,request]=fields(checkpoint,['format','plan','first','index','done','request'])
+  const [requestId,label]=fields(request,['id','label'])
+  need(version===liveFrame&&pin===frame.plan&&first===frame.first&&index===frame.index&&done===false&&requestId===0&&label===plan.label)
+  const [id,length]=fields(reply,['id','value'])
+  need(id===0&&integer(length)&&length<=4)
+  const alias=source
+  if(length<alias.length)alias.slots.length=length
+  else while(alias.slots.length<length)alias.slots.push({present:false})
+  alias.length=length
+  const push=value=>{alias.slots.push(present(value));alias.length++}
+  push(plan.pushed)
+  const output=[first]
+  function next(){
+    const record=advanceArrayCursor(source,cursor,undefinedValue)
+    output.push(record.value,record.done)
+  }
+  next();next();next()
+  push(plan.later)
+  next()
+  return output
 }
