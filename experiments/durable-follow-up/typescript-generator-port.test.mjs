@@ -133,3 +133,56 @@ test('typed generator throw resumes in catch and preserves yield-before-finally 
       error => error.phase === 'typecheck' && error.codes.includes(2322))
   })
 })
+
+test('unchanged typed yield-star forwards next and pauses forced return in delegate cleanup', async () => {
+  await withGenerator('6fb908b5e9653b2cd0eedebc244654c8ff388f3d', ({
+    controlFormat, lowerGenerator, startGenerator, stepGenerator,
+  }) => {
+    const typed = yieldingCleanup => `
+      import type { Count } from "./types.js";
+      declare function observe(value: Count): void;
+      export function* run(cell: Count): Generator<Count, Count, Count> {
+        function* inner(cell: Count): Generator<Count, Count, Count> {
+          try { cell = yield cell; return cell + 2; }
+          finally { ${yieldingCleanup ? 'cell = yield cell + 1;' : ''} observe(cell); }
+        }
+        try { cell = yield* inner(cell); return cell + 1; }
+        finally { observe(cell); }
+      }`
+    const emit = source => {
+      const { entry, javascript } = clone(emitTypeScriptModuleArtifact({
+        './state.ts': 'export {};', './types.ts': 'export type Count = number;', './entry.ts': source,
+      }).moduleArtifact)
+      assert.deepEqual(Object.keys(javascript), ['./entry.js'])
+      assert.match(javascript[entry], /function\* inner\(cell\)/)
+      assert.match(javascript[entry], /cell = yield\* inner\(cell\);/)
+      assert.doesNotMatch(javascript[entry], /import|declare|Count|Generator</)
+      return javascript[entry]
+    }
+    const request = (state, kind, value) => ({ format: controlFormat, kind, value, step: state.journal.length })
+    for (const [yieldingCleanup, actions] of [
+      [false, [['next', 99, false, 4, []], ['next', 8, true, 11, [8, 10]]]],
+      [false, [['next', 0, false, 4, []], ['return', 7, true, 7, [4, 4]]]],
+      [true, [['next', 0, false, 4, []], ['return', 7, false, 5, []], ['next', 9, true, 8, [9, 7]]]],
+    ]) {
+      const plan = clone(lowerGenerator(emit(typed(yieldingCleanup))))
+      let state = startGenerator(plan, 4)
+      for (const [kind, arg, done, value, observed] of actions) {
+        const next = stepGenerator(plan, clone(state), request(state, kind, arg))
+        assert.deepEqual(next.result, { done, value })
+        assert.deepEqual(next.state.observations, observed)
+        if (!done) {
+          assert.ok(next.state.frame.delegate)
+          const bad = clone(next.state)
+          bad.frame.delegate.frame.cell++
+          assert.throws(() => stepGenerator(plan, bad, request(next.state, 'next', 0)), /Outside/)
+        }
+        state = next.state
+      }
+    }
+    assert.throws(() => emit(typed(false).replace(
+      'function* inner(cell: Count): Generator<Count, Count, Count>',
+      'function* inner(cell: Count): Generator<Count, Count, 0>',
+    )), error => error.phase === 'typecheck' && error.codes.includes(2766))
+  })
+})
