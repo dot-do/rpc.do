@@ -933,3 +933,12 @@ registration. The wire accepts the exact registered envelope alone and
 does not accept or return mapping positions, source text, or authorization
 metadata. Verification never creates a fixture grant or installs a
 registration. This does not establish source origin or compiler proof.
+
+Exact `f4a91fa` Symbol reader takes unchanged typed output from
+`1b4931e` in two registered sessions. Same-description local symbols
+compare unequal; same-key registrations within one run compare equal,
+while different keys do not. Native controls agree for the scoped model.
+Only Boolean comparisons, key strings, and tagged absence cross the
+wire; no Symbol, registry, or brand handles are accepted or returned.
+Independent exact registrations reject artifact swaps even though each
+artifact is valid for its own session. No host-wide registry is implied.

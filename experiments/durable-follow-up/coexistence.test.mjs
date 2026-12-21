@@ -6454,3 +6454,72 @@ test('out-of-band source mapping proves correspondence but cannot grant receiver
     assert.deepEqual(publications,['original','alternate'])
   }finally{globalThis.fetch=saved}
 })
+
+test('registered Symbol runs project local identity and keyFor without exporting a Symbol or registry',async()=>{
+  const {lowerSymbol:lower,runSymbol:run}=await load('symbol-wire/portable-symbol.mjs')
+  const {emitTypeScriptModuleArtifact}=await load('symbol-wire/portable-ts.mjs')
+  const numeric=await load('numeric-wire/portable-numeric.mjs')
+  const old=numeric.lowerNumeric('export function run(){return 1+2;}')
+  const typed=(key)=>`
+    import type { Result } from "./types.js";
+    export function run(): Result {
+      const a: symbol = Symbol("typed-fixture"), b: symbol = Symbol("typed-fixture"),
+        c: symbol = Symbol.for("typed-fixture"), d: symbol = Symbol.for("${key}");
+      return [a === b, c === d, a === c, Symbol.keyFor(a), Symbol.keyFor(c)];
+    }`
+  const compile=(source)=>{
+    const {entry,javascript}=emitTypeScriptModuleArtifact({'./state.ts':'export {};',
+      './types.ts':'export type Result = [boolean, boolean, boolean, string | undefined, string | undefined];',
+      './entry.ts':source}).moduleArtifact
+    return lower(javascript[entry])
+  }
+  const same=compile(typed('typed-fixture')),other=compile(typed('typed-other'))
+  const profile=same.format,calls=[]
+  const runs=createRegisteredArtifacts([['first-session',same],['second-session',other]].map(([owner,artifact])=>({
+    owner,profile,artifact,
+    run:(data)=>{
+      const values=run(data)
+      assert.deepEqual(values.slice(0,3).map((v)=>typeof v),['boolean','boolean','boolean'])
+      assert.deepEqual(values[3],{kind:'undefined'})
+      assert.equal(typeof values[4],'string')
+      calls.push(owner)
+      return {comparisons:values.slice(0,3),keys:values.slice(3)}
+    },
+  })))
+  let requests=0
+  class Endpoint extends RpcTarget{
+    compare(owner,reader,plan,...externals){
+      assert.equal(externals.length,0,'no caller Symbol registry or handle')
+      return runs.run(owner,reader,plan)
+    }
+    previous(){return numeric.runNumeric(old)}
+  }
+  const native=(key)=>{
+    const a=Symbol('typed-fixture'),b=Symbol('typed-fixture')
+    const c=Symbol.for('typed-fixture'),d=Symbol.for(key)
+    const tag=(value)=>value===undefined?{kind:'undefined'}:value
+    return {comparisons:[a===b,c===d,a===c],keys:[tag(Symbol.keyFor(a)),tag(Symbol.keyFor(c))]}
+  }
+  const saved=globalThis.fetch,endpoint=new Endpoint()
+  globalThis.fetch=(url,init)=>{requests++;return newHttpBatchRpcResponse(new Request(url,init),endpoint)}
+  try{
+    const rpc=RPC(http('https://fixture.invalid/registered-symbols'))
+    assert.throws(()=>compile(typed('typed-fixture').replaceAll(': symbol','')),(error)=>error.phase==='typecheck'&&error.codes.includes(2367))
+    assert.throws(()=>compile(typed('typed-fixture').replace('a === b','a == b')),/Outside/)
+    const malformed=copy(same);malformed.decls[0][1]={name:'typed-fixture'}
+    assert.throws(()=>run(malformed),/Outside/)
+    await assert.rejects(async()=>rpc.compare('first-session',profile,malformed),/artifact differs/)
+    await assert.rejects(async()=>rpc.compare('first-session',profile,other),/artifact differs/)
+    await assert.rejects(async()=>rpc.compare('second-session',profile,same),/artifact differs/)
+    await assert.rejects(async()=>rpc.compare('first-session',profile,same,{key:'typed-fixture'}),/no caller Symbol registry/)
+    assert.deepEqual(calls,[])
+    const before=requests
+    const [a,b,prior]=await Promise.all([rpc.compare('first-session',profile,same),rpc.compare('second-session',profile,other),rpc.previous()])
+    assert.equal(requests-before,1)
+    assert.deepEqual(copy(prior),{kind:'normal',value:{type:'number',value:3}})
+    assert.deepEqual(copy(a),native('typed-fixture'));assert.deepEqual(copy(b),native('typed-other'))
+    assert.deepEqual(copy(a.comparisons),[false,true,false]);assert.deepEqual(copy(b.comparisons),[false,false,false])
+    assert.deepEqual(copy(a.keys),copy(b.keys))
+    assert.deepEqual(calls,['first-session','second-session'])
+  }finally{globalThis.fetch=saved}
+})
