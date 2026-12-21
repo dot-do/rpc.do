@@ -107,3 +107,77 @@ export function finishAccessor(plan,checkpoint,delivery){
   trace.push('set')
   return {format:frame,plan:expected.plan,heap,trace,request:null,result:receiver.v}
 }
+
+const propertyKeyFormat='portable-own-property-key/1'
+const propertyKeyFrame='portable-own-property-key-frame/1'
+const propertyKeyGrammar=parse(`export async function run(fail){
+  const key={[Symbol.toPrimitive](hint){observe(hint);if(fail)throw 0;return 'p';}};
+  const target={v:0,get p(){observe('get');return this.v;}};
+  try{return target[key]+await pause('rhs');}catch(error){return error;}
+}`)
+
+export function lowerPropertyKey(source){
+  need(typeof source==='string'&&source.length<=600)
+  const file=parse(source),numbers=[],strings=[]
+  function compare(want,got){
+    need(want.kind===got.kind)
+    if(ts.isNumericLiteral(want)){
+      need(/^(0|[1-9][0-9]{0,2})$/.test(got.getText()))
+      numbers.push(Number(got.text))
+      return
+    }
+    if(ts.isStringLiteral(want)){
+      need(strings.length===2?label(got.text):want.text===got.text)
+      strings.push(got.text)
+      return
+    }
+    if(ts.isIdentifier(want))need(want.text===got.text)
+    const a=want.getChildren(propertyKeyGrammar),b=got.getChildren(file)
+    need(a.length===b.length)
+    for(let i=0;i<a.length;i++)compare(a[i],b[i])
+  }
+  compare(propertyKeyGrammar,file)
+  return Object.freeze({format:propertyKeyFormat,reason:numbers[0],initial:numbers[1],label:strings[2]})
+}
+
+function admitPropertyKey(artifact){
+  const p=copy(artifact)
+  need(exact(p,'format,initial,label,reason')&&p.format===propertyKeyFormat&&
+    [p.initial,p.reason].every(v=>integer(v)&&v>=0&&v<=999)&&label(p.label))
+  return p
+}
+
+export function beginPropertyKey(artifact,fail){
+  const plan=admitPropertyKey(artifact)
+  need(typeof fail==='boolean')
+  const trace=[]
+  const receiver={id:0,v:plan.initial}
+  const toPropertyKey=()=>{
+    trace.push('string')
+    return fail?{kind:'throw',value:plan.reason}:{kind:'normal',value:'p'}
+  }
+  const read=(key,object)=>{
+    need(key==='p')
+    trace.push('get')
+    return object.v
+  }
+  const converted=toPropertyKey()
+  if(converted.kind==='throw')return {format:propertyKeyFrame,plan,trace,request:null,result:converted.value}
+  const prior=read(converted.value,receiver)
+  trace.push('rhs')
+  return {format:propertyKeyFrame,plan,trace,prior,request:{id:0,label:plan.label},result:null}
+}
+
+export function finishPropertyKey(artifact,checkpoint,delivery){
+  const expected=beginPropertyKey(artifact,false)
+  need(isDeepStrictEqual(copy(checkpoint),expected))
+  const event=copy(delivery)
+  need(event?.id===0)
+  let result
+  if(exact(event,'id,reject')){
+    need(integer(event.reject));result=event.reject
+  }else{
+    need(exact(event,'id,value')&&integer(event.value));result=expected.prior+event.value
+  }
+  return {format:propertyKeyFrame,plan:expected.plan,trace:expected.trace,request:null,result}
+}

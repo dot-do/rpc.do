@@ -65,3 +65,35 @@ test('logical compound accessor reads once, short circuits and preserves nullabl
   assert.deepEqual(beginAccessor(plan,true).trace,['get'])
  }
 })
+
+test('own Symbol.toPrimitive receives string hint before getter and downstream await',async()=>{
+ const {lowerPropertyKey,beginPropertyKey,finishPropertyKey}=await import('./portable-accessor.mjs')
+ const source=`export async function run(fail){
+   const key={[Symbol.toPrimitive](hint){observe(hint);if(fail)throw 12;return 'p';}};
+   const target={v:4,get p(){observe('get');return this.v;}};
+   try{return target[key]+await pause('rhs');}catch(error){return error;}
+ }`
+ const plan=JSON.parse(JSON.stringify(lowerPropertyKey(source)))
+ const compare=async(fail,reject)=>{
+   const trace=[]
+   const key={[Symbol.toPrimitive](hint){trace.push(hint);if(fail)throw 12;return 'p'}}
+   const target={v:4,get p(){trace.push('get');return this.v}}
+   const pause=async()=>{trace.push('rhs');if(reject)throw 9;return 5}
+   let result
+   try{result=target[key]+await pause()}catch(error){result=error}
+   return {result,trace}
+ }
+ for(const [fail,reject] of [[false,false],[false,true],[true,false]]){
+   const frame=beginPropertyKey(plan,fail)
+   if(!fail){
+     assert.deepEqual(frame.trace,['string','get','rhs'])
+     assert.equal(frame.prior,4)
+   }
+   const actual=frame.request?finishPropertyKey(plan,frame,reject?{id:0,reject:9}:{id:0,value:5}):frame
+   assert.deepEqual({result:actual.result,trace:actual.trace},await compare(fail,reject))
+   assert.equal(actual.request,null)
+ }
+ assert.throws(()=>lowerPropertyKey(source.replace("return 'p'","return {}")),/Outside/)
+ assert.throws(()=>lowerPropertyKey(source.replace('target[key]+','target[key]+=')),/Outside/)
+ assert.throws(()=>finishPropertyKey(plan,{...beginPropertyKey(plan,false),prior:7},{id:0,value:5}),/Outside/)
+})
