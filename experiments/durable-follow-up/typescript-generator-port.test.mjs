@@ -641,3 +641,66 @@ test('typed for-await preserves close failure precedence without extra operation
     }
   }, 'portable-for-await.mjs')
 })
+
+test('unchanged typed class emit waits before construction and preserves receiver identity', async () => {
+  await withGenerator('2711f37f1cc9a4813e49e32813a4d9260a861f20', async ({
+    lowerClass, beginClass, finishClass,
+  }) => {
+    const typed = `
+      import type { Count, Readings } from "./types.js";
+      declare function pause(label: "delta"): Promise<Count>;
+      export async function run(): Promise<Readings> {
+        class Counter {
+          public value: Count = 3;
+          constructor(delta: Count) { this.value = this.value + delta; }
+          public read(): Count { return this.value; }
+        }
+        const a = new Counter(await pause("delta"));
+        const b = new Counter(8);
+        return [a.read(), b.read(), a === b];
+      }`
+    const emit = source => {
+      const { entry, javascript } = clone(emitTypeScriptModuleArtifact({
+        './state.ts': 'export {};', './types.ts': 'export type Count = number; export type Readings = [Count, Count, boolean];',
+        './entry.ts': source,
+      }).moduleArtifact)
+      assert.deepEqual(Object.keys(javascript), ['./entry.js'])
+      assert.match(javascript[entry], /class Counter\s*\{(?:\s*static kind = 1;)?\s*value = 3;/)
+      assert.doesNotMatch(javascript[entry], /import|declare|public|Count:|Readings/)
+      return javascript[entry]
+    }
+    const plan = clone(lowerClass(emit(typed)))
+    const frame = beginClass(plan)
+    assert.deepEqual(frame, { format: 'portable-class-frame/1', plan, request: { id: 0, label: 'delta' }, heap: [] })
+    for (const delta of [4, 8]) {
+      const observations = []
+      let release
+      const gate = new Promise(resolve => { release = resolve })
+      async function reference() {
+        class Counter {
+          value = (observations.push('field'), 3)
+          constructor(delta) { observations.push(['ctor', this.value, delta]); this.value += delta }
+          read() { return this.value }
+        }
+        const a = new Counter(await gate)
+        const b = new Counter(8)
+        return [a.read(), b.read(), a === b]
+      }
+      const native = reference()
+      await Promise.resolve()
+      assert.deepEqual(observations, [])
+      release(delta)
+      const actual = finishClass(plan, { id: 0, value: delta })
+      assert.deepEqual(actual.result, await native)
+      assert.deepEqual(actual.result, [3 + delta, 11, false])
+      assert.deepEqual(actual.heap, [{ id: 0, fields: { value: 3 + delta } }, { id: 1, fields: { value: 11 } }])
+      assert.deepEqual(observations, ['field', ['ctor', 3, delta], 'field', ['ctor', 3, 8]])
+    }
+    assert.throws(() => finishClass(plan, { id: 1, value: 4 }), /Outside/)
+    assert.throws(() => emit(typed.replace('new Counter(8)', 'new Counter("bad")')),
+      error => error.phase === 'typecheck' && error.codes.includes(2345))
+    const outside = emit(typed.replace('public value: Count = 3;', 'static kind = 1; public value: Count = 3;'))
+    assert.match(outside, /static kind = 1;/)
+    assert.throws(() => lowerClass(outside), /Outside/)
+  }, 'portable-class.mjs')
+})
