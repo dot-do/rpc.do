@@ -223,6 +223,11 @@ function boundIntermediateAwait(stmt) {
     Number(call.arguments[0].text) === 1 ? decl.name.text : null
 }
 function closureLoopParts(loop) {
+  const target = loop && ts.isLabeledStatement(loop) ? loop.label.text : undefined
+  if (target !== undefined) {
+    if (!closureArgumentName(target)) return null
+    loop = loop.statement
+  }
   if (!loop || !ts.isForStatement(loop) || !loop.initializer || !ts.isVariableDeclarationList(loop.initializer) ||
       !(loop.initializer.flags & ts.NodeFlags.Let) || loop.initializer.declarations.length !== 1 ||
       !loop.condition || !ts.isBinaryExpression(loop.condition) ||
@@ -240,7 +245,7 @@ function closureLoopParts(loop) {
   const single = loop.statement.statements.length === 1 ? loop.statement.statements[0] : null
   const wrapping = single && ts.isTryStatement(single) && !single.catchClause && single.finallyBlock &&
     single.tryBlock.statements.length === 3 && single.finallyBlock.statements.length === 2 ? single : null
-  if (single && !wrapping) return null
+  if ((single || target !== undefined) && !wrapping) return null
   const commands = wrapping ? wrapping.tryBlock.statements : loop.statement.statements
   const reply = boundIntermediateAwait(commands[0])
   const cleanup = wrapping && boundIntermediateAwait(wrapping.finallyBlock.statements[0])
@@ -251,10 +256,10 @@ function closureLoopParts(loop) {
     if (!ts.isIfStatement(guard) || guard.elseStatement) return null
     let then = guard.thenStatement
     if (ts.isBlock(then) && then.statements.length === 1) then = then.statements[0]
-    if (!(ts.isBreakStatement(then) || ts.isContinueStatement(then)) || then.label) return null
+    if (!(ts.isBreakStatement(then) || ts.isContinueStatement(then)) || then.label?.text !== target) return null
     control = [ts.isBreakStatement(then) ? 'break' : 'continue', guard.expression]
   }
-  return reply ? { counter, bound, reply, control, update: commands[commands.length - 1], ...(cleanup ? { cleanup, final: wrapping.finallyBlock.statements[1] } : {}) } : null
+  return reply ? { counter, bound, reply, control, ...(target !== undefined ? { target } : {}), update: commands[commands.length - 1], ...(cleanup ? { cleanup, final: wrapping.finallyBlock.statements[1] } : {}) } : null
 }
 function closureCleanupParts(stmt) {
   if (!ts.isTryStatement(stmt) || stmt.catchClause || !stmt.finallyBlock ||
@@ -363,7 +368,7 @@ function closureLocalProgram(statements, argument, reply, capture, result, preAw
     if (loop?.cleanup && (!cleanupTree || loop.cleanup === capture)) return null
     return assigned && loop.counter !== capture ? [cleanupTree ? 'loop-finally-program' : 'loop-local-program', argument, reply, local,
       [['let', tree(binding.initializer)], ['set', assigned]], tree(result), [cleanupTree ? 'repeat-finally' : 'repeat', loop.bound, loop.counter,
-        ...(loop.control ? [[loop.control[0], tree(loop.control[1])]] : []), ...(cleanupTree ? [loop.cleanup, cleanupTree] : [])]] : null
+        ...(loop.control ? [[loop.control[0], tree(loop.control[1])]] : []), ...(cleanupTree ? [loop.cleanup, cleanupTree, ...(loop.target !== undefined ? [loop.target] : [])] : [])]] : null
   }
   if ([4, 5].includes(statements.length) && preAwait && ts.isIfStatement(control) && !control.elseStatement &&
       ts.isBlock(control.thenStatement) && control.thenStatement.statements.length === 2) {

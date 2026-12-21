@@ -461,3 +461,11 @@ in scope, and computes call fuel across both caps. Each loop consumes only its
 own completion. A completion for the enclosing loop leaves the inner loop
 without increment, clears the inner counter scope, and bypasses the outer body
 suffix before the outer loop applies its own update. No arbitrary nesting.
+
+An admitted asynchronous labeled loop uses the same targeted completion
+record as the synchronous loop. Its bounded checked graph carries the lexical
+target; the body parks that target while its required `finally` awaits. The
+cleanup validates and consumes it before any backedge is available. Cleanup
+rejection replaces the pending completion. Neither the label nor an inspected
+checkpoint grants the right to settle a fixture. Prior unlabeled descriptors
+remain unchanged.

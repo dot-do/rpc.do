@@ -95,7 +95,7 @@ export function normalizeClosureDelta(value) {
   }
   if (loop) {
     const edge = value[6]
-    if (!Array.isArray(edge) || (loopFinally ? edge.length !== 6 || edge[0] !== 'repeat-finally' :
+    if (!Array.isArray(edge) || (loopFinally ? ![6, 7].includes(edge.length) || edge[0] !== 'repeat-finally' :
         ![3, 4].includes(edge.length) || edge[0] !== 'repeat') || ![2, 3].includes(edge[1]) ||
         !closureArgumentName(edge[2]) || [value[1], value[2], value[3]].includes(edge[2]) || value[4][1][0] !== 'set') return null
     if (edge.length >= 4) {
@@ -105,7 +105,7 @@ export function normalizeClosureDelta(value) {
       conditional = true
     }
     if (loopFinally && (!closureArgumentName(edge[4]) || [value[1], value[2], value[3], edge[2]].includes(edge[4]) ||
-        walk(edge[5], 0, true) !== 'number')) return null
+        walk(edge[5], 0, true) !== 'number' || edge.length === 7 && !closureArgumentName(edge[6]))) return null
   }
   if (catcher) {
     const edge = value[6]
@@ -138,7 +138,7 @@ export function normalizeClosureDelta(value) {
   if (branch || loop || cleanup) reads.clear()
   return walk(tree, 0, local) === 'number' && (branch || loop || cleanup ? (join || !reads.has('reply')) && new Set([...priorReads, ...reads]).size === 2 : reads.size === 2) ?
     { tree, argument: true, reply: true, ...(local ? { local: value[4], ...(preAwait ? { preAwait: true } : {}) } : {}), ...(conditional ? { conditional: true } : {}), ...(staged ? { stages: stages.map(([, expression]) => expression) } : {}), ...(branch ? { branch: value[6][1], ...(join ? { joins: true } : {}) } : {}), ...(catcher ? { catcher: value[6][3], bodyKind: value[4][1][0], ...(handledFinally ? { tail: value[7], ...(nested ? { nested: true, outerFinally } : {}) } : {}) } : cleanup ? { cleanup: value[6][2], ...(pendingReturn ? { pendingReturn: true, bodyKind: value[4][1][0],
-    ...(value[6][0] !== 'finally' ? { overrideKind: value[6][0] === 'finally-throw' ? 'throw' : 'return' } : {}) } : {}) } : {}), ...(loop ? { loop: value[6][1], ...(value[6].length >= 4 ? { control: value[6][3] } : {}), ...(loopFinally ? { loopFinally: value[6][5] } : {}) } : {}) } : null
+    ...(value[6][0] !== 'finally' ? { overrideKind: value[6][0] === 'finally-throw' ? 'throw' : 'return' } : {}) } : {}) } : {}), ...(loop ? { loop: value[6][1], ...(value[6].length >= 4 ? { control: value[6][3] } : {}), ...(loopFinally ? { loopFinally: value[6][5], ...(value[6].length === 7 ? { loopTarget: value[6][6] } : {}) } : {}) } : {}) } : null
 }
 export const isClosureDelta = (value) => normalizeClosureDelta(value) !== null
 
@@ -297,13 +297,14 @@ export function stepLoopClosureFinally(delta, input) {
     if (handler || caught || stack.length !== 1) throw Error('Invalid loop body handler')
     const selected = fulfillment && evaluate(model.control[1])
     const completion = !fulfillment ? { kind: 'fixture-rejection', site } : selected ?
-      controlCompletion(model.control[0]) : normalCompletion()
+      controlCompletion(model.control[0], model.loopTarget) : normalCompletion()
     const next = unwindClosureStack(stack, completion)
     return { local: fulfillment && !selected ? evaluate(model.local[1][1]) : retained,
       completion, next: next.handler.site, stack: next.remaining, handler: next.handler, iteration }
   }
   if (handler?.kind !== 'finally' || handler.site !== 2 || stack.length || !caught ||
-      !['normal', 'break', 'continue', 'fixture-rejection'].includes(caught.kind)) throw Error('Invalid loop cleanup handler')
+      !['normal', 'break', 'continue', 'fixture-rejection'].includes(caught.kind) ||
+      caught.target !== (['break', 'continue'].includes(caught.kind) ? model.loopTarget : undefined)) throw Error('Invalid loop cleanup handler')
   const completion = fulfillment ? caught : { kind: 'fixture-rejection', site }
   const local = fulfillment ? evaluate(handler.action) : retained
   const repeats = !['break', 'fixture-rejection'].includes(completion.kind) && iteration < model.loop
@@ -441,7 +442,7 @@ export function closureContinuationGraph(delta) {
     sites: [{ id: 1, successors: [2] }, { id: 2, successors: [3, null] }, { id: 3, successors: [null] }],
   }
   if (model?.loopFinally) return {
-    version: 1, family: 'loop-handlers', entry: 1, budget: model.loop * 2, maximumHandlerDepth: 1,
+    version: 1, family: 'loop-handlers', entry: 1, budget: model.loop * 2, maximumHandlerDepth: 1, ...(model.loopTarget !== undefined ? { loopTarget: model.loopTarget } : {}),
     sites: [{ id: 1, successors: [2] }, { id: 2, successors: [1, null] }],
   }
   if (model?.catcher) return {

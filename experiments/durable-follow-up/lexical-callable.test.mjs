@@ -2688,3 +2688,52 @@ test('nested labeled loops consume continue at its lexical owner and skip only t
   assert.throws(() => compileNamespaceSourceMapping({ ...sources, [entry]: sources[entry].replace('continue outer', 'continue absent') }, entry),
     /Invalid bounded loop continue target/)
 })
+
+test('owned labeled loop control retains the lexical target through awaited cleanup', () => {
+  const files = new URL('./lexical-callable-fixtures/labeled-loop-finally/', import.meta.url)
+  const entry = './entry.mjs', owner = './producer.mjs'
+  for (const mode of ['break', 'continue', 'body-reject', 'cleanup-reject']) {
+    const sources = Object.fromEntries(['entry', 'producer', 'barrel', 'side'].map(name => ['./' + name + '.mjs',
+      readFileSync(new URL(name + (name === 'producer' && mode === 'continue' ? '-continue' : '') + '.mjs', files), 'utf8')]))
+    const paired = compileNamespaceSourceMapping(sources, entry), { envelope } = paired
+    assert.match(requiredLinkedEnvelopeCapability(envelope), /\+bounded-loop\+loop-finally\+owned-loop-label$/)
+    assert.throws(() => compileNamespaceSourceMapping({ ...sources, [owner]: sources[owner].replace(/(break|continue) outer/, '$1 missing') }, entry),
+      /bounded|closure|program/i)
+    const delta = envelope.modules.find(({ url }) => url === owner).steps.find(([, , op]) => op?.[0] === 'factory-create')[2][2]
+    assert.deepEqual(closureContinuationGraph(delta), { version: 1, family: 'loop-handlers', entry: 1, budget: 6,
+      maximumHandlerDepth: 1, loopTarget: 'outer', sites: [{ id: 1, successors: [2] }, { id: 2, successors: [1, null] }] })
+    const source = verifyNamespaceSourceMapping(sources, entry, paired).sites.find(({ kind }) => kind === 'factory-create')
+    assert.deepEqual(source.captureWrite.sites, [[1, 'reply'], [2, 'cleanup']])
+    const exportRead = { module: entry, export: 'latest', type: 'number', cell: entry + ':latest' }
+    const fixtureReplies = [2, 3, 1, 4, 5, 6].slice(0, mode === 'continue' ? 6 : 4).map((value, index) => {
+      const fulfilled = !(mode === 'body-reject' && index === 2 || mode === 'cleanup-reject' && index === 3)
+      return { owner, occurrence: index + 1, site: index % 2 + 1, fulfilled, ...(fulfilled ? { value } : {}) }
+    })
+    const options = { exportRead, fixtureReplies }, machine = createLinkedModuleStepper(envelope, options), records = []
+    for (let r; (r = machine.step());) records.push(r)
+    const result = machine.result(), observations = [], checkpoints = []
+    for (const { job, signals } of records) {
+      if (job.kind === 'deliver-namespace-fixture') checkpoints.push([...observations])
+      observations.push(...signals.filter(({ kind }) => kind === 'observe').map(({ value }) => value.value))
+    }
+    const native = JSON.parse(execFileSync('node', ['--max-old-space-size=32',
+      fileURLToPath(new URL('native.mjs', files)), mode],
+    { timeout: 2000, maxBuffer: 8192, env: { PATH: process.env.PATH } }))
+    assert.deepEqual({ checkpoints, trace: result.trace.map(([, value]) => value), awaits: checkpoints.length,
+      ...(result.output ? { latest: result.output.value } : { reason: result.completion.site === 1 ? 'body' : 'cleanup' }) }, native)
+    const pending = records[6].after.asyncClosureFrames[0]
+    assert.equal(pending.bodyCompletion.kind, mode === 'body-reject' ? 'fixture-rejection' : mode === 'continue' ? 'continue' : 'break')
+    assert.equal(pending.bodyCompletion.target, mode === 'body-reject' ? undefined : 'outer')
+    assert.deepEqual([pending.site, pending.occurrence, pending.iteration], [2, 4, 2])
+    assert.equal(records[6].after.capturedParameters[0].value, 7)
+    const witness = { format: linkedReplayWitnessFormat, envelope, prefix: records.slice(0, 7) }
+    assert.deepEqual(replayLinkedModulePrefix(envelope, witness, options).next, records[7])
+    const forged = structuredClone(witness)
+    forged.prefix[6].after.asyncClosureFrames[0].bodyCompletion.target = 'forged'
+    assert.throws(() => replayLinkedModulePrefix(envelope, forged, options), /prefix mismatch/)
+    assert.throws(() => createLinkedModuleStepper(envelope, { exportRead,
+      fixtureReplies: [...fixtureReplies.slice(0, 3), { ...fixtureReplies[3], site: 1 }, ...fixtureReplies.slice(4)] }), /inactive or stale/)
+    if (mode !== 'continue') assert.throws(() => createLinkedModuleStepper(envelope, { exportRead,
+      fixtureReplies: [...fixtureReplies, { owner, occurrence: 5, site: 1, fulfilled: true, value: 5 }] }), /inactive or stale/)
+  }
+})
