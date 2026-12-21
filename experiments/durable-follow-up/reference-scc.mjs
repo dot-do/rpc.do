@@ -63,6 +63,12 @@ export function createSccTransitionStepper(entry, records, execute, splitReactio
         awaits++
         continue
       }
+      if (Array.isArray(op) && op[0] === 'promise-bind-chain-await' && op.length === 5 &&
+        execute && splitReactions && !manualReplies && typeof op[1] === 'boolean' && boundedPromiseInteger(op[2]) &&
+        isBoundedScalarChain(op[3]) && Number.isInteger(op[4]) && op[4] >= 0 && op[4] < body.length) {
+        awaits++
+        continue
+      }
       if (groups.length && splitReactions && !manualReplies && (op[0] === 'pending-group-open' || op[0] === 'pending-group-await')) {
         if (op[0] === 'pending-group-await') awaits++
         continue
@@ -75,7 +81,7 @@ export function createSccTransitionStepper(entry, records, execute, splitReactio
       if (op[0] === 'await' && typeof op[1] === 'boolean') awaits++
       else if (!(execute && op[0] === 'step' && Number.isSafeInteger(op[1])) && !(op[0] === 'observe' && Number.isSafeInteger(op[1]))) throw Error('Invalid reference operation')
     }
-    map.set(id, { id, requests: [...requests], body: structuredClone(body), hasTla: body.some(([op]) => op === 'promise-bind-await' || op === 'pending-group-await' || op === 'promise-pending-bounded-await' || op === 'await' || op === 'promise-await' || op === 'promise-then-await' || op === 'promise-branch-await' || op === 'promise-chain-await' || op === 'promise-finally-await' || op === 'promise-all-await' || op === 'promise-race-await' || op === 'promise-all-settled-await' || op === 'promise-any-await' || op === 'promise-pending-race-await' || op === 'promise-pending-any-await' || op === 'promise-pending-all-await' || op === 'promise-pending-all-settled-await'),
+    map.set(id, { id, requests: [...requests], body: structuredClone(body), hasTla: body.some(([op]) => op === 'promise-bind-chain-await' || op === 'promise-bind-await' || op === 'pending-group-await' || op === 'promise-pending-bounded-await' || op === 'await' || op === 'promise-await' || op === 'promise-then-await' || op === 'promise-branch-await' || op === 'promise-chain-await' || op === 'promise-finally-await' || op === 'promise-all-await' || op === 'promise-race-await' || op === 'promise-all-settled-await' || op === 'promise-any-await' || op === 'promise-pending-race-await' || op === 'promise-pending-any-await' || op === 'promise-pending-all-await' || op === 'promise-pending-all-settled-await'),
       phase: 'new', occurrences: 0,
       ...((groups.length || body.filter(pendingAggregateSpec).length === 2) ? { pendingSequence: [] } : {}), index: null, low: null, root: null, pending: 0, parents: [], order: null, pc: 0 })
   }
@@ -129,6 +135,9 @@ export function createSccTransitionStepper(entry, records, execute, splitReactio
         return
       } else if (op === 'promise-then-await') {
         jobs.push([m, value, 'then', undefined, scalar, increment])
+        return
+      } else if (op === 'promise-bind-chain-await') {
+        jobs.push([m, value, 'then', undefined, scalar, undefined, increment[0], increment, 0, onRejected])
         return
       } else if (op === 'promise-bind-await') {
         jobs.push([m, value, 'resume', ++m.occurrences, scalar, increment])
@@ -225,7 +234,7 @@ export function createSccTransitionStepper(entry, records, execute, splitReactio
     ...(m.cleanupCompletion ? { cleanupCompletion: { ...m.cleanupCompletion } } : {}),
   }))
   let started = false, stepIndex = 0
-  const describeJob = ([m, outcome, kind = 'settle', occurrence, scalar, increment, handlers, chain, stage]) => ({
+  const describeJob = ([m, outcome, kind = 'settle', occurrence, scalar, increment, handlers, chain, stage, binding]) => ({
     kind, url: m.id, outcome, ...(manualReplies && kind === 'resume' ? { occurrence } : {}),
     ...(Array.isArray(scalar) ? { payload: structuredClone(scalar) } : scalar !== undefined ? { scalar: structuredClone(scalar) } : {}),
     ...(['aggregate-input', 'pending-input-reaction'].includes(kind) ? { inputIndex: increment } :
@@ -234,6 +243,7 @@ export function createSccTransitionStepper(entry, records, execute, splitReactio
     ...(kind === 'pending-input-reaction' ? { occurrence } : {}),
     ...(handlers ? { handlers: structuredClone(handlers) } : {}),
     ...(chain ? { stage: stage + 1 } : {}),
+    ...(binding !== undefined ? { bindingInstruction: binding } : {}),
   })
   function snapshot() {
     return { step: stepIndex, records: snapshotRecords(),
@@ -278,11 +288,11 @@ export function createSccTransitionStepper(entry, records, execute, splitReactio
       const [queued] = jobs.splice(index, 1)
       if (reply !== undefined) queued[1] = reply.fulfilled
       job = describeJob(queued)
-      const [m, ok, , , scalar, increment, handlers, chain, stage] = queued
+      const [m, ok, , , scalar, increment, handlers, chain, stage, binding] = queued
       function downstream(fulfilled, value) {
         if (chain && stage + 1 < chain.length) {
-          jobs.push([m, fulfilled, 'then', undefined, value, undefined, chain[stage + 1], chain, stage + 1])
-        } else jobs.push([m, fulfilled, 'resume', ++m.occurrences, value])
+          jobs.push([m, fulfilled, 'then', undefined, value, undefined, chain[stage + 1], chain, stage + 1, binding])
+        } else jobs.push([m, fulfilled, 'resume', ++m.occurrences, value, binding])
       }
       if (job.kind === 'pending-input-reaction') {
         const race = m.pendingSequence ? m.pendingSequence.find(({ occurrence }) => occurrence === job.occurrence) : m.pendingRace

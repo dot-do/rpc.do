@@ -1,4 +1,7 @@
 const cases = {
+  'bind-chain-throw': () => import('./bind-chain-throw/c.js'),
+  'bind-chain-recover': () => import('./bind-chain-recover/c.js'),
+  'bind-chain-init': () => import('./bind-chain-init/c.js'),
   'bind-init-ok': () => import('./bind-init-ok/c.js'),
   'bind-init-reject': () => import('./bind-init-reject/c.js'),
   'bind-write-ok': () => import('./bind-write-ok/c.js'),
@@ -10,7 +13,7 @@ globalThis.observe = (n) => observed.push(n)
 let status = 'ok', rejection, latest
 try { ({ latest } = await cases[fixture]()) }
 catch (error) {
-  if (error !== 42 || !fixture.endsWith('-reject')) throw error
+  if (fixture === 'bind-chain-throw' ? error !== 9 : error !== 42 || !fixture.endsWith('-reject')) throw error
   status = 'PromiseRejection'
   rejection = error
 }

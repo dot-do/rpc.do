@@ -618,3 +618,11 @@ successful initialization/write at the recorded instruction. A rejected
 initializer leaves the cell in TDZ; a rejected assignment retains its
 old value, without permitting a live export read from the rejected module.
 This profile does not expose arbitrary await operands or imported writes.
+
+The awaited-binding chain capability reuses the validated one-to-four
+scalar reaction recipes and carries the defining instruction through
+each owned chain job. No intermediate fulfillment, rejection, or
+recovery updates the cell. Only the terminal successful resume writes
+the defining slot; selected throws leave TDZ or the prior value intact
+and suppress the live export. This profile excludes Promise adoption,
+host calls, and arbitrary callbacks.
