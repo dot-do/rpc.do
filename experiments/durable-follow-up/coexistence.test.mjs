@@ -24963,3 +24963,90 @@ test('active eager/deferred join attaches a second parent before shared leaf pub
     assert.deepEqual(ran,[...lanes.keys()])
   }finally{globalThis.fetch=saved}
 })
+
+test('owned thenable captures then once and retains first outcome over mixed wire',async()=>{
+  const reader=await load('intrinsic-thenable39-wire/linked-module-envelope.mjs')
+  const {compileStaticGraph:compile}=await load('intrinsic-thenable39-wire/static-esm-graph.mjs')
+  const oldReader=await load('intrinsic-active38-wire/linked-module-envelope.mjs')
+  const {compileStaticGraph:compileOld}=await load('intrinsic-active38-wire/static-esm-graph.mjs')
+  const entry='./entry.mjs',target='./entry.mjs',dir='intrinsic-thenable39-wire/lexical-callable-fixtures/owned-thenable'
+  const op=id=>({exportRead:{module:id,export:'latest',cell:id+':latest',type:'number'}})
+  const read=(path,names)=>Object.fromEntries(names.map(name=>['./'+name+'.mjs',readFileSync(resolve(root,path,name+'.mjs'),'utf8')]))
+  const options={asyncDag:'owned-thenable-dag'}
+  const capture=(runtime,compiler,source,entry,options,port)=>{
+    const envelope=runtime.lowerLinkedModuleEnvelope(compiler(source,entry,options))
+    const machine=runtime.createLinkedModuleStepper(envelope,port),prefix=[]
+    for(let step;(step=machine.step());)prefix.push(step)
+    return {plan:{descriptor:runtime.describeLinkedModuleCapability(envelope),envelope},result:machine.result(),port,
+      witness:{format:runtime.linkedReplayWitnessFormat,envelope,prefix:copy(prefix)}}
+  }
+  const priorSource=read('intrinsic-active38-wire/dynamic-esm-fixtures/eager-deferred/success',['entry','eager','requester','target','relay','leaf'])
+  const priorOptions={dynamic:'eager-deferred-intrinsic'}
+  const prior=capture(reader,compile,priorSource,target,priorOptions,op(target))
+  assert.equal(JSON.stringify(prior),JSON.stringify(capture(oldReader,compileOld,priorSource,target,priorOptions,op(target))))
+  const {execFileSync}=await import('node:child_process')
+  const lanes=new Map()
+  for(const [mode,outcome] of [['resolved',7],['before',42],['rejected',22]]){
+    const source=read(dir+'/'+mode,['entry','owner','sibling'])
+    const lane=capture(reader,compile,source,entry,options,op(entry)),success=mode==='resolved'
+    assert.equal(lane.plan.descriptor.capability,'portable-linked-module-owned-thenable-dag/1')
+    const prefix=lane.witness.prefix,transitions=prefix.flatMap(step=>step.transitions)
+    assert.deepEqual(prefix[0].after.queue.map(job=>job.kind),['resolve-owned-thenable','then'])
+    assert.equal(transitions.filter(row=>row[0]==='get-owned-then'&&row[1]==='./owner.mjs').length,1)
+    assert.equal(prefix.filter(step=>step.job.kind==='resolve-owned-thenable').length,1)
+    assert.deepEqual(transitions.filter(row=>row[0]==='settle-owned-thenable').map(row=>row.slice(1)),[['./owner.mjs',success,outcome]])
+    assert.deepEqual(prefix[1].after.queue.map(job=>job.kind),['then','resume'])
+    for(const record of prefix.slice(0,2)){
+      assert.equal(record.after.cells.find(cell=>cell.id==='./owner.mjs:result').contents.kind,'uninitialized')
+    }
+    assert.equal(prefix.at(-1).after.records.find(module=>module.id==='./sibling.mjs').phase,'ok')
+    const native=JSON.parse(execFileSync('node',['--max-old-space-size=32',resolve(root,dir,'native.mjs'),mode],
+      {timeout:2000,maxBuffer:8192,env:{PATH:process.env.PATH}}))
+    assert.deepEqual(native,success?{trace:[1,2,7,9,7,4,7],latest:7}:
+      {trace:mode==='before'?[1,2,7,4]:[1,2,7,9,4],reason:outcome})
+    assert.deepEqual({trace:lane.result.trace.map(([,value])=>value),...(lane.result.output?
+      {latest:lane.result.output.value}:{reason:lane.result.rejection})},native)
+    if(!success){assert.equal(lane.result.rejectionOrigin,'./owner.mjs');assert.equal(lane.result.output,undefined)}
+    lanes.set(mode,lane)
+  }
+  lanes.set('prior',prior)
+  const success=lanes.get('resolved'),failed=lanes.get('rejected')
+  const wrong=copy(success.plan)
+  wrong.envelope.modules.find(module=>module.url==='./owner.mjs').steps.find(step=>step[0]==='promise-owned-thenable-await')[2][1].push(['escape',1])
+  assert.throws(()=>reader.createLinkedModuleStepper(wrong.envelope),/Invalid linked owned thenable binding/)
+  const changed=copy(success.witness)
+  changed.prefix.find(step=>step.job.kind==='resolve-owned-thenable').transitions.find(row=>row[0]==='settle-owned-thenable')[2]=false
+  const host={fixtureReplies:[]}
+  assert.throws(()=>reader.createLinkedModuleStepper(success.plan.envelope,host),/does not admit fixture replies/)
+  const ran=[]
+  function bind(name,plan){
+    const lane=lanes.get(name);assert(lane)
+    assert.deepEqual(plan,lane.plan,'wrong registered thenable artifact');return lane
+  }
+  class Endpoint extends RpcTarget{
+    run(name,plan,port){
+      const lane=bind(name,plan);assert.deepEqual(port,lane.port,'no external host receipt')
+      const value=reader.runLinkedModuleDispatch(plan,port);ran.push(name);return value
+    }
+    inspect(name,plan,witness){
+      const lane=bind(name,plan),accepted=reader.replayLinkedModulePrefix(plan.envelope,witness,lane.port)
+      return accepted.snapshot.queue.length
+    }
+  }
+  const saved=globalThis.fetch,endpoint=new Endpoint();let requests=0
+  globalThis.fetch=(url,init)=>{requests++;return newHttpBatchRpcResponse(new Request(url,init),endpoint)}
+  try{
+    const rpc=RPC(http('https://fixture.invalid/owned-thenable-mixed'))
+    const [results,remaining]=await Promise.all([
+      Promise.all([...lanes].map(([name,lane])=>rpc.run(name,lane.plan,lane.port))),
+      rpc.inspect('resolved',success.plan,success.witness),
+      assert.rejects(async()=>rpc.inspect('resolved',success.plan,failed.witness),/envelope mismatch/),
+      assert.rejects(async()=>rpc.inspect('resolved',success.plan,changed),/prefix mismatch/),
+      assert.rejects(async()=>rpc.run('resolved',wrong,success.port),/wrong registered thenable artifact/),
+      assert.rejects(async()=>rpc.run('resolved',success.plan,host),/no external host receipt/),
+    ])
+    assert.equal(requests,1);assert.deepEqual(copy(results),[...lanes.values()].map(lane=>lane.result))
+    assert.equal(remaining,success.witness.prefix.at(-1).after.queue.length)
+    assert.deepEqual(ran,[...lanes.keys()])
+  }finally{globalThis.fetch=saved}
+})
