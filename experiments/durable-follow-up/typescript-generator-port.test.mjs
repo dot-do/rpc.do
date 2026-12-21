@@ -2594,53 +2594,55 @@ test('typed argument spread follows the awaited leading mutation and precedes tr
 })
 
 test('typed sparse arguments preserve ordered defaults and unmapped strict arguments after emit', async () => {
-  await withGenerator('a662ecb5de1c62fa94d4055b2cb75fdd97ecbf7a', ({
-    lowerDefaultsFromSpread, runDefaultsFromSpread,
-  }) => {
-    const typed = `
-      import type { Args, Slot } from "./types.js";
-      export function run(): unknown[][] {
-        function collect(a: Slot = 2, b: Slot = a as number + 3, ...tail: Slot[]): unknown[] {
-          const prior = arguments[0];
-          a = 8;
-          return [prior, arguments[0], b, tail.length, 0 in tail, tail[0] === undefined,
-            tail[1] === null, arguments.length, 0 in arguments, a];
-        }
-        const sparse: Args = [, , , null], nulls: Args = [null, null, , null];
-        return [collect(...sparse), collect(...nulls), collect()];
-      }`
-    const emit = source => {
-      const { entry, javascript } = clone(emitTypeScriptModuleArtifact({
-        './state.ts': 'export {};',
-        './types.ts': 'export type Slot = number | null | undefined; export type Args = [a?: Slot, b?: Slot, ...rest: Slot[]];',
-        './entry.ts': source,
-      }).moduleArtifact)
-      assert.deepEqual(Object.keys(javascript), ['./entry.js'])
-      assert.match(javascript[entry], /function collect\(a = 2, b = a \+ 3, \.\.\.tail\)/)
-      assert.doesNotMatch(javascript[entry], /import|Args|Slot| as /)
-      return javascript[entry]
-    }
-    const collect = function (a = 2, b = a + 3, ...tail) {
-      const prior = arguments[0]
-      a = 8
-      return [prior, arguments[0], b, tail.length, 0 in tail, tail[0] === undefined,
-        tail[1] === null, arguments.length, 0 in arguments, a]
-    }
-    const sparse = [, , , null], nulls = [null, null, , null]
-    const absent = { kind: 'undefined' }
-    const expected = [collect(...sparse), collect(...nulls), collect()]
-      .map(row => row.map(value => value === undefined ? absent : value))
-    const plan = clone(lowerDefaultsFromSpread(emit(typed)))
-    assert.deepEqual(runDefaultsFromSpread(plan), expected)
-    assert.deepEqual(expected, [
-      [absent, absent, 5, 2, true, true, true, 4, true, 8],
-      [null, null, null, 2, true, true, true, 4, true, 8],
-      [absent, absent, 5, 0, false, true, false, 0, false, 8],
-    ])
-    assert.throws(() => emit(typed.replace('a as number + 3', 'a + 3')),
-      error => error.phase === 'typecheck' && error.codes.includes(18047))
-    assert.throws(() => runDefaultsFromSpread({ ...plan, first: null }), /Outside/)
-  }, 'portable-array-spread.mjs', ['portable-array-cursor.mjs', 'portable-helper-location.mjs', 'portable-completion.mjs'])
+  for (const backend of ['a662ecb5de1c62fa94d4055b2cb75fdd97ecbf7a', '2bdba9242673d39137aae41a13b8e834636505f2']) {
+    await withGenerator(backend, ({
+      lowerDefaultsFromSpread, runDefaultsFromSpread,
+    }) => {
+      const typed = `
+        import type { Args, Slot } from "./types.js";
+        export function run(): unknown[][] {
+          function collect(a: Slot = 2, b: Slot = a as number + 3, ...tail: Slot[]): unknown[] {
+            const prior = arguments[0];
+            a = 8;
+            return [prior, arguments[0], b, tail.length, 0 in tail, tail[0] === undefined,
+              tail[1] === null, arguments.length, 0 in arguments, a];
+          }
+          const sparse: Args = [, , , null], nulls: Args = [null, null, , null];
+          return [collect(...sparse), collect(...nulls), collect()];
+        }`
+      const emit = source => {
+        const { entry, javascript } = clone(emitTypeScriptModuleArtifact({
+          './state.ts': 'export {};',
+          './types.ts': 'export type Slot = number | null | undefined; export type Args = [a?: Slot, b?: Slot, ...rest: Slot[]];',
+          './entry.ts': source,
+        }).moduleArtifact)
+        assert.deepEqual(Object.keys(javascript), ['./entry.js'])
+        assert.match(javascript[entry], /function collect\(a = 2, b = a \+ 3, \.\.\.tail\)/)
+        assert.doesNotMatch(javascript[entry], /import|Args|Slot| as /)
+        return javascript[entry]
+      }
+      const collect = function (a = 2, b = a + 3, ...tail) {
+        const prior = arguments[0]
+        a = 8
+        return [prior, arguments[0], b, tail.length, 0 in tail, tail[0] === undefined,
+          tail[1] === null, arguments.length, 0 in arguments, a]
+      }
+      const sparse = [, , , null], nulls = [null, null, , null]
+      const absent = { kind: 'undefined' }
+      const expected = [collect(...sparse), collect(...nulls), collect()]
+        .map(row => row.map(value => value === undefined ? absent : value))
+      const plan = clone(lowerDefaultsFromSpread(emit(typed)))
+      assert.deepEqual(runDefaultsFromSpread(plan), expected)
+      assert.deepEqual(expected, [
+        [absent, absent, 5, 2, true, true, true, 4, true, 8],
+        [null, null, null, 2, true, true, true, 4, true, 8],
+        [absent, absent, 5, 0, false, true, false, 0, false, 8],
+      ])
+      assert.throws(() => emit(typed.replace('a as number + 3', 'a + 3')),
+        error => error.phase === 'typecheck' && error.codes.includes(18047))
+      assert.throws(() => runDefaultsFromSpread({ ...plan, first: null }), /Outside/)
+    }, 'portable-array-spread.mjs', ['portable-array-cursor.mjs', 'portable-helper-location.mjs', 'portable-completion.mjs'])
+  }
 })
 
 test('typed object destructuring skips defaults on nullish source but runs them on missing properties', async () => {
@@ -2739,4 +2741,35 @@ test('typed string spread emits unchanged and reports code points rather than gr
     assert.throws(() => emit(typed('abc').replace('const s: string', 'const s: number')),
       error => error.phase === 'typecheck' && error.codes.includes(2322))
   }, 'portable-string-iterator.mjs')
+})
+
+test('typed lexical destructuring reports a forward reference before portable lowering', async () => {
+  await withGenerator('2bdba9242673d39137aae41a13b8e834636505f2', ({
+    lowerBindingDefaults,
+  }) => {
+    const typed = forwardArm => `
+      declare function observe(label: "a" | "b"): void;
+      export function run(forward: boolean): (number | boolean)[] {
+        let b: number = 90;
+        try {
+          ${forwardArm}
+          let [a = (observe("a"), 1), b = (observe("b"), a + 2)] = [,];
+          return [a, b];
+        } catch (error: unknown) { return [error instanceof ReferenceError, b]; }
+      }`
+    const emit = source => emitTypeScriptModuleArtifact({ './entry.ts': source, './state.ts': 'export {};' })
+    const invalid = typed(`
+      if (forward) {
+        let [a = (observe("a"), b), b = (observe("b"), 2)] = [,];
+        return [a, b];
+      }`)
+    assert.throws(() => emit(invalid), error => error.phase === 'typecheck' && error.codes.includes(2448))
+    const { entry, javascript } = emit(typed('')).moduleArtifact
+    assert.match(javascript[entry], /b = \(observe\("b"\), a \+ 2\)/)
+    assert.doesNotMatch(javascript[entry], /declare|: boolean|: unknown/)
+    // The exact portable grammar requires the TS-invalid arm too. The
+    // existing typed parameter-default fixture exercises the same checked
+    // earlier-binding evaluator at this pin without suppressing that error.
+    assert.throws(() => lowerBindingDefaults(javascript[entry]), /Outside/)
+  }, 'portable-array-spread.mjs', ['portable-array-cursor.mjs', 'portable-helper-location.mjs', 'portable-completion.mjs'])
 })
