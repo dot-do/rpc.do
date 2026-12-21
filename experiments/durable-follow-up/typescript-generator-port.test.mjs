@@ -1419,3 +1419,59 @@ test('typed computed compound writes reuse the standards-pinned converted proper
     }
   }, 'portable-accessor.mjs')
 })
+
+test('typed descriptor inspection preserves strict writes, deletion and enumerability without invoking getter', async () => {
+  await withGenerator('39f655d0246867a8b5f8bd916f2361f3da57f799', ({ lowerDescriptor, runDescriptor }) => {
+    const typed = (w, c, e) => `
+      import type { Result, Shape } from "./types.js";
+      declare function observe(label: "called"): void;
+      export function run(): Result {
+        const o = { get q(): number { observe("called"); return 0; } } as Shape;
+        Object.defineProperty(o, "p", { value: 4, writable: ${w}, configurable: ${c}, enumerable: ${e} });
+        let write: boolean = false, drop: boolean = false;
+        try { o.p = 9; } catch (error) { write = error instanceof TypeError; }
+        const d = Object.getOwnPropertyDescriptor(o, "p")!, q = Object.getOwnPropertyDescriptor(o, "q")!;
+        const count = Object.keys(o).length;
+        try { delete o.p; } catch (error) { drop = error instanceof TypeError; }
+        return [write, drop, count, d.value, d.writable, d.configurable, d.enumerable, typeof q.get, Object.hasOwn(o, "p")];
+      }`
+    const emit = source => {
+      const { entry, javascript } = clone(emitTypeScriptModuleArtifact({
+        './state.ts': 'export {};',
+        './types.ts': 'export type Result = (number | boolean | string | undefined)[]; export interface Shape { q: number; p?: number }',
+        './entry.ts': source,
+      }).moduleArtifact)
+      assert.deepEqual(Object.keys(javascript), ['./entry.js'])
+      assert.match(javascript[entry], /Object\.defineProperty\(o, "p"/)
+      assert.doesNotMatch(javascript[entry], /import|declare|Result|Shape| as |!/)
+      return javascript[entry]
+    }
+    const reference = (w, c, e) => {
+      const trace = []
+      const o = { get q() { trace.push('called'); return 0 } }
+      Object.defineProperty(o, 'p', { value: 4, writable: w, configurable: c, enumerable: e })
+      let write = false, drop = false
+      try { o.p = 9 } catch (error) { write = error instanceof TypeError }
+      const d = Object.getOwnPropertyDescriptor(o, 'p'), q = Object.getOwnPropertyDescriptor(o, 'q')
+      const count = Object.keys(o).length
+      try { delete o.p } catch (error) { drop = error instanceof TypeError }
+      return { result: [write, drop, count, d.value, d.writable, d.configurable, d.enumerable,
+        typeof q.get, Object.hasOwn(o, 'p')], trace }
+    }
+    for (const w of [false, true]) for (const c of [false, true]) for (const e of [false, true]) {
+      const plan = clone(lowerDescriptor(emit(typed(w, c, e))))
+      const actual = runDescriptor(plan)
+      assert.deepEqual(actual, reference(w, c, e))
+      assert.deepEqual(actual, {
+        result: [!w, !c, e ? 2 : 1, w ? 9 : 4, w, c, e, 'function', !c], trace: [],
+      })
+    }
+    assert.throws(() => emit(typed(true, true, true).replace(' as Shape', '')),
+      error => error.phase === 'typecheck' && error.codes.includes(2339))
+    assert.throws(() => emit(typed(true, true, true).replaceAll('")!', '")')),
+      error => error.phase === 'typecheck' && error.codes.includes(18048))
+    const invocation = emit(typed(true, true, true).replace('typeof q.get', 'q.get!()'))
+    assert.match(invocation, /q\.get\(\)/)
+    assert.throws(() => lowerDescriptor(invocation), /Outside/)
+  }, 'portable-accessor.mjs')
+})
