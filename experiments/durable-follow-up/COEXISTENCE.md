@@ -2286,3 +2286,7 @@ The exact `80970872eeedaefb601c488f1e704ceb80de11ad` reader sees initialized und
 ### Own enumeration snapshots keys, not descriptors
 
 Exact `e7bee8a1eb0c7569e9d9dafb17f46c1939e51fea` and checked emit `99b10e2e80ffb74cd3af5a6a34485130567c1966`: entries and values take the initial own key order, call the fresh object's getter once, then skip the deleted key. The added key appears only in a later Object.keys query; symbols and hidden keys are not enumerated. Native output and local wire agree, only ground projections cross the boundary, and callers cannot supply an object, callback, or alternate registered choice. Earlier fromEntries and spread plans remain exact in the same batch.
+
+### Nested function declaration hoisting
+
+Exact `47a12895721e25e8e5e663cc1e4aab5e99a48d42` keeps a private helper callable before its declaration statement, capturing the already initialized argument. The lexical sibling throws before entering the helper and does not publish. Native trace, local Cap’n Web results, internal events and replay match. Only scalar values cross the wire. The earlier module-level hoisted declaration and local `var` initialization artifacts remain exact and run in the same mixed batch.

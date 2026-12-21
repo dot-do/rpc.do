@@ -19651,3 +19651,102 @@ test('Object.entries and values snapshot keys and consult live own descriptors o
     assert.deepEqual(runs,plans.map(([owner])=>owner))
   }finally{globalThis.fetch=saved}
 })
+
+test('nested function declaration is callable before its statement unlike lexical TDZ on wire',async()=>{
+  const {compileNamespaceSourceMapping:compile,verifyNamespaceSourceMapping:verify}=await load('function-hoist-wire/linked-source-manifest.mjs')
+  const reader=await load('function-hoist-wire/linked-module-envelope.mjs')
+  const dir='function-hoist-wire/lexical-callable-fixtures/function-hoist'
+  const read=(path,names)=>Object.fromEntries(names.map(name=>[name,readFileSync(resolve(root,path,name),'utf8')]))
+  const lanes=new Map(),register=(name,entry,paired,fixtureReplies)=>lanes.set(name,
+    {entry,paired,options:{exportRead:{module:entry,export:'latest',type:'number',cell:entry+':latest'},...(fixtureReplies?{fixtureReplies}:{})}})
+  for(const mode of ['entry','lexical']){
+    const entry='./'+mode+'.mjs',source=read(dir,[entry,'./side.mjs']),pair=compile(source,entry)
+    assert.match(verify(source,entry,pair).capability,/\+bounded-local-function-hoist\+/)
+    assert.throws(()=>compile({...source,[entry]:source[entry].replace('return n + 5','return found + 5')},entry),
+      /bounded local function declaration probe/)
+    register(mode,entry,pair)
+  }
+  const entry='./entry.mjs',earlier='var-hoist-wire/lexical-callable-fixtures/var-hoist'
+  const {compileNamespaceSourceMapping:prior}=await load('var-hoist-wire/linked-source-manifest.mjs')
+  const inputs=read(earlier,[entry,'./side.mjs']),old=prior(inputs,entry)
+  assert.equal(JSON.stringify(compile(inputs,entry)),JSON.stringify(old))
+  register('var',entry,old)
+  const oldGraph=await load('linked-callable/static-esm-graph.mjs')
+  const oldDefault=await load('linked-callable/linked-module-envelope.mjs')
+  const latestGraph=await load('function-hoist-wire/static-esm-graph.mjs')
+  const moduleSource=read('default-callable/default-callable-fixtures/hoisted',[entry,'./consumer.mjs','./barrel.mjs'])
+  const olderModule=oldDefault.lowerLinkedModuleEnvelope(oldGraph.compileStaticGraph(moduleSource,entry,{defaultCallable:true}))
+  const currentModule=reader.lowerLinkedModuleEnvelope(latestGraph.compileStaticGraph(moduleSource,entry,{defaultCallable:true}))
+  assert.equal(JSON.stringify(currentModule),JSON.stringify(olderModule))
+  const moduleCapability=oldDefault.requiredLinkedEnvelopeCapability(olderModule)
+  const owned=new Map(),published=[]
+  class Endpoint extends RpcTarget{
+    open(name,profile,artifact,...extra){
+      const lane=lanes.get(name)
+      assert.equal(extra.length,0,'no caller declaration, binding or initializer')
+      assert(lane&&!owned.has(name)&&reader.requiredLinkedEnvelopeCapability(lane.paired.envelope)===profile,'wrong declaration reader or owner')
+      assert.deepEqual(artifact,lane.paired.envelope,'wrong registered declaration artifact')
+      const machine=reader.createLinkedModuleStepper(artifact,lane.options)
+      assert.equal(machine.snapshot().cells.find(cell=>cell.id===lane.options.exportRead.cell).contents.kind,'uninitialized')
+      owned.set(name,machine)
+      return {name}
+    }
+    finish(name){
+      const machine=owned.get(name),lane=lanes.get(name),records=[]
+      assert(machine,'not owned')
+      for(let step;(step=machine.step());)records.push(step)
+      const result=machine.result()
+      if(name==='entry'||name==='lexical'){
+        const events=records.flatMap(record=>record.signals.filter(signal=>signal.kind==='bounded-ordinary-call')).flatMap(call=>call.events)
+        assert.deepEqual(events.filter(([kind])=>kind==='instantiate-local-function'||kind==='throw-local-call-reference-error'),
+          name==='entry'?Array.from({length:2},()=>['instantiate-local-function',lane.entry+':f','helper']):
+            [['throw-local-call-reference-error',lane.entry+':f','helper']])
+        assert.deepEqual(events.filter(([kind,id])=>kind==='enter'&&id.endsWith('#helper')).map(event=>event[2]),
+          name==='entry'?[0,3]:[])
+        assert.deepEqual(reader.replayLinkedModulePrefix(lane.paired.envelope,{format:reader.linkedReplayWitnessFormat,
+          envelope:lane.paired.envelope,prefix:copy(records)},lane.options).result,result)
+      }
+      owned.delete(name)
+      if(!result.output){
+        assert.equal(machine.snapshot().cells.find(cell=>cell.id===lane.options.exportRead.cell).contents.kind,'uninitialized')
+        return {trace:result.trace.map(([,value])=>value),error:result.status}
+      }
+      published.push(name)
+      return {trace:result.trace.map(([,value])=>value),latest:result.output.value}
+    }
+    earlierModule(profile,plan){
+      assert.equal(profile,moduleCapability)
+      assert.deepEqual(plan,olderModule)
+      const outcome=reader.runLinkedModuleEnvelope(plan)
+      assert.deepEqual(outcome,oldDefault.runLinkedModuleEnvelope(plan))
+      return {status:outcome.status,trace:outcome.trace}
+    }
+    peek(name){
+      const machine=owned.get(name)
+      assert(machine,'not owned')
+      return machine.result()
+    }
+  }
+  const {execFileSync}=await import('node:child_process')
+  const native=mode=>JSON.parse(execFileSync('node',['--max-old-space-size=32',resolve(root,dir,'native.mjs'),mode],
+    {timeout:2000,maxBuffer:8192,env:{PATH:process.env.PATH}}))
+  const saved=globalThis.fetch,endpoint=new Endpoint();let requests=0
+  globalThis.fetch=(url,init)=>{requests++;return newHttpBatchRpcResponse(new Request(url,init),endpoint)}
+  try{
+    const rpc=RPC(http('https://fixture.invalid/hoisted-nested-function'))
+    const good=lanes.get('entry').paired,bad=lanes.get('lexical').paired
+    await assert.rejects(async()=>rpc.open('entry',good.manifest.capability,bad.envelope),/wrong registered declaration artifact/)
+    await assert.rejects(async()=>rpc.open('var',good.manifest.capability,good.envelope),/wrong declaration reader/)
+    const names=[...lanes.keys()],before=requests
+    const prepared=copy(await Promise.all(names.map(name=>{const {paired}=lanes.get(name);return rpc.open(name,paired.manifest.capability,paired.envelope)})
+      .concat(rpc.earlierModule(moduleCapability,olderModule))))
+    assert.deepEqual(prepared.at(-1),{status:'ok',trace:[['./consumer.mjs',2],['./consumer.mjs',7],['./entry.mjs',3],['./entry.mjs',4]]})
+    assert.equal(requests-before,1)
+    await assert.rejects(async()=>rpc.peek('entry'),/queued jobs/)
+    const output=copy(await Promise.all(names.map(name=>rpc.finish(name))))
+    assert.deepEqual(output.slice(0,2),[native('entry'),native('lexical')])
+    assert.deepEqual(output.slice(0,2),[{trace:[9,0,5,3],latest:8},{trace:[9],error:'ReferenceError'}])
+    assert.equal(output[2].latest,19)
+    assert.deepEqual(published,['entry','var'])
+  }finally{globalThis.fetch=saved}
+})
