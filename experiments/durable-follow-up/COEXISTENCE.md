@@ -874,3 +874,13 @@ checkpoints match success and both rejection paths. An early or
 post-failure delivery for the inactive owner is invalid, and the receiver
 does not accept caller-authored schedules or a parallel descriptor for
 the dependent artifact.
+
+Exact inherited-private runner `35a91e6` with unchanged typed emission
+from `fcbb2a7` shares the owned class opening batch. The runner has one
+receiver and two distinct lexical private slots; calling super reads the
+base slot and the derived method reads its own. The default source yields
+[9,11]; a different source-selected constructor input and super offset
+yield equal values [7,7] without collapsing the slots. Native traces
+agree, and opposing valid artifacts are refused under the other
+registration. The wire projects only scalar reads and base/derived
+event labels, not opaque receiver or brand identifiers.

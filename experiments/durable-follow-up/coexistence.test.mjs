@@ -5763,6 +5763,45 @@ test('owned class argument must settle before allocation and only scalar receive
     {owner:'private-same',profile:privateProfile,artifact:sameBrandValues,run:runBrand},
     {owner:'private-alt',profile:privateProfile,artifact:changedBrandValues,run:runBrand},
   ])
+  const inheritedReader=await load('private-inherit-wire/portable-class.mjs')
+  const {emitTypeScriptModuleArtifact:emitInherited}=await load('private-inherit-wire/portable-ts.mjs')
+  const typedInherited=(arg,offset)=>`
+    import type { Count, Pair } from "./types.js";
+    export function run(): Pair {
+      class A {
+        #x: Count = 3;
+        constructor(n: Count) { this.#x = this.#x + n; }
+        read(): Count | Pair { return this.#x; }
+      }
+      class B extends A {
+        #x: Count = 7;
+        constructor(n: Count) { super(n + ${offset}); this.#x = this.#x + n; }
+        override read(): Pair { return [super.read() as Count, this.#x]; }
+      }
+      const o = new B(${arg});
+      return o.read();
+    }`
+  const compileInherited=(arg,offset)=>{
+    const {entry:which,javascript:emission}=emitInherited({'./state.ts':'export {};',
+      './types.ts':'export type Count = number; export type Pair = [Count, Count];',
+      './entry.ts':typedInherited(arg,offset)}).moduleArtifact
+    assert.match(emission[which],/return \[super\.read\(\), this\.#x\];/)
+    return inheritedReader.lowerPrivateInheritance(emission[which])
+  }
+  const inheritance=compileInherited(4,2),shiftedInheritance=compileInherited(0,4)
+  const inheritedProfile=inheritance.format,inheritedRuns=[]
+  const runInherited=(plan)=>{
+    const {heap,result,trace}=inheritedReader.runPrivateInheritance(plan)
+    assert.equal(heap.length,1)
+    assert.equal(heap[0].slots.length,2)
+    assert.notEqual(heap[0].slots[0].brand,heap[0].slots[1].brand)
+    inheritedRuns.push(result)
+    return {reads:result,trace:trace.map(([event,slot,...payload])=>[event,slot===0?'base':'derived',...payload])}
+  }
+  const inheritanceRegistration=createRegisteredArtifacts([
+    {owner:'inherited',profile:inheritedProfile,artifact:inheritance,run:runInherited},
+    {owner:'inherited-shift',profile:inheritedProfile,artifact:shiftedInheritance,run:runInherited},
+  ])
   const superRunner=await load('super-wire/portable-class.mjs')
   const {emitTypeScriptModuleArtifact:emitSuper}=await load('super-wire/portable-ts.mjs')
   const typedSuper=typedDerived
@@ -5819,6 +5858,10 @@ test('owned class argument must settle before allocation and only scalar receive
     privateBrand(owner,reader,artifact,...extras){
       assert.equal(extras.length,0,'no external private brand descriptor')
       return brandRegistration.run(owner,reader,artifact)
+    }
+    inherited(owner,reader,artifact,...extras){
+      assert.equal(extras.length,0,'no external inherited brand descriptor')
+      return inheritanceRegistration.run(owner,reader,artifact)
     }
     earlier(){
       return earlier.stepGenerator(priorPlan,earlier.startGenerator(priorPlan,22),
@@ -5878,12 +5921,34 @@ test('owned class argument must settle before allocation and only scalar receive
     assert.deepEqual(brandRuns,[])
     await assert.rejects(async()=>rpc.open('super-zero',newer,method),/wrong constructor reader/)
     await assert.rejects(async()=>rpc.open('super-zero',superProfile,standard),/unregistered class artifact/)
+    await assert.rejects(async()=>rpc.inherited('inherited',inheritedProfile,shiftedInheritance),/artifact differs/)
+    await assert.rejects(async()=>rpc.inherited('inherited-shift',inheritedProfile,inheritance),/artifact differs/)
+    await assert.rejects(async()=>rpc.inherited('inherited',privateProfile,inheritance),/unregistered artifact owner or profile/)
+    await assert.rejects(async()=>rpc.inherited('inherited',inheritedProfile,inheritance,{brands:[0,0]}),/no external inherited brand descriptor/)
+    assert.deepEqual(inheritedRuns,[])
     const startRequests=requests
-    const [a,b,c,d,e,f,g,h,p,brandSame,brandAlt]=await Promise.all([...owners.map((owner)=>rpc.open(owner,
+    const [a,b,c,d,e,f,g,h,p,brandSame,brandAlt,own,ownShift]=await Promise.all([...owners.map((owner)=>rpc.open(owner,
       superOwners.has(owner)?superProfile:derivedPlans.has(owner)?newer:profile,
       superOwners.has(owner)?method:derivedPlans.get(owner)??plan)),rpc.earlier(),rpc.privateBrand('private-same',privateProfile,sameBrandValues),
-      rpc.privateBrand('private-alt',privateProfile,changedBrandValues)])
+      rpc.privateBrand('private-alt',privateProfile,changedBrandValues),rpc.inherited('inherited',inheritedProfile,inheritance),
+      rpc.inherited('inherited-shift',inheritedProfile,shiftedInheritance)])
     assert.equal(requests-startRequests,1)
+    function nativeInherited(arg,offset){
+      const trace=[]
+      class A{
+        #x=(trace.push(['initialize','base']),3)
+        constructor(n){this.#x+=n;trace.push(['write','base',this.#x])}
+        read(){trace.push(['read','base']);return this.#x}
+      }
+      class B extends A{
+        #x=(trace.push(['initialize','derived']),7)
+        constructor(n){super(n+offset);this.#x+=n;trace.push(['write','derived',this.#x])}
+        read(){const a=super.read();trace.push(['read','derived']);return [a,this.#x]}
+      }
+      return {reads:new B(arg).read(),trace}
+    }
+    assert.deepEqual([own,ownShift],[nativeInherited(4,2),nativeInherited(0,4)])
+    assert.deepEqual(inheritedRuns,[[9,11],[7,7]])
     function nativeBrand(first,second){
       class A { #x=first; static read(o){return o.#x} }
       class B { #x=second; static read(o){return o.#x} }
