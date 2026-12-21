@@ -483,7 +483,8 @@ function boundedCallTree(node, parameter, enclosing, depth = 0, localNames = new
   }
   check(false, 'Expected bounded expression tree')
 }
-function lowerOrdinaryTree([op, a, b, c], map) {
+function lowerOrdinaryTree([op, a, b, c, d], map) {
+  if (op === 'for-count') return [op, a, lowerOrdinaryTree(b, map), c, lowerOrdinaryTree(d, map)]
   if (op === 'call') return [op, map(a), lowerOrdinaryTree(b, map)]
   if (op === 'call-spread-rest') return [op, map(a), lowerOrdinaryTree(b, map), ...(c ? [c] : [])]
   if (op === 'typed-call') return [op, map(a), b, lowerOrdinaryTree(c, map)]
@@ -994,6 +995,31 @@ export function compileStaticGraph(sources, entry, { asyncDag = false, reexports
                     steps.push(['catch-tdz', null, stmt])
                     continue
                   }
+                  if (ts.isForStatement(stmt)) {
+                    const init = stmt.initializer, condition = stmt.condition, increment = stmt.incrementor
+                    const decl = init && ts.isVariableDeclarationList(init) && init.flags & ts.NodeFlags.Let &&
+                      init.declarations.length === 1 && init.declarations[0]
+                    check(decl?.initializer && ts.isIdentifier(decl.name) && !decl.type && !decl.exclamationToken &&
+                      closureArgumentName(decl.name.text) && ![parameter.name.text, n].includes(decl.name.text) &&
+                      ts.isNumericLiteral(decl.initializer) && Number(decl.initializer.text) === 0 &&
+                      condition && ts.isBinaryExpression(condition) && condition.operatorToken.kind === ts.SyntaxKind.AmpersandAmpersandToken &&
+                      increment && ts.isPostfixUnaryExpression(increment) && increment.operator === ts.SyntaxKind.PlusPlusToken &&
+                      ts.isIdentifier(increment.operand) && increment.operand.text === decl.name.text,
+                    'Expected a bounded counted for loop')
+                    const idx = decl.name.text
+                    const [limit, cap] = [condition.left, condition.right].map(operand => {
+                      check(ts.isBinaryExpression(operand) && operand.operatorToken.kind === ts.SyntaxKind.LessThanToken &&
+                        ts.isIdentifier(operand.left) && operand.left.text === idx, 'Expected counted for guards')
+                      return operand.right
+                    })
+                    check((ts.isNumericLiteral(limit) || ts.isIdentifier(limit) && limit.text === parameter.name.text) &&
+                      ts.isNumericLiteral(cap) && [1, 2, 3].includes(Number(cap.text)), 'Expected a numeric limit and at most three loop iterations')
+                    const body = ts.isBlock(stmt.statement) && stmt.statement.statements.length === 1 ? stmt.statement.statements[0] : stmt.statement
+                    const assignment = localAssignment(body)
+                    check(assignment && assignment.left.text !== idx, 'Expected one owned loop accumulator assignment')
+                    steps.push(['for-set', assignment.left.text, assignment.right, { idx, limit, cap: Number(cap.text) }])
+                    continue
+                  }
                   if (ts.isIfStatement(stmt)) {
                     const clause = stmt.thenStatement
                     const branch = ts.isBlock(clause) && clause.statements.length === 1 ? clause.statements[0] : clause
@@ -1023,18 +1049,18 @@ export function compileStaticGraph(sources, entry, { asyncDag = false, reexports
                   steps.push(['let', decl.name.text, decl.initializer])
                 }
                 const live = new Set(), lowered = [], mutable = new Set()
-                check(steps.filter(([op]) => op === 'set' || op === 'if-set').length <= 1, 'Expected at most one bounded local assignment')
+                check(steps.filter(([op]) => op === 'set' || op === 'if-set' || op === 'for-set').length <= 1, 'Expected at most one bounded local assignment')
                 for (const [op, name] of steps) {
-                  if (op === 'set' || op === 'if-set') {
+                  if (op === 'set' || op === 'if-set' || op === 'for-set') {
                     check(names.get(name) === true, 'Expected an assignable let binding, not const')
                     mutable.add(name)
                   }
                 }
-                function lower(expr, forbidden = null, effect = 'assignment') {
-                  const tree = boundedCallTree(expr, parameter.name.text, n, 0, names, defaultTuples, typedResults)
+                function lower(expr, forbidden = null, effect = 'assignment', scoped = null) {
+                  const tree = boundedCallTree(expr, parameter.name.text, n, 0, scoped ? new Set([...names.keys(), scoped]) : names, defaultTuples, typedResults)
                   function validate([op, a, b, c]) {
                     if (op === 'local') {
-                      check(live.has(a), 'Local used before initialization')
+                      check(live.has(a) || a === scoped, 'Local used before initialization')
                       if (a === forbidden && effect === 'tdz') return ['tdz-local', a]
                       check(a !== forbidden, effect === 'shadow' ? 'Shadowed local used before initialization' : 'Self-read outside the bounded assignment subset')
                     }
@@ -1048,6 +1074,13 @@ export function compileStaticGraph(sources, entry, { asyncDag = false, reexports
                   return validate(tree)
                 }
                 for (const [op, name, expr, condition] of steps) {
+                  if (op === 'for-set') {
+                    const { idx, limit, cap } = condition
+                    check(!names.has(idx) && live.has(name), 'Expected fresh counter and initialized accumulator')
+                    lowered.push(['block', null, ['for-count', idx, lower(limit), cap,
+                      ['set', name, lower(expr, null, 'assignment', idx), ['number', 0]]]])
+                    continue
+                  }
                   if (op === 'if-set') {
                     check(live.has(name), 'Local used before initialization')
                     lowered.push(['block', null, ['choose', lower(condition),

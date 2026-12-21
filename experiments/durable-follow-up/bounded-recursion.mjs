@@ -99,10 +99,10 @@ export function isBoundedExpressionBody(b) {
     b.length >= 4 && !isPriorParameterDefault(b[3]) || b.length === 5 && !isLaterParameterRead(b[4])) return false
   const arity = nullable || strictTuple || b[2] === 2 ? 2 : 1
   let count = 0, writes = 0
-  const check = (node, depth, locals = new Map(), tdz = null, caught = false) => {
-    if (!Array.isArray(node) || depth > 6 || ++count > 24) return null
+  const check = (node, depth, locals = new Map(), tdz = null, caught = false, loop = false) => {
+    if (!Array.isArray(node) || depth > (loop ? 8 : 6) || ++count > 24) return null
     const [op, a, c, d] = node
-    const child = n => check(n, depth + 1, locals, tdz, caught)
+    const child = n => check(n, depth + 1, locals, tdz, caught, loop)
     if (op === 'argument' && node.length === 1 && arity === 1 || op === 'number' && node.length === 2 && closureNumber(a)) return 'number'
     if (op === 'arguments-length' && node.length === 1 && strictArguments) return 'number'
     if (strictArguments && node.length === 2 && [0, 1, 2].includes(a)) {
@@ -154,9 +154,14 @@ export function isBoundedExpressionBody(b) {
         check(c, depth + 1, locals, null, 'finally') === 'number') return 'number'
     if (op === 'catch-parameter-reference' && node.length === 3 && !caught && Array.isArray(a) && a[0] === 'call-tuple' &&
         child(a) === 'number' && child(c) === 'number') return 'number'
+    if (op === 'for-count' && node.length === 5 && !loop && !caught && closureArgumentName(a) && !locals.has(a) &&
+        Array.isArray(c) && (c.length === 1 && c[0] === 'argument' || isNumericLiteral(c)) &&
+        child(c) === 'number' && Number.isInteger(d) && d >= 1 && d <= 3 &&
+        Array.isArray(node[4]) && node[4][0] === 'set' &&
+        check(node[4], depth + 1, new Map([...locals, [a, false]]), tdz, caught, true) === 'number') return 'number'
     if (op === 'block' && node.length === 3 && child(a) === 'number') return child(c)
     if (op === 'set' && node.length === 4 && ++writes === 1 && a !== tdz && locals.get(a) === true &&
-        child(c) === 'number' && !containsLocalRead(c, a)) return child(d)
+        child(c) === 'number' && (loop || !containsLocalRead(c, a))) return child(d)
     if (node.length === 3 && op === 'call' && typeof a === 'string' && a.length > 0 && a.length <= 64 && child(c) === 'number') return 'number'
     if (node.length === 4 && op === 'typed-call' && typeof a === 'string' && a.length > 0 && a.length <= 64 &&
         ['boolean', 'null', 'string', 'undefined', 'bigint'].includes(c) && child(d) === 'number') return c
@@ -237,6 +242,7 @@ export const usesOrdinaryNumberCatch = body => isBoundedExpressionBody(body) && 
 export const usesOrdinaryConstCatch = body => isBoundedExpressionBody(body) && hasLocalOp(body[1], 'catch-const-write')
 export const usesOrdinaryTdzCatch = body => isBoundedExpressionBody(body) && hasLocalOp(body[1], 'catch-tdz')
 export const usesOrdinaryShadow = body => isBoundedExpressionBody(body) && hasLocalOp(body[1], 'let-shadow')
+export const usesOrdinaryFor = body => isBoundedExpressionBody(body) && hasLocalOp(body[1], 'for-count')
 export const usesOrdinaryLocalWrite = body => isBoundedExpressionBody(body) && hasLocalOp(body[1], 'set')
 export const usesOrdinaryLocalBinding = body => isBoundedExpressionBody(body) && (hasLocalOp(body[1], 'let') || hasLocalOp(body[1], 'let-mutable'))
 function hasLocalOp(node, tag) {
@@ -269,6 +275,7 @@ function ordinarySummary(tree, callWeight, choice) {
   if (['let', 'let-mutable', 'let-shadow', 'set', 'catch-number'].includes(op)) return ordinarySummary(b, callWeight, choice) + ordinarySummary(c, callWeight, choice)
   if (op === 'choose') return ordinarySummary(a, callWeight, choice) +
     choice(ordinarySummary(b, callWeight, choice), ordinarySummary(c, callWeight, choice))
+  if (op === 'for-count') return ordinarySummary(b, callWeight, choice) + c * ordinarySummary(tree[4], callWeight, choice)
   if (op === 'default-parameter') return ordinarySummary(a, callWeight, choice) + ordinarySummary(b, callWeight, choice)
   if (op === 'observe-value' || op === 'throw-number') return ordinarySummary(a, callWeight, choice)
   if (op === 'throw-number-at') return ordinarySummary(b, callWeight, choice)
@@ -338,7 +345,7 @@ export function runBoundedOrdinaryCall(id, body, resolveEarlier, argument, deriv
 
     const { locals } = frame
     frames.push(frame)
-    function evaluate([op, a, b, c]) {
+    function evaluate([op, a, b, c, d]) {
       switch (op) {
         case 'argument': return frame.formals[0]
         case 'arguments-length': return frame.actualCount
@@ -459,6 +466,19 @@ export function runBoundedOrdinaryCall(id, body, resolveEarlier, argument, deriv
           const value = evaluate(a)
           events.push(['observe', id, value])
           return value
+        }
+        case 'for-count': {
+          const limit = evaluate(b), cap = c
+          if (!Number.isSafeInteger(limit) || !Number.isInteger(cap) || cap < 1 || cap > 3 || locals.has(a))
+            throw Error('Invalid bounded ordinary loop')
+          let budget = cap
+          for (let index = 0; index < limit && index < cap; index++) {
+            if (budget-- <= 0) throw Error('Ordinary loop budget exhausted')
+            locals.set(a, { mutable: false, value: index })
+            events.push(['for-iteration', id, a, index, budget])
+            try { evaluate(d) } finally { locals.delete(a) }
+          }
+          return 0
         }
         case 'block': evaluate(a); return evaluate(b)
         case 'let':

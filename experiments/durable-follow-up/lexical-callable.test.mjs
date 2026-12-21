@@ -2335,3 +2335,29 @@ test('a fall-through if mutates one local only on the selected path, then both p
   forged.modules.find(({ url }) => url === entry).steps.find(op => op[1] === entry + ':f')[2][1][3][1][2][1] = 'absent'
   assert.throws(() => createLinkedModuleStepper(forged), /linked defining callable declaration/)
 })
+
+test('a structural synchronous counted loop aggregates effects with zero, bounded and clamped iterations', () => {
+  const files = new URL('./lexical-callable-fixtures/ordinary-for/', import.meta.url), entry = './entry.mjs'
+  const sources = Object.fromEntries(['entry', 'side'].map(name => ['./' + name + '.mjs',
+    readFileSync(new URL(name + '.mjs', files), 'utf8')]))
+  const paired = compileNamespaceSourceMapping(sources, entry), { envelope } = paired
+  assert.match(verifyNamespaceSourceMapping(sources, entry, paired).capability, /\+bounded-ordinary-for\+bounded-local-write\+/)
+  const options = { exportRead: { module: entry, export: 'latest', type: 'number', cell: entry + ':latest' } }
+  const machine = createLinkedModuleStepper(envelope, options), records = []
+  for (let r; (r = machine.step());) records.push(r)
+  const result = machine.result()
+  const native = JSON.parse(execFileSync('node', ['--max-old-space-size=32', fileURLToPath(new URL('native.mjs', files))],
+    { timeout: 2000, maxBuffer: 8192, env: { PATH: process.env.PATH } }))
+  assert.deepEqual({ trace: result.trace.map(([, v]) => v), latest: result.output.value }, native)
+  assert.deepEqual(native, { trace: [9, 0, 5, 1, 2, 3, 21, 26, 1, 2, 3, 21, 26, 1, 2, 13], latest: 18 })
+  const calls = records.flatMap(r => r.signals.filter(s => s.kind === 'bounded-ordinary-call'))
+  const limits = calls.map(c => c.events.filter(([op]) => op === 'for-iteration').map(event => event.slice(3)))
+  assert.deepEqual(limits, [[], [[0, 2], [1, 1], [2, 0]], [[0, 2], [1, 1], [2, 0]], [[0, 2], [1, 1]]])
+  assert.deepEqual(replayLinkedModulePrefix(envelope, { format: linkedReplayWitnessFormat, envelope,
+    prefix: JSON.parse(JSON.stringify(records)) }, options).result, result)
+  const forged = structuredClone(envelope)
+  forged.modules.find(({ url }) => url === entry).steps.find(op => op[1] === entry + ':f')[2][1][3][1][3] = 4
+  assert.throws(() => createLinkedModuleStepper(forged), /linked defining callable declaration/)
+  assert.throws(() => compileNamespaceSourceMapping({ ...sources, [entry]: sources[entry].replace('g(total + 0)', 'g(i + 0)') }, entry),
+    /bounded expression tree/)
+})
