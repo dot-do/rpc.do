@@ -412,3 +412,8 @@ batch. Native controls confirm Module rejection/recovery, while the Function
 recovers before its separate cleanup pause. Resending an authentic first
 reaction as the second is rejected in either inspection path and publishes
 nothing; inspection does not confer ownership of reactions.
+
+The same batch keeps the two-stage reader and separately negotiates the
+bounded-chain capability for held-out three-stage recovery. No parent
+release occurs until settlement. Over-bound chains, unsupported dormant
+recipes, and injected host replies fail without publication.

@@ -2303,7 +2303,7 @@ test('structural closed SCC dispatcher admits held-out rosettes and retains lega
 test('owned intrinsic Promise reactions share a batch but cannot be settled by host replies', async () => {
   const { execFileSync } = await import('node:child_process')
   const { compileStaticGraph: compile } = await load('two-chord/static-esm-graph.mjs')
-  const { describeLinkedModuleCapability: describe, linkedIntrinsicPromiseFormat: moduleCap, linkedIntrinsicThenFormat: thenCap, linkedIntrinsicBranchFormat: branchCap, linkedIntrinsicChainFormat: chainCap,
+  const { describeLinkedModuleCapability: describe, linkedIntrinsicPromiseFormat: moduleCap, linkedIntrinsicThenFormat: thenCap, linkedIntrinsicBranchFormat: branchCap, linkedIntrinsicChainFormat: chainCap, linkedBoundedChainFormat: boundedCap,
     replayLinkedModulePrefix: replay, linkedReplayWitnessFormat,
     createLinkedModuleStepper: moduleStepper, lowerLinkedModuleEnvelope: lowerModule } =
     await load('two-chord/linked-module-envelope.mjs')
@@ -2311,11 +2311,11 @@ test('owned intrinsic Promise reactions share a batch but cannot be settled by h
   const { startExplicitState: start, stepExplicitState: step } = await load('stepped-function/portable-step-state.mjs')
   const functionCap = 'fixture-function-settled-await/1'
   const port = {module:'./c.js',export:'latest',cell:'./m1.js:val',type:'number'}
-  const names=['promise-ok','promise-reject','then-ok','then-reject','branch-fulfill','branch-recover','branch-throw','chain-recover','chain-reject']
+  const names=['promise-ok','promise-reject','then-ok','then-reject','branch-fulfill','branch-recover','branch-throw','chain-recover','chain-reject','chain-three']
   const modules = names.map((dir)=>lowerModule(compile(Object.fromEntries(
     ['c','watch','sibling','m0','m1','m2','m3'].map((m)=>['./'+m+'.js',
       readFileSync(resolve(root,'two-chord/ring-esm-fixtures',dir,m+'.js'),'utf8')])),
-    './c.js',{asyncDag:dir.startsWith('chain')?'intrinsic-chain-scc':dir.startsWith('branch')?'intrinsic-branch-scc':dir.startsWith('then')?'intrinsic-then-scc':'intrinsic-promise-scc',namespaces:true})))
+    './c.js',{asyncDag:dir==='chain-three'?'intrinsic-bounded-chain-scc':dir.startsWith('chain')?'intrinsic-chain-scc':dir.startsWith('branch')?'intrinsic-branch-scc':dir.startsWith('then')?'intrinsic-then-scc':'intrinsic-promise-scc',namespaces:true})))
   const opts = {functionPort:true,settledAwait:true}
   const fn = lowerPause("export async function run(cell){try{observe(cell); false && await Promise.reject(99); cell = cell + await Promise.resolve(2); observe(cell); return await Promise.reject(8);}catch{observe(cell + 10); return cell;}finally{observe(await pause('cleanup')); observe(cell + await Promise.resolve(1));}}", opts)
   const thenFn=lowerPause("export async function run(cell){try{ cell = await Promise.resolve(cell + await pause('input')).then(x => x + 2); observe(cell); return await Promise.reject(8).then(x => x + 4); } catch { observe(cell + 10); return cell; } finally { observe(await Promise.resolve(1).then(x => x + 5)); }}",opts)
@@ -2326,13 +2326,21 @@ test('owned intrinsic Promise reactions share a batch but cannot be settled by h
   const dormantModule=copy(modules[4])
   dormantModule.modules.find(({url})=>url==='./m1.js').steps.find(([op])=>op==='promise-branch-await')[4]=['call',1]
   const chainFn=lowerPause("export async function run(cell){try {cell = await Promise.resolve(await pause('input')).then(x => {throw x;}).catch(x => x + 2); observe(cell); return cell === 7;} finally {observe(await pause('cleanup'));}}",opts)
+  const threeFn=lowerPause("export async function run(cell){try{return await Promise.resolve(await pause('input')).then(x => {throw x;}).then(x => x + 999999).catch(x => x + 3);}finally{observe(await pause('cleanup'));}}",opts)
+  const invalidFn=copy(threeFn), overFn=copy(threeFn)
+  invalidFn.instructions.find(([op])=>op==='awaitSettledChain')[2][1][0].op='unknown'
+  overFn.instructions.find(([op])=>op==='awaitSettledChain')[2].push(...Array.from({length:2},()=>[{op:'value',literal:1}]))
+  const invalidModule=copy(modules[9]), overModule=copy(modules[9])
+  const chainRows=(m)=>m.modules.find(({url})=>url==='./m1.js').steps.find(([op])=>op==='promise-chain-await')[3]
+  chainRows(invalidModule)[2][0]=['call',1]
+  chainRows(overModule).push(...chainRows(overModule).slice(0,2))
   const replace = lowerPause("export async function run(cell){try{return await Promise.resolve(null);}finally{return await Promise.reject(false);}}",opts)
   assert.throws(()=>lowerPause('export async function run(cell){return await Promise.resolve({ then(){} });}',opts),/Outside/)
   const bad = copy(fn)
   bad.instructions.find(([op])=>op==='awaitSettled')[1]='host'
   const published=[]
   class Endpoint extends RpcTarget {
-    capabilities(){return [moduleCap,thenCap,branchCap,chainCap,functionCap]}
+    capabilities(){return [moduleCap,thenCap,branchCap,chainCap,boundedCap,functionCap]}
     module(version, plan, ...replies) {
       assert([moduleCap,thenCap,branchCap].includes(version))
       assert.equal(describe(plan).capability,version)
@@ -2343,8 +2351,8 @@ test('owned intrinsic Promise reactions share a batch but cannot be settled by h
       published.push(['module',result])
       return {jobs,result}
     }
-    moduleChain(plan, stale) {
-      assert.equal(describe(plan).capability,chainCap)
+    moduleChain(plan, stale, version = chainCap) {
+      assert.equal(describe(plan).capability,version)
       const m=moduleStepper(plan), jobs=[]
       for(let job=m.step();job;job=m.step()) jobs.push(job)
       if(stale) return replay(plan,{format:linkedReplayWitnessFormat,envelope:plan,prefix:[jobs[0],jobs[1],jobs[1]]})
@@ -2391,7 +2399,7 @@ test('owned intrinsic Promise reactions share a batch but cannot be settled by h
   globalThis.fetch=(url,init)=>newHttpBatchRpcResponse(new Request(url,init),endpoint)
   try {
     const rpc=RPC(http('https://fixture.invalid/owned-intrinsic'))
-    assert.deepEqual(await rpc.capabilities(),[moduleCap,thenCap,branchCap,chainCap,functionCap])
+    assert.deepEqual(await rpc.capabilities(),[moduleCap,thenCap,branchCap,chainCap,boundedCap,functionCap])
     await assert.rejects(async()=>rpc.module(moduleCap,modules[0],{fulfilled:true}),/cannot accept host reply/)
     await assert.rejects(async()=>rpc.function(functionCap,fn,{kind:'resolve',step:0,value:7}),/Outside/)
     await assert.rejects(async()=>rpc.function(functionCap,bad),/Outside/)
@@ -2402,9 +2410,16 @@ test('owned intrinsic Promise reactions share a batch but cannot be settled by h
     await assert.rejects(async()=>rpc.function(functionCap,catchFn,{kind:'resolve',step:0,value:7}),/Outside/)
     await assert.rejects(async()=>rpc.moduleChain(modules[7],true),/prefix mismatch/)
     await assert.rejects(async()=>rpc.function(functionCap,chainFn,'stale'),/Outside/)
+    for(const plan of [invalidModule,overModule])
+      await assert.rejects(async()=>rpc.moduleChain(plan,false,boundedCap),/Invalid linked intrinsic chain await/)
+    for(const plan of [invalidFn,overFn])
+      await assert.rejects(async()=>rpc.function(functionCap,plan),/Outside/)
+    await assert.rejects(async()=>rpc.moduleChain(modules[9],false,chainCap))
+    await assert.rejects(async()=>rpc.function(functionCap,threeFn,{kind:'resolve',step:0,value:7}),/Outside/)
     assert.deepEqual(published,[])
-    const [ok,reject,thenOk,thenReject,fulfill,recover,throws,normal,abrupt,thenOutcome,caught,throwOutcome,chainOk,chainReject,chainOutcome]=await Promise.all([
-      ...modules.slice(0,7).map((m,i)=>rpc.module(i<2?moduleCap:i<4?thenCap:branchCap,m)),rpc.function(functionCap,fn),rpc.function(functionCap,replace),rpc.function(functionCap,thenFn),rpc.function(functionCap,catchFn),rpc.function(functionCap,throwFn),rpc.moduleChain(modules[7],false),rpc.moduleChain(modules[8],false),rpc.function(functionCap,chainFn)])
+    const [ok,reject,thenOk,thenReject,fulfill,recover,throws,normal,abrupt,thenOutcome,caught,throwOutcome,chainOk,chainReject,chainOutcome,threeModule,threeOutcome]=await Promise.all([
+      ...modules.slice(0,7).map((m,i)=>rpc.module(i<2?moduleCap:i<4?thenCap:branchCap,m)),rpc.function(functionCap,fn),rpc.function(functionCap,replace),rpc.function(functionCap,thenFn),rpc.function(functionCap,catchFn),rpc.function(functionCap,throwFn),rpc.moduleChain(modules[7],false),rpc.moduleChain(modules[8],false),rpc.function(functionCap,chainFn),
+        rpc.moduleChain(modules[9],false,boundedCap),rpc.function(functionCap,threeFn)])
     for(const [i,{jobs,result}] of [ok,reject,thenOk,thenReject,fulfill,recover,throws].entries()) {
       assert.deepEqual(jobs.map(({kind})=>kind),i<2?['start','resume','settle']:['start','then','resume','settle'])
       assert.equal(jobs[1].scalar,42)
@@ -2461,6 +2476,19 @@ test('owned intrinsic Promise reactions share a batch but cannot be settled by h
     assert.deepEqual(chainOutcome,{result:{kind:'return',value:true},observations:[7,9],labels:['input','cleanup'],
       reactions:[{kind:'resolve',value:5},{kind:'reject',value:5},{kind:'resolve',value:7}],
       reactionKinds:['then','then','resume-await'],phases:[0,1,2]})
-    assert.equal(published.length,15)
+    assert.deepEqual(threeModule.jobs.map(({job})=>job.kind),['start','then','then','then','resume','settle'])
+    for(const job of threeModule.jobs.slice(0,-1))
+      assert.equal(job.after.records.find(({id})=>id==='./m0.js').pending,1)
+    assert(threeModule.jobs.at(-1).transitions.some(([tag,id])=>tag==='release'&&id==='./m0.js'))
+    const nativeThree=JSON.parse(execFileSync('node',['--max-old-space-size=32',
+      resolve(root,'two-chord/ring-esm-fixtures/native-intrinsic-promise.mjs'),'chain-three'],
+      {timeout:2000,maxBuffer:8192,env:{PATH:process.env.PATH}}))
+    assert.deepEqual({status:threeModule.result.status,observed:threeModule.result.trace.map(([,n])=>n),
+      reactionScalar:threeModule.jobs[4].job.scalar},nativeThree)
+    const expected=await Promise.resolve(5).then(x=>{throw x}).then(x=>x+999999).catch(x=>x+3)
+    assert.deepEqual(threeOutcome,{result:{kind:'return',value:expected},observations:[9],labels:['input','cleanup'],
+      reactions:[{kind:'resolve',value:5},{kind:'reject',value:5},{kind:'reject',value:5},{kind:'resolve',value:8}],
+      reactionKinds:['then','then','then','resume-await'],phases:[0,1,2,3]})
+    assert.equal(published.length,17)
   } finally {globalThis.fetch=saved}
 })
