@@ -2578,3 +2578,7 @@ Pin `c4722a5c499dcd7b92745131432dd8bbdc9c992b`. Five strict TS 5.9.3 byte-exact 
 ### Private owned record in catch /14
 
 Pin `e1c87512085d201b34c1560d811f91b7cb318aa8`. Two strict TS 5.9.3 byte-identical sources match fixed Node traces over one socketless Cap’n Web batch. The original private receiver survives catch await, sees the named mutation from 7 to 9, and can rethrow; a separate same-shaped record still reads 7. Both wire rejections are opaque and contain no usable identity or export. Substituting either the second record in an actual suspended catch or the authentic other operation history is refused. Out-of-scope record reference, field/output and reader checks stay separate. Prior /13 descriptor, result and evidence remain byte exact.
+
+### Private owned Symbol catch /15
+
+Pin `d946f3b32fe3a98811593882ea99215a12c3fc9b`. Two strict TS 5.9.3 byte-exact fixtures match independently authored Node traces for two same-description Symbol keys. The selected original key survives an awaited catch, reads 7 or 9 and rethrows through cleanup in one socketless Cap’n Web batch. Only an opaque scalar-data marker reaches the caller, with no description, raw identity or export. Substituting the other genuine history or its private key is refused; malformed key references, registry Symbol and private output fail separate admission checks. Prior /14 artifact, result and replay stay byte exact.
