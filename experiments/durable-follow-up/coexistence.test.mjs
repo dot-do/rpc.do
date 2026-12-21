@@ -7118,3 +7118,104 @@ test('async closure body changes its capture before the separate caller continua
     assert.deepEqual(published,[['success',results[0].output.value]])
   }finally{globalThis.fetch=saved}
 })
+
+test('parallel async closure bodies honor owned order and publish only successful caller completion',async()=>{
+  const {execFileSync}=await import('node:child_process')
+  const {compileNamespaceSourceMapping:compile}=await load('parallel-closure/linked-source-manifest.mjs')
+  const {createLinkedModuleStepper:stepper,requiredLinkedEnvelopeCapability:required}=await load('parallel-closure/linked-module-envelope.mjs')
+  const priorCompiler=await load('async-body-wire/linked-source-manifest.mjs'),priorReader=await load('async-body-wire/linked-module-envelope.mjs')
+  const fixture=(path,names)=>Object.fromEntries(names.map((n)=>['./'+n+'.mjs',readFileSync(resolve(root,path,n+'.mjs'),'utf8')]))
+  const dir='parallel-closure/lexical-callable-fixtures/parallel',entry='./entry.mjs'
+  const plan=compile(fixture(dir,['entry','left','right']),entry).envelope,profile=required(plan)
+  assert.match(profile,/\+async-closure\+parallel-owned$/)
+  const prior=priorCompiler.compileNamespaceSourceMapping(fixture('async-body-wire/lexical-callable-fixtures/async-body',
+    ['entry','producer','barrel','side']),entry).envelope
+  const port={module:entry,export:'latest',type:'number',cell:entry+':latest'}
+  const left='./left.mjs',right='./right.mjs',names=['forward','reverse','reject-right']
+  const options=(lane)=>({exportRead:port,fixtureReplies:(lane==='forward'?[left,right]:[right,left]).map((owner)=>({
+    owner,occurrence:1,fulfilled:lane!=='reject-right'||owner!==right,
+  }))})
+  const duplicate=options('forward');duplicate.fixtureReplies[1]=duplicate.fixtureReplies[0]
+  assert.throws(()=>stepper(plan,duplicate),/stale owner/)
+  const owners=new Map(),published=[]
+  let requests=0
+  class Endpoint extends RpcTarget{
+    open(lane,reader,artifact,...extras){
+      assert.equal(extras.length,0,'no caller delivery schedule')
+      assert(reader===profile&&names.includes(lane)&&!owners.has(lane),'unregistered parallel closure')
+      assert.deepEqual(artifact,plan,'wrong registered parallel closure artifact')
+      const machine=stepper(plan,options(lane))
+      owners.set(lane,{machine,receipt:{lane,cursor:0,occurrence:0}})
+      return owners.get(lane).receipt
+    }
+    advance(lane,receipt){
+      const session=owners.get(lane)
+      assert(session,'unknown parallel closure lane')
+      assert.deepEqual(receipt,session.receipt,'foreign or stale closure occurrence receipt')
+      const transition=session.machine.step()
+      assert(transition,'no owned parallel closure step')
+      const isDelivery=transition.job.kind==='deliver-namespace-fixture'
+      const occurrence=receipt.occurrence+(isDelivery?1:0)
+      session.receipt={lane,cursor:receipt.cursor+1,occurrence}
+      return {receipt:session.receipt,kind:transition.job.kind,
+        phases:transition.after.asyncClosureFrames.map(({phase})=>phase),
+        captures:transition.after.capturedParameters.map(({value})=>value),
+        entry:transition.after.modules.find(({url})=>url===entry).status,
+        observations:transition.signals.filter(({kind})=>kind==='observe').map(({value})=>value.value)}
+    }
+    read(lane){
+      const result=owners.get(lane).machine.result()
+      if(result.output)published.push(lane)
+      return result
+    }
+    prior(){return priorReader.runLinkedModuleEnvelope(prior,{exportRead:port})}
+  }
+  const saved=globalThis.fetch,endpoint=new Endpoint()
+  globalThis.fetch=(url,init)=>{requests++;return newHttpBatchRpcResponse(new Request(url,init),endpoint)}
+  try{
+    const rpc=RPC(http('https://fixture.invalid/parallel-closure'))
+    await assert.rejects(async()=>rpc.open('forward',profile,plan,duplicate),/no caller delivery schedule/)
+    await assert.rejects(async()=>rpc.open('forward',priorReader.requiredLinkedEnvelopeCapability(prior),plan),/unregistered parallel closure/)
+    const before=requests
+    const opened=await Promise.all(names.map((lane)=>rpc.open(lane,profile,plan)).concat(rpc.prior()))
+    assert.equal(requests-before,1)
+    assert.equal(opened.pop().output.value,10)
+    let edges=await Promise.all(opened.map((receipt)=>rpc.advance(receipt.lane,receipt)))
+    const records=edges.map((edge)=>[edge])
+    assert(edges.every(({phases})=>phases.join()==='waiting-body,waiting-body'))
+    await assert.rejects(async()=>rpc.advance('forward',edges[1].receipt),/foreign or stale/)
+    for(let step=0;step<6;step++){
+      edges=await Promise.all(edges.map(({receipt})=>rpc.advance(receipt.lane,receipt)))
+      for(const [i,edge] of edges.entries())records[i].push(edge)
+      if(step===2){
+        assert.equal(edges[2].entry,'FixtureRejection')
+        assert.deepEqual(edges[2].captures,[7,11])
+        await assert.rejects(async()=>rpc.read('reject-right'),/suspended owners|queued jobs/)
+      }
+      if(step===3){
+        // This receipt genuinely advanced the same lane earlier but belongs
+        // to the already-completed first delivery, not the second.
+        await assert.rejects(async()=>rpc.advance('reject-right',records[2][1].receipt),/foreign or stale closure occurrence/)
+        assert.deepEqual(edges.map(({receipt})=>receipt.occurrence),[2,2,2])
+      }
+    }
+    const results=await Promise.all(names.map((lane)=>rpc.read(lane)))
+    for(const [i,history] of records.entries()){
+      assert.deepEqual(history.map(({kind})=>kind),['start',
+        ...Array(2).fill(['deliver-namespace-fixture','resume-async-closure','resume-async-closure-caller']).flat()])
+      const trace=[],checkpoints=[]
+      for(const edge of history){
+        if(edge.kind==='deliver-namespace-fixture')checkpoints.push([...trace])
+        trace.push(...edge.observations)
+      }
+      const result=results[i]
+      const native=JSON.parse(execFileSync('node',['--max-old-space-size=32',resolve(root,dir,'native.mjs'),names[i]],
+        {timeout:2000,maxBuffer:8192,env:{PATH:process.env.PATH}}))
+      assert.deepEqual({checkpoints,trace,...(result.output?{latest:result.output.value}:{reason:'fixture'})},native)
+      assert.deepEqual(result.trace.map(([,v])=>v),trace)
+    }
+    assert.deepEqual(edges.map(({captures})=>captures),[[10,14],[10,14],[10,11]])
+    assert.equal(results[2].status,'FixtureRejection');assert(!Object.hasOwn(results[2],'output'))
+    assert.deepEqual(published,['forward','reverse'])
+  }finally{globalThis.fetch=saved}
+})

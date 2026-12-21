@@ -1081,3 +1081,16 @@ rpc	78fa4791030b90009fd63eb561495c1641547468	experiments/durable-follow-up/lexic
 rpc	c814cc79aaea24fdced856e4f80ba1f60f33bdc1	experiments/durable-follow-up/portable-accessor.mjs	logical-accessor/portable-accessor.mjs
 rpc	b90ce8784b4ba7c365671aa0696dc3e2fd3b4b1a	experiments/durable-follow-up/portable-ts.mjs	logical-accessor/portable-ts.mjs
 rpc	b90ce8784b4ba7c365671aa0696dc3e2fd3b4b1a	experiments/durable-follow-up/portable-esm.mjs	logical-accessor/portable-esm.mjs
+rpc	0a4721eb8abe42ff25706244121d985757dc56cb	experiments/durable-follow-up/import-meta.mjs	parallel-closure/import-meta.mjs
+rpc	0a4721eb8abe42ff25706244121d985757dc56cb	experiments/durable-follow-up/json-import.mjs	parallel-closure/json-import.mjs
+rpc	0a4721eb8abe42ff25706244121d985757dc56cb	experiments/durable-follow-up/static-esm-graph.mjs	parallel-closure/static-esm-graph.mjs
+rpc	0a4721eb8abe42ff25706244121d985757dc56cb	experiments/durable-follow-up/linked-module-envelope.mjs	parallel-closure/linked-module-envelope.mjs
+rpc	0a4721eb8abe42ff25706244121d985757dc56cb	experiments/durable-follow-up/linked-source-manifest.mjs	parallel-closure/linked-source-manifest.mjs
+rpc	0a4721eb8abe42ff25706244121d985757dc56cb	experiments/durable-follow-up/module-scalar.mjs	parallel-closure/module-scalar.mjs
+rpc	0a4721eb8abe42ff25706244121d985757dc56cb	experiments/durable-follow-up/promise-reaction.mjs	parallel-closure/promise-reaction.mjs
+rpc	0a4721eb8abe42ff25706244121d985757dc56cb	experiments/durable-follow-up/settled-aggregate.mjs	parallel-closure/settled-aggregate.mjs
+rpc	0a4721eb8abe42ff25706244121d985757dc56cb	experiments/durable-follow-up/reference-scc.mjs	parallel-closure/reference-scc.mjs
+rpc	0a4721eb8abe42ff25706244121d985757dc56cb	experiments/durable-follow-up/lexical-callable-fixtures/parallel/entry.mjs	parallel-closure/lexical-callable-fixtures/parallel/entry.mjs
+rpc	0a4721eb8abe42ff25706244121d985757dc56cb	experiments/durable-follow-up/lexical-callable-fixtures/parallel/left.mjs	parallel-closure/lexical-callable-fixtures/parallel/left.mjs
+rpc	0a4721eb8abe42ff25706244121d985757dc56cb	experiments/durable-follow-up/lexical-callable-fixtures/parallel/native.mjs	parallel-closure/lexical-callable-fixtures/parallel/native.mjs
+rpc	0a4721eb8abe42ff25706244121d985757dc56cb	experiments/durable-follow-up/lexical-callable-fixtures/parallel/right.mjs	parallel-closure/lexical-callable-fixtures/parallel/right.mjs

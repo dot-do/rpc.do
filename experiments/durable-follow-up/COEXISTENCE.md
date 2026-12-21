@@ -1014,3 +1014,12 @@ actual null admits one owned RHS and a setter. OR and AND controls
 likewise preserve actual Boolean and null values. A genuine prior grant
 cannot be sent to a bypassed lane, and the old reader cannot admit a
 logical artifact. Native observations match all seven cases.
+
+Exact `0a4721eb` parallel closures use separate delivery, body, and
+caller transitions for each owner. Both delivery orders match native
+checkpoints. Right rejection closes entry publication but the later
+independent left capture still advances to 10 while the right stays 11.
+An authentic prior-occurrence receipt from the same lane and a sibling
+lane receipt both refuse. The earlier single-body/caller reader still
+works in the opening batch; no caller chooses the delivery order or
+receives closure handles.
