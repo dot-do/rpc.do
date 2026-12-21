@@ -273,14 +273,19 @@ export function lowerPause(source, { functionPort = false, sync = false, settled
       }
       if (settledAwait && ts.isCallExpression(call) && !call.questionDotToken && !call.typeArguments) {
         const member = (expr) => ts.isPropertyAccessExpression(expr) && !expr.questionDotToken ? expr : null
-        const method = member(call.expression)
-        const chained = method && (method.name.text === 'then' || method.name.text === 'catch')
-        const base = chained ? method.expression : call
+        const stages = []
+        let base = call
+        while (ts.isCallExpression(base) && !base.questionDotToken && !base.typeArguments) {
+          const method = member(base.expression)
+          if (!method || !['then', 'catch'].includes(method.name.text)) break
+          need(stages.length < 2)
+          stages.unshift([method.name.text, base.arguments])
+          base = method.expression
+        }
         const intrinsic = ts.isCallExpression(base) && !base.questionDotToken && !base.typeArguments ? member(base.expression) : null
         if (intrinsic && ts.isIdentifier(intrinsic.expression) && intrinsic.expression.text === 'Promise' &&
             (intrinsic.name.text === 'resolve' || intrinsic.name.text === 'reject')) {
           need(base.arguments.length === 1)
-          let callbacks
           function lowerCallback(arrow) {
             need(ts.isArrowFunction(arrow) && !arrow.modifiers?.length && !arrow.type && !arrow.typeParameters &&
               arrow.parameters.length === 1)
@@ -306,19 +311,22 @@ export function lowerPause(source, { functionPort = false, sync = false, settled
             need(literal !== undefined)
             return { op: '+', literal }
           }
-          if (chained && method.name.text === 'catch') {
-            need(call.arguments.length === 1)
-            callbacks = [null, lowerCallback(call.arguments[0])]
-          } else if (chained) {
-            need(call.arguments.length === 1 || call.arguments.length === 2)
-            const [first, second] = call.arguments
-            const skippedFirst = second && (first.kind === ts.SyntaxKind.NullKeyword ||
+          const recipes = stages.map(([method, args]) => {
+            if (method === 'catch') {
+              need(args.length === 1)
+              return [null, lowerCallback(args[0])]
+            }
+            need(args.length === 1 || args.length === 2)
+            const [first, second] = args
+            const absent = second && (first.kind === ts.SyntaxKind.NullKeyword ||
               ts.isIdentifier(first) && first.text === 'undefined')
-            callbacks = [skippedFirst ? null : lowerCallback(first)]
+            const callbacks = [absent ? null : lowerCallback(first)]
             if (second) callbacks.push(lowerCallback(second))
-          }
+            return callbacks
+          })
           emit(instructions, base.arguments[0], depth + 1)
-          instructions.push(chained ? ['awaitThenSettled', intrinsic.name.text, ...callbacks] : ['awaitSettled', intrinsic.name.text])
+          instructions.push(recipes.length === 2 ? ['awaitSettledChain', intrinsic.name.text, recipes] :
+            recipes.length === 1 ? ['awaitThenSettled', intrinsic.name.text, ...recipes[0]] : ['awaitSettled', intrinsic.name.text])
           return
         }
       }
@@ -481,7 +489,7 @@ function validatePlan(plan, functionPort = false, settledAwait = false) {
     }
     for (const [i, row] of rows.entries()) {
       if (i < prefix) continue
-      need(depths.has(i) && Array.isArray(row) && (row.length === 1 || row.length === 2 || row.length === 3 && ['loopFalse', 'loopBreak', 'loopContinue', 'callHelper', 'awaitThenSettled'].includes(row[0]) || row[0] === 'loopProtect' && (row.length === 4 || row.length === 5) || row[0] === 'callHelper' && (row.length === 4 || row.length === 5) || row[0] === 'awaitThenSettled' && row.length === 4))
+      need(depths.has(i) && Array.isArray(row) && (row.length === 1 || row.length === 2 || row.length === 3 && ['loopFalse', 'loopBreak', 'loopContinue', 'callHelper', 'awaitThenSettled', 'awaitSettledChain'].includes(row[0]) || row[0] === 'loopProtect' && (row.length === 4 || row.length === 5) || row[0] === 'callHelper' && (row.length === 4 || row.length === 5) || row[0] === 'awaitThenSettled' && row.length === 4))
       const depth = depths.get(i)
       const [op, arg] = row
       const next = (d) => edge(i + 1, d)

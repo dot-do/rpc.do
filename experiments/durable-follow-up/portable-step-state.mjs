@@ -193,7 +193,7 @@ function advance(plan, state, reply) {
     need(reply === undefined)
     if (isSettledAwait(op)) {
       const value = operands.pop()
-      state.frame.reaction = makeAwaitReaction(rows[pc], pc, value, need)
+      state.frame.reaction = makeAwaitReaction(rows[pc], pc, value, need, offset + pc, state.steps)
       state.steps++
       return null
     }

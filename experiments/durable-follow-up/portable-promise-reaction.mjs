@@ -1,7 +1,7 @@
 import { applyEagerOperator } from './portable-operators.mjs'
 
 const integer = (value) => Number.isSafeInteger(value) && Math.abs(value) <= 1_000_000 && !Object.is(value, -0)
-export const isSettledAwait = (op) => op === 'awaitSettled' || op === 'awaitThenSettled'
+export const isSettledAwait = (op) => op === 'awaitSettled' || op === 'awaitThenSettled' || op === 'awaitSettledChain'
 
 function admitCallback(callback, need) {
   need(callback && typeof callback === 'object' && Object.keys(callback).sort().join() === 'literal,op')
@@ -15,23 +15,42 @@ export function admitSettledAwait(row, need) {
   const [op, kind, fulfilled, rejected] = row
   need(kind === 'resolve' || kind === 'reject')
   if (op === 'awaitSettled') need(row.length === 2)
-  else {
+  else if (op === 'awaitSettledChain') {
+    need(row.length === 3 && Array.isArray(fulfilled) && fulfilled.length === 2)
+    for (const stage of fulfilled) {
+      need(Array.isArray(stage) && (stage.length === 1 || stage.length === 2))
+      admitSettledAwait(['awaitThenSettled', kind, ...stage], need)
+    }
+  } else {
     need(row.length === 3 || row.length === 4)
     if (fulfilled !== null || row.length === 3) admitCallback(fulfilled, need)
     if (row.length === 4) admitCallback(rejected, need)
   }
 }
 
-export function makeAwaitReaction([op, kind, fulfilled, rejected], pc, value, need) {
+export function makeAwaitReaction([op, kind, fulfilled, rejected], pc, value, need, site, sequence) {
   need(value === null || typeof value === 'boolean' || integer(value))
   const settled = { kind, value }
+  if (op === 'awaitSettledChain') return chainJob(pc, settled, structuredClone(fulfilled), site, sequence, 0)
   return op === 'awaitThenSettled' ? {
     kind: 'then', pc, settled, callback: fulfilled === null ? null : { ...fulfilled },
     ...(rejected === undefined ? {} : { onRejected: { ...rejected } }),
   } : { kind: 'resume-await', pc, settled }
 }
 
-export function runThenReaction({ pc, settled, callback, onRejected }, need) {
+function chainJob(pc, settled, remaining, site, sequence, phase) {
+  const identity = { site, sequence, phase, id: `${site}:${sequence}:${phase}` }
+  if (!remaining.length) return { kind: 'resume-await', pc, settled, ...identity }
+  const [[callback, onRejected], ...tail] = remaining
+  return { kind: 'then', pc, settled, callback, ...(onRejected ? { onRejected } : {}), remaining: tail, ...identity }
+}
+
+export function runThenReaction(job, need) {
+  const next = runRecipe(job, need)
+  return job.remaining ? chainJob(job.pc, next.settled, job.remaining, job.site, job.sequence, job.phase + 1) : next
+}
+
+function runRecipe({ pc, settled, callback, onRejected }, need) {
   const selected = settled.kind === 'resolve' ? callback : onRejected
   if (!selected) return { kind: 'resume-await', pc, settled }
   if (selected.op === 'value') return { kind: 'resume-await', pc, settled: { kind: 'resolve', value: selected.literal } }

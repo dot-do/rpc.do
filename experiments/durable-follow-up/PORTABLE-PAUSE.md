@@ -439,3 +439,11 @@ fulfills the downstream reaction. Throwing re-rejects it and is
 catchable at await, whereas an out-of-profile arithmetic result
 terminates outside language catch. Neither case invokes arbitrary
 source or introduces an external reply boundary.
+
+Two sequential intrinsic attachments are admitted in the same closed
+profile. Each `then` or `catch` uses the existing pure recipe and queues
+the next owned reaction with its settlement; only the final
+`resume-await` resumes the frame. IDs combine the static site, enqueue
+step, and phase. Replay reconstructs the identities and rejects edited
+phases or caller replies at those edges. A callback-produced Promise
+or thenable and a third attachment remain unsupported.
