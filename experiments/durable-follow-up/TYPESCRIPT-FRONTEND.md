@@ -83,8 +83,13 @@ A local `const enum` literal member is inlined by TypeScript itself, and the
 resulting portable plan has the same ordered reference and Cap’n Web trace.
 A separately pinned cross-module fixture inlines an exported const enum member
 while retaining a mixed import of a live value and its dependency’s effects.
-Ordinary enums and value namespaces still emit runtime code and the current
-portable profile rejects it without evaluating that JavaScript.
+Ordinary enums and value namespaces still emit runtime code; the older scalar
+profiles reject it without evaluating that JavaScript. The opt-in owned-record
+linker at `b8bea54` accepts the unchanged emitted numeric enum fixture:
+module linking, scoped IIFE record writes including reverse entries, scalar
+reads, and replay agree with the native control. That does not admit a checked
+computed initializer that calls `Number`, arbitrary namespace merging, or
+record escape. The default strict TS checker still refuses ordinary enums.
 
 Because whole-program emit can elide dependencies, an additional closed-graph
 policy compares ordered authored versus emitted static import/export requests

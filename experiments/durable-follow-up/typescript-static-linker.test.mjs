@@ -859,3 +859,102 @@ test('whole-program TS inlines imported const enums without dropping mixed live 
     rmSync(scratch, { recursive: true, force: true })
   }
 })
+
+test('ordinary TypeScript enums execute unchanged on the owned lexical record ESM path', async () => {
+  const revision = 'b8bea54cc97d04168ec71d5bb5682fc9253f62c5'
+  const scratch = mkdtempSync(join(repository, '.typed-owned-enum-'))
+  try {
+    const pinned = name => execFileSync('git', ['--no-replace-objects', 'show',
+      revision + ':experiments/durable-follow-up/' + name], { cwd: repository, timeout: 2000, maxBuffer: 1048576 })
+    for (const name of [
+      'owned-record.mjs', 'static-esm-graph.mjs', 'linked-module-envelope.mjs',
+      'closure-transition.mjs', 'bounded-recursion.mjs', 'json-import.mjs', 'import-meta.mjs',
+      'module-scalar.mjs', 'settled-aggregate.mjs', 'promise-reaction.mjs',
+      'reference-scc.mjs', 'language-completion.mjs',
+    ]) writeFileSync(join(scratch, name), pinned(name), { flag: 'wx' })
+    const { compileStaticGraph } = await import(pathToFileURL(join(scratch, 'static-esm-graph.mjs')))
+    const { createLinkedModuleStepper, describeLinkedModuleCapability, linkedOwnedRecordFormat,
+      linkedReplayWitnessFormat, lowerLinkedModuleEnvelope, replayLinkedModulePrefix, runLinkedModuleDispatch } =
+      await import(pathToFileURL(join(scratch, 'linked-module-envelope.mjs')))
+    const path = 'lexical-callable-fixtures/owned-record/'
+    const typed = Object.fromEntries(['entry', 'state'].map(name =>
+      ['./' + name + '.mts', pinned(path + 'typed/' + name + '.mts').toString('utf8')]))
+    const emit = sources => emitTypeScriptModuleArtifact(sources, { emitProfile: explicitEmitProfile }).moduleArtifact
+    assert.throws(() => emitTypeScriptModuleArtifact(typed),
+      error => error.phase === 'typecheck' && error.codes.includes(1294))
+    const baseline = emit(typed)
+    for (const name of ['entry', 'state']) {
+      assert.equal(baseline.javascript['./' + name + '.mjs'], pinned(path + 'emitted/' + name + '.mjs').toString('utf8'))
+    }
+    assert.throws(() => compileStaticGraph(baseline.javascript, baseline.entry, { sourceRequests: true }))
+    const supported = emit({ ...typed,
+      './state.mts': typed['./state.mts'].replace('Base = 7, Ready', 'Base = 19, Ready, Done'),
+      './entry.mts': typed['./entry.mts'].replace('Tier.Ready', 'Tier.Done').replace('Tier[8]', 'Tier[21]'),
+    })
+    assert.match(supported.javascript['./state.mjs'], /Tier\[Tier\["Done"\] = 21\] = "Done";/)
+    const outside = emit({ ...typed,
+      './state.mts': typed['./state.mts'].replace('Base = 7, Ready', 'Base = 7, Ready = Number("8")'),
+    })
+    assert.match(outside.javascript['./state.mjs'], /Number\("8"\)/)
+    assert.throws(() => compileStaticGraph(outside.javascript, outside.entry, { ownedRecords: true }),
+      /Record expression must be scoped to the lexical argument/)
+    assert.throws(() => emit({ ...typed, './entry.mts': typed['./entry.mts'].replace('Tier.Ready', 'Tier.NoSuchMember') }),
+      error => error.phase === 'typecheck' && error.codes.includes(2339))
+
+    const reference = (base, extra) => {
+      const observed = []
+      const tier = {}
+      const members = extra ? ['Base', 'Ready', 'Done'] : ['Base', 'Ready']
+      for (const [offset, name] of members.entries()) tier[tier[name] = base + offset] = name
+      let live = 3
+      observed.push(live); live = 9
+      const latest = tier[members.at(-1)]
+      observed.push(latest, tier[latest], live)
+      return { observed, latest }
+    }
+    for (const [source, base, extra] of [[baseline, 7, false], [supported, 19, true]]) {
+      const { entry, javascript } = source
+      const envelope = lowerLinkedModuleEnvelope(compileStaticGraph(javascript, entry, { ownedRecords: true }))
+      const descriptor = describeLinkedModuleCapability(envelope)
+      assert.equal(descriptor.capability, linkedOwnedRecordFormat)
+      const options = { exportRead: { module: entry, export: 'latest', type: 'number', cell: entry + ':latest' } }
+      const machine = createLinkedModuleStepper(envelope, options)
+      const contents = machine.snapshot().cells.find(cell => cell.id === './state.mjs:Tier').contents
+      assert.equal(contents.kind, 'undefined')
+      const records = []
+      for (let i = 0; i < 64; i++) {
+        const step = machine.step()
+        if (!step) break
+        records.push(step)
+      }
+      assert.equal(machine.step(), null)
+      const result = machine.result()
+      const native = reference(base, extra)
+      assert.deepEqual(result.trace.map(([, value]) => value), native.observed)
+      assert.equal(result.output.value, native.latest)
+      assert.deepEqual(records.flatMap(record => record.signals.filter(signal => signal.kind === 'owned-record-write'))
+        .map(({ key, value }) => [key, value.value]), extra ? [
+          ['Base', 19], ['19', 'Base'], ['Ready', 20], ['20', 'Ready'], ['Done', 21], ['21', 'Done'],
+        ] : [['Base', 7], ['7', 'Base'], ['Ready', 8], ['8', 'Ready']])
+      const replay = replayLinkedModulePrefix(envelope,
+        { format: linkedReplayWitnessFormat, envelope, prefix: JSON.parse(JSON.stringify(records)) }, options)
+      assert.deepEqual(replay.result, result)
+
+      const saved = globalThis.fetch
+      const url = 'https://fixture.invalid/typed-owned-enum'
+      class Endpoint extends RpcTarget {
+        run(request, read) { return runLinkedModuleDispatch(request, read) }
+      }
+      const endpoint = new Endpoint()
+      globalThis.fetch = (input, init) => {
+        assert.equal(String(input), url)
+        return newHttpBatchRpcResponse(new Request(input, init), endpoint)
+      }
+      try {
+        assert.deepEqual(await RPC(http(url)).run({ descriptor, envelope }, options), result)
+      } finally { globalThis.fetch = saved }
+    }
+  } finally {
+    rmSync(scratch, { recursive: true, force: true })
+  }
+})
