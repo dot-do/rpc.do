@@ -423,3 +423,11 @@ share pure completion constructors and the finally selection rule:
 normal cleanup preserves the incoming completion; an abrupt cleanup
 replaces it. Sync exception token identity and async site/occurrence
 validation are separate runtime policies, not properties of a data record.
+
+The bounded undefined-result profile retains the ordinary readiness bit
+independently of the scalar. Ready undefined is inspected as
+`{kind:'undefined'}` and returned through the designated undefined port as
+`value: {kind:'undefined'}`; absent exports and uninitialized cells do not
+produce that output. The same tag is used for trace observations and recorded
+return values before JSON serialization. The admitted bare identifier is
+limited to an unshadowed `undefined`, or use the equivalent `void 0` spelling.

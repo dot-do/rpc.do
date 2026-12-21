@@ -2058,3 +2058,40 @@ test('a string callable and its strict typed consumer preserve exact well-formed
   assert.throws(() => compileNamespaceSourceMapping({ ...sources,
     [entry]: sources[entry].replace("'\\u00e9😀'", "'\\uD800'") }, entry), /Invalid bounded scalar string/)
 })
+
+test('ready undefined result survives portable data distinctly from an absent or uninitialized ESM cell', () => {
+  const files = new URL('./lexical-callable-fixtures/undefined-result/', import.meta.url), entry = './entry.mjs'
+  const sources = Object.fromEntries(['entry', 'side'].map(name => ['./' + name + '.mjs',
+    readFileSync(new URL(name + '.mjs', files), 'utf8')]))
+  const paired = compileNamespaceSourceMapping(sources, entry), { envelope } = paired
+  const manifest = verifyNamespaceSourceMapping(sources, entry, paired)
+  assert.match(manifest.capability, /\+bounded-undefined-result\+bounded-typed-call\+bounded-typed-result\+/)
+  assert.deepEqual(manifest.sites.filter(s => s.kind === 'callable-call').map(s => s.result),
+    ['undefined', 'undefined', 'boolean', 'undefined', 'boolean'])
+  const native = JSON.parse(execFileSync('node', ['--max-old-space-size=32', fileURLToPath(new URL('native.mjs', files))],
+    { timeout: 2000, maxBuffer: 8192, env: { PATH: process.env.PATH } }))
+  const tag = { kind: 'undefined' }
+  assert.deepEqual(native, { trace: [9, 1, tag, tag, 2, true, 0, 3], latest: tag, eligible: true, has: true })
+  for (const [key, type] of [['latest', 'undefined'], ['eligible', 'boolean']]) {
+    const options = { exportRead: { module: entry, export: key, type, cell: entry + ':' + key } }
+    const machine = createLinkedModuleStepper(envelope, options), records = []
+    assert.deepEqual(machine.snapshot().cells.find(c => c.id === options.exportRead.cell).contents, { kind: 'uninitialized' })
+    for (let r; (r = machine.step());) records.push(r)
+    const result = machine.result(), roundTrip = JSON.parse(JSON.stringify(result))
+    assert.deepEqual(roundTrip.trace.map(([, value]) => value), native.trace)
+    assert.deepEqual(roundTrip.output.value, native[key])
+    assert.deepEqual(records.at(-1).after.cells.find(c => c.id === options.exportRead.cell).contents,
+      type === 'undefined' ? tag : { kind: type, value: native[key] })
+    const replay = replayLinkedModulePrefix(envelope, { format: linkedReplayWitnessFormat, envelope,
+      prefix: JSON.parse(JSON.stringify(records)) }, options)
+    assert.equal(replay.next, null)
+    assert.deepEqual(replay.result, result)
+  }
+  assert.throws(() => createLinkedModuleStepper(envelope, { exportRead: { module: entry, export: 'missing', type: 'undefined', cell: entry + ':missing' } }),
+    /Export missing/)
+  const wrongPort = createLinkedModuleStepper(envelope, { exportRead: { module: entry, export: 'latest', type: 'boolean', cell: entry + ':latest' } })
+  while (wrongPort.step()) {}
+  assert.throws(() => wrongPort.result(), /Export read scalar type mismatch/)
+  assert.throws(() => compileNamespaceSourceMapping({ ...sources, [entry]: sources[entry].replace("import './side.mjs'", "import './side.mjs'\nconst undefined = 4") }, entry),
+    /unshadowed undefined/)
+})
