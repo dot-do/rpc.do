@@ -1697,3 +1697,13 @@ Foreign/spent receipts, caller-supplied reply state, and valid alternative
 unregistered artifacts are refused. Results are ground observations only;
 the receiver never exports an array identity, callable, or iterator.
 This does not test generic iterable argument spread or production custody.
+
+### Paired call operand order
+
+Pin `4de9485c4b38979576443e9199def1591885c614`. Two separately registered
+source variants swap the call operands; the equal scalar result does not
+mask distinct observed left-to-right traces. The same local Cap’n Web batch
+retains the byte-identical prior DAG and observable-call compiler outputs
+and their exact projected outcomes. Wrong reader selection, a caller-supplied
+mode, and cross-registration of the valid alternate artifact are refused.
+Only scalar trace/output projections cross the wire, not callable identities.

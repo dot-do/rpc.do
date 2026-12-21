@@ -1678,3 +1678,17 @@ rpc	abce727a49f083bee9044a6482308f5b68a088c2	experiments/durable-follow-up/porta
 rpc	abce727a49f083bee9044a6482308f5b68a088c2	experiments/durable-follow-up/portable-array-cursor.mjs	argument-spread-wire/portable-array-cursor.mjs
 rpc	b4b6511103ae8111f4dceebc671a64413b99af22	experiments/durable-follow-up/portable-ts.mjs	argument-spread-wire/portable-ts.mjs
 rpc	b4b6511103ae8111f4dceebc671a64413b99af22	experiments/durable-follow-up/portable-esm.mjs	argument-spread-wire/portable-esm.mjs
+rpc	4de9485c4b38979576443e9199def1591885c614	experiments/durable-follow-up/import-meta.mjs	paired-call-wire/import-meta.mjs
+rpc	4de9485c4b38979576443e9199def1591885c614	experiments/durable-follow-up/json-import.mjs	paired-call-wire/json-import.mjs
+rpc	4de9485c4b38979576443e9199def1591885c614	experiments/durable-follow-up/static-esm-graph.mjs	paired-call-wire/static-esm-graph.mjs
+rpc	4de9485c4b38979576443e9199def1591885c614	experiments/durable-follow-up/linked-module-envelope.mjs	paired-call-wire/linked-module-envelope.mjs
+rpc	4de9485c4b38979576443e9199def1591885c614	experiments/durable-follow-up/linked-source-manifest.mjs	paired-call-wire/linked-source-manifest.mjs
+rpc	4de9485c4b38979576443e9199def1591885c614	experiments/durable-follow-up/module-scalar.mjs	paired-call-wire/module-scalar.mjs
+rpc	4de9485c4b38979576443e9199def1591885c614	experiments/durable-follow-up/promise-reaction.mjs	paired-call-wire/promise-reaction.mjs
+rpc	4de9485c4b38979576443e9199def1591885c614	experiments/durable-follow-up/settled-aggregate.mjs	paired-call-wire/settled-aggregate.mjs
+rpc	4de9485c4b38979576443e9199def1591885c614	experiments/durable-follow-up/reference-scc.mjs	paired-call-wire/reference-scc.mjs
+rpc	4de9485c4b38979576443e9199def1591885c614	experiments/durable-follow-up/closure-transition.mjs	paired-call-wire/closure-transition.mjs
+rpc	4de9485c4b38979576443e9199def1591885c614	experiments/durable-follow-up/bounded-recursion.mjs	paired-call-wire/bounded-recursion.mjs
+rpc	4de9485c4b38979576443e9199def1591885c614	experiments/durable-follow-up/lexical-callable-fixtures/paired-calls/entry.mjs	paired-call-wire/lexical-callable-fixtures/paired-calls/entry.mjs
+rpc	4de9485c4b38979576443e9199def1591885c614	experiments/durable-follow-up/lexical-callable-fixtures/paired-calls/side.mjs	paired-call-wire/lexical-callable-fixtures/paired-calls/side.mjs
+rpc	4de9485c4b38979576443e9199def1591885c614	experiments/durable-follow-up/lexical-callable-fixtures/paired-calls/native.mjs	paired-call-wire/lexical-callable-fixtures/paired-calls/native.mjs
