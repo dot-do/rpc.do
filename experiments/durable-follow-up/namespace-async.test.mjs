@@ -214,3 +214,76 @@ test('one namespace graph contract composes two writers, exact UTF-16 keys, and 
     assert.deepEqual(await rpc.run(syncPlan, port), runLinkedModuleEnvelope(syncPlan, port))
   } finally { globalThis.fetch = saved }
 })
+
+test('one namespace graph runs independent held await owners even when entry rejects', async () => {
+  const dir = new URL('./namespace-async-fixtures/parallel/', import.meta.url)
+  const src = Object.fromEntries(['entry', 'priced', 'rated', 'left', 'right', 'side'].map((name) => [
+    './' + name + '.mjs', readFileSync(new URL(name + '.mjs', dir), 'utf8'),
+  ]))
+  const plan = lowerLinkedModuleEnvelope(compileStaticGraph(src, './entry.mjs', { namespaceGraph: true }))
+  const owners = ['./priced.mjs', './rated.mjs']
+  const info = describeLinkedModuleCapability(plan)
+  assert.equal(info.capability, linkedNamespaceGraphFormat)
+  assert.deepEqual(info.namespaceFeatures, { names: 'utf16-well-formed', ownKeys: false, suspension: 'owned-parallel-awaits', owners })
+  const port = { module: './entry.mjs', export: 'latest-price', cell: './left.mjs:price', type: 'number' }
+  const results = []
+  for (const fixture of ['forward', 'reverse', 'reject']) {
+    const order = fixture === 'reverse' ? [1, 0] : [0, 1]
+    const fixtureReplies = order.map((num) => ({ owner: owners[num], occurrence: 1, fulfilled: !(fixture === 'reject' && num === 0) }))
+    const options = { exportRead: port, fixtureReplies }
+    const machine = createLinkedModuleStepper(plan, options), prefix = [], observations = [], checkpoints = []
+    for (let next; (next = machine.step()); prefix.push(next)) {
+      assert.deepEqual(replayLinkedModulePrefix(plan, { format: linkedReplayWitnessFormat, envelope: plan, prefix }, options).next, next)
+      if (next.job.kind === 'start') {
+        assert.deepEqual(next.after.suspendedAwaits, owners.map((owner) => ({ owner, occurrence: 1 })))
+        assert.deepEqual(next.after.queue, [])
+        assert.throws(() => machine.result(), /suspended owners/)
+      }
+      if (next.job.kind === 'deliver-namespace-fixture') {
+        checkpoints.push([...observations])
+        assert(!next.signals.some(({ kind }) => kind === 'observe'))
+      }
+      if (fixture === 'reject' && next.job.kind === 'pause' && next.job.url === owners[0]) {
+        assert.equal(next.after.modules.find(({ url }) => url === './entry.mjs').status, 'FixtureRejection')
+        assert.deepEqual(next.after.suspendedAwaits, [{ owner: owners[1], occurrence: 1 }])
+        assert.throws(() => machine.result(), /suspended owners/)
+      }
+      observations.push(...next.signals.filter(({ kind }) => kind === 'observe').map(({ value }) => value.value))
+    }
+    const { trace, status, output } = machine.result()
+    const native = JSON.parse(execFileSync('node', ['--max-old-space-size=32',
+      fileURLToPath(new URL('./namespace-async-fixtures/native-parallel.mjs', import.meta.url)), fixture],
+    { timeout: 2000, maxBuffer: 8192, env: { PATH: process.env.PATH } }))
+    assert.deepEqual({ checkpoints, trace: trace.map(([, n]) => n),
+      ...(output ? { latest: output.value } : { reason: status === 'FixtureRejection' ? 'fixture' : status }) }, native)
+    assert.deepEqual(runLinkedModuleEnvelope(plan, options), machine.result())
+    if (fixture === 'reject') {
+      assert.equal(Object.hasOwn(machine.result(), 'output'), false)
+      assert.deepEqual(prefix.at(-1).after.cells.find(({ id }) => id === './right.mjs:rating').contents, { kind: 'number', value: 6 })
+      assert.deepEqual(prefix.at(-1).after.cells.find(({ id }) => id === './left.mjs:price').contents, { kind: 'uninitialized' })
+    }
+    results.push({ options, expected: machine.result() })
+  }
+  assert.throws(() => createLinkedModuleStepper(plan, { exportRead: port }), /Invalid owned namespace fixture replies/)
+  const stale = structuredClone(results[0].options)
+  stale.fixtureReplies[0].occurrence = 2
+  assert.throws(() => createLinkedModuleStepper(plan, stale), /Invalid owned namespace fixture replies/)
+  const coupled = structuredClone(plan)
+  coupled.modules.find(({ url }) => url === './rated.mjs').requests.push('./priced.mjs')
+  assert.throws(() => createLinkedModuleStepper(coupled, stale), /two independent namespace await owners/)
+  class Endpoint extends RpcTarget {
+    capabilities() { return [linkedNamespaceGraphFormat] }
+    run(data, opts) { return runLinkedModuleEnvelope(data, opts) }
+  }
+  const saved = globalThis.fetch, endpoint = new Endpoint()
+  globalThis.fetch = (url, init) => {
+    assert.equal(String(url), 'https://fixture.invalid/namespace-parallel')
+    return newHttpBatchRpcResponse(new Request(url, init), endpoint)
+  }
+  try {
+    const rpc = RPC(http('https://fixture.invalid/namespace-parallel'))
+    assert.deepEqual(await rpc.capabilities(), [linkedNamespaceGraphFormat])
+    await assert.rejects(async () => rpc.run(plan, stale), /Invalid owned namespace fixture replies/)
+    for (const { options, expected } of results) assert.deepEqual(await rpc.run(plan, options), expected)
+  } finally { globalThis.fetch = saved }
+})

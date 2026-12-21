@@ -7,11 +7,15 @@ ones. The receiver derives the key-observation and suspension requirements;
 it never accepts asserted readiness or a claimed publication edge from the
 sender.
 
-This first common slice allows zero or one fixture-controlled await. An
-async graph must demonstrate a post-resume write to a mutable cell used by
-a downstream namespace route. Other sources can remain synchronous and
+The common slice allows zero, one, or two fixture-controlled awaits. Each
+async owner must demonstrate a post-resume write to a mutable cell used by
+a downstream namespace route. A two-owner graph must have independent
+owners derived from the entry graph. A separately scoped, occurrence-checked
+fixture reply delivers one owner at a time, after internal work quiesces;
+only then does that owner get a resume job. A failing entry does not cancel
+an already-started independent owner. Other sources can remain synchronous and
 share the same namespace export table. Source spellings are compared by
 their exact well-formed UTF-16 names, not normalization. Export readers
-see only verified scalar cells after entry completion. Cycles, multiple
-awaits, arbitrary promises and host effects remain outside this version;
+see only verified scalar cells after entry completion. Cycles, more than two awaits, dependent await owners, arbitrary promises,
+and ambient host effects remain outside this common namespace version;
 the stricter older readers still negotiate separately.
