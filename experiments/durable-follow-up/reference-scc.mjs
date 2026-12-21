@@ -249,7 +249,8 @@ export function createSccTransitionStepper(entry, records, execute, splitReactio
         const result=execute(m.id,value,undefined,undefined,rejected)
         rejected=undefined
         if(result?.kind==='intrinsic-rejection'){
-          if(increment!==true||!boundedPromiseInteger(result.scalar))throw Error('Invalid private body rejection')
+          if(increment!==true||!Number.isSafeInteger(result.scalar)||result.scalar<0||result.scalar>
+            (result.origin?.region==='catch'?19998:9999))throw Error('Invalid private body rejection')
           jobs.push([m,'PromiseRejection','settle',undefined,result.scalar])
           return
         }

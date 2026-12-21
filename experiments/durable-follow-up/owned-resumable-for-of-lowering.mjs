@@ -1,5 +1,5 @@
 import ts from 'typescript'
-import { loopDoubleAwaitFinallyGraphFormat, loopNestedFinallyGraphFormat, loopAwaitFinallyGraphFormat, loopFinallyGraphFormat, loopGraphFormat } from './owned-resumable-for-of.mjs'
+import { loopCatchFinallyGraphFormat, loopDoubleAwaitFinallyGraphFormat, loopNestedFinallyGraphFormat, loopAwaitFinallyGraphFormat, loopFinallyGraphFormat, loopGraphFormat } from './owned-resumable-for-of.mjs'
 const check=ok=>{if(!ok)throw Error('Invalid bounded owned async for-of')}
 const ident=(n,text)=>n&&ts.isIdentifier(n)&&(text===undefined||n.text===text)
 const name=n=>{check(ident(n));return n.text}
@@ -13,7 +13,7 @@ export function compileOwnedResumableForOf(sources,entry,boundIntrinsic){
   const file=ts.createSourceFile(entry,source,ts.ScriptTarget.ESNext,true,ts.ScriptKind.JS)
   check(!file.parseDiagnostics.length&&file.statements.length<=12)
   const steps=[],bindings=[],arrays=new Map()
-  let cleanup=false,awaitCleanup=false,nestedCleanup=false,awaitInner=false
+  let cleanup=false,awaitCleanup=false,nestedCleanup=false,awaitInner=false,hasCatch=false
   const isConst=decl=>ts.isVariableDeclarationList(decl)&&(decl.flags&ts.NodeFlags.BlockScoped)===ts.NodeFlags.Const&&decl.declarations.length===1
   const member=n=>{
     check(n&&ts.isElementAccessExpression(n)&&!n.questionDotToken)
@@ -34,24 +34,31 @@ export function compileOwnedResumableForOf(sources,entry,boundIntrinsic){
       check(!stmt.awaitModifier&&isConst(stmt.initializer)&&!stmt.initializer.declarations[0].initializer&&ts.isBlock(stmt.statement))
       const local=name(stmt.initializer.declarations[0].name), array=name(stmt.expression)
       check(arrays.has(array)&&local!==array&&!['Promise','observe'].includes(local))
-      const operand=n=>ident(n,local)?['iteration-value']:['number',number(n)]
-      const comparison=n=>{
+      const operand=(n,catchName)=>catchName&&ident(n,catchName)?['catch-value']:ident(n,local)?['iteration-value']:['number',number(n)]
+      const comparison=(n,catchName)=>{
         n=ungroup(n)
         check(ts.isBinaryExpression(n)&&n.operatorToken.kind===ts.SyntaxKind.EqualsEqualsEqualsToken)
-        return [operand(n.left),operand(n.right)]
+        return [operand(n.left,catchName),operand(n.right,catchName)]
       }
-      const block=(body,depth=0)=>{
+      const block=(body,depth=0,catchName)=>{
         check(depth<=2)
         return [...body].map(st=>{
           if(ts.isIfStatement(st)){
-            const [a,b]=comparison(st.expression)
-            const nested=child=>child?block(ts.isBlock(child)?child.statements:[child],depth+1):[]
+            const [a,b]=comparison(st.expression,catchName)
+            const nested=child=>child?block(ts.isBlock(child)?child.statements:[child],depth+1,catchName):[]
             return ['if-equal',a,b,nested(st.thenStatement),nested(st.elseStatement)]
           }
           if(ts.isBreakStatement(st)||ts.isContinueStatement(st)){check(!st.label);return [ts.isBreakStatement(st)?'break':'continue']}
+          if(ts.isThrowStatement(st)){
+            check(catchName&&!depth)
+            const expr=ungroup(st.expression)
+            if(ts.isBinaryExpression(expr)&&expr.operatorToken.kind===ts.SyntaxKind.PlusToken&&ident(expr.left,catchName))
+              return ['throw',['catch-add',number(expr.right)]]
+            return ['throw',operand(expr,catchName)]
+          }
           check(ts.isExpressionStatement(st))
           const expr=st.expression
-          if(observe(expr))return ['observe',operand(expr.arguments[0])]
+          if(observe(expr))return ['observe',operand(expr.arguments[0],catchName)]
           if(ts.isAwaitExpression(expr)){
             const arg=ungroup(expr.expression)
             if(!ts.isConditionalExpression(arg))return ['await',boundIntrinsic(arg)]
@@ -61,17 +68,24 @@ export function compileOwnedResumableForOf(sources,entry,boundIntrinsic){
           }
           check(ts.isBinaryExpression(expr)&&expr.operatorToken.kind===ts.SyntaxKind.EqualsToken)
           const [owner,index]=member(expr.left)
-          return ['set',owner,String(index),operand(expr.right)]
+          return ['set',owner,String(index),operand(expr.right,catchName)]
         })
       }
       const list=stmt.statement.statements
       if(list.length===1&&ts.isTryStatement(list[0])){
         const handler=list[0]
-        check(!handler.catchClause&&handler.finallyBlock)
+        check(handler.finallyBlock)
         cleanup=true
         const finalBody=block(handler.finallyBlock.statements), protectedBody=handler.tryBlock.statements
         awaitCleanup=finalBody.some(([kind])=>kind==='await')
-        if(protectedBody.length===1&&ts.isTryStatement(protectedBody[0])){
+        if(handler.catchClause){
+          const clause=handler.catchClause, variable=clause.variableDeclaration
+          const bound=name(variable?.name)
+          check(awaitCleanup&&bound!==array&&bound!==local&&!['Promise','observe'].includes(bound)&&!variable.initializer&&!variable.type)
+          hasCatch=true
+          steps.push(['owned-array-for-await-body',array,block(protectedBody),arrays.get(array),finalBody,arrays.get(array)*2,
+            null,block(clause.block.statements,0,bound)])
+        }else if(protectedBody.length===1&&ts.isTryStatement(protectedBody[0])){
           const inner=protectedBody[0]
           check(!inner.catchClause&&inner.finallyBlock&&awaitCleanup)
           nestedCleanup=true
@@ -88,5 +102,5 @@ export function compileOwnedResumableForOf(sources,entry,boundIntrinsic){
       steps.push(['observe',ident(arg)?['binding',name(arg)]:['number',number(arg)]])
     }
   }
-  return {format:awaitInner?loopDoubleAwaitFinallyGraphFormat:nestedCleanup?loopNestedFinallyGraphFormat:awaitCleanup?loopAwaitFinallyGraphFormat:cleanup?loopFinallyGraphFormat:loopGraphFormat,entry,modules:[{url:entry,imports:[],bindings,steps,exports:[],requests:[],namespaceImports:[],effectImports:[]}]}
+  return {format:hasCatch?loopCatchFinallyGraphFormat:awaitInner?loopDoubleAwaitFinallyGraphFormat:nestedCleanup?loopNestedFinallyGraphFormat:awaitCleanup?loopAwaitFinallyGraphFormat:cleanup?loopFinallyGraphFormat:loopGraphFormat,entry,modules:[{url:entry,imports:[],bindings,steps,exports:[],requests:[],namespaceImports:[],effectImports:[]}]}
 }

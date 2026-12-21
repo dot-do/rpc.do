@@ -1783,3 +1783,13 @@ origins. Normal cleanup preserves pending break/continue/rejection.
 Native fixtures distinguish each region's prefix and suffix and reject
 replayed region or occurrence substitutions. This does not admit a third
 handler, multiple awaits in a region, catch, host resolution or raw frames.
+
+The /7 reader adds a lexical numeric catch to the single-finally shape.
+Only an admitted intrinsic body rejection enters that catch, through the
+same typed catch selection used by ordinary completion. Its private
+binding is not visible to the protected suffix or cleanup. The catch can
+continue the loop or throw a bounded authored numeric value, and the
+selected completion still crosses the separate awaited cleanup. A
+cleanup rejection bypasses the body catch and may independently replace
+the catch's completion. This does not support awaited catch, general
+exception objects, caller receipts, or nested catch/finally combinations.
