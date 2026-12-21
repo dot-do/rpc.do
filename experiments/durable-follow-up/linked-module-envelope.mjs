@@ -800,14 +800,18 @@ export function createLinkedModuleStepper(envelope, options = undefined) {
     scheduled.set(url, [...scheduled.get(url)])
   }
   let exportRead, fixtureReply, namespaceReplies
+  const sameFixtureTurn = options != null && Object.hasOwn(options, 'fixtureReplyBatch')
+  const replyKey = sameFixtureTurn ? 'fixtureReplyBatch' : 'fixtureReplies'
+  assert(!sameFixtureTurn || parallelAsyncClosures, 'Single fixture turn requires two independent async closure owners')
   if (namespaceAwaitOwners) {
-    assert((shape(options, 'fixtureReplies') || shape(options, 'exportRead,fixtureReplies')) &&
-      bounded(options.fixtureReplies, 2) && options.fixtureReplies.length >= 1,
+    const replies = options?.[replyKey]
+    assert((shape(options, replyKey) || shape(options, 'exportRead,' + replyKey)) &&
+      bounded(replies, 2) && replies.length >= (sameFixtureTurn ? 2 : 1),
     'Invalid owned namespace fixture replies')
     // Preflight the script against graph-derived eligibility. Actual
     // delivery also checks the machine's live suspension occurrence.
     const eligible = new Set(namespaceAwaitOwners.filter((owner) => namespaceAwaitDependency?.owner !== owner))
-    namespaceReplies = options.fixtureReplies.map((reply) => {
+    namespaceReplies = replies.map((reply) => {
       assert(shape(reply, 'fulfilled,occurrence,owner') && reply.occurrence === 1 &&
         typeof reply.fulfilled === 'boolean' && eligible.delete(reply.owner),
       'Invalid owned namespace fixture replies: inactive or stale owner')
@@ -822,7 +826,7 @@ export function createLinkedModuleStepper(envelope, options = undefined) {
     'Joined import requires its target-scoped fixture reply')
     fixtureReply = { ...options.fixtureReply }
   } else if (options !== undefined && (!namespaceAwaitOwners || Object.hasOwn(options, 'exportRead'))) {
-    assert(shape(options, namespaceAwaitOwners ? 'exportRead,fixtureReplies' : 'exportRead') &&
+    assert(shape(options, namespaceAwaitOwners ? 'exportRead,' + replyKey : 'exportRead') &&
       shape(options.exportRead, 'cell,export,module,type'), 'Invalid export read descriptor')
     const spec = options.exportRead
     assert(moduleId(spec.module) && ([linkedUnicodeNamespaceExportsFormat, linkedNamespaceGraphFormat].includes(envelope.format) ? unicodeExportName(spec.export) : [linkedQuotedNamespaceExportsFormat, linkedNamespaceAsyncFormat].includes(envelope.format) ? quotedExportName(spec.export) : spec.export === 'default' || name(spec.export)) &&
@@ -1137,8 +1141,17 @@ export function createLinkedModuleStepper(envelope, options = undefined) {
   function step() {
     let job = pending.shift()
     if (!job && namespaceReplies && namespaceReplyIndex < namespaceReplies.length) {
-      const reply = namespaceReplies[namespaceReplyIndex]
-      job = { kind: 'deliver-namespace-fixture', url: reply.owner, occurrence: reply.occurrence, fulfilled: reply.fulfilled }
+      const toDelivery = (reply) => ({ kind: 'deliver-namespace-fixture', url: reply.owner,
+        occurrence: reply.occurrence, fulfilled: reply.fulfilled })
+      if (sameFixtureTurn) {
+        // Take a snapshot of live ownership before staging either delivery.
+        // Both host callbacks enter FIFO before either body reaction.
+        assert(namespaceReplyIndex === 0 && namespaceReplies.every(({ owner, occurrence }) =>
+          suspendedNamespace.get(owner) === occurrence && asyncFrames.get(owner)?.phase === 'waiting-body'),
+        'Inactive closure owner at start of fixture batch')
+        for (const reply of namespaceReplies) enqueue(toDelivery(reply))
+        job = pending.shift()
+      } else job = toDelivery(namespaceReplies[namespaceReplyIndex])
     }
     if (!job) return null
     const before = signals.length

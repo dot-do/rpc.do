@@ -111,3 +111,13 @@ fixtures compare forward, reversed, and failing deliveries, including
 the independent body's continuation after one failure. Dependent
 owners, mixed ordinary awaits, multiple invocations per module,
 general Promise scheduling, and same-turn co-delivery remain outside.
+
+The same parallel-owned plan also accepts provider execution option
+`fixtureReplyBatch` (two replies) in place of `fixtureReplies` (separate
+host turns). The runner checks that both occurrences are live at the
+start of the batch, stages both callbacks before draining, and then
+continues through their FIFO body and caller reactions. No new source
+syntax or plan authority is added. A native `queueMicrotask` checkpoint
+after the two resolutions and before either caller resumes distinguishes
+these routes. The batch option is deliberately unavailable to the serial
+dependency profile or any source path without two independent owners.

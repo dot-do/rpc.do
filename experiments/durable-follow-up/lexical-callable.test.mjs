@@ -234,3 +234,46 @@ test('parallel async bodies consume only owned replies and independent activatio
       fixtureReplies: [fixtureReplies[0], fixtureReplies[0]] }), /stale owner/)
   }
 })
+
+test('one host turn stages both deliveries before FIFO body and caller microtasks', () => {
+  const files = new URL('./lexical-callable-fixtures/parallel/', import.meta.url)
+  const sources = Object.fromEntries(['entry', 'left', 'right'].map(name => ['./' + name + '.mjs',
+    readFileSync(new URL(name + '.mjs', files), 'utf8')]))
+  const entry = './entry.mjs', { envelope } = compileNamespaceSourceMapping(sources, entry)
+  const exportRead = { module: entry, export: 'latest', type: 'number', cell: entry + ':latest' }
+  const batch = (reject) => ['./right.mjs', './left.mjs'].map(owner => ({
+    owner, occurrence: 1, fulfilled: !(reject && owner === './right.mjs'),
+  }))
+  for (const reject of [false, true]) {
+    const options = { exportRead, fixtureReplyBatch: batch(reject) }
+    const machine = createLinkedModuleStepper(envelope, options), records = []
+    for (let record; (record = machine.step());) records.push(record)
+    assert.deepEqual(records.map(({ job }) => job.kind), ['start', 'deliver-namespace-fixture', 'deliver-namespace-fixture',
+      'resume-async-closure', 'resume-async-closure', 'resume-async-closure-caller', 'resume-async-closure-caller'])
+    assert.deepEqual(records[4].after.capturedParameters.map(({ value }) => value), reject ? [10, 11] : [10, 14])
+    assert.ok(records[4].after.cells.some(({ id, contents }) => id === './left.mjs:sequence' && contents.value === 4))
+    assert.ok(records[4].after.cells.some(({ id, contents }) => id === './right.mjs:sequence' && contents.value === 8))
+    const observations = [], checkpoints = []
+    for (const { job, signals } of records.slice(0, 5)) {
+      if (job.kind === 'deliver-namespace-fixture') checkpoints.push([...observations])
+      observations.push(...signals.filter(({ kind }) => kind === 'observe').map(({ value }) => value.value))
+    }
+    const result = machine.result()
+    const native = JSON.parse(execFileSync('node', ['--max-old-space-size=32',
+      fileURLToPath(new URL('native.mjs', files)), reject ? 'reject-right' : 'reverse', 'same-turn'],
+    { timeout: 2000, maxBuffer: 8192, env: { PATH: process.env.PATH } }))
+    assert.deepEqual({ checkpoints, firstMicrotask: observations, trace: result.trace.map(([, value]) => value),
+      ...(result.output ? { latest: result.output.value } : { reason: result.status === 'FixtureRejection' ? 'fixture' : result.status }) }, native)
+    const witness = { format: linkedReplayWitnessFormat, envelope, prefix: records.slice(0, 3) }
+    assert.deepEqual(replayLinkedModulePrefix(envelope, witness, options).next, records[3])
+    assert.throws(() => replayLinkedModulePrefix(envelope, witness, { exportRead, fixtureReplies: batch(reject) }), /prefix mismatch/)
+  }
+  assert.throws(() => createLinkedModuleStepper(envelope, { exportRead, fixtureReplyBatch: batch(false).slice(0, 1) }), /fixture replies/)
+  assert.throws(() => createLinkedModuleStepper(envelope, { exportRead, fixtureReplyBatch: [batch(false)[0], batch(false)[0]] }), /stale owner/)
+  const dependent = new URL('./namespace-async-fixtures/dependent/', import.meta.url)
+  const serialSources = Object.fromEntries(['entry', 'left', 'priced', 'rated', 'right', 'side'].map(name =>
+    ['./' + name + '.mjs', readFileSync(new URL(name + '.mjs', dependent), 'utf8')]))
+  // A delivery batch cannot pregrant an owner whose async dependency has not completed.
+  const serial = compileNamespaceSourceMapping(serialSources, './entry.mjs').envelope
+  assert.throws(() => createLinkedModuleStepper(serial, { fixtureReplyBatch: batch(false) }), /independent async closure owners/)
+})
