@@ -1771,3 +1771,46 @@ test('two open SCC await owners suspend serially while the unrelated branch proc
     assert.throws(() => createLinkedModuleStepper(wrong), /distinct DFS tail and root/)
   }
 })
+
+test('async open SCC and independent sibling each publish an initial job, with separate parent gates', () => {
+  for (const [outcome, reverse] of [['ok', false], ['ok', true], ['reject', false]]) {
+    const fixture = 'async-open-sibling-' + outcome
+    const sources = Object.fromEntries(['c', 'root', 'tail', 'leaf', 'sibling'].map((m) => [
+      './' + m + '.js', readFileSync(new URL('./ring-esm-fixtures/' + fixture + '/' + m + '.js', import.meta.url), 'utf8'),
+    ]))
+    const plan = lowerLinkedModuleEnvelope(compileStaticGraph(sources, './c.js',
+      { namespaces: true, asyncDag: 'async-open-sibling-scc' }))
+    const port = { module: './c.js', export: 'latest', cell: './tail.js:val', type: 'number' }
+    const fixtureReplies = [
+      { owner: './tail.js', fulfilled: outcome === 'ok' }, { owner: './sibling.js', fulfilled: true },
+    ]
+    if (reverse) fixtureReplies.reverse()
+    const options = { exportRead: port, fixtureReplies }
+    const machine = createLinkedModuleStepper(plan, options), prefix = [], waits = [], observations = []
+    assert.equal(requiredLinkedEnvelopeCapability(plan), 'portable-linked-module-two-await-open-sibling/1')
+    for (let step; (step = machine.step()); prefix.push(step)) {
+      assert.deepEqual(replayLinkedModulePrefix(plan, { envelope: plan, format: linkedReplayWitnessFormat, prefix }, options).next, step)
+      if (step.job.kind === 'resume' && step.job.url === fixtureReplies[1].owner) waits.push([...observations])
+      observations.push(...step.signals.filter(({ kind }) => kind === 'observe').map(({ value }) => value.value))
+      if (step.job.kind === 'start') {
+        assert.deepEqual(step.after.queue.filter(({ kind }) => kind === 'resume').map(({ url }) => url), ['./tail.js', './sibling.js'])
+        waits.push([...observations])
+        assert.equal(step.after.records.find(({ id }) => id === './root.js').pending, 1)
+        assert.equal(step.after.records.find(({ id }) => id === './c.js').pending, 3)
+      }
+    }
+    const { status, output, trace } = machine.result()
+    const native = JSON.parse(execFileSync('node', ['--max-old-space-size=32',
+      fileURLToPath(new URL('./ring-esm-fixtures/native-async-open.mjs', import.meta.url)), fixture, reverse ? 'reverse' : 'forward'],
+    { timeout: 2000, maxBuffer: 8192, env: { PATH: process.env.PATH } }))
+    assert.deepEqual({ waits, trace: trace.map(([, value]) => value),
+      ...(status === 'ok' ? { latest: output.value } : { reason: status === 'FixtureRejection' ? 'fixture' : status }) }, native)
+    assert.deepEqual(runLinkedModuleEnvelope(plan, options), machine.result())
+    assert.throws(() => createLinkedModuleStepper(plan, { exportRead: port }), /scripted host replies/)
+    assert.throws(() => createLinkedModuleStepper(plan, { ...options, fixtureReplies: [fixtureReplies[0], fixtureReplies[0]] }), /reply occurrence|reply sequence/)
+    assert.throws(() => createLinkedModuleStepper({ ...plan, format: 'portable-linked-module-two-await-open-scc/1' }), /distinct DFS tail and root/)
+    const coupled = structuredClone(plan)
+    coupled.modules.find(({ url }) => url === './sibling.js').requests.push('./root.js')
+    assert.throws(() => createLinkedModuleStepper(coupled), /independently awaiting entry sibling/)
+  }
+})
