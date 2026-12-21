@@ -461,3 +461,9 @@ those prefixes from the immutable Module artifact and checks them against
 actual scheduler snapshots and the Values scalar-admission adapter. The
 inputs stay unchanged and altering a returned payload does not affect replay.
 This checks the common bounded core, not identical wire adapters or domains.
+
+Pending race preserves the first arrival and its correlated identity over
+Cap’n Web, matching controlled native terminal outcomes. The Module drains
+the eventual losing reaction; the Function detaches losing fixture authority.
+Neither behavior implies native cancellation or equivalent lifetimes.
+Wrong owner, stale occurrence, and late Function replies fail before publication.

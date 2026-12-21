@@ -2867,3 +2867,86 @@ test('Promise.all wire profiles own input jobs and preserve first rejection', as
     assert.equal(published.length,20)
   }finally{globalThis.fetch=saved}
 })
+
+test('pending race preserves arrival ownership across distinct Module and Function lifetimes',async()=>{
+  const {execFileSync}=await import('node:child_process')
+  const {compileStaticGraph:compile}=await load('two-chord/static-esm-graph.mjs')
+  const {linkedPendingRaceFormat:cap,describeLinkedModuleCapability:describe,lowerLinkedModuleEnvelope:lower,
+    createLinkedModuleStepper:stepper}=await load('two-chord/linked-module-envelope.mjs')
+  const {lowerPause}=await load('stepped-function/portable-pause.mjs')
+  const {startSteppedPauseFunction:start,resumeSteppedPauseFunction:resume,stepExplicitState:step}=
+    await load('stepped-function/portable-step-state.mjs')
+  const mp=lower(compile(Object.fromEntries(
+    ['c','watch','sibling','m0','m1','m2','m3'].map((m)=>['./'+m+'.js',
+      readFileSync(resolve(root,'two-chord/ring-esm-fixtures/pending-race',m+'.js'),'utf8')])),
+    './c.js',{asyncDag:'fixture-pending-race-scc',namespaces:true}))
+  const fp=lowerPause("export async function run(cell){try{return await Promise.race([pause('a'),pause('b')]);}finally{observe(await pause('cleanup'));}}",
+    {functionPort:true,settledAwait:true})
+  const published=[]
+  const spec=(inputIndex,fulfilled=true)=>({owner:'./m1.js',occurrence:1,inputIndex,fulfilled,value:inputIndex?7:42})
+  class Endpoint extends RpcTarget{
+    capabilities(){return [cap,'fixture-function-pending-race/1']}
+    module(plan,pendingReplies){
+      assert.equal(describe(plan).capability,cap)
+      const m=stepper(plan,{pendingReplies}),jobs=[]
+      for(let job=m.step();job;job=m.step())jobs.push(job)
+      const result=m.result()
+      published.push(result)
+      return {jobs,result}
+    }
+    fn(plan,index,kind,invalid){
+      const first=start(plan,0),req=first.requests[index],other=first.requests[1-index]
+      const reply={kind,value:kind==='reject'?'failed':7,step:req.step}
+      if(invalid==='owner')return resume(plan,copy(first.checkpoint),{...reply,step:first.step})
+      const internal=step(plan,copy(first.checkpoint),reply).state
+      assert.equal(internal.frame.reaction.kind,'resume-await')
+      if(invalid==='internal')return step(plan,copy(internal),reply)
+      const cleanup=resume(plan,copy(first.checkpoint),reply)
+      assert.equal(cleanup.label,'cleanup')
+      if(invalid==='loser')return resume(plan,copy(cleanup.checkpoint),{...reply,step:other.step})
+      const result=resume(plan,copy(cleanup.checkpoint),{kind:'resolve',value:3,step:cleanup.step})
+      published.push(result)
+      return {requests:first.requests,statuses:cleanup.checkpoint.requestRace.requests.map((r)=>r.status),result}
+    }
+  }
+  const saved=globalThis.fetch,endpoint=new Endpoint()
+  globalThis.fetch=(url,init)=>newHttpBatchRpcResponse(new Request(url,init),endpoint)
+  try{
+    const rpc=RPC(http('https://fixture.invalid/pending-race'))
+    assert.deepEqual(await rpc.capabilities(),[cap,'fixture-function-pending-race/1'])
+    for(const wrong of [{occurrence:2},{owner:'./watch.js'},{inputIndex:1}])
+      await assert.rejects(async()=>rpc.module(mp,[spec(1),{...spec(0),...wrong}]),/Invalid pending input reply sequence/)
+    for(const invalid of ['owner','internal','loser'])
+      await assert.rejects(async()=>rpc.fn(fp,1,'resolve',invalid),/Outside/)
+    assert.deepEqual(published,[])
+    const results=await Promise.all([rpc.module(mp,[spec(1),spec(0)]),rpc.module(mp,[spec(1,false),spec(0)]),
+      rpc.fn(fp,1,'resolve',null),rpc.fn(fp,1,'reject',null)])
+    for(const [i,{jobs,result}] of results.slice(0,2).entries()){
+      assert.deepEqual(jobs.map(({job})=>job.kind),['start','fixture-input','pending-input-reaction','resume','settle','fixture-input','pending-input-reaction'])
+      const arrived=(j)=>j.after.records.find(({id})=>id==='./m1.js').pendingRace.aggregate.arrived
+      assert.deepEqual(arrived(jobs[1]),[])
+      assert.deepEqual(arrived(jobs[2]),[1])
+      assert.deepEqual(arrived(jobs[6]),[1,0])
+      assert.equal(jobs[3].job.scalar,7)
+      const native=JSON.parse(execFileSync('node',['--max-old-space-size=32',
+        resolve(root,'two-chord/ring-esm-fixtures/native-pending-race.mjs'),i===0?'reverse-ok':'reverse-reject'],
+        {timeout:2000,maxBuffer:8192,env:{PATH:process.env.PATH}}))
+      const seen=(xs)=>xs.flatMap(({signals})=>signals.filter(({kind})=>kind==='observe').map(({value})=>value.value))
+      const {trace,...completion}=result
+      assert.deepEqual({...completion,observed:trace.map(([,n])=>n),beforeDelivery:seen(jobs.slice(0,1)),beforeLoser:seen(jobs.slice(0,5))},native)
+    }
+    for(const [i,{requests,statuses,result}] of results.slice(2).entries()){
+      assert.deepEqual(requests.map(({label})=>label),['a','b'])
+      assert.notEqual(requests[0].step,requests[1].step)
+      assert.deepEqual(statuses,['detached','settled'])
+      let resolveA, settleB
+      const a=new Promise(r=>{resolveA=r}), b=new Promise((r,j)=>{settleB=i===0?r:j})
+      const native=Promise.race([a,b]).then(value=>({kind:'return',value}),value=>({kind:'throw',value}))
+      settleB(i===0?7:'failed')
+      await Promise.resolve()
+      resolveA(42)
+      assert.deepEqual(result,{result:await native,observations:[3]})
+    }
+    assert.equal(published.length,4)
+  }finally{globalThis.fetch=saved}
+})
