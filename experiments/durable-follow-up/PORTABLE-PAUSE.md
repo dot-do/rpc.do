@@ -498,3 +498,11 @@ stable error tag, and both reasons in input order). A binding-free
 catch can handle it; the terminal transport result exposes the data
 tag and reasons only. Error object identity, reflective access, bound
 catch parameters, and live inputs are not modeled.
+
+All four modes use the pure settled-input prefix reducer from the
+Modules checkpoint `3aca490`. The default admission retains that
+integer-only contract; Function explicitly selects the wider existing
+scalar contract. Both use the same transitions and once-only
+completion. The Function adapter preserves its existing job shape and
+projects only the selected result. Tests compare all ordered prefixes
+on the shared corpus and check the broader Function results natively.

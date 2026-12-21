@@ -1,3 +1,4 @@
+import { reduceSettledAggregate } from './settled-aggregate.mjs'
 import { applyEagerOperator } from './portable-operators.mjs'
 
 const integer = (value) => Number.isSafeInteger(value) && Math.abs(value) <= 1_000_000 && !Object.is(value, -0)
@@ -120,25 +121,25 @@ export function makeAggregateReaction([op, kinds, index = null, field = null], p
 
 export function runAggregateReaction(job) {
   const {pc, phase, site, sequence, index, inputs} = job
-  const current = inputs[phase]
+  const mode = ({'all-input':'all','race-input':'race','any-input':'any','all-settled-input':'allSettled'})[job.kind]
+  const descriptor = {mode, inputs:inputs.map(({kind,value}) => [kind === 'resolve',value])}
+  const reduce = (completed) => reduceSettledAggregate(descriptor, completed, {functionScalars:true})
+  const {completion} = reduce(phase+1)
   const id = `${site}:${sequence}:${phase+1}`
-  if (job.kind === 'all-settled-input') {
-    if (phase === 0) return {...job, phase:1,id,first:current}
-    const selected = index === 0 ? job.first : current
-    const value = job.field === 'status' ? selected.kind === 'resolve' ? 'fulfilled' : 'rejected' : selected.value
-    return {kind:'resume-await',pc,site,sequence,phase:2,id,settled:{kind:'resolve',value}}
+  if (phase === 0) {
+    const state = {...job, phase:1,id}
+    if (mode === 'race' || mode === 'any') state.winner = completion ? inputs[0] : null
+    else if (mode === 'allSettled') state.first = inputs[0]
+    else if (completion) state.rejected = inputs[0]
+    return state
   }
-  if (job.kind === 'any-input') {
-    const winner = job.winner ?? (current.kind === 'resolve' ? current : null)
-    if (phase === 0) return {...job, phase:1,id,winner}
-    const settled = winner ?? {kind:'reject',value:null,error:'AggregateError',errors:inputs.map(({value}) => value)}
-    return {kind:'resume-await',pc,site,sequence,phase:2,id,settled}
+  const {fulfilled,payload} = completion ?? reduce(1).completion
+  let settled
+  if (!fulfilled) settled = mode === 'any' ?
+    {kind:'reject',value:null,error:payload.name,errors:payload.errors} : {kind:'reject',value:payload}
+  else {
+    const value = mode === 'all' ? payload[index] : mode === 'allSettled' ? payload[index][job.field] : payload
+    settled = {kind:'resolve',value}
   }
-  if (job.kind === 'race-input') {
-    if (phase === 0) return {...job, phase:1, id:`${site}:${sequence}:1`, winner:current}
-    return {kind:'resume-await',pc,site,sequence,phase:2,id:`${site}:${sequence}:2`,settled:job.winner}
-  }
-  const rejected = job.rejected ?? (current.kind === 'reject' ? current : null)
-  if (phase === 0) return {...job, phase:1,id,rejected}
-  return {kind:'resume-await',pc,site,sequence,phase:2,id,settled:rejected ?? inputs[index]}
+  return {kind:'resume-await',pc,site,sequence,phase:2,id,settled}
 }

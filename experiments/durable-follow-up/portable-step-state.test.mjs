@@ -1639,3 +1639,44 @@ test('fixed Promise.any fulfills with the first winner or tags ordered double re
     }
   }
 })
+
+test('common settled aggregate corpus agrees with native scalar projections', async () => {
+  const {startSteppedPauseFunction}=await import('./portable-step-state.mjs')
+  const options={functionPort:true,settledAwait:true}
+  for(const [a,b] of [[null,false],[true,0],[3,6]]) for(const left of [false,true]) for(const right of [false,true]){
+    const settled=(ok,v)=>Promise[ok?'resolve':'reject'](v)
+    const input='[Promise.'+(left?'resolve':'reject')+'('+JSON.stringify(a)+'), Promise.'+
+      (right?'resolve':'reject')+'('+JSON.stringify(b)+')]'
+    for(const mode of ['all','race','allSettled','any']){
+      const chain='Promise.'+mode+'('+input+')'
+      const indexed=mode==='all'||mode==='allSettled'
+      for(const index of indexed?[0,1]:[null]){
+        const status=mode==='allSettled'?'.status':''
+        const expression=indexed?'(await '+chain+')['+index+']'+status:'await '+chain
+        const source='export async function run(cell){return '+expression+';}'
+        const plan=lowerPause(source,options)
+        const expected=await Promise[mode]([settled(left,a),settled(right,b)]).then(
+          value=>({kind:'return',value:indexed?(status?value[index].status:value[index]):value}),
+          error=>error instanceof AggregateError?{kind:'throw',value:null,error:'AggregateError',errors:error.errors}:
+            {kind:'throw',value:error})
+        assert.deepEqual(startSteppedPauseFunction(plan,0),{result:expected,observations:[]})
+      }
+    }
+  }
+})
+
+test('both aggregate admission profiles produce the same prefix transitions on their intersection', async () => {
+  const {reduceSettledAggregate}=await import('./settled-aggregate.mjs')
+  for(const mode of ['all','race','allSettled','any']) for(const left of [false,true]) for(const right of [false,true]){
+    if(!left&&!right&&['all','race'].includes(mode)) continue
+    const descriptor={mode,inputs:[[left,3],[right,6]]}
+    const transitions=[0,1,2].map(n=>reduceSettledAggregate(descriptor,n))
+    assert.deepEqual([0,1,2].map(n=>reduceSettledAggregate(descriptor,n,{functionScalars:true})),transitions)
+    assert.equal(transitions.filter(t=>t.completion).length,1)
+    assert.deepEqual(transitions.map(t=>t.state.remaining),[2,1,0])
+  }
+  const wider={mode:'any',inputs:[[false,null],[false,false]]}
+  assert.throws(()=>reduceSettledAggregate(wider,2),/Invalid/)
+  assert.deepEqual(reduceSettledAggregate(wider,2,{functionScalars:true}).completion,
+    {fulfilled:false,payload:{name:'AggregateError',errors:[null,false]}})
+})
