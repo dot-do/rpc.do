@@ -1,8 +1,10 @@
+import { createOwnedPropertyKeys, ownedSymbolBinding, propertyKeyIndex } from './owned-property-key.mjs'
 import ts from 'typescript'
 import { ownedExpressionValue, reduceOwnedMemberCall } from './owned-member-call.mjs'
 import { addOrdinaryNumbers, isBoundedExpressionBody, runBoundedOrdinaryCall } from './bounded-recursion.mjs'
 
 export const ownedRecordGraphFormat = 'portable-esm-owned-record/1'
+export const ownedRecordKeyGraphFormat = 'portable-esm-owned-record/17'
 export const ownedRecordDerivedPrivateGraphFormat = 'portable-esm-owned-record/16'
 export const ownedRecordPrivateGraphFormat = 'portable-esm-owned-record/15'
 export const ownedRecordSuperGraphFormat = 'portable-esm-owned-record/14'
@@ -146,7 +148,7 @@ export function runOwnedSuperArgument(body, id, actual) {
 export function createOwnedMethodBindings() {
   const methods = new Map(), prototypes = new Map(), references = new Map()
   const root = owner => references.get(owner) ?? owner
-  const slot = (owner, key) => JSON.stringify([owner, String(key)])
+  const slot = (owner, key) => JSON.stringify([owner, ownedSymbolBinding(key) ? key : propertyKeyIndex(key)])
   function chain(owner) {
     const seen = new Set()
     for (let next = root(owner); next !== undefined; next = prototypes.get(next)) {
@@ -181,9 +183,10 @@ export function validOwnedArgumentTree(root, scope) {
     if (!Array.isArray(node) || depth > 4 || ++count > 12) return false
     const [tag, a, b, c] = node
     if (tag === 'number') return tuple(node, 2) && validNumber(a)
-    if (tag === 'argument-read') return tuple(node, 3) && ownedRecordKey(b) && scope.read(a)
+    if (tag === 'argument-read') return tuple(node, 3) && (ownedRecordKey(b) || scope.symbol?.(b)) && scope.read(a)
     if (tag === 'argument-read-path') return tuple(node, 3) && ownedRecordPath(b) && scope.read(a)
-    if (tag === 'argument-assign-method') return discard && tuple(node, 4) && ownedRecordKey(b) && scope.assign(a, b, c)
+    if (tag === 'argument-assign-method') return discard && tuple(node, 4) && (ownedRecordKey(b) || scope.symbol?.(b)) && scope.assign(a, b, c)
+    if (tag === 'argument-set-symbol') return discard && tuple(node, 3) && scope.assignSymbol?.(a, b)
     if (tag === 'argument-sequence') return tuple(node, 3) && check(a, depth + 1, true) && check(b, depth + 1, discard)
     return false
   }
@@ -191,8 +194,10 @@ export function validOwnedArgumentTree(root, scope) {
 }
 export function mapOwnedArgumentTree(node, resolve) {
   const [tag, a, b, c] = node
-  if (tag === 'argument-read' || tag === 'argument-read-path') return [tag, resolve(a), Array.isArray(b) ? [...b] : b]
-  if (tag === 'argument-assign-method') return [tag, resolve(a), b, resolve(c)]
+  if (tag === 'argument-set-symbol') return [tag, resolve(a), resolve(b)]
+  const key = ownedSymbolBinding(b) ? [b[0], resolve(b[1])] : Array.isArray(b) ? [...b] : b
+  if (tag === 'argument-read' || tag === 'argument-read-path') return [tag, resolve(a), key]
+  if (tag === 'argument-assign-method') return [tag, resolve(a), key, resolve(c)]
   if (tag === 'argument-sequence') return [tag, mapOwnedArgumentTree(a, resolve), mapOwnedArgumentTree(b, resolve)]
   return [...node]
 }
@@ -200,6 +205,7 @@ export function executeOwnedArgumentTree([tag, a, b, c], scope) {
   if (tag === 'number') return ownedExpressionValue(a)
   if (tag === 'argument-read' || tag === 'argument-read-path') return scope.read(a, b)
   if (tag === 'argument-assign-method') return scope.assign(a, b, c)
+  if (tag === 'argument-set-symbol') return scope.assignSymbol(a, b)
   if (tag !== 'argument-sequence') throw Error('Unknown admitted argument operation')
   const left = executeOwnedArgumentTree(a, scope)
   return left.kind === 'throw' ? left : executeOwnedArgumentTree(b, scope)
@@ -341,55 +347,60 @@ function lowerIife(expression, nested = false, parent = null, depth = 0) {
 export const ownedRecordPath = steps => Array.isArray(steps) && (tuple(steps, 2) || tuple(steps, 3)) &&
   steps.every(ownedRecordKey)
 
-function literalMember(node) {
+function literalMember(node, keys = null) {
   const ref = member(node)
-  const key = ref && (Array.isArray(ref[1]) ? ref[1][1] : literal(ref[1])?.[1])
-  return ref && ownedRecordKey(key) ? [ref[0], key] : null
+  const key = ref && (Array.isArray(ref[1]) ? ref[1][1] : keys && ts.isIdentifier(ref[1]) && keys.has(ref[1].text) ?
+    ['owned-symbol-key', ref[1].text] : literal(ref[1])?.[1])
+  return ref && (ownedRecordKey(key) || ownedSymbolBinding(key)) ? [ref[0], key] : null
 }
-function ownedArgument(node, depth = 0) {
+function ownedArgument(node, depth = 0, keys = null) {
   check(depth <= 4, 'Owned argument tree exceeds budget')
   if (numeric(node)) return ['number', Number(node.text)]
-  if (ts.isParenthesizedExpression(node)) return ownedArgument(node.expression, depth + 1)
+  if (ts.isParenthesizedExpression(node)) return ownedArgument(node.expression, depth + 1, keys)
   if (ts.isBinaryExpression(node)) {
     if (node.operatorToken.kind === ts.SyntaxKind.CommaToken)
-      return ['argument-sequence', ownedArgument(node.left, depth + 1), ownedArgument(node.right, depth + 1)]
+      return ['argument-sequence', ownedArgument(node.left, depth + 1, keys), ownedArgument(node.right, depth + 1, keys)]
     if (node.operatorToken.kind === ts.SyntaxKind.EqualsToken) {
-      const ref = literalMember(node.left)
+      if (keys && ts.isIdentifier(node.left) && keys.get(node.left.text) === 'mutable')
+        return ['argument-set-symbol', node.left.text, identifier(node.right)]
+      const ref = literalMember(node.left, keys)
       check(ref, 'Expected scoped owned argument assignment')
       return ['argument-assign-method', ...ref, identifier(node.right)]
     }
   }
+  const computed = keys && literalMember(node, keys)
+  if (computed && ownedSymbolBinding(computed[1])) return ['argument-read', ...computed]
   let cursor = node
-  const keys = []
+  const pathKeys = []
   while (ts.isPropertyAccessExpression(cursor) || ts.isElementAccessExpression(cursor)) {
-    check(keys.length < 3 && !cursor.questionDotToken, 'Invalid bounded owned argument path')
+    check(pathKeys.length < 3 && !cursor.questionDotToken, 'Invalid bounded owned argument path')
     const key = ts.isPropertyAccessExpression(cursor) ? cursor.name.text : literal(cursor.argumentExpression)?.[1]
     check(ownedRecordKey(key), 'Invalid bounded owned argument key')
-    keys.unshift(key)
+    pathKeys.unshift(key)
     cursor = cursor.expression
   }
-  if (keys.length > 1) return ['argument-read-path', identifier(cursor), keys]
+  if (pathKeys.length > 1) return ['argument-read-path', identifier(cursor), pathKeys]
   const ref = literalMember(node)
   check(ref, 'Expected bounded owned argument expression')
   return ['argument-read', ...ref]
 }
-function projection(node, nested = false, callable = false, ordinary = false, method = false, argumentTree = false, setters = false, updates = false) {
+function projection(node, nested = false, callable = false, ordinary = false, method = false, argumentTree = false, setters = false, updates = false, keys = null) {
   if (setters && node) {
     const expression = unwrap(node)
     if (ts.isBinaryExpression(expression) && (expression.operatorToken.kind === ts.SyntaxKind.EqualsToken ||
       updates && expression.operatorToken.kind === ts.SyntaxKind.PlusEqualsToken)) {
-      const ref = literalMember(expression.left)
+      const ref = literalMember(expression.left, keys)
       check(ref, 'Expected literal owned setter target')
       return [expression.operatorToken.kind === ts.SyntaxKind.PlusEqualsToken ? 'owned-update-add' : 'owned-set',
-        ...ref, projection(expression.right, nested, callable, ordinary, method, argumentTree, false)]
+        ...ref, projection(expression.right, nested, callable, ordinary, method, argumentTree, false, false, keys)]
     }
   }
   if (callable && plainCall(node)) {
     if (ordinary) {
-      const ref = method && literalMember(node.expression)
+      const ref = method && literalMember(node.expression, keys)
       if (ref && argumentTree) {
         check(node.arguments.length >= 1 && node.arguments.length <= 2, 'Expected bounded owned argument tuple')
-        return ['owned-member-call', ...ref, node.arguments.map(n => ownedArgument(n))]
+        return ['owned-member-call', ...ref, node.arguments.map(n => ownedArgument(n, 0, keys))]
       }
       const args = node.arguments.map(n => numeric(n) ? Number(n.text) : null)
       check(validOwnedActuals(args), 'Expected bounded numeric ordinary argument tuple')
@@ -399,6 +410,8 @@ function projection(node, nested = false, callable = false, ordinary = false, me
     check(arg?.[0] === 'number', 'Expected single bounded numeric callable argument')
     return ['owned-call', identifier(node.expression), arg[1]]
   }
+  const computed = keys && literalMember(node, keys)
+  if (computed && ownedSymbolBinding(computed[1])) return ['owned-property', ...computed]
   if (nested && node) {
     let cursor = node
     const keys = []
@@ -524,7 +537,7 @@ function lowerOwnedClass(node, name, lowerOrdinary, derived = false, superTarget
 }
 
 export function compileOwnedRecordGraph(sources, entry, mode = false, lowerOrdinary = null) {
-  const derivedPrivate = mode === 'derived-private', privateClasses = derivedPrivate || mode === 'private-class', superMethods = derivedPrivate || mode === 'super-method', derivedClasses = superMethods || mode === 'derived-class', classes = privateClasses || derivedClasses || mode === 'class', updates = mode === 'compound', setters = classes || updates || mode === 'setter', accessors = setters || mode === 'accessor', prototypes = accessors || mode === 'prototype', argumentTree = prototypes || mode === 'reference-arguments', method = argumentTree || mode === 'method', ordinary = method || mode === 'ordinary', callable = ordinary || mode === 'callable', nested = callable || mode === 'nested', aliases = nested || mode === 'aliases'
+  const keyed = mode === 'property-key', derivedPrivate = mode === 'derived-private', privateClasses = derivedPrivate || mode === 'private-class', superMethods = derivedPrivate || mode === 'super-method', derivedClasses = superMethods || mode === 'derived-class', classes = privateClasses || derivedClasses || mode === 'class', updates = mode === 'compound', setters = keyed || classes || updates || mode === 'setter', accessors = setters || mode === 'accessor', prototypes = accessors || mode === 'prototype', argumentTree = prototypes || mode === 'reference-arguments', method = argumentTree || mode === 'method', ordinary = method || mode === 'ordinary', callable = ordinary || mode === 'callable', nested = callable || mode === 'nested', aliases = nested || mode === 'aliases'
   const entries = Object.entries(sources)
   check(path(entry) && entries.length > 0 && entries.length <= 8, 'Invalid owned record modules')
   const modules = entries.map(([url, source]) => {
@@ -532,7 +545,7 @@ export function compileOwnedRecordGraph(sources, entry, mode = false, lowerOrdin
     const file = ts.createSourceFile(url, source, ts.ScriptTarget.ESNext, true, ts.ScriptKind.JS)
     check(file.parseDiagnostics.length === 0 && file.statements.length <= 32, 'Invalid owned record source')
     const imports = [], bindings = [], steps = [], exports = [], requests = [], namespaceImports = [], effectImports = []
-    const methods = createOwnedMethodBindings(), functions = new Set(), classesByName = new Map()
+    const methods = createOwnedMethodBindings(), functions = new Set(), classesByName = new Map(), keys = keyed ? new Map() : null
     const recordNames = new Set(callable ? file.statements.filter(ts.isFunctionDeclaration)
       .map(stmt => { const fn = identifier(stmt.name); functions.add(fn); return fn }) : [])
     for (const stmt of file.statements) {
@@ -606,7 +619,17 @@ export function compileOwnedRecordGraph(sources, entry, mode = false, lowerOrdin
           check(!decl.type && !decl.exclamationToken)
           const name = identifier(decl.name), init = decl.initializer
           bindings.push([name, flags !== ts.NodeFlags.Const, mods.length === 1])
-          if (!flags) {
+          if (keyed && plainCall(init) && named(init.expression, 'Symbol')) {
+            const description = init.arguments[0]
+            check(flags === ts.NodeFlags.Const && mods.length === 0 && init.arguments.length === 1 &&
+              ts.isStringLiteral(description) && validString(description.text), 'Invalid bounded Symbol declaration')
+            keys.set(name, 'symbol')
+            steps.push(['owned-symbol-def', name, description.text])
+          } else if (keyed && init && ts.isIdentifier(init) && keys.get(init.text) === 'symbol') {
+            check(flags === ts.NodeFlags.Let && mods.length === 0, 'Invalid bounded mutable Symbol alias')
+            keys.set(name, 'mutable')
+            steps.push(['owned-symbol-alias', name, init.text])
+          } else if (!flags) {
             check(!init, 'Owned var declarations do not accept inline initializers')
             recordNames.add(name)
             steps.push(['owned-record-def', name, 'var'])
@@ -677,12 +700,12 @@ export function compileOwnedRecordGraph(sources, entry, mode = false, lowerOrdin
             steps.push(['owned-record-alias', name, init.text])
           } else {
             const ref = method && flags === ts.NodeFlags.Const && init &&
-              (ts.isPropertyAccessExpression(init) || ts.isElementAccessExpression(init)) && literalMember(init)
+              (ts.isPropertyAccessExpression(init) || ts.isElementAccessExpression(init)) && literalMember(init, keys)
             if (ref && methods.arity(...ref)) {
               recordNames.add(name)
               steps.push(['owned-method-extract', name, ...ref])
               if (privateClasses) functions.add(name)
-            } else steps.push(['init', name, projection(init, nested, callable, ordinary, method, argumentTree, setters, updates)])
+            } else steps.push(['init', name, projection(init, nested, callable, ordinary, method, argumentTree, setters, updates, keys)])
           }
         }
       } else {
@@ -691,25 +714,25 @@ export function compileOwnedRecordGraph(sources, entry, mode = false, lowerOrdin
         const iife = lowerIife(expr, nested)
         if (iife) steps.push(iife)
         else if (plainCall(expr) && named(expr.expression, 'observe') && expr.arguments.length === 1)
-          steps.push(['observe', projection(expr.arguments[0], nested, callable, ordinary, method, argumentTree, setters, updates)])
+          steps.push(['observe', projection(expr.arguments[0], nested, callable, ordinary, method, argumentTree, setters, updates, keys)])
         else {
           check(ts.isBinaryExpression(expr) && (expr.operatorToken.kind === ts.SyntaxKind.EqualsToken ||
             updates && expr.operatorToken.kind === ts.SyntaxKind.PlusEqualsToken))
-          const ref = method && literalMember(expr.left)
+          const ref = method && literalMember(expr.left, keys)
           if (ref && expr.operatorToken.kind === ts.SyntaxKind.EqualsToken && ts.isIdentifier(expr.right) && functions.has(expr.right.text)) {
             methods.install(...ref, 1)
             steps.push(['owned-method-install', ...ref, identifier(expr.right)])
-          } else if (setters && ref) steps.push(['owned-set-effect', projection(expr, nested, callable, ordinary, method, argumentTree, setters, updates)])
-          else steps.push(['write', identifier(expr.left), projection(expr.right, nested, callable, ordinary, method, argumentTree)])
+          } else if (setters && ref) steps.push(['owned-set-effect', projection(expr, nested, callable, ordinary, method, argumentTree, setters, updates, keys)])
+          else steps.push(['write', identifier(expr.left), projection(expr.right, nested, callable, ordinary, method, argumentTree, false, false, keys)])
         }
       }
     }
     return { url, imports, bindings, steps, exports, requests, namespaceImports, effectImports }
   })
-  return { format: derivedPrivate ? ownedRecordDerivedPrivateGraphFormat : privateClasses ? ownedRecordPrivateGraphFormat : superMethods ? ownedRecordSuperGraphFormat : derivedClasses ? ownedRecordDerivedGraphFormat : classes ? ownedRecordClassGraphFormat : updates ? ownedRecordUpdateGraphFormat : setters ? ownedRecordSetterGraphFormat : accessors ? ownedRecordAccessorGraphFormat : prototypes ? ownedRecordPrototypeGraphFormat : argumentTree ? ownedRecordArgumentGraphFormat : method ? ownedRecordMethodGraphFormat : ordinary ? ownedRecordOrdinaryGraphFormat : callable ? ownedRecordCallableGraphFormat : nested ? ownedRecordNestedGraphFormat : aliases ? ownedRecordAliasGraphFormat : ownedRecordGraphFormat, entry, modules }
+  return { format: keyed ? ownedRecordKeyGraphFormat : derivedPrivate ? ownedRecordDerivedPrivateGraphFormat : privateClasses ? ownedRecordPrivateGraphFormat : superMethods ? ownedRecordSuperGraphFormat : derivedClasses ? ownedRecordDerivedGraphFormat : classes ? ownedRecordClassGraphFormat : updates ? ownedRecordUpdateGraphFormat : setters ? ownedRecordSetterGraphFormat : accessors ? ownedRecordAccessorGraphFormat : prototypes ? ownedRecordPrototypeGraphFormat : argumentTree ? ownedRecordArgumentGraphFormat : method ? ownedRecordMethodGraphFormat : ordinary ? ownedRecordOrdinaryGraphFormat : callable ? ownedRecordCallableGraphFormat : nested ? ownedRecordNestedGraphFormat : aliases ? ownedRecordAliasGraphFormat : ownedRecordGraphFormat, entry, modules }
 }
 
-export function createOwnedRecordHeap(invokeGetter = null, invokeSetter = null, journalPrivate = null) {
+export function createOwnedRecordHeap(invokeGetter = null, invokeSetter = null, journalPrivate = null, propertyKeys = createOwnedPropertyKeys()) {
   const storage = new WeakMap(), prototypes = new WeakMap(), accessors = new WeakMap()
   const isHandle = handle => storage.has(handle)
   const brands = new WeakMap(), privateSlots = new WeakMap()
@@ -794,7 +817,7 @@ export function createOwnedRecordHeap(invokeGetter = null, invokeSetter = null, 
     return run.result
   }
   function guardCallableProperty(ref, key) {
-    if (callTargets.has(ref) && callableProperties.has(String(key))) throw new TypeError('Intrinsic callable property outside owned profile')
+    if (callTargets.has(ref) && callableProperties.has(key)) throw new TypeError('Intrinsic callable property outside owned profile')
   }
   const make = parent => {
     if (count >= 8192) throw Error('Owned allocation limit exceeded')
@@ -811,8 +834,8 @@ export function createOwnedRecordHeap(invokeGetter = null, invokeSetter = null, 
     return object
   }
   function resolveDescriptor(ref, key) {
-    if (!ownedRecordKey(key)) throw new TypeError('Invalid owned record key')
-    const name = String(key)
+    if (!ownedRecordKey(key) && !propertyKeys.isSymbol(key)) throw new TypeError('Invalid owned record key')
+    const name = propertyKeys.resolve(key)
     let current = ref
     for (let count = 0; count < 4; count++) {
       guardCallableProperty(current, key)
@@ -842,7 +865,7 @@ export function createOwnedRecordHeap(invokeGetter = null, invokeSetter = null, 
       invokeSetter(descriptor.holder, ref, String(key), descriptor.setter, value)
       return true
     }
-    const record = fields(ref), name = String(key)
+    const record = fields(ref), name = propertyKeys.resolve(key)
     if (record.size >= 24 && !record.has(name)) throw Error('Owned record limit exceeded')
     record.set(name, value)
     return false
@@ -850,7 +873,7 @@ export function createOwnedRecordHeap(invokeGetter = null, invokeSetter = null, 
   function installAccessor(ref, key, kind, body) {
     if (!ownedRecordKey(key) || !(kind === 'getter' ? invokeGetter && validOwnedGetter(body) :
       kind === 'setter' && invokeSetter && validOwnedSetter(body))) throw Error('Invalid owned accessor install')
-    const record = fields(ref), name = String(key), token = record.get(name)
+    const record = fields(ref), name = propertyKeys.resolve(key), token = record.get(name)
     const existing = accessors.get(token)
     if (existing) {
       if (existing[kind]) throw Error('Duplicate owned accessor installation')
@@ -915,9 +938,9 @@ export function createOwnedRecordHeap(invokeGetter = null, invokeSetter = null, 
     run(ref, body, [])
   }
   function installMethod(ref, key, method) {
-    if (!ownedRecordKey(key) || !callTargets.has(method)) throw new TypeError('Invalid owned method installation')
+    if (!(ownedRecordKey(key) || propertyKeys.isSymbol(key)) || !callTargets.has(method)) throw new TypeError('Invalid owned method installation')
     if (resolveDescriptor(ref, key)?.kind === 'accessor') throw Error('Owned method installation requires a data slot')
-    const record = fields(ref), name = String(key)
+    const record = fields(ref), name = propertyKeys.resolve(key)
     if (record.size >= 24 && !record.has(name)) throw Error('Owned record limit exceeded')
     record.set(name, method)
   }
@@ -928,7 +951,7 @@ export function createOwnedRecordHeap(invokeGetter = null, invokeSetter = null, 
   }
   const idOf = ref => identity.get(ref)
   function inspect(ref) {
-    return [...fields(ref)].map(([key, value]) => [key, accessors.has(value) ? accessors.get(value).setter ?
+    return [...fields(ref)].map(([key, value]) => [propertyKeys.journal(key), accessors.has(value) ? accessors.get(value).setter ?
       { kind: 'owned-accessor', get: Boolean(accessors.get(value).getter), set: true } : { kind: 'owned-getter' } : callTargets.has(value) ? { kind: 'owned-method-ref', id: idOf(value) } : isHandle(value)
       ? { kind: 'owned-child', id: identity.get(value), fields: inspect(value) }
       : value === undefined ? { kind: 'undefined' } : { kind: typeof value, value }])

@@ -1012,3 +1012,26 @@ Derived method even when scalar values match. Unchanged native
 private syntax from checked TypeScript 5.9.3 also passes. No general
 private reflection, independent field initializers, multiple derived
 levels, synthetic brand grants, or new wire command.
+
+The /17 profile adds a reusable internal PropertyKey domain across
+owned heap Get/Set and the existing MemberCall Reference reduction:
+exact strings, canonical number-to-string aliases for admitted integer
+keys, and registered-in-this-run local Symbol identities. The Values
+prototype at 04ce3e8 uses run-local object identity with
+`{mode:'local',id,description}`; this shared key module preserves its
+identity model but keeps metadata private and does not admit its
+separate registry behavior. Journals expose only inert symbol-key
+numbers, not actual tokens or descriptions; each new evaluation
+allocates fresh private identities, and previous inspection cannot
+supply a key. No host Symbol identity or coercion of arbitrary values.
+
+The native fixture uses two same-description Symbols as separate data
+and method keys, shows that numeric 1 and string '1' alias one slot,
+and changes the computed-key binding during argument evaluation. The
+in-flight MemberCall retains the original key/target; the next call
+uses the replacement binding and therefore a different method. The
+scope checks allow only same-module declared symbols, one literal
+description each and bounded local mutable aliases: all candidate
+methods must accept the same arity. Symbols cannot be exported or
+observed as scalars. No Symbol.for, well-known symbol/host methods,
+arbitrary key conversions, proxy hooks or new wire command.

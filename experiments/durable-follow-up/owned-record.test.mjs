@@ -1038,3 +1038,50 @@ test('derived Construct installs distinct lexical Base and Derived brands on one
     }
   } finally { globalThis.fetch = saved }
 })
+
+test('portable property keys keep numeric/string alias and distinct same-description Symbols without exposing tokens', async () => {
+  const base = new URL('./lexical-callable-fixtures/owned-record/', import.meta.url), entry = './entry.mjs'
+  const source = readFileSync(new URL('property-key/entry.mjs', base), 'utf8')
+  const port = { exportRead: { module: entry, export: 'latest', type: 'number', cell: entry + ':latest' } }
+  const compile = text => lowerLinkedModuleEnvelope(compileStaticGraph({ [entry]: text }, entry, { ownedRecords: 'property-key' }))
+  const envelope = compile(source), descriptor = describeLinkedModuleCapability(envelope)
+  assert.equal(descriptor.capability, 'portable-linked-module-owned-record/17')
+  const stepper = createLinkedModuleStepper(envelope, port), records = []
+  for (let step; (step = stepper.step());) records.push(step)
+  const actual = stepper.result(), signals = records.flatMap(r => r.signals)
+  const native = JSON.parse(execFileSync('node', ['--max-old-space-size=32',
+    fileURLToPath(new URL('native/property-key.mjs', base))],
+    { timeout: 2000, maxBuffer: 8192, env: { PATH: process.env.PATH } }))
+  assert.deepEqual(native, { trace: [2, 3, 5, 6, 8, 12], latest: 13 })
+  assert.deepEqual({ trace: actual.trace.map(([, v]) => v), latest: actual.output.value }, native)
+  const [a, b] = signals.filter(s => s.kind === 'owned-key-binding').map(s => s.key)
+  assert.deepEqual([a, b], [{ kind: 'owned-symbol-key', id: 0 }, { kind: 'owned-symbol-key', id: 1 }])
+  const refs = signals.filter(s => s.kind === 'owned-member-reference')
+  const mutation = signals.find(s => s.kind === 'owned-key-binding-write')
+  assert.deepEqual([refs[0].key, mutation.key, refs[1].key], [a, b, b])
+  assert.equal(refs[0].receiver, refs[1].receiver)
+  assert.notEqual(refs[0].target, refs[1].target)
+  assert.ok(signals.indexOf(refs[0]) < signals.indexOf(mutation) && signals.indexOf(mutation) < signals.indexOf(refs[1]))
+  const data = stepper.snapshot().cells.find(c => c.id === entry + ':data').contents.fields
+  assert.deepEqual(data.map(([key, value]) => [key, value.value]), [[a, 2], [b, 3], ['1', 6]])
+  assert.doesNotMatch(JSON.stringify(stepper.snapshot()), /description|same/)
+  assert.deepEqual(replayLinkedModulePrefix(envelope, { format: linkedReplayWitnessFormat, envelope,
+    prefix: JSON.parse(JSON.stringify(records)) }, port).result, actual)
+  class Endpoint extends RpcTarget {
+    run(request, options) { return runLinkedModuleDispatch(request, options) }
+  }
+  const saved = globalThis.fetch
+  try {
+    globalThis.fetch = (url, init) => {
+      assert.equal(String(url), 'https://fixture.invalid/owned-record')
+      return newHttpBatchRpcResponse(new Request(url, init), new Endpoint())
+    }
+    assert.deepEqual(await RPC(http('https://fixture.invalid/owned-record')).run({ descriptor, envelope }, port), actual)
+  } finally { globalThis.fetch = saved }
+  assert.throws(() => compile(source + '\nobserve(first);'), /Invalid module operand/)
+  assert.throws(() => compile(source.replace('const first', 'export const first')), /Invalid bounded Symbol declaration/)
+  assert.throws(() => compile(source + '\nconst Symbol = 7;'), /Invalid or duplicate binding/)
+  const forged = structuredClone(envelope)
+  forged.modules[0].steps.find(s => s[0] === 'observe' && s[1][0] === 'owned-member-call')[1][2][1] = entry + ':data'
+  assert.throws(() => createLinkedModuleStepper(forged, port), /Invalid linked owned member call operand/)
+})
