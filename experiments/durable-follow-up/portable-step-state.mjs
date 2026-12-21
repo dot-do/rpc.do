@@ -379,15 +379,16 @@ function advance(plan, state, reply) {
     } else if (op === 'heapComputedSelect' || op === 'heapComputedKey') {
       const key = op === 'heapComputedKey' ? arg : arg[operands.pop() ? 0 : 1]
       const object = state.heap.objects[state.frame.heapTarget.id]
-      need(object.field === key && object.present !== false)
+      need(object.field === key)
       state.frame.heapTarget.key = key
     } else if (op === 'heapComputedRead' || op === 'heapComputedWrite') {
       const object = state.heap.objects[state.frame.heapTarget.id]
-      if (op === 'heapComputedRead') operands.push(object.value)
+      if (op === 'heapComputedRead') { need(object.present !== false); operands.push(object.value) }
       else {
         const value = operands.at(-1)
         need(value === null || typeof value === 'boolean' || integer(value))
         object.value = value
+        delete object.present
       }
       delete state.frame.heapTarget
     } else if (op === 'heapForward') {
@@ -418,8 +419,9 @@ function advance(plan, state, reply) {
     } else if (op === 'heapWrite') {
       const value = operands.at(-1)
       const object = state.heap.objects[objectId(arg)]
-      need(object.present !== false && (value === null || typeof value === 'boolean' || integer(value)))
+      need(value === null || typeof value === 'boolean' || integer(value))
       object.value = value
+      delete object.present
     } else if (op === 'push') operands.push(arg)
     else if (op === 'pushNull') operands.push(null)
     else if (op === 'getCell') operands.push(state.cells.entry)

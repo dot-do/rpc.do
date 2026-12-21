@@ -608,7 +608,7 @@ object itself cannot escape or be imported.
 A bounded computed scalar access can use a literal key or a
 conditional between two literal keys. The frame captures the
 numeric receiver ID, evaluates the selected key, and requires an
-existing own scalar field before a write RHS starts. A suspended RHS
+configured scalar field name before a write RHS starts. A suspended RHS
 retains that exact target across replay. Unknown selected fields are
 out-of-profile aborts, not undefined, inherited lookup, or new
 property creation. Nested computed access and prototype names are
@@ -617,6 +617,9 @@ not admitted.
 One bounded delete can remove the configurable own scalar field.
 Literal `in` reports its presence without consulting any prototype;
 aliases share the absence marker, which is distinct from a field
-whose value is null. Direct reads and writes of a deleted field abort
-outside the profile rather than returning undefined or recreating it.
-Reference fields cannot be deleted.
+whose value is null. Direct reads of a deleted field abort outside
+the profile rather than returning undefined. Assignment can recreate
+the same configured scalar field on the same object ID, by named or
+computed access. Absence persists through RHS suspension and rejection;
+successful assignment installs the value, including null. Reference
+fields cannot be deleted.

@@ -2169,3 +2169,39 @@ test('deleting an own scalar field is visible through aliases and is not present
   for(const key of ['constructor','prototype','__proto__','toString'])
     assert.throws(()=>lowerPause(source.replaceAll('score',key),options),/Outside/)
 })
+
+test('assignment recreates a deleted own field only after its paused RHS succeeds', async () => {
+  const {startSteppedPauseFunction,resumeSteppedPauseFunction}=await import('./portable-step-state.mjs')
+  const options={functionPort:true,settledAwait:true}
+  for(const computed of [false,true]){
+    const left=computed?"b['score']":"b.score"
+    const value=computed?"await pause('rhs')":"await pause('rhs') && null"
+    const source="export async function run(cell){try{const a={score:cell},b=a; delete a.score; "+left+" = "+value+
+      "; observe('score' in a); observe(a.score); await pause('after'); return a.score;}catch{return 99;}finally{observe(cell);}}"
+    const plan=clone(lowerPause(source,options))
+    const edge=startSteppedPauseFunction(plan,4)
+    assert.deepEqual(edge.checkpoint.heap.objects[0],{id:0,field:'score',present:false})
+    if(computed) assert.deepEqual(edge.checkpoint.frame.heapTarget,{id:0,key:'score'})
+    const reply={step:edge.step,kind:'resolve',value:7}
+    const forged=clone(edge.checkpoint)
+    forged.heap.objects[0]={id:0,field:'score',value:null}
+    assert.throws(()=>resumeSteppedPauseFunction(plan,forged,reply),/Outside/)
+    const after=resumeSteppedPauseFunction(plan,clone(edge.checkpoint),reply)
+    assert.equal(after.label,'after')
+    assert.deepEqual(after.checkpoint.heap.objects[0],{id:0,field:'score',value:computed?7:null})
+    const tape=[]
+    const native=async(cell)=>{
+      try{const a={score:cell},b=a;delete a.score
+        if(computed)b['score']=await Promise.resolve(7)
+        else b.score=await Promise.resolve(7)&&null
+        tape.push('score' in a,a.score);return a.score
+      }finally{tape.push(cell)}
+    }
+    assert.deepEqual(resumeSteppedPauseFunction(plan,clone(after.checkpoint),{step:after.step,kind:'resolve',value:1}),
+      {result:{kind:'return',value:await native(4)},observations:tape})
+    const rejected=stepExplicitState(plan,clone(edge.checkpoint),{step:edge.step,kind:'reject',value:'failure'}).state
+    assert.deepEqual(rejected.heap.objects[0],{id:0,field:'score',present:false})
+    assert.deepEqual(resumeSteppedPauseFunction(plan,clone(edge.checkpoint),{step:edge.step,kind:'reject',value:'failure'}),
+      {result:{kind:'return',value:99},observations:[4]})
+  }
+})
