@@ -12918,3 +12918,133 @@ test('bounded ordinary cross-calls project native results and separate internal 
     assert.deepEqual(recorded,['ordinary','alternate'])
   }finally{globalThis.fetch=saved}
 })
+
+test('owned live Array.values wire distinguishes holes from permanent exhaustion',async()=>{
+  const {lowerLiveArrayIterator:lower,beginLiveArrayIterator:begin,finishLiveArrayIterator:finish}=await load('live-array-wire/portable-array-spread.mjs')
+  const {emitTypeScriptModuleArtifact}=await load('live-array-wire/portable-ts.mjs')
+  const spread=await load('array-spread-wire/portable-array-spread.mjs'),map=await load('map-wire/portable-map.mjs')
+    const typed = `
+      import type { Slot } from "./types.js";
+      declare function pause(label: "length"): Promise<number>;
+      export async function run(): Promise<unknown[]> {
+        const source: Slot[] = [4, , 6], alias: Slot[] = source;
+        const it: ArrayIterator<Slot> = source.values();
+        const first = it.next().value;
+        const length: number = await pause("length");
+        alias.length = length;
+        alias.push(9);
+        const a = it.next(), b = it.next(), c = it.next();
+        alias.push(8);
+        const later = it.next();
+        return [first, a.value, a.done, b.value, b.done, c.value, c.done, later.value, later.done];
+      }`
+    const emit = source => {
+      const { entry, javascript } = copy(emitTypeScriptModuleArtifact({
+        './state.ts': 'export {};', './types.ts': 'export type Slot = number | undefined;', './entry.ts': source,
+      }).moduleArtifact)
+      assert.deepEqual(Object.keys(javascript), ['./entry.js'])
+      assert.match(javascript[entry], /const length = await pause\("length"\);/)
+      assert.doesNotMatch(javascript[entry], /import|Slot|ArrayIterator<|declare/)
+      return javascript[entry]
+    }
+
+  const artifact=lower(emit(typed)),alternate=lower(emit(typed.replace('alias.push(8)','alias.push(7)')))
+  assert.equal(alternate.format,artifact.format);assert.notDeepEqual(alternate,artifact)
+  const oldSpread=spread.lowerArraySpread(`export function run(){
+    const child={n:3};
+    const source=[,null,child],alias=source;
+    alias.push(child);
+    const copy=[...source];
+    child.n=7;
+    source[1]=8;
+    return [0 in source,0 in copy,copy[0]===undefined,copy[1]===null,source.length,copy.length,
+      copy[2]===copy[3],copy[2]===child,copy[2].n,source===copy,source[1],copy[1]];
+  }`)
+  const oldMap=map.lowerMap('export function run(){const m=new Map();m.set(-0,"zero");m.set("0","string");return [m.size,Array.from(m.keys())];}')
+  assert.throws(()=>lower(emit(typed.replace('source.values()','source.keys()'))),/Outside/)
+  const lanes=new Map([0,1,2,3,4].map(length=>['length-'+length,length])),live=new Map(),published=[]
+  let requests=0
+  class Endpoint extends RpcTarget{
+    open(owner,reader,plan,...extra){
+      assert.equal(extra.length,0,'no caller array or cursor authority')
+      assert(lanes.has(owner)&&reader===artifact.format&&!live.has(owner),'wrong live-array reader or owner')
+      assert.deepEqual(plan,artifact,'wrong registered array iterator artifact')
+      const frame=begin(plan),receipt={owner,reader,...frame.request}
+      live.set(owner,{frame,receipt})
+      return {first:frame.first,index:frame.index,done:frame.done,receipt}
+    }
+    resume(owner,receipt,...extra){
+      assert.equal(extra.length,0,'no caller resize or cursor state')
+      const held=live.get(owner)
+      assert(held?.receipt,'no owned array length request')
+      assert.deepEqual(receipt,held.receipt,'wrong live array permit')
+      const result=finish(artifact,held.frame,{id:held.receipt.id,value:lanes.get(owner)})
+      held.receipt=null
+      published.push(owner)
+      return result
+    }
+    old(reader,plan){
+      if(reader===oldSpread.format){
+        assert.deepEqual(plan,oldSpread)
+        return spread.runArraySpread(plan)
+      }
+      assert.equal(reader,oldMap.format)
+      assert.deepEqual(plan,oldMap)
+      return map.runMap(plan)
+    }
+  }
+  const native=async value=>{
+    let release,expected
+    const wait=new Promise(resolve=>{release=resolve})
+    const ref=async()=>{
+      const source=[4,,6],alias=source,it=source.values(),first=it.next().value
+      alias.length=await wait;alias.push(9)
+      const a=it.next(),b=it.next(),c=it.next()
+      alias.push(8)
+      const later=it.next()
+      return [first,a.value,a.done,b.value,b.done,c.value,c.done,later.value,later.done].map(slot=>slot===undefined?{kind:'undefined'}:slot)
+    }
+    const execution=ref().then(value=>{expected=value})
+    await Promise.resolve()
+    if(expected!==undefined)throw Error('Array result published before resize')
+    release(value)
+    await execution
+    return expected
+  }
+  const saved=globalThis.fetch,endpoint=new Endpoint()
+  globalThis.fetch=(url,init)=>{requests++;return newHttpBatchRpcResponse(new Request(url,init),endpoint)}
+  try{
+    const rpc=RPC(http('https://fixture.invalid/live-array-values-owned-pause'))
+    await assert.rejects(async()=>rpc.open('length-2',oldSpread.format,artifact),/wrong live-array reader or owner/)
+    await assert.rejects(async()=>rpc.open('length-2',artifact.format,alternate),/wrong registered array iterator artifact/)
+    await assert.rejects(async()=>rpc.open('length-2',artifact.format,artifact,{value:5}),/no caller array or cursor authority/)
+    const before=requests
+    const opened=await Promise.all([...lanes.keys()].map(owner=>rpc.open(owner,artifact.format,artifact))
+      .concat(rpc.old(oldSpread.format,oldSpread),rpc.old(oldMap.format,oldMap)))
+    assert.equal(requests-before,1)
+    assert.deepEqual(copy(opened.pop()),[2,[0,'0']])
+    assert.deepEqual(copy(opened.pop()),[false,true,true,true,4,4,true,true,7,false,8,null])
+    for(const edge of opened){
+      assert.deepEqual(copy([edge.first,edge.index,edge.done,edge.receipt.id,edge.receipt.label]),[4,1,false,0,'length'])
+      assert.deepEqual(Object.keys(edge).sort(),['done','first','index','receipt'])
+    }
+    const held=live.get('length-2').frame
+    assert.throws(()=>finish(artifact,{...held,index:0},{id:0,value:2}),/Outside/)
+    assert.throws(()=>finish(artifact,held,{id:0,value:5}),/Outside/)
+    await assert.rejects(async()=>rpc.resume('length-2',opened[1].receipt),/wrong live array permit/)
+    await assert.rejects(async()=>rpc.resume('length-2',{...opened[2].receipt,id:1}),/wrong live array permit/)
+    await assert.rejects(async()=>rpc.resume('length-2',opened[2].receipt,{value:4,index:0}),/no caller resize or cursor state/)
+    assert.deepEqual(published,[])
+    const output=await Promise.all(opened.map(({receipt})=>rpc.resume(receipt.owner,receipt)))
+    const {execFileSync}=await import('node:child_process')
+    const expected=JSON.parse(execFileSync('node',['--max-old-space-size=32','--input-type=module','-e',
+      'console.log(JSON.stringify(await Promise.all([0,1,2,3,4].map('+native.toString()+'))))'],
+      {timeout:2000,maxBuffer:8192,encoding:'utf8',env:{PATH:process.env.PATH}}))
+    assert.deepEqual(copy(output),expected)
+    const missing={kind:'undefined'}
+    assert.deepEqual(copy(output[2]),[4,missing,false,9,false,missing,true,missing,true])
+    assert.deepEqual(copy(output[4]),[4,missing,false,6,false,missing,false,9,false])
+    await assert.rejects(async()=>rpc.resume('length-2',opened[2].receipt),/no owned array length request/)
+    assert.deepEqual(published,[...lanes.keys()])
+  }finally{globalThis.fetch=saved}
+})

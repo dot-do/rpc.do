@@ -1643,3 +1643,16 @@ coordinates can substitute. The predecessor bounded recursive
 artifact and source map remain byte-identical, with the old/new
 reader results equal in the same batch. This is the bounded
 ordinary shape, not unrestricted call dispatch.
+
+### Live Array.values cursor across resize
+
+Exact `23c56c4` / `5cd088d` run all admitted compact lengths
+0–4 across the same receiver-owned pause. Native Node confirms
+that a hole yields tagged undefined with done false, while
+exhaustion persists after later growth. At length 4 the live
+cursor instead continues through expanded holes and sees the
+new value. Pre-resume observation includes only first/index/done
+and the owned permit, not a cursor object or table. Wrong or
+foreign receipts, stale authority, alternate artifact, unsupported
+source keys or length, and caller resize/state refuse. Older
+array spread and scalar Map profiles share the opening batch.

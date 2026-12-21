@@ -1642,3 +1642,7 @@ rpc	6d41610abe0c0928c2af8ec68f0d2509ac397c9a	experiments/durable-follow-up/bound
 rpc	6d41610abe0c0928c2af8ec68f0d2509ac397c9a	experiments/durable-follow-up/lexical-callable-fixtures/ordinary/entry.mjs	ordinary-call-wire/lexical-callable-fixtures/ordinary/entry.mjs
 rpc	6d41610abe0c0928c2af8ec68f0d2509ac397c9a	experiments/durable-follow-up/lexical-callable-fixtures/ordinary/side.mjs	ordinary-call-wire/lexical-callable-fixtures/ordinary/side.mjs
 rpc	6d41610abe0c0928c2af8ec68f0d2509ac397c9a	experiments/durable-follow-up/lexical-callable-fixtures/ordinary/native.mjs	ordinary-call-wire/lexical-callable-fixtures/ordinary/native.mjs
+rpc	23c56c4a8f2b8a6a417ea8b45918773ccea8c3a1	experiments/durable-follow-up/portable-array-spread.mjs	live-array-wire/portable-array-spread.mjs
+rpc	23c56c4a8f2b8a6a417ea8b45918773ccea8c3a1	experiments/durable-follow-up/portable-array-cursor.mjs	live-array-wire/portable-array-cursor.mjs
+rpc	5cd088d25fe5916293e5bc14aa30ebc10ff2d450	experiments/durable-follow-up/portable-ts.mjs	live-array-wire/portable-ts.mjs
+rpc	5cd088d25fe5916293e5bc14aa30ebc10ff2d450	experiments/durable-follow-up/portable-esm.mjs	live-array-wire/portable-esm.mjs
