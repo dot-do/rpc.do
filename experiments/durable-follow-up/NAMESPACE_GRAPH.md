@@ -732,3 +732,26 @@ and verifies both fields and the ordered writes. This does not implement
 nested namespaces (which would need bounded object-valued fields and
 nested allocation/reference paths), namespace/function/class merges, or
 the full TypeScript namespace grammar.
+
+The /3 successor models record-valued slots in the same private heap.
+A nested lexical IIFE may pass an existing child or use the same literal
+slot as a get-or-create fallback. Allocation occurs only for a missing or
+undefined own slot (the journal distinguishes them); reopening the slot
+accesses the same allocation. The runner does not run a generic
+truthiness check against other scalar values: encounters outside the
+record-or-undefined domain are rejected. Scalar projections may cross
+one or two child references and can never return a reference themselves.
+Child identities in replay are inert sequential allocation numbers, not
+handles or restart authority. Source nesting, opcount, field and run
+allocation counts are bounded. Exported record cells remain scoped to
+the graph; owned writes are possible only in the defining module.
+
+The `tree` fixture uses distinct initially equal children and mutates
+one after reopening it. The `nestedmerge/{typed,emitted}` fixture feeds
+unchanged checked TypeScript 5.9.3 output (same pinned frontend as /1)
+to one model graph. Its emitted block-local temporary is accepted only
+when initialized as part of the child call argument and proven unused
+elsewhere in the supported grammar; this is not general let or
+assignment lowering. Both outer declarations reuse one Inner allocation
+and the importer sees both fields. No arbitrary object graph, prototypes,
+callable merged objects, computed reference paths or host authority.

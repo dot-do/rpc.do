@@ -1,6 +1,7 @@
 import ts from 'typescript'
 
 export const ownedRecordGraphFormat = 'portable-esm-owned-record/1'
+export const ownedRecordNestedGraphFormat = 'portable-esm-owned-record/3'
 export const ownedRecordAliasGraphFormat = 'portable-esm-owned-record/2'
 export const ownedRecordName = name => typeof name === 'string' && /^[A-Za-z][A-Za-z0-9]{0,23}$/.test(name) &&
   !['observe', 'pause', 'arguments', 'eval', 'undefined'].includes(name)
@@ -37,11 +38,12 @@ function member(node) {
 export function validOwnedScalarLiteral(op) {
   return tuple(op, 2) && (op[0] === 'number' && validNumber(op[1]) || op[0] === 'owned-string' && validString(op[1]))
 }
-export function validOwnedProgram(body) {
+export function validOwnedProgram(body, nested = false) {
   let nodes = 0
   function valid(node, depth = 0, definite = false) {
     if (depth > 3 || ++nodes > 32 || !Array.isArray(node)) return false
     if (validOwnedScalarLiteral(node)) return true
+    if (nested && tuple(node, 1) && node[0] === 'owned-undefined') return !definite
     // A property read can be absent; do not let that value introduce
     // implicit ToPropertyKey coercion. A nested assignment can be a key
     // only if its result is structurally known to be a bounded scalar.
@@ -49,20 +51,47 @@ export function validOwnedProgram(body) {
     return node[0] === 'set' && tuple(node, 3) && valid(node[1], depth + 1, true) &&
       valid(node[2], depth + 1, definite)
   }
-  return Array.isArray(body) && body.length >= 1 && body.length <= 8 && Array.from(body).every(row =>
-    Array.isArray(row) && (row[0] === 'set' ? valid(row) : tuple(row, 2) && row[0] === 'note' && valid(row[1])))
+  function statements(body, depth) {
+    return Array.isArray(body) && body.length >= 1 && body.length <= 8 && Array.from(body).every(row =>
+      Array.isArray(row) && (row[0] === 'set' ? valid(row) : row[0] === 'child'
+        ? nested && depth < 2 && ++nodes <= 32 && tuple(row, 4) && ownedRecordKey(row[1]) &&
+          ['existing', 'ensure'].includes(row[2]) && statements(row[3], depth + 1)
+        : tuple(row, 2) && row[0] === 'note' && valid(row[1])))
+  }
+  return statements(body, 0)
 }
-function lowerIife(expression) {
+function lowerIife(expression, nested = false, parent = null, depth = 0) {
   if (!plainCall(expression)) return null
   const fn = unwrap(expression.expression)
   if (!(ts.isFunctionExpression(fn) || ts.isArrowFunction(fn))) return null
+  check(depth <= 2, 'Owned child nesting exceeds depth')
   check(!fn.name && !fn.asteriskToken && !fn.modifiers?.length && !fn.typeParameters && !fn.type &&
     fn.parameters.length === 1 && ts.isBlock(fn.body) && expression.arguments.length === 1, 'Invalid owned lexical record call')
   const [parameter] = fn.parameters, alias = identifier(parameter.name)
   check(!parameter.modifiers?.length && !parameter.dotDotDotToken && !parameter.questionToken && !parameter.initializer && !parameter.type)
   const supplied = expression.arguments[0]
-  let binding, mode
-  if (ts.isIdentifier(supplied)) {
+  let binding, mode, childKey
+  const literalMember = (node, owner) => {
+    const ref = member(node)
+    const key = ref && (Array.isArray(ref[1]) ? ref[1] : literal(ref[1]))
+    return ref?.[0] === owner && key && ownedRecordKey(key[1]) ? key[1] : undefined
+  }
+  if (parent) {
+    const implicit = ts.isBinaryExpression(supplied) && supplied.operatorToken.kind === ts.SyntaxKind.EqualsToken
+    if (implicit) check(parent.local && named(supplied.left, parent.local) && !parent.used, 'Invalid nested lexical temporary')
+    const argument = implicit ? supplied.right : supplied
+    const ensure = ts.isBinaryExpression(argument) && argument.operatorToken.kind === ts.SyntaxKind.BarBarToken
+    if (ensure) {
+      childKey = literalMember(argument.left, parent.alias)
+      const fallback = unwrap(argument.right)
+      check(ts.isBinaryExpression(fallback) && fallback.operatorToken.kind === ts.SyntaxKind.EqualsToken &&
+        emptyObject(fallback.right) && String(literalMember(fallback.left, parent.alias)) === String(childKey),
+      'Invalid owned child fallback')
+    } else childKey = literalMember(argument, parent.alias)
+    check(childKey !== undefined, 'Invalid owned child path')
+    if (implicit) parent.used = true
+    mode = ensure ? 'ensure' : 'existing'
+  } else if (ts.isIdentifier(supplied)) {
     binding = identifier(supplied)
     mode = 'existing'
   } else {
@@ -84,6 +113,7 @@ function lowerIife(expression) {
     check(depth <= 3, 'Owned record expression exceeds depth')
     const scalar = literal(node)
     if (scalar) return scalar[0] === 'string' ? ['owned-string', scalar[1]] : scalar
+    if (nested && named(node, 'undefined')) return ['owned-undefined']
     if (ts.isBinaryExpression(node) && node.operatorToken.kind === ts.SyntaxKind.EqualsToken) {
       const ref = member(node.left)
       check(ref?.[0] === alias, 'Record mutation must target the lexical argument')
@@ -93,15 +123,42 @@ function lowerIife(expression) {
     check(ref?.[0] === alias, 'Record expression must be scoped to the lexical argument')
     return ['get', key(ref[1], depth)]
   }
-  const body = fn.body.statements.map(stmt => {
+  const context = { alias, local: null, used: false }
+  const body = fn.body.statements.flatMap((stmt, i) => {
+    if (nested && i === 0 && ts.isVariableStatement(stmt)) {
+      const list = stmt.declarationList, [d] = list.declarations
+      check(!stmt.modifiers?.length && (list.flags & ts.NodeFlags.BlockScoped) === ts.NodeFlags.Let && list.declarations.length === 1 &&
+        !d.initializer && !d.type && !d.exclamationToken, 'Invalid nested lexical temporary declaration')
+      context.local = identifier(d.name)
+      check(context.local !== alias, 'Nested lexical temporary shadows parent')
+      return []
+    }
     check(ts.isExpressionStatement(stmt), 'Unsupported owned lexical record statement')
     const e = stmt.expression
-    return plainCall(e) && named(e.expression, 'observe') && e.arguments.length === 1 ? ['note', lower(e.arguments[0])] : lower(e)
+    const child = nested ? lowerIife(e, true, context, depth + 1) : null
+    if (child) return [child]
+    return [plainCall(e) && named(e.expression, 'observe') && e.arguments.length === 1 ? ['note', lower(e.arguments[0])] : lower(e)]
   })
-  check(validOwnedProgram(body), 'Invalid bounded owned record program')
-  return ['owned-record-iife', binding, mode, body]
+  check(!context.local || context.used, 'Unused nested lexical temporary')
+  check(validOwnedProgram(body, nested), 'Invalid bounded owned record program')
+  return parent ? ['child', childKey, mode, body] : ['owned-record-iife', binding, mode, body]
 }
-function projection(node) {
+export const ownedRecordPath = steps => Array.isArray(steps) && (tuple(steps, 2) || tuple(steps, 3)) &&
+  steps.every(ownedRecordKey)
+
+function projection(node, nested = false) {
+  if (nested && node) {
+    let cursor = node
+    const keys = []
+    while (ts.isPropertyAccessExpression(cursor) || ts.isElementAccessExpression(cursor)) {
+      check(keys.length < 3 && !cursor.questionDotToken, 'Invalid owned nested path')
+      const key = ts.isPropertyAccessExpression(cursor) ? cursor.name.text : literal(cursor.argumentExpression)?.[1]
+      check(ownedRecordKey(key), 'Invalid owned nested key')
+      keys.unshift(key)
+      cursor = cursor.expression
+    }
+    if (keys.length > 1) return ['owned-path', identifier(cursor), keys]
+  }
   const scalar = literal(node)
   if (scalar) return scalar[0] === 'string' ? ['owned-string', scalar[1]] : scalar
   if (node && ts.isIdentifier(node)) return ['binding', identifier(node)]
@@ -113,7 +170,8 @@ function projection(node) {
 
 // AST-only front end. This consumes ordinary emitted JS as-is. The subset
 // is an owned-record capability, not a recognizer for enum names or maps.
-export function compileOwnedRecordGraph(sources, entry, aliases = false) {
+export function compileOwnedRecordGraph(sources, entry, mode = false) {
+  const nested = mode === 'nested', aliases = nested || mode === 'aliases'
   const entries = Object.entries(sources)
   check(path(entry) && entries.length > 0 && entries.length <= 8, 'Invalid owned record modules')
   const modules = entries.map(([url, source]) => {
@@ -155,55 +213,93 @@ export function compileOwnedRecordGraph(sources, entry, aliases = false) {
           } else if (aliases && flags === ts.NodeFlags.Const && ts.isIdentifier(init ?? decl) && recordNames.has(init.text)) {
             recordNames.add(name)
             steps.push(['owned-record-alias', name, init.text])
-          } else steps.push(['init', name, projection(init)])
+          } else steps.push(['init', name, projection(init, nested)])
         }
       } else {
         check(ts.isExpressionStatement(stmt), 'Unsupported owned record module statement')
         const expr = stmt.expression
-        const iife = lowerIife(expr)
+        const iife = lowerIife(expr, nested)
         if (iife) steps.push(iife)
         else if (plainCall(expr) && named(expr.expression, 'observe') && expr.arguments.length === 1)
-          steps.push(['observe', projection(expr.arguments[0])])
+          steps.push(['observe', projection(expr.arguments[0], nested)])
         else {
           check(ts.isBinaryExpression(expr) && expr.operatorToken.kind === ts.SyntaxKind.EqualsToken)
-          steps.push(['write', identifier(expr.left), projection(expr.right)])
+          steps.push(['write', identifier(expr.left), projection(expr.right, nested)])
         }
       }
     }
     return { url, imports, bindings, steps, exports, requests, namespaceImports, effectImports }
   })
-  return { format: aliases ? ownedRecordAliasGraphFormat : ownedRecordGraphFormat, entry, modules }
+  return { format: nested ? ownedRecordNestedGraphFormat : aliases ? ownedRecordAliasGraphFormat : ownedRecordGraphFormat, entry, modules }
 }
 
 export function createOwnedRecordHeap() {
   const storage = new WeakMap()
   const isHandle = handle => storage.has(handle)
-  const make = () => { const ref = Object.freeze({}); storage.set(ref, new Map()); return ref }
+  let count = 0
+  const identity = new WeakMap()
+  const make = () => { if (count >= 8192) throw Error('Owned allocation limit exceeded'); const ref = Object.freeze({}); storage.set(ref, new Map()); identity.set(ref, ++count); return ref }
   function fields(ref) {
     const object = storage.get(ref)
     if (!object) throw new TypeError('Invalid owned record reference')
     return object
   }
-  function read(ref, key) {
+  function lookup(ref, key) {
     if (!ownedRecordKey(key)) throw new TypeError('Invalid owned record key')
     return fields(ref).get(String(key))
   }
-  function execute(ref, body, note, write) {
-    check(validOwnedProgram(body), 'Invalid bounded owned record program')
-    const record = fields(ref)
-    function evaluate([op, a, b]) {
-      if (op === 'number' || op === 'owned-string') return a
-      if (op === 'get') return read(ref, evaluate(a))
-      const raw = evaluate(a)
-      if (!ownedRecordKey(raw)) throw new TypeError('Invalid owned record key')
-      const key = String(raw), value = evaluate(b)
+  function read(ref, key) {
+    const value = lookup(ref, key)
+    if (isHandle(value)) throw new TypeError('Owned record cannot be observed as scalar')
+    return value
+  }
+  function path(ref, steps) {
+    check(ownedRecordPath(steps), 'Invalid owned nested path')
+    for (const key of steps.slice(0, -1)) ref = lookup(ref, key)
+    return read(ref, steps.at(-1))
+  }
+  function execute(ref, body, note, write, nested = false) {
+    check(validOwnedProgram(body, nested), 'Invalid bounded owned record program')
+    function put(ref, key, value) {
+      const record = fields(ref)
       if (record.size >= 24 && !record.has(key)) throw Error('Owned record limit exceeded')
       record.set(key, value)
-      write(key, value)
+    }
+    function evaluate(ref, [op, a, b], prefix) {
+      if (op === 'owned-undefined') return undefined
+      if (op === 'number' || op === 'owned-string') return a
+      if (op === 'get') return read(ref, evaluate(ref, a, prefix))
+      const raw = evaluate(ref, a, prefix)
+      if (!ownedRecordKey(raw)) throw new TypeError('Invalid owned record key')
+      const key = String(raw), value = evaluate(ref, b, prefix)
+      put(ref, key, value)
+      write(key, value, prefix)
       return value
     }
-    for (const row of body) if (row[0] === 'note') note(evaluate(row[1])); else evaluate(row)
+    function run(ref, body, prefix) {
+      for (const row of body) {
+        const [op, field, mode, childBody] = row
+        if (op === 'note') note(evaluate(ref, field, prefix))
+        else if (op === 'child') {
+          const key = String(field)
+          let child = lookup(ref, key)
+          if (mode === 'ensure' && child === undefined) {
+            const present = fields(ref).has(key)
+            child = make()
+            put(ref, key, child)
+            write(key, undefined, prefix, { kind: 'owned-child', id: identity.get(child), replaced: present ? 'undefined' : 'missing' })
+          }
+          if (!isHandle(child)) throw new TypeError('Owned child must reference a private allocation')
+          run(child, childBody, [...prefix, key])
+        } else evaluate(ref, row, prefix)
+      }
+    }
+    run(ref, body, [])
   }
-  return { make, isHandle, read, execute, inspect: ref => [...fields(ref)].map(([key, value]) =>
-    [key, value === undefined ? { kind: 'undefined' } : { kind: typeof value, value }]) }
+  function inspect(ref) {
+    return [...fields(ref)].map(([key, value]) => [key, isHandle(value)
+      ? { kind: 'owned-child', id: identity.get(value), fields: inspect(value) }
+      : value === undefined ? { kind: 'undefined' } : { kind: typeof value, value }])
+  }
+  return { make, isHandle, read, path, execute, inspect }
 }

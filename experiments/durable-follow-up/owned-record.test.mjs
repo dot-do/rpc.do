@@ -118,3 +118,54 @@ test('private lexical aliases share allocation across calls; independent records
   assert.throws(() => compile(source + '\nobserve(alias)'), /Invalid module operand/)
   assert.throws(() => compile(source.replace('const alias', 'let alias')), /Invalid module operand/)
 })
+
+test('nested lexical record paths reuse children without escaping private references', async () => {
+  const base = new URL('./lexical-callable-fixtures/owned-record/', import.meta.url)
+  const entry = './entry.mjs'
+  const port = { exportRead: { module: entry, export: 'latest', type: 'number', cell: entry + ':latest' } }
+  const compile = sources => lowerLinkedModuleEnvelope(compileStaticGraph(sources, entry, { ownedRecords: 'nested' }))
+  class Endpoint extends RpcTarget {
+    run(request, options) { return runLinkedModuleDispatch(request, options) }
+  }
+  const saved = globalThis.fetch
+  globalThis.fetch = (url, init) => {
+    assert.equal(String(url), 'https://fixture.invalid/owned-record')
+    return newHttpBatchRpcResponse(new Request(url, init), new Endpoint())
+  }
+  try {
+    for (const [dir, control, owners, allocated, observed, latest] of [
+      ['tree', 'tree', [entry], [['left', 'missing'], ['right', 'undefined']],
+        [{ kind: 'undefined' }, { kind: 'undefined' }, 7, 7, 11], 11],
+      ['nestedmerge/emitted', 'nestedmerge', [entry, './state.mjs'], [['Inner', 'missing']], [7, 11], 7],
+    ]) {
+      const sources = Object.fromEntries(owners.map(m => [m, readFileSync(new URL(dir + '/' + m.slice(2), base), 'utf8')]))
+      const envelope = compile(sources), descriptor = describeLinkedModuleCapability(envelope)
+      assert.equal(descriptor.capability, 'portable-linked-module-owned-record/3')
+      const stepper = createLinkedModuleStepper(envelope, port), records = []
+      for (let step; (step = stepper.step());) records.push(step)
+      const actual = stepper.result()
+      const native = JSON.parse(execFileSync('node', ['--max-old-space-size=32',
+        fileURLToPath(new URL('native/' + control + '.mjs', base))],
+        { timeout: 2000, maxBuffer: 8192, env: { PATH: process.env.PATH } }))
+      assert.deepEqual(native, { observed, latest })
+      assert.deepEqual({ observed: actual.trace.map(([, v]) => v), latest: actual.output.value }, native)
+      const allocs = records.flatMap(r => r.signals.filter(s => s.value?.kind === 'owned-child'))
+      assert.deepEqual(allocs.map(s => [s.key, s.value.replaced]), allocated)
+      assert.equal(new Set(allocs.map(s => s.value.id)).size, allocated.length)
+      assert.deepEqual(replayLinkedModulePrefix(envelope, { format: linkedReplayWitnessFormat, envelope,
+        prefix: JSON.parse(JSON.stringify(records)) }, port).result, actual)
+      const corrupt = JSON.parse(JSON.stringify(records))
+      corrupt.flatMap(step => step.signals).find(signal => signal.value?.kind === 'owned-child').value.id += 500
+      assert.throws(() => replayLinkedModulePrefix(envelope, { format: linkedReplayWitnessFormat, envelope,
+        prefix: corrupt }, port), /replay|prefix|witness/i)
+      assert.deepEqual(await RPC(http('https://fixture.invalid/owned-record')).run({ descriptor, envelope }, port), actual)
+      const forged = structuredClone(envelope)
+      forged.modules.find(m => m.url === entry).steps.find(s => s[0] === 'init')[2][2][1] = '__proto__'
+      assert.throws(() => createLinkedModuleStepper(forged, port), /Invalid linked owned nested projection/)
+      assert.throws(() => createLinkedModuleStepper({ ...envelope, format: 'portable-linked-module-owned-record/2' }), /Invalid linked owned lexical record call|Invalid observe|Invalid linked operand/)
+    }
+    const envelope = compile({ [entry]: 'const root={}; (o=>{ (c=>{c.v=1;})(o.child||(o.child={})); })(root); observe(root.child);' })
+    const stepper = createLinkedModuleStepper(envelope)
+    assert.throws(() => { while (stepper.step()); stepper.result() }, /Owned record cannot be observed as scalar/)
+  } finally { globalThis.fetch = saved }
+})
