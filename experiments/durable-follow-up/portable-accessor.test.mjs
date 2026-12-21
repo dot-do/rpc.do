@@ -42,3 +42,26 @@ test('own getter precedes await, pinned reference writes only after successful R
  assert.equal(read,false)
  assert.throws(()=>lowerAccessor(source.replace('return this.v','return outside()')),/Outside/)
 })
+
+test('logical compound accessor reads once, short circuits and preserves nullable scalar values',async()=>{
+ for(const [op,value] of [['??=',false],['??=',0],['??=',null],['||=',false],['||=',7],['&&=',false],['&&=',7]]){
+  const plan=lowerAccessor(source.replace('v:4','v:'+String(value)).replace('+=',op))
+  const trace=[]
+  const obj={v:value,get p(){trace.push('get');return this.v},set p(n){trace.push('set');this.v=n}}
+  const pause=async()=>{trace.push('rhs');return false}
+  if(op==='??=')obj.p??=await pause()
+  if(op==='||=')obj.p||=await pause()
+  if(op==='&&=')obj.p&&=await pause()
+  const first=beginAccessor(plan,false)
+  const actual=first.request?finishAccessor(plan,JSON.parse(JSON.stringify(first)),{id:0,value:false}):first
+  assert.deepEqual({result:actual.result,trace:actual.trace},{result:obj.v,trace})
+  if(!first.request)assert.throws(()=>finishAccessor(plan,first,{id:0,value:false}),/Outside/)
+  if(first.request){
+    const refused=finishAccessor(plan,first,{id:0,reject:42})
+    assert.equal(refused.result,42)
+    assert.deepEqual(refused.trace,['get','rhs'])
+    assert.equal(refused.heap[0].v,value)
+  }
+  assert.deepEqual(beginAccessor(plan,true).trace,['get'])
+ }
+})
