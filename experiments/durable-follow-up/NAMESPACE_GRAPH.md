@@ -1182,3 +1182,19 @@ from exhaustion, and leave the input and its length untouched. No new
 wire commands or source authority.
 The relevant language operation is
 [IteratorBindingInitialization](https://tc39.es/ecma262/2026/multipage/ecmascript-language-statements-and-declarations.html#sec-runtime-semantics-iteratorbindinginitialization).
+
+The optional `ownedRecords: 'array-for-of'` profile (`/25`) runs
+`for (const value of ownedArray)` with the same admitted private Array
+cursor as spread and destructuring. The cursor rereads length before
+each visit and reads the current indexed value, not a snapshot. One
+fresh immutable lexical value is scoped to each body run. Bounded
+blocks admit observation, owned-array data assignment (the existing
+Set path), strict-equality branch, and unlabelled break/continue
+(using ordinary Completion tags). Body execution precedes the next
+cursor advance; break does not fetch a later slot. Native controls
+include alias write to an upcoming index, shrink to stop earlier,
+growth with a new hole/value, actual break, and zero iterations.
+A bounded syntax check and the 16-element array cap bound execution.
+No nested loops, user-defined iterator, observable IteratorClose,
+async iteration, arbitrary body execution or host authority enters via
+this profile. See [ForIn/OfBodyEvaluation](https://tc39.es/ecma262/2026/multipage/ecmascript-language-statements-and-declarations.html#sec-runtime-semantics-forin-div-ofbodyevaluation-lhs-stmt-iteratorrecord-iterationkind-lhskind-labelset).

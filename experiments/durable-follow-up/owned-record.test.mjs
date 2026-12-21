@@ -1441,3 +1441,44 @@ test('array patterns share the owned cursor, lazy defaults, scalar init and dens
     assert.deepEqual(await RPC(http('https://fixture.invalid/owned-record')).run({ descriptor, envelope }, port), actual)
   } finally { globalThis.fetch = saved }
 })
+
+test('owned for-of drives the live Array cursor through guarded Set and ordinary break/continue completions', async () => {
+  const base = new URL('./lexical-callable-fixtures/owned-record/', import.meta.url), entry = './entry.mjs'
+  const port = { exportRead: { module: entry, export: 'latest', type: 'number', cell: entry + ':latest' } }
+  const compile = source => lowerLinkedModuleEnvelope(compileStaticGraph({ [entry]: source }, entry, { ownedRecords: 'array-for-of' }))
+  const envelope = compile(readFileSync(new URL('array-for-of/entry.mjs', base), 'utf8'))
+  const descriptor = describeLinkedModuleCapability(envelope), stepper = createLinkedModuleStepper(envelope, port), records = []
+  assert.equal(descriptor.capability, 'portable-linked-module-owned-record/25')
+  for (let step; (step = stepper.step());) records.push(step)
+  const actual = stepper.result(), u = {kind:'undefined'}
+  const native = JSON.parse(execFileSync('node', ['--max-old-space-size=32', fileURLToPath(new URL('native/array-for-of.mjs', base))],
+    { timeout: 2000, maxBuffer: 8192, env: { PATH: process.env.PATH } }))
+  assert.deepEqual(native, { trace:[8,3,3,0,u,4,6,u,10], latest:8 })
+  assert.deepEqual({trace:actual.trace.map(([,v])=>v),latest:actual.output.value}, native)
+  const signals = records.flatMap(r=>r.signals)
+  assert.deepEqual(signals.filter(s=>s.kind==='owned-for-of-next').map(s=>[s.cell,s.index,s.value.kind==='undefined'?u:s.value.value]),
+    [[entry+':alias',0,1],[entry+':alias',1,8],[entry+':alias',2,3],
+     [entry+':sparse',0,0],[entry+':sparse',1,u],[entry+':sparse',2,5],
+     [entry+':growing',0,6],[entry+':growing',1,u],[entry+':growing',2,10]])
+  assert.deepEqual(signals.filter(s=>s.kind==='owned-for-of-complete').map(s=>s.result), ['exhausted','break','exhausted','exhausted'])
+  assert.deepEqual(replayLinkedModulePrefix(envelope, { format: linkedReplayWitnessFormat, envelope,
+    prefix: JSON.parse(JSON.stringify(records)) }, port).result, actual)
+  const wrong = structuredClone(envelope)
+  wrong.format = 'portable-linked-module-owned-record/24'
+  assert.throws(() => createLinkedModuleStepper(wrong, port), /Unsupported|Invalid/)
+  assert.throws(() => compile('const a={};for (const x of a) observe(x);'), /Invalid owned for-of operands/)
+  assert.throws(() => compile('const a=[1];for (const x of a) observe(x.y);'), /Expected owned for-of scalar expression/)
+  assert.throws(() => compile('const a=[1];for (const a of a) observe(a);'), /Owned for-of head does not admit lexical TDZ shadowing/)
+  const forged = structuredClone(envelope)
+  forged.modules[0].steps.find(s=>s[0]==='owned-for-of')[2][0][3][0][1] = entry+':latest'
+  assert.throws(() => createLinkedModuleStepper(forged, port), /Invalid linked owned for-of operands/)
+  class Endpoint extends RpcTarget { run(request, options) { return runLinkedModuleDispatch(request, options) } }
+  const saved = globalThis.fetch
+  globalThis.fetch = (url, init) => {
+    assert.equal(String(url), 'https://fixture.invalid/owned-record')
+    return newHttpBatchRpcResponse(new Request(url, init), new Endpoint())
+  }
+  try {
+    assert.deepEqual(await RPC(http('https://fixture.invalid/owned-record')).run({ descriptor, envelope }, port), actual)
+  } finally { globalThis.fetch = saved }
+})
