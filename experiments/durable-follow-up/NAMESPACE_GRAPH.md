@@ -1902,3 +1902,12 @@ opposite infinities. The already negotiated /11 still admits only the
 negative-zero special payload. Ordinals and owned Error identity remain
 independent of the exact Number tag. Neither profile admits raw
 non-finite numbers, new caller receipts or ambient execution.
+
+The /13 ground catch profile also carries authored bounded strings and
+decimal BigInt literals. Strings use the same well-formed UTF-16/64-code-unit
+check as ordinary scalar function results and pass through as string data
+without normalization or specifier resolution. BigInt uses Scalar/4's
+canonical decimal tag (up to 48 digits); runtime equality compares the
+decoded BigInt, never an intermediate Number. No arithmetic, constructor
+call, arbitrary coercion, or public object handle is admitted. /12 still
+rejects these new payloads.

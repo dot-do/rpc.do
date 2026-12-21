@@ -1,3 +1,4 @@
+import { boundedScalarString } from './ground-scalar-tag.mjs'
 import { withUndefinedBindingDefault } from './undefined-default.mjs'
 import { normalCompletion, returnCompletion, throwCompletion, completeFinally, selectCatchValue, controlCompletion } from './language-completion.mjs'
 import { closureNumber, closureArgumentName } from './closure-transition.mjs'
@@ -80,17 +81,7 @@ export function normalizeOrdinaryBody(b) {
 }
 
 export const boundedBigIntDecimal = value => typeof value === 'string' && value.trim() === value && /^(0|[1-9][0-9]{0,23})$/.test(value)
-export function boundedScalarString(value) {
-  if (typeof value !== 'string' || value.length > 64) return false
-  for (let i = 0; i < value.length; i++) {
-    const unit = value.charCodeAt(i)
-    if (unit >= 0xd800 && unit <= 0xdbff) {
-      const low = value.charCodeAt(++i)
-      if (!(low >= 0xdc00 && low <= 0xdfff)) return false
-    } else if (unit >= 0xdc00 && unit <= 0xdfff) return false
-  }
-  return true
-}
+export { boundedScalarString } from './ground-scalar-tag.mjs'
 function isCountedLoopBody(node, guards = 0) {
   return Array.isArray(node) && (node[0] === 'set' || guards < 2 && node[0] === 'choose' &&
     Array.isArray(node[2]) && node[2][0] === 'loop-control' && isCountedLoopBody(node[3], guards + 1))

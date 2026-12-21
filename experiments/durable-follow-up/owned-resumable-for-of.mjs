@@ -3,6 +3,8 @@ import { ownedErrorReference, validOwnedErrorDescriptor } from './owned-error-va
 import { completeFinally, normalCompletion, selectCatchBinding, selectCatchValue, throwCompletion } from './language-completion.mjs'
 import { runOwnedForOfBody } from './owned-for-of.mjs'
 
+export const loopGroundCatchGraphFormat='portable-esm-owned-array-continuation/13'
+export const loopGroundCatchEnvelopeFormat='portable-linked-module-owned-array-continuation/13'
 export const loopSpecialCatchGraphFormat='portable-esm-owned-array-continuation/12'
 export const loopSpecialCatchEnvelopeFormat='portable-linked-module-owned-array-continuation/12'
 export const loopExactCatchGraphFormat='portable-esm-owned-array-continuation/11'
@@ -38,7 +40,7 @@ export function describeOwnedResumableForOf(entry,modules,linked=false,hasCleanu
   const m=modules[0]
   if(m?.url!==entry||!Array.isArray(m.steps)||m.steps.length>12||!Array.isArray(m.exports)||
     ![m.requests,linked?m.aliases:m.imports,linked?m.namespaces:m.namespaceImports].every(xs=>Array.isArray(xs)&&!xs.length)||
-    !linked&&(!Array.isArray(m.bindings)||m.bindings.some(b=>['Promise','observe',...(withErrors?['TypeError','Error']:[]),...(mixed?['undefined']:[]),...(exact?['Object']:[]),...(exact==='special'?['NaN','Infinity']:[])].includes(b?.[0]))||m.exports.length||m.effectImports?.length))return null
+    !linked&&(!Array.isArray(m.bindings)||m.bindings.some(b=>['Promise','observe',...(withErrors?['TypeError','Error']:[]),...(mixed?['undefined']:[]),...(exact?['Object']:[]),...(['special','ground'].includes(exact)?['NaN','Infinity']:[])].includes(b?.[0]))||m.exports.length||m.effectImports?.length))return null
   let array,arrayLen,loopIndex,bodySite,cleanupSite,innerCleanupSite,catchSite,scalarCell,statements=0,cleanupStatements=0,innerStatements=0,catchStatements=0
   const idTag=linked?'cell':'binding', errorCells=new Set()
   let errorAwaits=0,primitiveAwaits=0
@@ -95,7 +97,7 @@ export function describeOwnedResumableForOf(entry,modules,linked=false,hasCleanu
       if(!tuple(op,withErrors?9:hasCatch?8:nestedCleanup?7:awaitCleanup?6:hasCleanup?5:4)||loopIndex!==undefined||typeof a!=='string'||a!==array||c!==arrayLen||
         !validBlock(b)||bodySite===undefined||hasCleanup&&(!validBlock(op[4],0,true)||!cleanupStatements||statements-cleanupStatements>16)||awaitCleanup&&(cleanupSite===undefined||op[5]!==arrayLen*(awaitInner||awaitCatch?3:2))||
         nestedCleanup&&(!validBlock(op[6],0,'inner')||!innerStatements)||awaitInner&&innerCleanupSite===undefined||
-        hasCatch&&(op[6]!==null||!validBlock(op[7],0,'catch')||!catchStatements)||awaitCatch&&catchSite===undefined||withErrors&&(op[8]!==(exact==='special'?'special-completion':exact?'exact-completion':mixed?'mixed-completion':'owned-error')||!errorAwaits||mixed&&!primitiveAwaits))return null
+        hasCatch&&(op[6]!==null||!validBlock(op[7],0,'catch')||!catchStatements)||awaitCatch&&catchSite===undefined||withErrors&&(op[8]!==(exact==='ground'?'ground-completion':exact==='special'?'special-completion':exact?'exact-completion':mixed?'mixed-completion':'owned-error')||!errorAwaits||mixed&&!primitiveAwaits))return null
       loopIndex=pc
     }else if(tag==='owned-loop-array-read'){
       if(!tuple(op,4)||loopIndex===undefined||scalarCell||typeof a!=='string'||a===array||errorCells.has(a)||b!==array||!number(c)||c>=arrayLen)return null

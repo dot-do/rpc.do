@@ -3264,3 +3264,67 @@ test('ground Scalar/4 tag preserves non-finite Number values through awaited cat
     }
   }finally{globalThis.fetch=saved}
 })
+
+test('ground Scalar/4 BigInt and exact string throws survive awaited lexical catch',async()=>{
+  const base=new URL('./lexical-callable-fixtures/owned-record/array-loop-ground-completion/',import.meta.url),entry='./entry.mjs'
+  const compile=code=>lowerLinkedModuleEnvelope(compileStaticGraph({[entry]:code},entry,{ownedRecords:'owned-ground-catch'}))
+  class Endpoint extends RpcTarget {run(request,options){return runLinkedModuleDispatch(request,options)}}
+  const saved=globalThis.fetch
+  globalThis.fetch=(url,init)=>{
+    assert.equal(String(url),'https://fixture.invalid/owned-ground-catch')
+    return newHttpBatchRpcResponse(new Request(url,init),new Endpoint())
+  }
+  try{
+    const bigint=value=>({kind:'bigint',value})
+    for(const [fixture,expected] of [['bigint',bigint('9007199254740993')],['bigint-cross',bigint('7')],['string-cross','7'],['unicode','é😀'],['specifier','../fixture.mjs']]){
+      const code=readFileSync(new URL(fixture+'/emitted/entry.mjs',base),'utf8')
+      const options={strict:true,types:[],lib:['lib.es2022.d.ts'],libReplacement:false,target:ts.ScriptTarget.ES2022,
+        module:ts.ModuleKind.ESNext,moduleResolution:ts.ModuleResolutionKind.Bundler,verbatimModuleSyntax:true,erasableSyntaxOnly:true,
+        isolatedModules:true,sourceMap:true,inlineSources:true,noEmitOnError:true}
+      const program=ts.createProgram([fileURLToPath(new URL(fixture+'/typed/entry.mts',base))],options)
+      assert.equal(ts.version,'5.9.3')
+      assert.deepEqual(ts.getPreEmitDiagnostics(program),[])
+      let js
+      assert.equal(program.emit(undefined,(file,data)=>{if(file.endsWith('.mjs'))js=data}).emitSkipped,false)
+      assert.equal(js,code)
+      const envelope=compile(code),descriptor=describeLinkedModuleCapability(envelope),shape=descriptor.ownedComposition
+      assert.equal(descriptor.capability,'portable-linked-module-owned-array-continuation/13')
+      assert.equal(shape.exactCompletion,'ground')
+      const native=JSON.parse(execFileSync('node',['--max-old-space-size=32',fileURLToPath(new URL('native.mjs',base)),fixture],
+        {timeout:2000,maxBuffer:8192,env:{PATH:process.env.PATH}}))
+      assert.deepEqual(native.trace,[5,'pulse-1','pulse-2',61,62,70,'pulse-3',71])
+      assert.deepEqual(native.rejection,expected)
+      const port={exportRead:{module:entry,export:'latest',cell:entry+':latest',type:'number'}}
+      const machine=createLinkedModuleStepper(envelope,port),steps=[]
+      for(let step;(step=machine.step());){
+        steps.push(step)
+        if(step.after.intrinsicDependency.queue.length)assert.throws(()=>machine.result(),/still has queued/)
+      }
+      const result=machine.result(),all=steps.flatMap(s=>s.signals)
+      const catches=all.filter(s=>s.kind==='owned-loop-catch')
+      assert.deepEqual(catches.map(s=>[s.origin.region,s.origin.occurrence]),[['body',1]])
+      const inspected=native.caught
+      assert.deepEqual(catches.map(s=>s.value),inspected)
+      assert.deepEqual(steps.filter(s=>s.after.ownedLoop?.catcher).map(s=>s.after.ownedLoop.catcher.bound),inspected)
+      assert.deepEqual(result.trace.map(([,v])=>v),native.trace.filter(v=>typeof v==='number'))
+      assert.equal(result.output,undefined)
+      assert.deepEqual(result.rejection,expected)
+      assert.deepEqual(await RPC(http('https://fixture.invalid/owned-ground-catch')).run({descriptor,envelope},port),result)
+      const replay={format:linkedReplayWitnessFormat,envelope,prefix:JSON.parse(JSON.stringify(steps))}
+      assert.deepEqual(replayLinkedModulePrefix(envelope,replay,port).result,result)
+      replay.prefix.find(s=>s.after.ownedLoop?.catcher).after.ownedLoop.catcher.bound=0
+      assert.throws(()=>replayLinkedModulePrefix(envelope,replay,port),/mismatch/i)
+      {
+        const forged=structuredClone(envelope),body=forged.modules[0].steps[shape.loopIndex][2]
+        body[shape.bodySite][1][2][1]=fixture.startsWith('bigint')?['completion-primitive','bigint',{kind:'bigint',value:'07'}]:['completion-primitive','string','\uD800']
+        assert.throws(()=>createLinkedModuleStepper(forged),/Invalid linked bounded owned async/)
+      }
+      const downgraded=structuredClone(envelope)
+      downgraded.format='portable-linked-module-owned-array-continuation/12'
+      downgraded.modules[0].steps[shape.loopIndex][8]='special-completion'
+      assert.throws(()=>createLinkedModuleStepper(downgraded),/Invalid linked bounded owned async/)
+      assert.throws(()=>compile(code.replace(/Promise[.]reject[(][^)]*?[)]/, "Promise.reject('\\uD800')")), /Invalid bounded owned async|Unsupported primitive/)
+      assert.throws(()=>compile(code.replace(/Promise[.]reject[(][^)]*?[)]/, 'Promise.reject(0xffn)')), /Invalid bounded owned async/)
+    }
+  }finally{globalThis.fetch=saved}
+})

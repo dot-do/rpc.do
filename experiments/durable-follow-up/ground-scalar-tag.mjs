@@ -18,3 +18,15 @@ export function compareGroundScalars(mode,left,right){
   if(mode==='strict-equality')return left===right
   throw Error('Unknown ground scalar comparison')
 }
+
+export function boundedScalarString(value) {
+  if (typeof value !== 'string' || value.length > 64) return false
+  for (let i = 0; i < value.length; i++) {
+    const unit = value.charCodeAt(i)
+    if (unit >= 0xd800 && unit <= 0xdbff) {
+      const low = value.charCodeAt(++i)
+      if (!(low >= 0xdc00 && low <= 0xdfff)) return false
+    } else if (unit >= 0xdc00 && unit <= 0xdfff) return false
+  }
+  return true
+}
