@@ -4,7 +4,7 @@ import { moduleScalarType, describeModuleScalar } from './module-scalar.mjs'
 import { bindingProjectionType, bindingProjectionMode, pendingAggregateSpec, pendingGroupSites, reducePendingAggregate } from './settled-aggregate.mjs'
 import { isScalarReaction, isTwoStageScalarChain, isBoundedScalarChain, isAdoptingScalarChain, isScalarFinalizer, isTwoSettledScalarInputs } from './promise-reaction.mjs'
 import { createSccTransitionStepper } from './reference-scc.mjs'
-import { unicodeExportName, unicodeNamespaceExportsGraphFormat, quotedExportName, quotedNamespaceExportsGraphFormat, namespaceExportsGraphFormat, defaultCallableGraphFormat, importMetaGraphFormat, dynamicBlockedGraphFormat, dynamicBranchGraphFormat, dynamicJoinGraphFormat, dynamicCatchGraphFormat, asyncOpenDependentSccGraphFormat, asyncOpenDagSccGraphFormat, asyncOpenSiblingSccGraphFormat, asyncOpenTwoSccGraphFormat, asyncOpenSccGraphFormat, namespaceGraphFormat, chordGraphFormat, parallelChordGraphFormat, twoChordGraphFormat, figureEightGraphFormat, structuralSccGraphFormat, intrinsicPromiseGraphFormat, intrinsicBindGraphFormat, intrinsicBindNullGraphFormat, intrinsicBindChainGraphFormat, intrinsicBindAdoptionGraphFormat, intrinsicBindProjectionGraphFormat, intrinsicBindStatusGraphFormat, intrinsicThenGraphFormat, intrinsicBranchGraphFormat, intrinsicChainGraphFormat, boundedChainGraphFormat, adoptingChainGraphFormat, adoptingOutcomeGraphFormat, intrinsicFinallyGraphFormat, intrinsicAllGraphFormat, intrinsicRaceGraphFormat, intrinsicAllSettledGraphFormat, intrinsicAnyGraphFormat, pendingRaceGraphFormat, pendingAnyGraphFormat, pendingAllGraphFormat, pendingAllSettledGraphFormat, pendingBoundedGraphFormat, pendingSequenceGraphFormat, pendingGroupsGraphFormat, pendingOverlapRejectionGraphFormat, describeLinkedModuleOverlap } from './static-esm-graph.mjs'
+import { namespaceCallableGraphFormat, unicodeExportName, unicodeNamespaceExportsGraphFormat, quotedExportName, quotedNamespaceExportsGraphFormat, namespaceExportsGraphFormat, defaultCallableGraphFormat, importMetaGraphFormat, dynamicBlockedGraphFormat, dynamicBranchGraphFormat, dynamicJoinGraphFormat, dynamicCatchGraphFormat, asyncOpenDependentSccGraphFormat, asyncOpenDagSccGraphFormat, asyncOpenSiblingSccGraphFormat, asyncOpenTwoSccGraphFormat, asyncOpenSccGraphFormat, namespaceGraphFormat, chordGraphFormat, parallelChordGraphFormat, twoChordGraphFormat, figureEightGraphFormat, structuralSccGraphFormat, intrinsicPromiseGraphFormat, intrinsicBindGraphFormat, intrinsicBindNullGraphFormat, intrinsicBindChainGraphFormat, intrinsicBindAdoptionGraphFormat, intrinsicBindProjectionGraphFormat, intrinsicBindStatusGraphFormat, intrinsicThenGraphFormat, intrinsicBranchGraphFormat, intrinsicChainGraphFormat, boundedChainGraphFormat, adoptingChainGraphFormat, adoptingOutcomeGraphFormat, intrinsicFinallyGraphFormat, intrinsicAllGraphFormat, intrinsicRaceGraphFormat, intrinsicAllSettledGraphFormat, intrinsicAnyGraphFormat, pendingRaceGraphFormat, pendingAnyGraphFormat, pendingAllGraphFormat, pendingAllSettledGraphFormat, pendingBoundedGraphFormat, pendingSequenceGraphFormat, pendingGroupsGraphFormat, pendingOverlapRejectionGraphFormat, describeLinkedModuleOverlap } from './static-esm-graph.mjs'
 
 export const linkedPendingOverlapRejectionFormat = 'portable-linked-module-fixture-pending-groups-scc/2'
 export const linkedPendingGroupsFormat = 'portable-linked-module-fixture-pending-groups-scc/1'
@@ -49,6 +49,7 @@ export const linkedAsyncOpenFormat = 'portable-linked-module-one-await-open-scc/
 export const linkedUnicodeNamespaceExportsFormat = 'portable-linked-module-quoted-namespace-exports/2'
 export const linkedQuotedNamespaceExportsFormat = 'portable-linked-module-quoted-namespace-exports/1'
 export const linkedNamespaceExportsFormat = 'portable-linked-module-namespace-exports/1'
+export const linkedNamespaceCallableFormat = 'portable-linked-module-namespace-live-callable/1'
 export const linkedDefaultCallableFormat = 'portable-linked-module-default-callable/1'
 export const linkedJsonHostFormat = 'portable-linked-module-json-attributes/1'
 export const linkedJsonPolicy = 'closed-json-fixture-bundle/1'
@@ -92,7 +93,7 @@ export function lowerLinkedModuleEnvelope(plan, { syncOpen = false } = {}) {
   }
   const modules = describeLinkedModuleOverlap(plan, { syncOpen })
   const awaits = modules.reduce((n, m) => n + m.steps.filter(([tag]) => tag === 'pause').length, 0)
-  const format = plan.format === unicodeNamespaceExportsGraphFormat ? linkedUnicodeNamespaceExportsFormat : plan.format === quotedNamespaceExportsGraphFormat ? linkedQuotedNamespaceExportsFormat : plan.format === namespaceExportsGraphFormat ? linkedNamespaceExportsFormat : plan.format === defaultCallableGraphFormat ? linkedDefaultCallableFormat : plan.format === dynamicBlockedGraphFormat ? linkedDynamicBlockedFormat : plan.format === importMetaGraphFormat ? linkedImportMetaFormat : plan.format === dynamicBranchGraphFormat ? linkedDynamicBranchFormat : plan.format === dynamicJoinGraphFormat ? linkedDynamicJoinFormat : plan.format === dynamicCatchGraphFormat ? linkedDynamicCatchFormat : plan.format === asyncOpenDependentSccGraphFormat ? linkedAsyncOpenDependentFormat : plan.format === asyncOpenDagSccGraphFormat ? linkedAsyncOpenDagFormat : plan.format === asyncOpenSiblingSccGraphFormat ? linkedAsyncOpenSiblingFormat : plan.format === asyncOpenTwoSccGraphFormat ? linkedAsyncOpenTwoFormat : plan.format === asyncOpenSccGraphFormat ? linkedAsyncOpenFormat : plan.format === namespaceGraphFormat ? linkedSyncOpenFormat : plan.format === intrinsicBindStatusGraphFormat ? linkedIntrinsicBindStatusFormat : plan.format === intrinsicBindProjectionGraphFormat ? linkedIntrinsicBindProjectionFormat : plan.format === intrinsicBindAdoptionGraphFormat ? linkedIntrinsicBindAdoptionFormat : plan.format === intrinsicBindChainGraphFormat ? linkedIntrinsicBindChainFormat : plan.format === intrinsicBindNullGraphFormat ? linkedIntrinsicBindNullFormat : plan.format === intrinsicBindGraphFormat ? linkedIntrinsicBindFormat : plan.format === pendingOverlapRejectionGraphFormat ? linkedPendingOverlapRejectionFormat : plan.format === pendingGroupsGraphFormat ? linkedPendingGroupsFormat : plan.format === pendingSequenceGraphFormat ? linkedPendingSequenceFormat : plan.format === pendingBoundedGraphFormat ? linkedPendingBoundedFormat : plan.format === pendingAllSettledGraphFormat ? linkedPendingAllSettledFormat : plan.format === pendingAllGraphFormat ? linkedPendingAllFormat : plan.format === pendingAnyGraphFormat ? linkedPendingAnyFormat : plan.format === pendingRaceGraphFormat ? linkedPendingRaceFormat : plan.format === intrinsicAnyGraphFormat ? linkedIntrinsicAnyFormat : plan.format === intrinsicAllSettledGraphFormat ? linkedIntrinsicAllSettledFormat : plan.format === intrinsicRaceGraphFormat ? linkedIntrinsicRaceFormat : plan.format === intrinsicAllGraphFormat ? linkedIntrinsicAllFormat : plan.format === intrinsicFinallyGraphFormat ? linkedIntrinsicFinallyFormat : plan.format === adoptingOutcomeGraphFormat ? linkedAdoptingOutcomeFormat : plan.format === adoptingChainGraphFormat ? linkedAdoptingChainFormat : plan.format === boundedChainGraphFormat ? linkedBoundedChainFormat : plan.format === intrinsicChainGraphFormat ? linkedIntrinsicChainFormat : plan.format === intrinsicBranchGraphFormat ? linkedIntrinsicBranchFormat : plan.format === intrinsicThenGraphFormat ? linkedIntrinsicThenFormat : plan.format === intrinsicPromiseGraphFormat ? linkedIntrinsicPromiseFormat : plan.format === structuralSccGraphFormat
+  const format = plan.format === namespaceCallableGraphFormat ? linkedNamespaceCallableFormat : plan.format === unicodeNamespaceExportsGraphFormat ? linkedUnicodeNamespaceExportsFormat : plan.format === quotedNamespaceExportsGraphFormat ? linkedQuotedNamespaceExportsFormat : plan.format === namespaceExportsGraphFormat ? linkedNamespaceExportsFormat : plan.format === defaultCallableGraphFormat ? linkedDefaultCallableFormat : plan.format === dynamicBlockedGraphFormat ? linkedDynamicBlockedFormat : plan.format === importMetaGraphFormat ? linkedImportMetaFormat : plan.format === dynamicBranchGraphFormat ? linkedDynamicBranchFormat : plan.format === dynamicJoinGraphFormat ? linkedDynamicJoinFormat : plan.format === dynamicCatchGraphFormat ? linkedDynamicCatchFormat : plan.format === asyncOpenDependentSccGraphFormat ? linkedAsyncOpenDependentFormat : plan.format === asyncOpenDagSccGraphFormat ? linkedAsyncOpenDagFormat : plan.format === asyncOpenSiblingSccGraphFormat ? linkedAsyncOpenSiblingFormat : plan.format === asyncOpenTwoSccGraphFormat ? linkedAsyncOpenTwoFormat : plan.format === asyncOpenSccGraphFormat ? linkedAsyncOpenFormat : plan.format === namespaceGraphFormat ? linkedSyncOpenFormat : plan.format === intrinsicBindStatusGraphFormat ? linkedIntrinsicBindStatusFormat : plan.format === intrinsicBindProjectionGraphFormat ? linkedIntrinsicBindProjectionFormat : plan.format === intrinsicBindAdoptionGraphFormat ? linkedIntrinsicBindAdoptionFormat : plan.format === intrinsicBindChainGraphFormat ? linkedIntrinsicBindChainFormat : plan.format === intrinsicBindNullGraphFormat ? linkedIntrinsicBindNullFormat : plan.format === intrinsicBindGraphFormat ? linkedIntrinsicBindFormat : plan.format === pendingOverlapRejectionGraphFormat ? linkedPendingOverlapRejectionFormat : plan.format === pendingGroupsGraphFormat ? linkedPendingGroupsFormat : plan.format === pendingSequenceGraphFormat ? linkedPendingSequenceFormat : plan.format === pendingBoundedGraphFormat ? linkedPendingBoundedFormat : plan.format === pendingAllSettledGraphFormat ? linkedPendingAllSettledFormat : plan.format === pendingAllGraphFormat ? linkedPendingAllFormat : plan.format === pendingAnyGraphFormat ? linkedPendingAnyFormat : plan.format === pendingRaceGraphFormat ? linkedPendingRaceFormat : plan.format === intrinsicAnyGraphFormat ? linkedIntrinsicAnyFormat : plan.format === intrinsicAllSettledGraphFormat ? linkedIntrinsicAllSettledFormat : plan.format === intrinsicRaceGraphFormat ? linkedIntrinsicRaceFormat : plan.format === intrinsicAllGraphFormat ? linkedIntrinsicAllFormat : plan.format === intrinsicFinallyGraphFormat ? linkedIntrinsicFinallyFormat : plan.format === adoptingOutcomeGraphFormat ? linkedAdoptingOutcomeFormat : plan.format === adoptingChainGraphFormat ? linkedAdoptingChainFormat : plan.format === boundedChainGraphFormat ? linkedBoundedChainFormat : plan.format === intrinsicChainGraphFormat ? linkedIntrinsicChainFormat : plan.format === intrinsicBranchGraphFormat ? linkedIntrinsicBranchFormat : plan.format === intrinsicThenGraphFormat ? linkedIntrinsicThenFormat : plan.format === intrinsicPromiseGraphFormat ? linkedIntrinsicPromiseFormat : plan.format === structuralSccGraphFormat
     ? (awaits === 2 ? linkedStructuralTwoAwaitUnifiedFormat : linkedStructuralSccFormat) : plan.format === figureEightGraphFormat ? linkedFigureEightFormat : plan.format === twoChordGraphFormat ? linkedTwoChordFormat : plan.format === parallelChordGraphFormat ? linkedChordParallelFormat : plan.format !== chordGraphFormat ? linkedEnvelopeFormat :
     awaits === 2
       ? linkedChordTwoAwaitFormat : linkedChordFormat
@@ -103,9 +104,10 @@ export function lowerLinkedModuleEnvelope(plan, { syncOpen = false } = {}) {
 
 function admit(envelope) {
   const unicode = envelope?.format === linkedUnicodeNamespaceExportsFormat
-  const quoted = unicode || envelope?.format === linkedQuotedNamespaceExportsFormat
+  const namespaceCallable = envelope?.format === linkedNamespaceCallableFormat
+  const quoted = namespaceCallable || unicode || envelope?.format === linkedQuotedNamespaceExportsFormat
   const namespaceExports = quoted || envelope?.format === linkedNamespaceExportsFormat
-  const defaultCallable = envelope?.format === linkedDefaultCallableFormat
+  const defaultCallable = namespaceCallable || envelope?.format === linkedDefaultCallableFormat
   const jsonHostProfile = envelope?.format === linkedJsonHostFormat
   const logicalMeta = envelope?.format === linkedImportMetaFormat
   const dynamicBlocked = envelope?.format === linkedDynamicBlockedFormat
@@ -342,7 +344,7 @@ function admit(envelope) {
     }
     schedule(envelope.entry)
   }
-  let pauses = 0, imports = 0
+  let pauses = 0, imports = 0, namespaceCalls = 0
   const exported = (s) => unicode ? unicodeExportName(s) : quoted ? quotedExportName(s) : s === 'default' || name(s)
   const namespaceRef = (value) => tuple(value, 2) && value[0] === 'namespace' && moduleId(value[1])
   // Re-resolve a bounded source route against the admitted namespace tables.
@@ -519,7 +521,11 @@ function admit(envelope) {
       }
       else if (tag === 'observe') {
         assert(tuple(op, 2), 'Invalid observe')
-        if (dest?.[0] === 'call-default') {
+        if (dest?.[0] === 'call-namespace-default') {
+          assert(namespaceCallable && tuple(dest, 2) && Array.isArray(dest[1]) && dest[1].length >= 2 &&
+            cells.get(namespaceRoute(url, dest[1]))?.callable, 'Expected linked bounded callable through namespace')
+          namespaceCalls++
+        } else if (dest?.[0] === 'call-default') {
           const id = dest[1], cell = cells.get(id)
           assert(defaultCallable && tuple(dest, 2) && visible.has(id) && cell?.callable &&
             (own.has(id) ? id !== url + ':default' && cell.callable === 'hoist-default-callable' :
@@ -565,6 +571,7 @@ function admit(envelope) {
     'Async open SCC requires two awaits owned by the distinct DFS tail and root')
   else if (asyncOpen) assert(pauses === 1 && imports === 0 && pausedModules.has(openAwaitOwner),
     'Async open SCC requires one await owned by the final DFS member')
+  if (namespaceCallable) assert(namespaceCalls > 0, 'Expected actual linked namespace callable composition')
   if (defaultCallable || namespaceExports) assert(pauses === 0 && imports === 0, 'Static namespace/callable profile is synchronous')
   if (syncOpen) assert(pauses === 0 && imports === 0, 'Open SCC profile requires synchronous evaluation')
   let awaitPlan = null
@@ -668,7 +675,7 @@ export function requiredLinkedEnvelopeCapability(envelope) {
 }
 
 function capabilityFor(format, { imports, pauses, sccSize }) {
-  if (format === linkedUnicodeNamespaceExportsFormat || format === linkedQuotedNamespaceExportsFormat || format === linkedNamespaceExportsFormat || format === linkedDefaultCallableFormat || format === linkedDynamicBlockedFormat || format === linkedJsonHostFormat || format === linkedImportMetaFormat || format === linkedDynamicBranchFormat || format === linkedDynamicJoinFormat || format === linkedDynamicCatchFormat || format === linkedSyncOpenFormat || Object.hasOwn(chordModes, format)) return format
+  if (format === linkedNamespaceCallableFormat || format === linkedUnicodeNamespaceExportsFormat || format === linkedQuotedNamespaceExportsFormat || format === linkedNamespaceExportsFormat || format === linkedDefaultCallableFormat || format === linkedDynamicBlockedFormat || format === linkedJsonHostFormat || format === linkedImportMetaFormat || format === linkedDynamicBranchFormat || format === linkedDynamicJoinFormat || format === linkedDynamicCatchFormat || format === linkedSyncOpenFormat || Object.hasOwn(chordModes, format)) return format
   if (sccSize >= 4) return linkedEnvelopeBoundedRingCapability
   if (sccSize === 3) return linkedEnvelopeRingCapability
   if (sccSize === 2) return linkedEnvelopePairedCapability
@@ -703,7 +710,7 @@ export function createLinkedModuleStepper(envelope, options = undefined) {
     assert(binding[1] === spec.cell && !cells.get(spec.cell).callable, 'Export read cell provenance mismatch')
     exportRead = { module: spec.module, export: spec.export, cell: spec.cell, type: spec.type }
   }
-  if (envelope.format === linkedDefaultCallableFormat) {
+  if (envelope.format === linkedDefaultCallableFormat || envelope.format === linkedNamespaceCallableFormat) {
     // Source graph is fully admitted; only reachable declarations are
     // instantiated. Lexical default callable cells remain uninitialized.
     for (const [id, cell] of cells) {
@@ -769,7 +776,9 @@ export function createLinkedModuleStepper(envelope, options = undefined) {
       for (const key of keys) void object[key] // GetOwnProperty observes TDZ.
       return keys.join(',')
     }
-    if (kind === 'namespace-path') return namespaceValue(url, value)
+    // The admitted nullary callable ignores its receiver and executes no
+    // arbitrary source; getters pick up the current defining-cell body.
+    if (kind === 'call-namespace-default' || kind === 'namespace-path') return namespaceValue(url, value)
     if (kind === 'namespace-identical') return namespaceValue(url, value) === namespaceValue(url, property)
     if (kind === 'call-default') return read(value)
     if (kind === 'json-host-scalar') return jsonHost.readObservation(value)
@@ -1308,8 +1317,8 @@ export function describeLinkedModuleCapability(envelope) {
     format: linkedModuleDispatchFormat,
     capability,
     ...(capability === linkedJsonHostFormat ? { hostPolicy: linkedJsonPolicy } : {}),
-    family: capability === linkedUnicodeNamespaceExportsFormat || capability === linkedQuotedNamespaceExportsFormat || capability === linkedNamespaceExportsFormat ? 'synchronous-namespace-exports' : capability === linkedDefaultCallableFormat ? 'synchronous-default-callable' : capability === linkedDynamicBlockedFormat ? 'dynamic-wait-cycle' : capability === linkedJsonHostFormat ? 'static-with-module-provider' : capability === linkedSyncOpenFormat ? 'sync-open-scc' : mode ? (mode.family ?? 'chord-scc') : sccSize ? 'closed-ring-scc' : imports ? 'bundle-import' : 'static-dag',
-    topology: capability === linkedUnicodeNamespaceExportsFormat || capability === linkedQuotedNamespaceExportsFormat || capability === linkedNamespaceExportsFormat || capability === linkedDefaultCallableFormat ? (sccSize ? 'bounded-synchronous-scc' : 'acyclic-static') : capability === linkedDynamicBlockedFormat ? 'static-return-path-to-awaiting-importer' : capability === linkedSyncOpenFormat ? 'bounded-open-sync-scc' : mode ? chordTopology : sccSize ? 'closed-directed-ring' : imports ? 'deferred-bundle' : 'acyclic-static',
+    family: capability === linkedNamespaceCallableFormat ? 'synchronous-namespace-live-callable' : capability === linkedUnicodeNamespaceExportsFormat || capability === linkedQuotedNamespaceExportsFormat || capability === linkedNamespaceExportsFormat ? 'synchronous-namespace-exports' : capability === linkedDefaultCallableFormat ? 'synchronous-default-callable' : capability === linkedDynamicBlockedFormat ? 'dynamic-wait-cycle' : capability === linkedJsonHostFormat ? 'static-with-module-provider' : capability === linkedSyncOpenFormat ? 'sync-open-scc' : mode ? (mode.family ?? 'chord-scc') : sccSize ? 'closed-ring-scc' : imports ? 'bundle-import' : 'static-dag',
+    topology: capability === linkedNamespaceCallableFormat || capability === linkedUnicodeNamespaceExportsFormat || capability === linkedQuotedNamespaceExportsFormat || capability === linkedNamespaceExportsFormat || capability === linkedDefaultCallableFormat ? (sccSize ? 'bounded-synchronous-scc' : 'acyclic-static') : capability === linkedDynamicBlockedFormat ? 'static-return-path-to-awaiting-importer' : capability === linkedSyncOpenFormat ? 'bounded-open-sync-scc' : mode ? chordTopology : sccSize ? 'closed-directed-ring' : imports ? 'deferred-bundle' : 'acyclic-static',
     reactions: mode?.reactions ?? (imports || pauses > 1 ? 'queued' : pauses ? 'single' : 'none'),
     awaits: pauses,
     deferredImports: imports,

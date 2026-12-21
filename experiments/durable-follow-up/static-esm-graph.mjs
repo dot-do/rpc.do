@@ -68,6 +68,8 @@ export const chordGraphFormat = 'portable-esm-one-await-chord-scc/1'
 export const ringCycleGraphFormat = 'portable-esm-one-await-ring-scc/1'
 export const pairedCycleGraphFormat = 'portable-esm-one-await-paired-scc/1'
 export const asyncNamespaceGraphFormat = 'portable-esm-queued-namespace-dag/1'
+export const namespaceCallableGraphFormat = 'portable-esm-namespace-live-callable/1'
+const isDefaultCallableFormat = (format) => format === defaultCallableGraphFormat || format === namespaceCallableGraphFormat
 export const defaultCallableGraphFormat = 'portable-esm-default-callable/1'
 export const importMetaGraphFormat = 'portable-esm-logical-import-meta/1'
 export const namespaceReflectionGraphFormat = 'portable-esm-namespace-reflection/1'
@@ -262,7 +264,14 @@ function namespaceWriteCatch(stmt) {
     value(attempt.right)[1]]
 }
 
-export function compileStaticGraph(sources, entry, { asyncDag = false, reexports = false, namespaces = false, sourceRequests = false, dynamic = false, namespaceExports = false, quotedNamespaceExports = false, namespaceReflection = false, importMeta = false, defaultCallable = false } = {}) {
+export function compileStaticGraph(sources, entry, { asyncDag = false, reexports = false, namespaces = false, sourceRequests = false, dynamic = false, namespaceExports = false, quotedNamespaceExports = false, namespaceReflection = false, importMeta = false, defaultCallable = false, namespaceCallable = false } = {}) {
+  check(typeof namespaceCallable === 'boolean' && (!namespaceCallable ||
+    !dynamic && !asyncDag && !namespaceReflection && !importMeta && !quotedNamespaceExports &&
+    !namespaceExports && !defaultCallable), 'Invalid namespace callable composition')
+  if (namespaceCallable) {
+    quotedNamespaceExports = true
+    defaultCallable = true
+  }
   check(typeof quotedNamespaceExports === 'boolean' || quotedNamespaceExports === 'unicode', 'Invalid quoted export profile')
   if (quotedNamespaceExports) namespaceExports = true
   check(typeof namespaceExports === 'boolean' && (!namespaceExports || (!dynamic && !asyncDag)), 'Unknown namespace exports profile')
@@ -271,7 +280,7 @@ export function compileStaticGraph(sources, entry, { asyncDag = false, reexports
   check(typeof importMeta === 'boolean' && (!importMeta || !dynamic && !asyncDag && !namespaceExports && !namespaceReflection),
     'Invalid synchronous logical import.meta profile')
   check(typeof defaultCallable === 'boolean' && (!defaultCallable ||
-    !dynamic && !asyncDag && !namespaceExports && !namespaceReflection && !importMeta), 'Invalid default callable profile')
+    !dynamic && !asyncDag && (!namespaceExports || namespaceCallable) && !namespaceReflection && !importMeta), 'Invalid default callable profile')
   if (defaultCallable || importMeta || namespaceReflection) sourceRequests = true
   if (namespaceExports) sourceRequests = true
   check((typeof dynamic === 'boolean' || dynamic === 'queued' || dynamic === 'caught' || dynamic === 'joined' || dynamic === 'branches' || dynamic === 'blocked') && (!dynamic || !asyncDag), 'Invalid dynamic profile')
@@ -590,7 +599,9 @@ export function compileStaticGraph(sources, entry, { asyncDag = false, reexports
           if (defaultCallable && ts.isCallExpression(operand)) {
             check(!operand.questionDotToken && !operand.typeArguments && operand.arguments.length === 0,
               'Expected direct nullary default call')
-            steps.push(['observe', ['call-default', id(operand.expression)]])
+            if (namespaceCallable && !ts.isIdentifier(operand.expression)) {
+              steps.push(['observe', ['call-namespace-default', namespacePath(operand.expression, true)]])
+            } else steps.push(['observe', ['call-default', id(operand.expression)]])
             continue
           }
           steps.push(['observe', (importMeta && importMetaObservation(e.arguments[0])) || ((namespaceReflection || quotedNamespaceExports === 'unicode') && namespaceKeysObservation(e.arguments[0])) ||
@@ -600,7 +611,7 @@ export function compileStaticGraph(sources, entry, { asyncDag = false, reexports
     }
     return { url, imports, bindings, steps, ...(reexports ? { exports, requests } : {}), ...(namespaces ? { namespaceImports } : {}), ...(sourceRequests ? { effectImports } : {}) }
   })
-  const format = defaultCallable ? defaultCallableGraphFormat : importMeta ? importMetaGraphFormat : namespaceReflection ? namespaceReflectionGraphFormat : quotedNamespaceExports === 'unicode' ? unicodeNamespaceExportsGraphFormat : quotedNamespaceExports ? quotedNamespaceExportsGraphFormat : namespaceExports ? namespaceExportsGraphFormat : dynamic === 'blocked' ? dynamicBlockedGraphFormat : dynamic === 'branches' ? dynamicBranchGraphFormat : dynamic === 'joined' ? dynamicJoinGraphFormat : dynamic === 'caught' ? dynamicCatchGraphFormat : dynamic ? dynamicGraphFormat : sourceRequests ? explicitRequestsGraphFormat : namespaces
+  const format = namespaceCallable ? namespaceCallableGraphFormat : defaultCallable ? defaultCallableGraphFormat : importMeta ? importMetaGraphFormat : namespaceReflection ? namespaceReflectionGraphFormat : quotedNamespaceExports === 'unicode' ? unicodeNamespaceExportsGraphFormat : quotedNamespaceExports ? quotedNamespaceExportsGraphFormat : namespaceExports ? namespaceExportsGraphFormat : dynamic === 'blocked' ? dynamicBlockedGraphFormat : dynamic === 'branches' ? dynamicBranchGraphFormat : dynamic === 'joined' ? dynamicJoinGraphFormat : dynamic === 'caught' ? dynamicCatchGraphFormat : dynamic ? dynamicGraphFormat : sourceRequests ? explicitRequestsGraphFormat : namespaces
     ? (asyncDag === 'fixture-pending-overlap-rejection-scc' ? pendingOverlapRejectionGraphFormat : asyncDag === 'fixture-pending-groups-scc' ? pendingGroupsGraphFormat : asyncDag === 'fixture-pending-sequence-scc' ? pendingSequenceGraphFormat : asyncDag === 'fixture-pending-bounded-scc' ? pendingBoundedGraphFormat : asyncDag === 'fixture-pending-all-settled-scc' ? pendingAllSettledGraphFormat : asyncDag === 'fixture-pending-all-scc' ? pendingAllGraphFormat : asyncDag === 'fixture-pending-any-scc' ? pendingAnyGraphFormat : asyncDag === 'fixture-pending-race-scc' ? pendingRaceGraphFormat : asyncDag === 'intrinsic-any-scc' ? intrinsicAnyGraphFormat : asyncDag === 'intrinsic-all-settled-scc' ? intrinsicAllSettledGraphFormat : asyncDag === 'intrinsic-race-scc' ? intrinsicRaceGraphFormat : asyncDag === 'intrinsic-all-scc' ? intrinsicAllGraphFormat : asyncDag === 'intrinsic-finally-scc' ? intrinsicFinallyGraphFormat : asyncDag === 'intrinsic-adoption-outcome-scc' ? adoptingOutcomeGraphFormat : asyncDag === 'intrinsic-adoption-scc' ? adoptingChainGraphFormat : asyncDag === 'intrinsic-bounded-chain-scc' ? boundedChainGraphFormat : asyncDag === 'intrinsic-chain-scc' ? intrinsicChainGraphFormat : asyncDag === 'intrinsic-branch-scc' ? intrinsicBranchGraphFormat : asyncDag === 'intrinsic-then-scc' ? intrinsicThenGraphFormat : asyncDag === 'intrinsic-bind-status-scc' ? intrinsicBindStatusGraphFormat : asyncDag === 'intrinsic-bind-projection-scc' ? intrinsicBindProjectionGraphFormat : asyncDag === 'intrinsic-bind-adoption-scc' ? intrinsicBindAdoptionGraphFormat : asyncDag === 'intrinsic-bind-chain-scc' ? intrinsicBindChainGraphFormat : asyncDag === 'intrinsic-bind-null-scc' ? intrinsicBindNullGraphFormat : asyncDag === 'intrinsic-bind-scc' ? intrinsicBindGraphFormat : asyncDag === 'intrinsic-promise-scc' ? intrinsicPromiseGraphFormat : asyncDag === 'async-open-dependent-scc' ? asyncOpenDependentSccGraphFormat : asyncDag === 'async-open-dag-scc' ? asyncOpenDagSccGraphFormat : asyncDag === 'async-open-sibling-scc' ? asyncOpenSiblingSccGraphFormat : asyncDag === 'async-open-two-scc' ? asyncOpenTwoSccGraphFormat : asyncDag === 'async-open-scc' ? asyncOpenSccGraphFormat : asyncDag === 'closed-scc' ? structuralSccGraphFormat : asyncDag === 'figure-eight-cycle' ? figureEightGraphFormat : asyncDag === 'two-chord-cycle' ? twoChordGraphFormat : asyncDag === 'parallel-chord-cycle' ? parallelChordGraphFormat : asyncDag === 'chord-cycle' ? chordGraphFormat : asyncDag === 'ring-cycle' ? ringCycleGraphFormat : asyncDag === 'paired-cycle' ? pairedCycleGraphFormat : asyncDag ? asyncNamespaceGraphFormat : namespaceGraphFormat)
     : reexports ? reexportGraphFormat
       : asyncDag === 'queued' ? queuedGraphFormat
@@ -614,10 +625,11 @@ const tuple = (a, len) => Array.isArray(a) && a.length === len
 const bounded = (a) => Array.isArray(a) && a.length <= 128
 function link(plan) {
   const unicode = plan?.format === unicodeNamespaceExportsGraphFormat
-  const quoted = unicode || plan?.format === quotedNamespaceExportsGraphFormat
+  const namespaceCallable = plan?.format === namespaceCallableGraphFormat
+  const quoted = namespaceCallable || unicode || plan?.format === quotedNamespaceExportsGraphFormat
   const namespaceExports = quoted || plan?.format === namespaceExportsGraphFormat
   const dynamic = plan?.format === dynamicGraphFormat || plan?.format === dynamicCatchGraphFormat || plan?.format === dynamicJoinGraphFormat || plan?.format === dynamicBranchGraphFormat || plan?.format === dynamicBlockedGraphFormat
-  const sourceRequests = plan?.format === defaultCallableGraphFormat || plan?.format === importMetaGraphFormat || plan?.format === namespaceReflectionGraphFormat || namespaceExports || dynamic || plan?.format === explicitRequestsGraphFormat
+  const sourceRequests = isDefaultCallableFormat(plan?.format) || plan?.format === importMetaGraphFormat || plan?.format === namespaceReflectionGraphFormat || namespaceExports || dynamic || plan?.format === explicitRequestsGraphFormat
   const paired = plan?.format === pairedCycleGraphFormat
   const ring = plan?.format === ringCycleGraphFormat
   const chord = [chordGraphFormat, parallelChordGraphFormat, twoChordGraphFormat, figureEightGraphFormat, structuralSccGraphFormat, asyncOpenSccGraphFormat, asyncOpenTwoSccGraphFormat, asyncOpenSiblingSccGraphFormat, asyncOpenDagSccGraphFormat, asyncOpenDependentSccGraphFormat, intrinsicPromiseGraphFormat, intrinsicBindGraphFormat, intrinsicBindNullGraphFormat, intrinsicBindChainGraphFormat, intrinsicBindAdoptionGraphFormat, intrinsicBindProjectionGraphFormat, intrinsicBindStatusGraphFormat, intrinsicThenGraphFormat, intrinsicBranchGraphFormat, intrinsicChainGraphFormat, boundedChainGraphFormat, adoptingChainGraphFormat, adoptingOutcomeGraphFormat, intrinsicFinallyGraphFormat, intrinsicAllGraphFormat, intrinsicRaceGraphFormat, intrinsicAllSettledGraphFormat, intrinsicAnyGraphFormat, pendingRaceGraphFormat, pendingAnyGraphFormat, pendingAllGraphFormat, pendingAllSettledGraphFormat, pendingBoundedGraphFormat, pendingSequenceGraphFormat, pendingGroupsGraphFormat, pendingOverlapRejectionGraphFormat].includes(plan?.format)
@@ -653,7 +665,7 @@ function link(plan) {
       const cell = { mutable: b[1], exported: b[2], initialized: false, value: undefined }
       local.set(b[0], { cell, own: true })
     }
-    if (plan.format === defaultCallableGraphFormat) for (const step of m.steps) {
+    if (isDefaultCallableFormat(plan.format)) for (const step of m.steps) {
       if (step?.[0] !== 'hoist-default-callable' && step?.[0] !== 'eval-default-callable') continue
       const target = callableBinding(step), def = local.get(target)?.cell
       const named = step[0] === 'hoist-default-callable' && tuple(step, 3) && name(step[2])
@@ -821,7 +833,8 @@ function link(plan) {
         return
       }
       if (namespaceExports && tuple(v, 2) && v[0] === 'namespace-path') {
-        check(!resolvePath(v[1], owner).namespace, 'Namespace object is not a portable value')
+        const target = resolvePath(v[1], owner)
+        check(!target.namespace && !target.callable, 'Namespace object or callable is not a portable value')
         return
       }
       if (namespaceExports && tuple(v, 3) && v[0] === 'namespace-identical') {
@@ -855,12 +868,12 @@ function link(plan) {
       if (op[0] === 'dynamic-import' || op[0] === 'dynamic-import-catch' || op[0] === 'dynamic-import-join') continue // Entire instruction validated above.
       if (op[0] === 'hoist-default-callable' || op[0] === 'eval-default-callable') {
         const target = callableBinding(op)
-        check(plan.format === defaultCallableGraphFormat && local.get(target)?.own &&
+        check(isDefaultCallableFormat(plan.format) && local.get(target)?.own &&
           local.get(target).cell.callable === op[0] && !init.has(target), 'Invalid default callable initialization')
         init.add(target)
       } else if (op[0] === 'write-default-callable') {
         const binding = local.get(op[1])
-        check(plan.format === defaultCallableGraphFormat && tuple(op, 3) && name(op[1]) && number(op[2]) &&
+        check(isDefaultCallableFormat(plan.format) && tuple(op, 3) && name(op[1]) && number(op[2]) &&
           binding?.own && binding.cell.mutable && binding.cell.callable === 'hoist-default-callable',
         'Invalid defining-module callable write')
       } else if (op[0] === 'namespace-write-catch') {
@@ -915,9 +928,12 @@ function link(plan) {
           'Exceeded bounded awaits for this async profile')
       } else if (op[0] === 'observe') {
         check(tuple(op, 2))
-        if (op[1]?.[0] === 'call-default') {
+        if (op[1]?.[0] === 'call-namespace-default') {
+          check(namespaceCallable && tuple(op[1], 2) && Array.isArray(op[1][1]) && op[1][1].length >= 2 &&
+            resolvePath(op[1][1], owner).callable, 'Expected bounded callable through namespace')
+        } else if (op[1]?.[0] === 'call-default') {
           const binding = local.get(op[1][1])
-          check(plan.format === defaultCallableGraphFormat && tuple(op[1], 2) && name(op[1][1]) &&
+          check(isDefaultCallableFormat(plan.format) && tuple(op[1], 2) && name(op[1][1]) &&
             binding?.cell.callable && (!binding.own || binding.cell.callable === 'hoist-default-callable'),
           'Expected a local declaration or imported default callable')
         } else if (['import-meta-url', 'import-meta-same'].includes(op[1]?.[0])) {
@@ -1002,10 +1018,10 @@ function cycleDependencies(graph, entry, pauses, minSize, maxSize = minSize) {
 }
 
 export function runStaticGraph(plan) {
-  check(plan?.format === staticGraphFormat || (plan?.format === reexportGraphFormat || plan?.format === namespaceGraphFormat || plan?.format === explicitRequestsGraphFormat || plan?.format === namespaceExportsGraphFormat || plan?.format === quotedNamespaceExportsGraphFormat || plan?.format === unicodeNamespaceExportsGraphFormat || plan?.format === namespaceReflectionGraphFormat || plan?.format === importMetaGraphFormat || plan?.format === defaultCallableGraphFormat), 'Expected synchronous artifact')
+  check(plan?.format === staticGraphFormat || (plan?.format === reexportGraphFormat || plan?.format === namespaceGraphFormat || plan?.format === explicitRequestsGraphFormat || plan?.format === namespaceExportsGraphFormat || plan?.format === quotedNamespaceExportsGraphFormat || plan?.format === unicodeNamespaceExportsGraphFormat || plan?.format === namespaceReflectionGraphFormat || plan?.format === importMetaGraphFormat || isDefaultCallableFormat(plan?.format)), 'Expected synchronous artifact')
   const { graph, resolvePath } = link(plan)
   const visiting = new Set(), evaluated = new Set(), trace = [], meta = createImportMetaRegistry()
-  if (plan.format === defaultCallableGraphFormat) {
+  if (isDefaultCallableFormat(plan.format)) {
     // Link has validated all declarations and requests. Initialize only
     // instantiated, reachable function declaration cells before any body.
     const seen = new Set()
@@ -1033,6 +1049,7 @@ export function runStaticGraph(plan) {
       // A closed nullary function is represented by its validated literal
       // return. Reading the callable cell still observes its lifecycle.
       if (tag === 'call-default') return read(local.get(x).cell)
+      if (tag === 'call-namespace-default') return read(resolvePath(x, owner))
       if (tag === 'import-meta-url') return meta.readUrl(url)
       if (tag === 'import-meta-same') return meta.same(url, url)
       if (tag === 'namespace-keys') {
@@ -1250,7 +1267,7 @@ export function runDynamicGraph(plan) {
 // exposing the mutable cells themselves. Only overlapping queued profiles
 // are admitted; non-overlapping profiles cannot silently change semantics.
 export function describeLinkedModuleOverlap(plan, { syncOpen = false } = {}) {
-  check((syncOpen && plan?.format === namespaceGraphFormat) || !syncOpen && (plan?.format === unicodeNamespaceExportsGraphFormat || plan?.format === quotedNamespaceExportsGraphFormat || plan?.format === namespaceExportsGraphFormat || plan?.format === defaultCallableGraphFormat || plan?.format === importMetaGraphFormat || plan?.format === asyncNamespaceGraphFormat || plan?.format === queuedGraphFormat || plan?.format === dynamicGraphFormat || plan?.format === dynamicCatchGraphFormat || plan?.format === dynamicJoinGraphFormat || plan?.format === dynamicBranchGraphFormat || plan?.format === dynamicBlockedGraphFormat || plan?.format === pairedCycleGraphFormat || plan?.format === ringCycleGraphFormat || plan?.format === chordGraphFormat || plan?.format === parallelChordGraphFormat || plan?.format === twoChordGraphFormat || plan?.format === figureEightGraphFormat || plan?.format === structuralSccGraphFormat || plan?.format === asyncOpenSccGraphFormat || plan?.format === asyncOpenTwoSccGraphFormat || plan?.format === asyncOpenSiblingSccGraphFormat || plan?.format === asyncOpenDagSccGraphFormat || plan?.format === asyncOpenDependentSccGraphFormat || plan?.format === intrinsicPromiseGraphFormat || plan?.format === intrinsicBindNullGraphFormat || plan?.format === intrinsicBindGraphFormat || plan?.format === intrinsicBindChainGraphFormat || plan?.format === intrinsicBindAdoptionGraphFormat || plan?.format === intrinsicBindStatusGraphFormat || plan?.format === intrinsicBindProjectionGraphFormat || plan?.format === intrinsicThenGraphFormat || plan?.format === intrinsicBranchGraphFormat || plan?.format === intrinsicChainGraphFormat || plan?.format === boundedChainGraphFormat || plan?.format === adoptingChainGraphFormat || plan?.format === adoptingOutcomeGraphFormat || plan?.format === intrinsicFinallyGraphFormat || plan?.format === intrinsicAllGraphFormat || plan?.format === intrinsicRaceGraphFormat || plan?.format === intrinsicAllSettledGraphFormat || plan?.format === intrinsicAnyGraphFormat || plan?.format === pendingRaceGraphFormat || plan?.format === pendingAnyGraphFormat || plan?.format === pendingAllGraphFormat || plan?.format === pendingAllSettledGraphFormat || plan?.format === pendingBoundedGraphFormat || plan?.format === pendingSequenceGraphFormat || plan?.format === pendingGroupsGraphFormat || plan?.format === pendingOverlapRejectionGraphFormat), 'No linked successor adapter for this source profile')
+  check((syncOpen && plan?.format === namespaceGraphFormat) || !syncOpen && (plan?.format === unicodeNamespaceExportsGraphFormat || plan?.format === quotedNamespaceExportsGraphFormat || plan?.format === namespaceExportsGraphFormat || isDefaultCallableFormat(plan?.format) || plan?.format === importMetaGraphFormat || plan?.format === asyncNamespaceGraphFormat || plan?.format === queuedGraphFormat || plan?.format === dynamicGraphFormat || plan?.format === dynamicCatchGraphFormat || plan?.format === dynamicJoinGraphFormat || plan?.format === dynamicBranchGraphFormat || plan?.format === dynamicBlockedGraphFormat || plan?.format === pairedCycleGraphFormat || plan?.format === ringCycleGraphFormat || plan?.format === chordGraphFormat || plan?.format === parallelChordGraphFormat || plan?.format === twoChordGraphFormat || plan?.format === figureEightGraphFormat || plan?.format === structuralSccGraphFormat || plan?.format === asyncOpenSccGraphFormat || plan?.format === asyncOpenTwoSccGraphFormat || plan?.format === asyncOpenSiblingSccGraphFormat || plan?.format === asyncOpenDagSccGraphFormat || plan?.format === asyncOpenDependentSccGraphFormat || plan?.format === intrinsicPromiseGraphFormat || plan?.format === intrinsicBindNullGraphFormat || plan?.format === intrinsicBindGraphFormat || plan?.format === intrinsicBindChainGraphFormat || plan?.format === intrinsicBindAdoptionGraphFormat || plan?.format === intrinsicBindStatusGraphFormat || plan?.format === intrinsicBindProjectionGraphFormat || plan?.format === intrinsicThenGraphFormat || plan?.format === intrinsicBranchGraphFormat || plan?.format === intrinsicChainGraphFormat || plan?.format === boundedChainGraphFormat || plan?.format === adoptingChainGraphFormat || plan?.format === adoptingOutcomeGraphFormat || plan?.format === intrinsicFinallyGraphFormat || plan?.format === intrinsicAllGraphFormat || plan?.format === intrinsicRaceGraphFormat || plan?.format === intrinsicAllSettledGraphFormat || plan?.format === intrinsicAnyGraphFormat || plan?.format === pendingRaceGraphFormat || plan?.format === pendingAnyGraphFormat || plan?.format === pendingAllGraphFormat || plan?.format === pendingAllSettledGraphFormat || plan?.format === pendingBoundedGraphFormat || plan?.format === pendingSequenceGraphFormat || plan?.format === pendingGroupsGraphFormat || plan?.format === pendingOverlapRejectionGraphFormat), 'No linked successor adapter for this source profile')
   const { graph, namespaceBindings } = link(plan)
   const ids = new Map()
   for (const [url, { local }] of graph) {
@@ -1271,7 +1288,7 @@ export function describeLinkedModuleOverlap(plan, { syncOpen = false } = {}) {
     steps: m.steps.map(([tag, a, b, d, e, f]) => {
       const lowerValue = ([kind, x, member]) => {
         if (kind === 'namespace-keys') return [kind, x]
-        if (kind === 'namespace-path') return [kind, [...x]]
+        if (kind === 'namespace-path' || kind === 'call-namespace-default') return [kind, [...x]]
         if (kind === 'namespace-identical') return [kind, [...x], [...member]]
         if (kind === 'call-default') return [kind, ids.get(local.get(x).cell)]
         if (kind === 'import-meta-url' || kind === 'import-meta-same') return [kind]
