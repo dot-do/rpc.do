@@ -56,3 +56,30 @@ export function transitionIntrinsicPromiseJob({ kind, fulfilled, scalar, handler
   return { next: action === 'adopt-add' || action === 'adopt-reject-add' ? 'adopt' : 'downstream',
     fulfilled: outcome, scalar: value, action }
 }
+
+// Admission for a closed three-module, two-owner DAG. The exact same
+// structural check is applied to source and receiver module records; no
+// sender-supplied queue, owner schedule, or host delivery is accepted.
+export function intrinsicSiblingTopology(entry, modules) {
+  if (!Array.isArray(modules) || modules.length !== 3) return false
+  const byId = new Map(modules.map(m => [m?.url, m]))
+  const root = byId.get(entry)
+  if (byId.size !== 3 || !root || !Array.isArray(root.requests) || root.requests.length !== 2 ||
+      new Set(root.requests).size !== 2 || root.requests.includes(entry) ||
+      !Array.isArray(root.steps) || root.steps.some(([tag]) => tag === 'promise-chain-await')) return false
+  const owners = root.requests.map(url => byId.get(url))
+  if (!owners.every(m => m && Array.isArray(m.requests) && m.requests.length === 0 && Array.isArray(m.steps))) return false
+  const chains = owners.map(m => m.steps.filter(([tag]) => tag === 'promise-chain-await'))
+  if (!chains.every(ops => ops.length === 1)) return false
+  let rejections = 0
+  for (const [[, fulfilled, seed, stages]] of chains) {
+    if (typeof fulfilled !== 'boolean' || !boundedPromiseInteger(seed) ||
+        !isBoundedScalarChain(stages) && !isAdoptingScalarChain(stages, true)) return false
+    let outcome = fulfilled, value = seed
+    for (const [yes, no] of stages) [outcome, value] = runScalarReaction(outcome, value, yes, no)
+    if (!outcome) rejections++
+  }
+  // The current reference result has one rejection channel. Competing
+  // terminal failures require independent first-rejection bookkeeping.
+  return rejections <= 1
+}

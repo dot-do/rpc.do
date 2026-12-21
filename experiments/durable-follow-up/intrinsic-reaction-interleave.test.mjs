@@ -3,8 +3,13 @@ import { test } from 'node:test'
 import { readFileSync } from 'node:fs'
 import { execFileSync } from 'node:child_process'
 import { fileURLToPath } from 'node:url'
-import { lowerReferenceIntrinsicBody } from './static-esm-graph.mjs'
+import { lowerReferenceIntrinsicBody, compileStaticGraph } from './static-esm-graph.mjs'
 import { createSccTransitionStepper } from './reference-scc.mjs'
+import { RpcTarget, newHttpBatchRpcResponse } from 'capnweb'
+import { RPC } from '../../src/index.ts'
+import { http } from '../../src/transports.ts'
+import { createLinkedModuleStepper, describeLinkedModuleCapability, lowerLinkedModuleEnvelope, runLinkedModuleDispatch,
+  linkedIntrinsicSiblingsFormat, linkedReplayWitnessFormat, replayLinkedModulePrefix } from './linked-module-envelope.mjs'
 import { transitionIntrinsicPromiseJob } from './promise-reaction.mjs'
 
 test('independently lowered intrinsic chains share the existing FIFO with nested adoption enqueue', () => {
@@ -41,4 +46,60 @@ test('independently lowered intrinsic chains share the existing FIFO with nested
     /Unsupported reference intrinsic statement/)
   assert.throws(() => transitionIntrinsicPromiseJob({ kind: 'adopt', fulfilled: true, scalar: 4, handlers: [null, null] }),
     /Unexpected handlers/)
+})
+
+test('closed intrinsic sibling DAG negotiates on existing linked Cap’n Web transport without receipt authority', async () => {
+  const files = new URL('./lexical-callable-fixtures/intrinsic-interleave/', import.meta.url)
+  const source = name => readFileSync(new URL(name, files), 'utf8')
+  const options = { asyncDag: 'intrinsic-siblings-dag', namespaces: true }
+  const saved = globalThis.fetch
+  class Endpoint extends RpcTarget {
+    run(request, readOptions) { return runLinkedModuleDispatch(request, readOptions) }
+  }
+  globalThis.fetch = (url, init) => {
+    assert.equal(String(url), 'https://fixture.invalid/intrinsic-sibling-dag')
+    return newHttpBatchRpcResponse(new Request(url, init), new Endpoint())
+  }
+  try {
+    const rpc = RPC(http('https://fixture.invalid/intrinsic-sibling-dag'))
+    for (const mode of ['success', 'reject']) {
+      const entry = mode === 'success' ? './entry.mjs' : './failure.mjs'
+      const sibling = mode === 'success' ? './right.mjs' : './rejected.mjs'
+      const sources = { [entry]: source(entry.slice(2)),
+        './left.mjs': source('left.mjs'), [sibling]: source(sibling.slice(2)) }
+      const envelope = lowerLinkedModuleEnvelope(compileStaticGraph(sources, entry, options))
+      const descriptor = describeLinkedModuleCapability(envelope)
+      assert.deepEqual([descriptor.capability, descriptor.family, descriptor.topology, descriptor.awaits, descriptor.sccWidth],
+        [linkedIntrinsicSiblingsFormat, 'intrinsic-sibling-dag', 'two-ready-intrinsic-sibling-owners', 2, 0])
+      const readOptions = { exportRead: { module: entry, export: 'latest', type: 'number', cell: entry + ':latest' } }
+      const machine = createLinkedModuleStepper(envelope, readOptions)
+      const first = machine.step()
+      assert.deepEqual(first.after.queue.map(j => [j.url, j.kind]), [['./left.mjs', 'then'], [sibling, 'then']])
+      assert.equal(first.after.records.find(r => r.id === entry).pending, 2)
+      const records = [first]
+      for (let r; (r = machine.step());) records.push(r)
+      const local = machine.result()
+      const request = { descriptor, envelope }
+      assert.deepEqual(await rpc.run(request, readOptions), local)
+      assert.deepEqual(replayLinkedModulePrefix(envelope, { format: linkedReplayWitnessFormat, envelope,
+        prefix: JSON.parse(JSON.stringify(records)) }, readOptions).result, local)
+      const native = JSON.parse(execFileSync('node', ['--max-old-space-size=32',
+        fileURLToPath(new URL('native-wire.mjs', files)), mode], { timeout: 2000, maxBuffer: 8192, env: { PATH: process.env.PATH } }))
+      assert.deepEqual({ status: local.status, observed: local.trace.map(([, value]) => value),
+        ...(local.output ? { latest: local.output.value } : { rejection: local.rejection }) }, native)
+      assert.deepEqual(native, mode === 'success' ? { status: 'ok', observed: [1, 2, 22, 11, 99], latest: 100 } :
+        { status: 'PromiseRejection', observed: [1, 2, 11], rejection: 42 })
+      if (mode === 'reject') assert.equal(records.at(-1).after.cells.find(c => c.id === entry + ':latest').contents.kind, 'uninitialized')
+      assert.throws(() => createLinkedModuleStepper(envelope, { fixtureReplies: [] }), /does not admit fixture replies/)
+      const forged = structuredClone(envelope)
+      forged.modules.find(m => m.url === sibling).requests.push('./left.mjs')
+      assert.throws(() => createLinkedModuleStepper(forged), /sibling DAG topology/)
+      assert.throws(() => runLinkedModuleDispatch({ ...request, descriptor: { ...descriptor, awaits: 1 } }), /descriptor mismatch/)
+      assert.throws(() => compileStaticGraph(sources, entry, { asyncDag: 'intrinsic-adoption-outcome-scc', namespaces: true, sourceRequests: true }),
+        /Explicit source requests/)
+      if (mode === 'reject') assert.throws(() => compileStaticGraph({ ...sources, './left.mjs':
+        sources['./left.mjs'].replace('Promise.resolve(2)', 'Promise.reject(2)') }, entry, options),
+      /sibling DAG topology/)
+    }
+  } finally { globalThis.fetch = saved }
 })

@@ -624,3 +624,15 @@ the parent runs last, matching native module observations. The runner's
 internal trace is separate evidence, not an introspection of native Promise
 internals. This does not generalize arbitrary callbacks, thenables, host
 deliveries, or any linked/transport capability.
+
+The linked intrinsic sibling DAG opt-in admits exactly three modules: an
+entry which requests both leaves in source order, and two leaves with no
+requests and exactly one bounded intrinsic scalar chain each. The source and
+receiver independently apply the same structural predicate to their own
+records. The receiver rejects fixture/pending replies entirely. Admission
+also rejects two statically terminal chain failures, since preserving the
+first failure across competing terminal errors would need separate result
+bookkeeping. The parent waits for both successful settlements; the rejected
+fixture leaves its export uninitialized while its unaffected sibling may
+complete. The existing generic dispatch and split-job scheduler serve this
+capability; there is no new transport command or host authority.
