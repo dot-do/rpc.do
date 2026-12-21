@@ -2003,3 +2003,13 @@ before invocation, and native results match. Earlier default and TDZ
 readers retain both their byte-identical artifacts and their earlier
 tuple audit projections. Incompatible callee, more than three actuals,
 caller data and foreign artifacts fail admission.
+
+### Rest indexing distinguishes value from own presence
+
+Pin `eb58dc84caef0a5aebd8f95bc225100e3ab46661`. An omitted slot and
+a supplied undefined both read as undefined. Only the actual argument
+creates an own slot, and supplied zero differs on the value comparison.
+Native observations and typed Boolean export match the local wire;
+receiver-only argument lists retain the explicit undefined tag.
+Prior rest-count and ordinary plans stay byte-identical and native
+outputs unchanged. Index 2 is outside this bounded reader.
