@@ -49,3 +49,19 @@ export function reduceSettledAggregate(descriptor, completed) {
   }
   return { state, completion }
 }
+
+// Pending inputs are a separate profile: arrival order can differ from
+// input order. Preserve both explicitly, and consume at most two reactions.
+export function reducePendingRace(reactions) {
+  if (!Array.isArray(reactions) || reactions.length > 2 ||
+      !Array.from(reactions).every((record) => Array.isArray(record) && record.length === 3 &&
+        [0, 1].includes(record[0]) && typeof record[1] === 'boolean' &&
+        Number.isInteger(record[2]) && record[2] >= 0 && record[2] <= 9999) ||
+      new Set(reactions.map(([index]) => index)).size !== reactions.length) throw Error('Invalid pending race reaction prefix')
+  const slots = [null, null]
+  for (const [index, fulfilled, payload] of reactions) slots[index] = { fulfilled, payload }
+  return {
+    state: { slots, arrived: reactions.map(([index]) => index), settled: reactions.length > 0 },
+    completion: reactions.length === 1 ? { ...slots[reactions[0][0]] } : null,
+  }
+}

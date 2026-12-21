@@ -537,3 +537,17 @@ the mode from the validated intrinsic AST, and each legacy envelope
 admits only its own opcode. No descriptors, jobs, or snapshots confer
 authority. Independent native matrix controls cover every admitted pair,
 including ordered reasons, once-only completion, and profile substitution.
+
+The fixture-only pending race profile accepts exactly
+`await Promise.race([pending(0), pending(1)])` with unshadowed fixture
+markers under the same closed SCC bounds. A trusted local caller supplies
+two integer fulfill/reject replies addressed by owner, await occurrence,
+and input index; no outcome lives in the executable artifact. An external
+delivery queues one internal reaction but does not run it. The separate
+pure pending reducer consumes ordered arrivals, retaining both original
+input indexes; the first reaction wins, and the still-active losing
+input may arrive after module settlement without changing it. Pending
+handles are bounded and must be consumed before the run is reported
+complete. Unknown, busy, stale and duplicate addresses do not advance the
+machine. Nothing here enables arbitrary pending promises, resumable
+durability, source-selected host capabilities, or host effects.

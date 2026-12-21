@@ -67,3 +67,28 @@ test('addressed replies cannot reuse an earlier occurrence or consume a hidden c
   assert.equal(machine.step().job.kind, 'settle')
   assert.deepEqual(machine.result().trace, [['child', 1], ['child', 2], ['child', 3], ['parent', 0]])
 })
+
+test('pending host deliveries refuse busy, stale, duplicate, and inactive handles without advancing', () => {
+  const machine = createSccTransitionStepper('parent', [
+    rec('parent', ['child'], obs(0)),
+    rec('child', [], ['promise-pending-race-await'], obs(1)),
+  ], undefined, true)
+  const reply = { owner: 'child', occurrence: 1, inputIndex: 1, fulfilled: true, value: 7 }
+  const rejectsWithoutTransition = (input, error) => {
+    const before = machine.snapshot()
+    assert.throws(() => machine.deliverPendingInput(input), error)
+    assert.deepEqual(machine.snapshot(), before)
+  }
+  rejectsWithoutTransition(reply, /inactive or busy/)
+  machine.step()
+  rejectsWithoutTransition({ ...reply, owner: 'parent' }, /inactive or busy/)
+  rejectsWithoutTransition({ ...reply, occurrence: 2 }, /occurrence mismatch/)
+  machine.deliverPendingInput(reply)
+  rejectsWithoutTransition({ ...reply, inputIndex: 0 }, /inactive or busy/)
+  while (machine.step()) {}
+  rejectsWithoutTransition(reply, /duplicate pending input/)
+  assert.throws(() => machine.result(), /pending inputs/)
+  machine.deliverPendingInput({ ...reply, inputIndex: 0 })
+  assert.equal(machine.step().job.kind, 'pending-input-reaction')
+  assert.deepEqual(machine.result().trace, [['child', 1], ['parent', 0]])
+})
