@@ -693,3 +693,82 @@ test('unchanged typed undefined ESM export is ready and own, not missing or unin
     rmSync(scratch, { recursive: true, force: true })
   }
 })
+
+test('typed BigInt ESM results remain exact and tagged through the canonical linked port', async () => {
+  const revision = '500b9133a7843e5c05670df5eb1dade5bd4c45b1'
+  const scratch = mkdtempSync(join(repository, '.typed-bigint-linker-'))
+  const saved = globalThis.fetch
+  try {
+    for (const name of [
+      'linked-source-manifest.mjs', 'static-esm-graph.mjs', 'linked-module-envelope.mjs',
+      'closure-transition.mjs', 'bounded-recursion.mjs', 'json-import.mjs', 'import-meta.mjs',
+      'module-scalar.mjs', 'settled-aggregate.mjs', 'promise-reaction.mjs',
+      'reference-scc.mjs', 'language-completion.mjs',
+    ]) {
+      const bytes = execFileSync('git', ['--no-replace-objects', 'show',
+        revision + ':experiments/durable-follow-up/' + name], { cwd: repository, timeout: 2000, maxBuffer: 1048576 })
+      writeFileSync(join(scratch, name), bytes, { flag: 'wx' })
+    }
+    const { compileNamespaceSourceMapping, verifyNamespaceSourceMapping } =
+      await import(pathToFileURL(join(scratch, 'linked-source-manifest.mjs')))
+    const { runLinkedModuleEnvelope, requiredLinkedEnvelopeCapability } =
+      await import(pathToFileURL(join(scratch, 'linked-module-envelope.mjs')))
+    const typed = `
+      import "./state.mjs";
+      import type { Count } from "./types.mjs";
+      declare function observe(value: Count | bigint | boolean): void;
+      const exact = (n: Count): bigint => { observe(n); return n < 2 ? 9007199254740992n : 9007199254740993n; };
+      const same = (n: Count): boolean => exact(n + 0) === 9007199254740992n ? true : false;
+      observe(exact(1)); observe(exact(2)); observe(same(1)); observe(same(2));
+      export const latest: bigint = exact(2);
+      export const eligible: boolean = same(1);
+    `
+    const emit = source => emitTypeScriptModuleArtifact({
+      './entry.mts': source, './state.mts': 'declare function observe(value: number): void; observe(9);',
+      './types.mts': 'export type Count = number;',
+    }).moduleArtifact
+    const { entry, javascript } = emit(typed)
+    assert.deepEqual(Object.keys(javascript).sort(), ['./entry.mjs', './state.mjs'])
+    assert.match(javascript[entry], /9007199254740992n : 9007199254740993n/)
+    assert.doesNotMatch(javascript[entry], /declare|Count|: bigint|: boolean/)
+    const paired = compileNamespaceSourceMapping(javascript, entry)
+    const { envelope } = paired
+    const manifest = verifyNamespaceSourceMapping(javascript, entry, paired)
+    assert.match(manifest.capability, /\+bounded-bigint-result\+bounded-typed-call\+bounded-typed-result\+/)
+    const trace = [9]
+    const exact = n => { trace.push(n); return n < 2 ? 9007199254740992n : 9007199254740993n }
+    const same = n => exact(n + 0) === 9007199254740992n
+    trace.push(exact(1)); trace.push(exact(2)); trace.push(same(1)); trace.push(same(2))
+    const native = { latest: exact(2), eligible: same(1) }
+    assert.notEqual(9007199254740992n, 9007199254740993n)
+    assert.equal(Number(9007199254740992n), Number(9007199254740993n))
+    const portable = value => typeof value === 'bigint' ? { kind: 'bigint', value: String(value) } : value
+    const url = 'https://fixture.invalid/typed-bigint'
+    class Endpoint extends RpcTarget {
+      capabilities() { return [manifest.capability] }
+      run(plan, options) {
+        assert.equal(requiredLinkedEnvelopeCapability(plan), manifest.capability)
+        return runLinkedModuleEnvelope(plan, options)
+      }
+    }
+    const endpoint = new Endpoint()
+    globalThis.fetch = (input, init) => {
+      assert.equal(String(input), url)
+      return newHttpBatchRpcResponse(new Request(input, init), endpoint)
+    }
+    const rpc = RPC(http(url))
+    assert.deepEqual(await rpc.capabilities(), [manifest.capability])
+    for (const [key, type] of [['latest', 'bigint'], ['eligible', 'boolean']]) {
+      const options = { exportRead: { module: entry, export: key, type, cell: entry + ':' + key } }
+      const result = runLinkedModuleEnvelope(envelope, options)
+      assert.deepEqual(result.trace.map(([, value]) => value), trace.map(portable))
+      assert.deepEqual(result.output.value, portable(native[key]))
+      assert.deepEqual(await rpc.run(envelope, options), result)
+    }
+    assert.throws(() => emit(typed.replace('latest: bigint', 'latest: number')),
+      error => error.phase === 'typecheck' && error.codes.includes(2322))
+  } finally {
+    globalThis.fetch = saved
+    rmSync(scratch, { recursive: true, force: true })
+  }
+})
