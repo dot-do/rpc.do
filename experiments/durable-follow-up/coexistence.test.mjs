@@ -12219,3 +12219,116 @@ test('direct and staged closures share graph admission without changing prior so
     assert.equal(runs,entries.length)
   }finally{globalThis.fetch=saved}
 })
+
+test('shared invocation keeps synchronous sibling progress distinct from a held async capture',async()=>{
+  const {execFileSync}=await import('node:child_process')
+  const {compileNamespaceSourceMapping:compile}=await load('mixed-graph-wire/linked-source-manifest.mjs')
+  const {createLinkedModuleStepper:stepper,requiredLinkedEnvelopeCapability:required}=await load('mixed-graph-wire/linked-module-envelope.mjs')
+  const {closureContinuationGraph}=await load('mixed-graph-wire/closure-transition.mjs')
+  const entry='./entry.mjs',producer='./producer.mjs'
+  const names=[entry,producer,'./barrel.mjs','./side.mjs']
+  const sources=(dir,names)=>Object.fromEntries(names.map(name=>[name,readFileSync(resolve(root,dir,name),'utf8')]))
+  const dir='mixed-graph-wire/lexical-callable-fixtures/mixed-graph',mixed=sources(dir,names)
+  const exportRead={module:entry,export:'latest',type:'number',cell:entry+':latest'}
+  const cases=new Map(['resolve','reject'].map(mode=>{
+    const source=mode==='resolve'?mixed:{...mixed,[producer]:mixed[producer].replace('pause(1)','pause(0)')}
+    const {envelope:artifact}=compile(source,entry)
+    const delta=artifact.modules.find(({url})=>url===producer).steps.find(([, ,op])=>op?.[0]==='factory-create')[2][2]
+    assert.deepEqual(closureContinuationGraph(delta),{version:1,family:'direct-closure',entry:1,budget:1,maximumHandlerDepth:0,
+      sites:[{id:1,successors:[null]}]})
+    return [mode,{artifact,profile:required(artifact)}]
+  }))
+  assert.equal(cases.get('resolve').profile,cases.get('reject').profile)
+  const older=[]
+  for(const [path,fixture,paths,port] of [
+    ['direct-graph-wire','direct-graph',names,exportRead],
+    ['mutable-factory','mutable',[entry,'./maker.mjs','./bridge.mjs'],{module:entry,export:'answer',type:'number',cell:entry+':answer'}],
+  ]){
+    const compiler=await load(path+'/linked-source-manifest.mjs'),reader=await load(path+'/linked-module-envelope.mjs')
+    const source=sources(path+'/lexical-callable-fixtures/'+fixture,paths)
+    const paired=compiler.compileNamespaceSourceMapping(source,entry),artifact=paired.envelope
+    assert.equal(JSON.stringify(compile(source,entry)),JSON.stringify(paired))
+    assert.equal(required(artifact),reader.requiredLinkedEnvelopeCapability(artifact))
+    older.push({artifact,profile:required(artifact),reader,options:{exportRead:port}})
+  }
+  const live=new Map(),published=[]
+  let requests=0
+  class Endpoint extends RpcTarget{
+    open(owner,reader,artifact,...extra){
+      assert.equal(extra.length,0,'no caller callable identity or capture')
+      const route=cases.get(owner)
+      assert(route?.profile===reader&&!live.has(owner),'wrong mixed invocation reader or owner')
+      assert.deepEqual(artifact,route.artifact,'wrong mixed invocation artifact')
+      const receipt={owner,cursor:0},machine=stepper(artifact,{exportRead})
+      live.set(owner,{machine,receipt})
+      return receipt
+    }
+    advance(owner,receipt,...extra){
+      assert.equal(extra.length,0,'no caller callable identity or capture')
+      const held=live.get(owner)
+      assert(held?.receipt,'no owned invocation')
+      assert.deepEqual(receipt,held.receipt,'wrong invocation receipt')
+      const record=held.machine.step()
+      if(!record){held.receipt=null;return {done:true}}
+      held.receipt={...receipt,cursor:receipt.cursor+1}
+      return {receipt:held.receipt,job:record.job.kind,values:record.signals.filter(s=>s.kind==='observe').map(s=>s.value.value),
+        captures:record.after.capturedParameters.map(({value})=>value),
+        frames:record.after.asyncClosureFrames.map(({module,phase})=>[module,phase]),
+        port:record.after.cells.find(({id})=>id===exportRead.cell).contents.kind}
+    }
+    result(owner){
+      const out=live.get(owner).machine.result()
+      if(out.output)published.push(owner)
+      return out
+    }
+    previous(index,reader,artifact){
+      const old=older[index]
+      assert.equal(reader,old.profile)
+      assert.deepEqual(artifact,old.artifact)
+      const current=stepper(artifact,old.options)
+      while(current.step()){}
+      return {old:old.reader.runLinkedModuleEnvelope(artifact,old.options),current:current.result()}
+    }
+  }
+  const saved=globalThis.fetch,endpoint=new Endpoint()
+  globalThis.fetch=(url,init)=>{requests++;return newHttpBatchRpcResponse(new Request(url,init),endpoint)}
+  try{
+    const rpc=RPC(http('https://fixture.invalid/mixed-graph-invocation'))
+    const a=cases.get('resolve'),b=cases.get('reject')
+    await assert.rejects(async()=>rpc.open('resolve',older[1].profile,a.artifact),/wrong mixed invocation reader or owner/)
+    await assert.rejects(async()=>rpc.open('resolve',a.profile,b.artifact),/wrong mixed invocation artifact/)
+    await assert.rejects(async()=>rpc.open('resolve',a.profile,a.artifact,{caller:'./side.mjs'}),/no caller callable identity or capture/)
+    const before=requests
+    const opened=await Promise.all([...cases].map(([owner,{profile,artifact}])=>rpc.open(owner,profile,artifact))
+      .concat(older.map(({profile,artifact},i)=>rpc.previous(i,profile,artifact))))
+    assert.equal(requests-before,1)
+    const [oldDirect,oldSync]=opened.splice(2)
+    assert.deepEqual(copy(oldDirect.current),copy(oldDirect.old))
+    assert.deepEqual(copy(oldSync.current),copy(oldSync.old))
+    const held=await Promise.all(opened.map(receipt=>rpc.advance(receipt.owner,receipt)))
+    for(const step of held){
+      assert.equal(step.job,'start');assert.deepEqual(copy(step.values),[4,3]);assert.deepEqual(copy(step.frames),[[producer,'waiting-body']])
+      assert.deepEqual(copy(step.captures),[7]);assert.equal(step.port,'uninitialized')
+    }
+    await assert.rejects(async()=>rpc.advance('resolve',held[1].receipt),/wrong invocation receipt/)
+    await assert.rejects(async()=>rpc.result('resolve'),/queued jobs/)
+    const body=await Promise.all(held.map(({receipt})=>rpc.advance(receipt.owner,receipt)))
+    assert.deepEqual(copy(body.map(step=>step.captures)),[[16],[7]])
+    for(const step of body){assert.equal(step.job,'resume-async-closure');assert.equal(step.port,'uninitialized')}
+    assert.deepEqual(published,[])
+    const caller=await Promise.all(body.map(({receipt})=>rpc.advance(receipt.owner,receipt)))
+    assert.deepEqual(caller.map(edge=>edge.job),['resume-async-closure-caller','resume-async-closure-caller'])
+    for(const {receipt} of caller)assert.equal((await rpc.advance(receipt.owner,receipt)).done,true)
+    await assert.rejects(async()=>rpc.advance('resolve',caller[0].receipt),/no owned invocation/)
+    const terminals=await Promise.all(['resolve','reject'].map(owner=>rpc.result(owner)))
+    for(const [i,mode] of ['resolve','reject'].entries()){
+      const native=JSON.parse(execFileSync('node',['--max-old-space-size=32',resolve(root,dir,'native.mjs'),mode],
+        {timeout:2000,maxBuffer:8192,env:{PATH:process.env.PATH}}))
+      const outcome=terminals[i]
+      assert.deepEqual({pending:held[i].values,trace:outcome.trace.map(([,value])=>value),
+        ...(outcome.output?{latest:outcome.output.value}:{reason:'fixture'})},native)
+    }
+    assert.equal(terminals[0].output.value,16);assert.equal(terminals[1].status,'FixtureRejection')
+    assert.deepEqual(published,['resolve'])
+  }finally{globalThis.fetch=saved}
+})

@@ -1553,3 +1553,16 @@ argument produces 16 on fulfillment or leaves capture 7 on
 rejection, with distinct body and caller jobs and an unopened
 export before caller continuation. Unsupported occurrence/input
 and caller-supplied graphs or crossed artifacts are refused.
+
+### Mixed synchronous and asynchronous callable initiation
+
+Exact `f5046281` runs a synchronous closure next to a suspended
+async factory in one graph. While the async body still holds its
+distinct capture 7 and the entry export is uninitialized, the
+synchronous sibling has already emitted 3. Async success updates
+only its capture to 16 before the separate caller job; rejection
+keeps 7 without export. Node verifies both pending and terminal
+traces. Sync mutable and async-only older source maps and envelopes
+serialize unchanged, and old/new full results coexist in one
+batch. No caller-selected invocation identity, swapped reader,
+artifact, or foreign/late receipt is accepted.
