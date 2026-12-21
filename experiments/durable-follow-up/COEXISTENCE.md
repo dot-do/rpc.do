@@ -1211,3 +1211,15 @@ admits occurrence 3 and has no publication. Receiver checks reject an
 early fabricated third occurrence, a genuine stale second permit,
 another owner's real third permit, and explicitly supplied reply data.
 Native fixture traces and pre-delivery checkpoints match.
+
+### Source-guarded closure await
+
+Exact `e7a0f2c` compiles one source artifact and runs it with three
+receiver-owned fixture schedules. Skip emits the complete edge and no
+second pending occurrence, yielding 10. Take emits the suspend edge
+and may accept its own occurrence 2, yielding 15 only after settling.
+Reject reaches the same occurrence but yields no export and keeps
+the original capture 7. An authentic permit from take cannot be used
+in skip; a forged skip occurrence and caller branch options never
+gain authority. Native Node traces and await counts agree. Earlier
+two- and three-stage linear readers run in the same opening batch.

@@ -8904,3 +8904,123 @@ test('ordered three-stage closure requires successful second stage for fresh thi
     }
   }finally{globalThis.fetch=saved}
 })
+
+test('guarded closure admits the second wire occurrence only on the selected source edge',async()=>{
+  const {execFileSync}=await import('node:child_process')
+  const {compileNamespaceSourceMapping:compile}=await load('guarded-closure-wire/linked-source-manifest.mjs')
+  const {createLinkedModuleStepper:stepper,requiredLinkedEnvelopeCapability:required}=await load('guarded-closure-wire/linked-module-envelope.mjs')
+  const dir='guarded-closure-wire/lexical-callable-fixtures/branch-await'
+  const entry='./entry.mjs',producer='./producer.mjs'
+  const sources=path=>Object.fromEntries([entry,producer,'./barrel.mjs','./side.mjs'].map(name=>[name,readFileSync(resolve(root,path,name),'utf8')]))
+  const source=sources(dir),{envelope:plan,manifest}=compile(source,entry),profile=required(plan)
+  assert.match(profile,/\+guarded-await$/)
+  const site=manifest.sites.find(({kind})=>kind==='factory-create')
+  assert.deepEqual(site.captureWrite.branch,['await-if',['less',['read','reply'],['read','local']],'second'])
+  const exportRead={module:entry,export:'latest',type:'number',cell:entry+':latest'}
+  const second={owner:producer,occurrence:2,fulfilled:true,value:5}
+  const options=mode=>{
+    const first={owner:producer,occurrence:1,fulfilled:true,value:mode==='skip'?4:2}
+    return {exportRead,fixtureReplies:mode==='skip'?[first]:[first,mode==='reject'?
+      {owner:producer,occurrence:2,fulfilled:false}:second]}
+  }
+  assert.throws(()=>stepper(plan,{exportRead,fixtureReplies:[...options('skip').fixtureReplies,second]}),/inactive or stale/)
+  assert.throws(()=>stepper(plan,{exportRead,fixtureReplies:options('take').fixtureReplies.slice(0,1)}),/missing eligible owner/)
+  const previous=[]
+  for(const [path,fixture,values] of [['staged','staged',[4,2]],['three','three',[4,2,5]]]){
+    const olderCompiler=await load(path+'-closure-wire/linked-source-manifest.mjs')
+    const olderReader=await load(path+'-closure-wire/linked-module-envelope.mjs')
+    const artifact=olderCompiler.compileNamespaceSourceMapping(sources(path+'-closure-wire/lexical-callable-fixtures/'+fixture),entry).envelope
+    previous.push({path,artifact,profile:olderReader.requiredLinkedEnvelopeCapability(artifact),
+      run:()=>olderReader.runLinkedModuleEnvelope(artifact,{exportRead,fixtureReplies:values.map((value,index)=>({
+        owner:producer,occurrence:index+1,fulfilled:true,value,
+      }))})})
+  }
+  const modes=['skip','take','reject'],live=new Map(),published=[]
+  let requests=0
+  class Endpoint extends RpcTarget{
+    open(owner,reader,artifact,...extra){
+      assert.equal(extra.length,0,'no caller branch or replies')
+      assert(modes.includes(owner)&&reader===profile&&!live.has(owner),'wrong guarded reader or owner')
+      assert.deepEqual(artifact,plan,'wrong guarded source artifact')
+      const receipt={owner,cursor:0,occurrence:0}
+      live.set(owner,{machine:stepper(plan,options(owner)),receipt})
+      return receipt
+    }
+    advance(owner,receipt,...args){
+      assert.equal(args.length,0,'no caller branch or replies')
+      const state=live.get(owner)
+      assert(state?.receipt,'no active guarded execution')
+      assert.deepEqual(receipt,state.receipt,'foreign or stale guarded permit')
+      const record=state.machine.step()
+      if(!record){state.receipt=null;return {done:true}}
+      const awaits=record.after.suspendedAwaits
+      state.receipt={owner,cursor:receipt.cursor+1,occurrence:awaits[0]?.occurrence??0}
+      return {receipt:state.receipt,job:record.job.kind,awaits,
+        capture:record.after.capturedParameters[0]?.value,
+        selected:record.signals.find(({kind})=>kind==='guarded-closure-edge')?.selected,
+        visible:record.signals.filter(({kind})=>kind==='observe').map(({value})=>value.value)}
+    }
+    result(owner){
+      const out=live.get(owner).machine.result()
+      if(out.output)published.push(owner)
+      return out
+    }
+    old(path,reader,artifact){
+      const route=previous.find(candidate=>candidate.path===path)
+      assert(route?.profile===reader,'wrong linear reader')
+      assert.deepEqual(artifact,route.artifact,'wrong linear artifact')
+      return route.run()
+    }
+  }
+  const saved=globalThis.fetch,endpoint=new Endpoint()
+  globalThis.fetch=(url,init)=>{requests++;return newHttpBatchRpcResponse(new Request(url,init),endpoint)}
+  try{
+    const rpc=RPC(http('https://fixture.invalid/guarded-owned-closure'))
+    await assert.rejects(async()=>rpc.open('skip',previous[0].profile,plan),/wrong guarded reader or owner/)
+    await assert.rejects(async()=>rpc.open('take',profile,previous[0].artifact),/wrong guarded source artifact/)
+    await assert.rejects(async()=>rpc.open('skip',profile,plan,options('take')),/no caller branch or replies/)
+    const before=requests
+    const all=await Promise.all(modes.map(owner=>rpc.open(owner,profile,plan)).concat(
+      previous.map(item=>rpc.old(item.path,item.profile,item.artifact))))
+    assert.equal(requests-before,1)
+    assert.deepEqual(all.splice(3).map(out=>out.output.value),[16,22])
+    let edges=all.map(receipt=>({receipt})),histories=modes.map(()=>[])
+    for(let i=0;i<3;i++){
+      edges=await Promise.all(edges.map(({receipt})=>rpc.advance(receipt.owner,receipt)))
+      edges.forEach((edge,n)=>histories[n].push(edge))
+    }
+    assert.deepEqual(edges.map(edge=>edge.selected),['complete','suspend','suspend'])
+    assert.deepEqual(edges.map(edge=>edge.awaits),[[],[{owner:producer,occurrence:2}],[{owner:producer,occurrence:2}]])
+    assert.deepEqual(edges.map(edge=>edge.capture),[10,7,7])
+    assert.deepEqual(edges.map(edge=>edge.receipt.occurrence),[0,2,2])
+    const [skip,take]=edges
+    await assert.rejects(async()=>rpc.advance('skip',take.receipt),/foreign or stale guarded permit/)
+    await assert.rejects(async()=>rpc.advance('skip',{...skip.receipt,occurrence:2}),/foreign or stale guarded permit/)
+    await assert.rejects(async()=>rpc.advance('skip',skip.receipt,{branch:'take'}),/no caller branch or replies/)
+    await assert.rejects(async()=>rpc.result('take'),/queued jobs/)
+    assert.deepEqual(published,[])
+    for(const [i,edge] of edges.entries()){
+      let next=edge
+      for(let count=0;count<8;count++){
+        next=await rpc.advance(next.receipt.owner,next.receipt)
+        if(next.done)break
+        histories[i].push(next)
+      }
+      assert.equal(next.done,true)
+    }
+    const terminals=await Promise.all(modes.map(owner=>rpc.result(owner)))
+    assert.deepEqual(terminals.map(out=>out.output?.value),[10,15,undefined])
+    assert.equal(terminals[2].status,'FixtureRejection');assert.deepEqual(published,['skip','take'])
+    for(const [i,mode] of modes.entries()){
+      const sequence=histories[i],trace=[],checkpoints=[]
+      for(const edge of sequence){
+        if(edge.job==='deliver-namespace-fixture')checkpoints.push([...trace])
+        trace.push(...edge.visible)
+      }
+      const native=JSON.parse(execFileSync('node',['--max-old-space-size=32',resolve(root,dir,'native.mjs'),mode],
+        {timeout:2000,maxBuffer:8192,env:{PATH:process.env.PATH}}))
+      assert.deepEqual({trace,checkpoints,awaits:checkpoints.length,...(i===2?{reason:'fixture'}:{latest:terminals[i].output.value})},native)
+      assert.equal(sequence.at(-1).capture,[10,15,7][i])
+    }
+  }finally{globalThis.fetch=saved}
+})
