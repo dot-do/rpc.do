@@ -1848,3 +1848,16 @@ control preserved rejection in Node but did not settle within the bounded
 Bun probe. That combination and rejected-value close with a rejected
 return value are not admitted. No host thenables, public records, external
 receipts, or new command.
+
+The /9 reader admits a bounded authored Error identity across an awaited
+lexical catch. Immutable source declarations allocate opaque private
+identities; the scheduler carries only a verified local reference in the
+rejection record. Catch obtains that exact identity through typed completion,
+retains it through its own intrinsic await, and may rethrow the same object.
+Two TypeErrors with identical messages and causes remain distinct; source
+identity comparisons and a held-out native outer catch check that distinction.
+The model never calls a host Error constructor. Only scalar name/cause,
+identity equality, a data-only trace identity label, and a public rejection
+projection of name/cause are exposed. Prior rejection survives normal cleanup,
+while a numerically rejected cleanup can replace it. Stack, arbitrary
+properties/getters, raw Error handles, and caller receipts remain outside.

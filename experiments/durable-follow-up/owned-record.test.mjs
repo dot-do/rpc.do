@@ -3004,3 +3004,75 @@ test('Async-from-Sync unwraps intrinsic iterator values and closes on admitted v
     }
   }finally{globalThis.fetch=saved}
 })
+
+test('awaited loop catch retains one private authored Error identity instead of matching equal descriptors',async()=>{
+  const base=new URL('./lexical-callable-fixtures/owned-record/array-loop-owned-error/',import.meta.url),entry='./entry.mjs'
+  const compile=code=>lowerLinkedModuleEnvelope(compileStaticGraph({[entry]:code},entry,{ownedRecords:'owned-error-catch'}))
+  class Endpoint extends RpcTarget {run(request,options){return runLinkedModuleDispatch(request,options)}}
+  const saved=globalThis.fetch
+  globalThis.fetch=(url,init)=>{
+    assert.equal(String(url),'https://fixture.invalid/owned-error-catch')
+    return newHttpBatchRpcResponse(new Request(url,init),new Endpoint())
+  }
+  try{
+    const prefix=[5,'pulse-1',70,'pulse-2',71,8,'pulse-3']
+    for(const [fixture,suffix,selected] of [
+      ['primary',[7,'pulse-4','TypeError',61,70,'pulse-5',71],'first'],
+      ['other',[7,'pulse-4','TypeError',62,70,'pulse-5',71],'second'],
+      ['cleanup-reject',[7,'pulse-4','TypeError',61,70,'pulse-5'],'first'],
+      ['success',[70,'pulse-4',71,99,'pulse-5',70,71,8],undefined],
+    ]){
+      const code=readFileSync(new URL(fixture+'/emitted/entry.mjs',base),'utf8')
+      const options={strict:true,types:[],lib:['lib.es2022.d.ts'],libReplacement:false,target:ts.ScriptTarget.ES2022,
+        module:ts.ModuleKind.ESNext,moduleResolution:ts.ModuleResolutionKind.Bundler,verbatimModuleSyntax:true,erasableSyntaxOnly:true,
+        isolatedModules:true,sourceMap:true,inlineSources:true,noEmitOnError:true}
+      const program=ts.createProgram([fileURLToPath(new URL(fixture+'/typed/entry.mts',base))],options)
+      assert.equal(ts.version,'5.9.3')
+      assert.deepEqual(ts.getPreEmitDiagnostics(program),[])
+      let js
+      assert.equal(program.emit(undefined,(file,data)=>{if(file.endsWith('.mjs'))js=data}).emitSkipped,false)
+      assert.equal(js,code)
+      const envelope=compile(code),descriptor=describeLinkedModuleCapability(envelope),shape=descriptor.ownedComposition
+      assert.equal(descriptor.capability,'portable-linked-module-owned-array-continuation/9')
+      assert.deepEqual(shape.ownedErrorCells,[entry+':first',entry+':second'])
+      const native=JSON.parse(execFileSync('node',['--max-old-space-size=32',fileURLToPath(new URL('native.mjs',base)),fixture],
+        {timeout:2000,maxBuffer:8192,env:{PATH:process.env.PATH}}))
+      assert.deepEqual(native.trace,[...prefix,...suffix])
+      const port={exportRead:{module:entry,export:'latest',cell:entry+':latest',type:'number'}}
+      const machine=createLinkedModuleStepper(envelope,port),steps=[]
+      for(let step;(step=machine.step());){
+        steps.push(step)
+        if(step.after.intrinsicDependency.queue.length)assert.throws(()=>machine.result(),/still has queued/)
+      }
+      const result=machine.result(),all=steps.flatMap(s=>s.signals),publicError={kind:'owned-error',name:'TypeError',cause:7}
+      const identities=shape.ownedErrorCells.map(id=>steps[0].after.cells.find(c=>c.id===id).contents)
+      assert.deepEqual(identities,shape.ownedErrorCells.map(identity=>({...publicError,identity})))
+      assert.deepEqual(result.trace.map(([,v])=>v),native.trace.filter(v=>typeof v!=='string'||!v.startsWith('pulse-')))
+      assert.equal(result.output?.value,native.output)
+      assert.deepEqual(result.rejection,native.rejection)
+      if(selected){
+        const identity={...publicError,identity:entry+':'+selected}
+        assert.deepEqual(all.filter(s=>s.kind==='owned-loop-catch').map(s=>s.value),[identity])
+        const waiting=steps.find(s=>s.after.ownedLoop?.catcher)
+        assert.deepEqual(waiting.after.ownedLoop.catcher.bound,identity)
+        assert.equal(waiting.after.ownedLoop.catcher.origin.region,'body')
+        const cleanup=steps.find(s=>s.after.ownedLoop?.cleanup?.pending.kind==='throw')
+        assert.deepEqual(cleanup.after.ownedLoop.cleanup.pending.value,identity)
+        const propagated=all.find(s=>s.kind==='owned-loop-propagate-rejection')
+        if(fixture==='cleanup-reject')assert.deepEqual([propagated.origin.region,propagated.value],['outer-cleanup',99])
+        else assert.deepEqual([propagated.origin.region,propagated.value],['catch',{...publicError,identity:entry+':'+native.identity}])
+      }else assert.equal(all.some(s=>s.kind==='owned-loop-catch'),false)
+      assert.deepEqual(await RPC(http('https://fixture.invalid/owned-error-catch')).run({descriptor,envelope},port),result)
+      const replay={format:linkedReplayWitnessFormat,envelope,prefix:JSON.parse(JSON.stringify(steps))}
+      assert.deepEqual(replayLinkedModulePrefix(envelope,replay,port).result,result)
+      if(selected){
+        replay.prefix.find(s=>s.after.ownedLoop?.catcher).after.ownedLoop.catcher.bound.identity=entry+(selected==='first'?':second':':first')
+        assert.throws(()=>replayLinkedModulePrefix(envelope,replay,port),/mismatch/i)
+      }
+      assert.throws(()=>compile(code.replace('observe(reason.name);','observe(reason.stack);')), /Invalid bounded owned async/)
+      assert.throws(()=>compile(code.replace('observe(reason.name);','observe(reason);')), /Invalid bounded owned async/)
+      assert.throws(()=>compile(code.replace(/Promise.reject\((first|second)\)/,'Promise.reject(42)')), /Invalid bounded owned async/)
+      assert.throws(()=>createLinkedModuleStepper(envelope,{exportRead:{module:entry,export:'first',cell:entry+':first',type:'number'}}),/export/i)
+    }
+  }finally{globalThis.fetch=saved}
+})

@@ -10,9 +10,13 @@ export function completeFinally(pending, cleanup) {
 
 // Match semantic kinds/payloads only. Callers must separately establish
 // that the completion came from their live frame or admitted fixture.
-export function selectCatchValue(completion, accepts) {
-  return completion && accepts(completion) && Number.isSafeInteger(completion.value)
+export function selectCatchBinding(completion, accepts, admitsValue) {
+  return completion && accepts(completion) && admitsValue(completion.value)
     ? { value: completion.value } : undefined
+}
+
+export function selectCatchValue(completion, accepts) {
+  return selectCatchBinding(completion, accepts, Number.isSafeInteger)
 }
 
 export const controlCompletion = (kind, target) => target === undefined ? { kind } : { kind, target }

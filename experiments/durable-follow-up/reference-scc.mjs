@@ -1,3 +1,4 @@
+import { ownedErrorReference } from './owned-error-value.mjs'
 import { createOwnedPromisePhases } from './owned-promise-phases.mjs'
 import { validOwnedThenable, resolveOwnedThenable, hasOwnedNestedResolution, runOwnedPromiseExecutor, runOwnedAsyncReturn, ownedAsyncCatchFrame } from './owned-thenable.mjs'
 import { reduceSettledAggregate, reducePendingAggregate, pendingAggregateSpec, pendingGroupSites, settledAggregateMode, projectComputedAnyRejection } from './settled-aggregate.mjs'
@@ -110,7 +111,7 @@ export function createSccTransitionStepper(entry, records, execute, splitReactio
         awaits++
         continue
       }
-      if(Array.isArray(op)&&op[0]==='continue-owned-body'&&(op.length===3||op.length===4&&op[3]===true||op.length===5&&op[3]===true&&op[4]===true||op.length===6&&op[3]===true&&op[4]===true&&[3,'catch'].includes(op[5]))&&execute&&splitReactions&&!manualReplies&&
+      if(Array.isArray(op)&&op[0]==='continue-owned-body'&&(op.length===3||op.length===4&&op[3]===true||op.length===5&&op[3]===true&&op[4]===true||op.length===6&&op[3]===true&&op[4]===true&&[3,'catch','error'].includes(op[5]))&&execute&&splitReactions&&!manualReplies&&
         Number.isSafeInteger(op[1])&&Number.isSafeInteger(op[2])&&
         (op.length===6?op[2]>=6&&op[2]<=12&&op[2]%3===0:op.length===5?op[2]>=4&&op[2]<=8&&op[2]%2===0:op[2]>=2&&op[2]<=4)&&!continuationBudget){
         continuationBudget=op[2]
@@ -249,19 +250,20 @@ export function createSccTransitionStepper(entry, records, execute, splitReactio
         const result=execute(m.id,value,undefined,undefined,rejected,resumedSite)
         rejected=undefined
         if(result?.kind==='intrinsic-rejection'){
-          if(increment!==true||!Number.isSafeInteger(result.scalar)||result.scalar<0||result.scalar>
-            (result.origin?.region==='catch'?19998:9999))throw Error('Invalid private body rejection')
+          const ownedError=instruction[5]==='error'&&ownedErrorReference(result.scalar)
+          if(increment!==true||!ownedError&&(!Number.isSafeInteger(result.scalar)||result.scalar<0||result.scalar>
+            (result.origin?.region==='catch'?19998:9999)))throw Error('Invalid private body rejection')
           jobs.push([m,'PromiseRejection','settle',undefined,result.scalar])
           return
         }
         if(result?.kind==='intrinsic-await'){
-          if(typeof result.fulfilled!=='boolean'||!boundedPromiseInteger(result.scalar)||m.occurrences>=scalar)
+          if(typeof result.fulfilled!=='boolean'||!(boundedPromiseInteger(result.scalar)||instruction[5]==='error'&&!result.fulfilled&&ownedErrorReference(result.scalar))||m.occurrences>=scalar)
             throw Error('Invalid or exhausted private body continuation')
           m.pc-- // return to this instruction's live subframe, not its entry
           if(resumed)transitions.push(['resuspend',m.id,m.pc])
           let subsite
           if(onRejected===true){
-            if(!['body','cleanup',...(instruction[5]==='catch'?['catch']:[])].includes(result.phase)||!Number.isSafeInteger(result.bodySite)||result.bodySite<0||result.bodySite>=8)
+            if(!['body','cleanup',...(['catch','error'].includes(instruction[5])?['catch']:[])].includes(result.phase)||!Number.isSafeInteger(result.bodySite)||result.bodySite<0||result.bodySite>=8)
               throw Error('Invalid private body await subsite')
             if(result.region!==undefined&&result.region!==(result.phase==='body'?'body':result.phase==='catch'?'catch':'outer-cleanup')&&
               !(instruction[5]===3&&result.phase==='cleanup'&&result.region==='inner-cleanup'))
@@ -571,7 +573,7 @@ export function createSccTransitionStepper(entry, records, execute, splitReactio
           if (increment !== undefined && execute(m.id, increment, delivered) === 'ReferenceError') jobs.push([m, 'ReferenceError', 'settle'])
           else body(m,true,undefined,job.subsite?.region==='catch'?{pc:job.continuationPc,occurrence:job.occurrence,...job.subsite}:undefined)
         } else if(job.continuationPc!==undefined&&m.body[job.continuationPc]?.[3]===true){
-          if(job.continuationPc!==m.pc||!boundedPromiseInteger(scalar))throw Error('Invalid rejected private body continuation')
+          if(job.continuationPc!==m.pc||!(boundedPromiseInteger(scalar)||m.body[m.pc]?.[5]==='error'&&ownedErrorReference(scalar)))throw Error('Invalid rejected private body continuation')
           body(m,true,{value:scalar,...(job.subsite?{site:{pc:job.continuationPc,occurrence:job.occurrence,...job.subsite}}:{})})
         } else jobs.push([m, scalar === undefined ? 'FixtureRejection' : 'PromiseRejection', 'settle', undefined, scalar])
       } else if (ok === true) fulfill(m)
