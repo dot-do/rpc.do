@@ -1965,3 +1965,57 @@ test('typed Reflect.set separates lookup and write receiver and does not turn re
     assert.throws(() => lowerReflectSet(outside), /Outside/)
   }, 'portable-accessor.mjs')
 })
+
+test('typed local prototype replacement handles lookup, own shadow, cycles and unchanged identity', async () => {
+  await withGenerator('9a9ee4adfa2cf0a8222e085fcce40b5847bf1ebf', ({
+    lowerPrototypeChange, runPrototypeChange,
+  }) => {
+    const typed = value => `
+      import type { Shape } from "./types.js";
+      export function run(): unknown[] {
+        const base: Shape = { p: 2 }, alt: Shape = { p: 4 }, leaf = Object.create(base) as Shape;
+        const before: number = leaf.p;
+        const changed = Reflect.setPrototypeOf(leaf, alt);
+        const inherited: number = leaf.p;
+        leaf.p = ${value};
+        let cycle: boolean = false;
+        try { Object.setPrototypeOf(alt, leaf); }
+        catch (error: unknown) { cycle = error instanceof TypeError; }
+        Object.preventExtensions(leaf);
+        const same = Object.setPrototypeOf(leaf, alt) === leaf;
+        const refused = Reflect.setPrototypeOf(leaf, base);
+        return [before, changed, inherited, leaf.p, base.p, alt.p, cycle, same, refused, Object.getPrototypeOf(leaf) === alt];
+      }`
+    const emit = source => {
+      const { entry, javascript } = clone(emitTypeScriptModuleArtifact({
+        './state.ts': 'export {};', './types.ts': 'export interface Shape { p: number }',
+        './entry.ts': source,
+      }).moduleArtifact)
+      assert.deepEqual(Object.keys(javascript), ['./entry.js'])
+      assert.match(javascript[entry], /Reflect\.setPrototypeOf\(leaf, alt\)/)
+      assert.doesNotMatch(javascript[entry], /import|Shape| as |: number|: unknown/)
+      return javascript[entry]
+    }
+    const reference = value => {
+      const base = { p: 2 }, alt = { p: 4 }, leaf = Object.create(base)
+      const before = leaf.p, changed = Reflect.setPrototypeOf(leaf, alt), inherited = leaf.p
+      leaf.p = value
+      let cycle = false
+      try { Object.setPrototypeOf(alt, leaf) } catch (error) { cycle = error instanceof TypeError }
+      Object.preventExtensions(leaf)
+      const same = Object.setPrototypeOf(leaf, alt) === leaf
+      const refused = Reflect.setPrototypeOf(leaf, base)
+      return [before, changed, inherited, leaf.p, base.p, alt.p, cycle, same, refused, Object.getPrototypeOf(leaf) === alt]
+    }
+    for (const value of [0, 8]) {
+      const plan = clone(lowerPrototypeChange(emit(typed(value))))
+      assert.deepEqual(runPrototypeChange(plan), reference(value))
+      assert.deepEqual(runPrototypeChange(plan), [2, true, 4, value, 2, 4, true, true, false, true])
+      assert.throws(() => runPrototypeChange({ ...plan, newPrototype: 0 }), /Outside/)
+    }
+    assert.throws(() => emit(typed(8).replace('leaf.p = 8', 'leaf.p = "bad"')),
+      error => error.phase === 'typecheck' && error.codes.includes(2322))
+    const outside = emit(typed(8).replace('Reflect.setPrototypeOf(leaf, base)', 'Reflect.setPrototypeOf(leaf, null)'))
+    assert.throws(() => lowerPrototypeChange(outside), /Outside/)
+  }, 'portable-accessor.mjs')
+})
