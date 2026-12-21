@@ -23734,3 +23734,81 @@ test('owned /24 array binding defaults and rest share exact cursor semantics ove
     assert.deepEqual(ran,['binding','prior']);assert.deepEqual(verified,['binding'])
   }finally{globalThis.fetch=saved}
 })
+
+test('owned /25 live for-of observes alias writes and avoids reads after break over mixed wire',async()=>{
+  const reader=await load('owned-forof25-wire/linked-module-envelope.mjs')
+  const {compileStaticGraph:compile}=await load('owned-forof25-wire/static-esm-graph.mjs')
+  const oldReader=await load('owned-binding24-wire/linked-module-envelope.mjs')
+  const {compileStaticGraph:compileOld}=await load('owned-binding24-wire/static-esm-graph.mjs')
+  const entry='./entry.mjs',dir='owned-forof25-wire/lexical-callable-fixtures/owned-record'
+  const port={exportRead:{module:entry,export:'latest',cell:entry+':latest',type:'number'}}
+  const source=readFileSync(resolve(root,dir,'array-for-of/entry.mjs'),'utf8')
+  const priorSource=readFileSync(resolve(root,'owned-binding24-wire/lexical-callable-fixtures/owned-record/array-binding/entry.mjs'),'utf8')
+  const make=(text,ownedRecords='array-for-of')=>reader.lowerLinkedModuleEnvelope(compile({[entry]:text},entry,{ownedRecords}))
+  const capture=(runtime,envelope)=>{
+    const machine=runtime.createLinkedModuleStepper(envelope,port),prefix=[]
+    for(let step;(step=machine.step());)prefix.push(step)
+    return {plan:{descriptor:runtime.describeLinkedModuleCapability(envelope),envelope},result:machine.result(),
+      witness:{format:runtime.linkedReplayWitnessFormat,envelope,prefix:copy(prefix)}}
+  }
+  const row=capture(reader,make(source)),prior=capture(reader,make(priorSource,'array-binding'))
+  const old=capture(oldReader,oldReader.lowerLinkedModuleEnvelope(compileOld({[entry]:priorSource},entry,{ownedRecords:'array-binding'})))
+  assert.equal(JSON.stringify(prior),JSON.stringify(old))
+  assert.equal(row.plan.descriptor.capability,'portable-linked-module-owned-record/25')
+  const {execFileSync}=await import('node:child_process')
+  const native=JSON.parse(execFileSync('node',['--max-old-space-size=32',resolve(root,dir,'native/array-for-of.mjs')],
+    {timeout:2000,maxBuffer:8192,env:{PATH:process.env.PATH}}))
+  const u={kind:'undefined'}
+  assert.deepEqual(native,{trace:[8,3,3,0,u,4,6,u,10],latest:8})
+  assert.deepEqual({trace:row.result.trace.map(([,value])=>value),latest:row.result.output.value},native)
+  const signals=witness=>witness.prefix.flatMap(step=>step.signals)
+  const next=witness=>signals(witness).filter(signal=>signal.kind==='owned-for-of-next')
+  assert.deepEqual(next(row.witness).map(signal=>[signal.cell,signal.index,signal.value.kind==='undefined'?u:signal.value.value]),
+    [[entry+':alias',0,1],[entry+':alias',1,8],[entry+':alias',2,3],
+     [entry+':sparse',0,0],[entry+':sparse',1,u],[entry+':sparse',2,5],
+     [entry+':growing',0,6],[entry+':growing',1,u],[entry+':growing',2,10]])
+  assert.deepEqual(signals(row.witness).filter(signal=>signal.kind==='owned-for-of-complete').map(signal=>signal.result),
+    ['exhausted','break','exhausted','exhausted'])
+  const tdz='const a=[1];for (const a of a) observe(a);'
+  assert.throws(()=>make(tdz),/Owned for-of head does not admit lexical TDZ shadowing/)
+  const nativeTdz=execFileSync('node',['--max-old-space-size=32','--input-type=module','-e',
+    'try {'+tdz+'} catch (error) {console.log(error.name)}'],
+    {timeout:2000,maxBuffer:8192,env:{PATH:process.env.PATH},encoding:'utf8'}).trim()
+  assert.equal(nativeTdz,'ReferenceError','runtime TDZ is native; bounded profile rejects this source at compile time')
+  const wrong=copy(row.plan)
+  wrong.envelope.modules[0].steps.find(step=>step[0]==='owned-for-of')[2][0][3][0][1]=entry+':latest'
+  assert.throws(()=>reader.createLinkedModuleStepper(wrong.envelope,port),/Invalid linked owned for-of operands/)
+  const changed=copy(row.witness);next(changed)[1].index=2
+  const lanes=new Map([['loop',row],['prior',prior]]),ran=[],verified=[]
+  function bind(name,plan){
+    const lane=lanes.get(name);assert(lane)
+    assert.deepEqual(plan,lane.plan,'wrong registered for-of artifact');return lane
+  }
+  class Endpoint extends RpcTarget{
+    run(name,plan,options){
+      bind(name,plan);assert.deepEqual(options,port,'no raw cursor port')
+      const value=reader.runLinkedModuleDispatch(plan,options);ran.push(name);return value
+    }
+    inspect(name,plan,witness){
+      const lane=bind(name,plan)
+      const value=reader.replayLinkedModulePrefix(plan.envelope,witness,port).result
+      assert.deepEqual(value,lane.result);verified.push(name);return value.status
+    }
+  }
+  const saved=globalThis.fetch,endpoint=new Endpoint();let requests=0
+  globalThis.fetch=(url,init)=>{requests++;return newHttpBatchRpcResponse(new Request(url,init),endpoint)}
+  try{
+    const rpc=RPC(http('https://fixture.invalid/owned-array-for-of'))
+    const [results,status]=await Promise.all([
+      Promise.all([...lanes].map(([name,lane])=>rpc.run(name,lane.plan,port))),
+      rpc.inspect('loop',row.plan,row.witness),
+      assert.rejects(async()=>rpc.inspect('loop',row.plan,changed),/prefix mismatch/),
+      assert.rejects(async()=>rpc.inspect('prior',prior.plan,row.witness),/envelope mismatch/),
+      assert.rejects(async()=>rpc.run('loop',wrong,port),/wrong registered for-of artifact/),
+      assert.rejects(async()=>rpc.run('loop',row.plan,{exportRead:{...port.exportRead,type:'array'}}),/no raw cursor port/),
+    ])
+    assert.equal(requests,1)
+    assert.deepEqual(copy(results),[row.result,prior.result]);assert.equal(status,row.result.status)
+    assert.deepEqual(ran,['loop','prior']);assert.deepEqual(verified,['loop'])
+  }finally{globalThis.fetch=saved}
+})
