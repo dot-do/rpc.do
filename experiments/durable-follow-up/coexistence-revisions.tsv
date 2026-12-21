@@ -1372,3 +1372,6 @@ rpc	ec383c94d16673f41238c30fabbd72665a540f13	experiments/durable-follow-up/lexic
 rpc	ec383c94d16673f41238c30fabbd72665a540f13	experiments/durable-follow-up/lexical-callable-fixtures/finally-throw/entry-return.mjs	closure-throw-wire/lexical-callable-fixtures/finally-throw/entry-return.mjs
 rpc	ec383c94d16673f41238c30fabbd72665a540f13	experiments/durable-follow-up/lexical-callable-fixtures/finally-throw/barrel-return.mjs	closure-throw-wire/lexical-callable-fixtures/finally-throw/barrel-return.mjs
 rpc	ec383c94d16673f41238c30fabbd72665a540f13	experiments/durable-follow-up/lexical-callable-fixtures/finally-throw/producer-return.mjs	closure-throw-wire/lexical-callable-fixtures/finally-throw/producer-return.mjs
+rpc	2eb518c1a8e5d4f7431fbed6325f34d372e8b24b	experiments/durable-follow-up/portable-map.mjs	map-identity-wire/portable-map.mjs
+rpc	88256849689f9819a484eb31dc8d4fe7c482b96f	experiments/durable-follow-up/portable-ts.mjs	map-identity-wire/portable-ts.mjs
+rpc	88256849689f9819a484eb31dc8d4fe7c482b96f	experiments/durable-follow-up/portable-esm.mjs	map-identity-wire/portable-esm.mjs

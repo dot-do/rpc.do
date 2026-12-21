@@ -1354,3 +1354,15 @@ throw origin. Native Node corroborates seven visible traces/reasons.
 Only scalar completion data crosses the wire, not Error handles.
 Caller edits to the completion and cross-reader/receipt attempts
 are rejected; the earlier pending-return reader remains available.
+
+### Run-local Map object keys
+
+Exact `2eb518c` / `8825684` keep equal-shaped objects distinct.
+An alias overwrites only the selected original entry, which native
+Node confirms for aliases to either object. Wire key labels are
+scoped to a single observation: repeating a run may reproduce the
+same labels, but does not establish equality or a reusable handle.
+Feeding a genuine label back in as a key artifact or caller state
+fails. Unknown references, object values, and crossed readers are
+also refused. The scalar-only Map and signed-zero numeric reader
+remain in the same batch.

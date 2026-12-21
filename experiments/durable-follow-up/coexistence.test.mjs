@@ -10325,3 +10325,96 @@ test('owned source throw and equal numeric return retain distinct completion ori
     }
   }finally{globalThis.fetch=saved}
 })
+
+test('registered object Map keys project per-run identity labels without granting handles',async()=>{
+  const {lowerMap:lower,runMap:run}=await load('map-identity-wire/portable-map.mjs')
+  const {emitTypeScriptModuleArtifact}=await load('map-identity-wire/portable-ts.mjs')
+  const scalar=await load('map-wire/portable-map.mjs'),numeric=await load('numeric-wire/portable-numeric.mjs')
+    const typed = `
+      import type { Key } from "./types.js";
+      export function run(): unknown[] {
+        const m = new Map<Key, string>();
+        const a: Key = { n: 4 }, b: Key = { n: 4 }, alias: Key = a;
+        m.set(a, "a");
+        m.set(b, "b");
+        m.set(alias, "update");
+        return [m.size, m.get(a), m.get(b), m.get(alias), m.has(alias), Array.from(m.keys())];
+      }`
+    const emit = source => {
+      const { entry, javascript } = copy(emitTypeScriptModuleArtifact({
+        './state.ts': 'export {};', './types.ts': 'export interface Key { n: number }',
+        './entry.ts': source,
+      }).moduleArtifact)
+      assert.deepEqual(Object.keys(javascript), ['./entry.js'])
+      assert.match(javascript[entry], /new Map\(\)/)
+      assert.match(javascript[entry], /alias = [ab];/)
+      assert.doesNotMatch(javascript[entry], /import|Map<|: Key/)
+      return javascript[entry]
+    }
+
+  const plan=lower(emit(typed)),alternate=lower(emit(typed.replace('alias: Key = a','alias: Key = b')))
+  assert.equal(plan.format,alternate.format);assert.notDeepEqual(plan,alternate)
+  const legacy=scalar.lowerMap('export function run(){const m=new Map();m.set(-0,"first");m.set(0,"updated");m.set("0","string");return [m.size,m.get(-0),Array.from(m.keys())];}')
+  const tagged=numeric.lowerNumeric('export function run(){return -0;}')
+  const invalid=structuredClone(plan)
+  invalid.writes[0][1]=['ref',20]
+  assert.throws(()=>run(invalid),/Outside/)
+  assert.throws(()=>lower(emit(typed.replace('Map<Key, string>','Map<Key, Key | string>').replace('m.set(a, "a")','m.set(a, b)'))),/Outside/)
+  const observed=[]
+  const registry=createRegisteredArtifacts([
+    ...[['left',plan],['right',alternate],['fresh-again',plan]].map(([owner,artifact])=>({
+      owner,artifact,profile:artifact.format,run(p){
+        const out=run(p)
+        assert(out.at(-1).every(label=>Object.keys(label).sort().join(',')==='id,kind'&&label.kind==='object-key'))
+        observed.push(owner)
+        return out
+      },
+    })),
+    {owner:'scalar',artifact:legacy,profile:legacy.format,run:scalar.runMap},
+    {owner:'number',artifact:tagged,profile:tagged.format,run:numeric.runNumeric},
+  ])
+  const native=chooseB=>{
+    const a={n:4},b={n:4},alias=chooseB?b:a,map=new Map()
+    map.set(a,'a');map.set(b,'b');map.set(alias,'update')
+    return [map.size,map.get(a),map.get(b),map.get(alias),map.has(alias),
+      Array.from(map.keys(),key=>({kind:'object-key',id:key===a?0:1}))]
+  }
+  let requests=0
+  class Endpoint extends RpcTarget{
+    run(owner,reader,artifact,...extra){
+      assert.equal(extra.length,0,'no caller Map identity or object handle')
+      return registry.run(owner,reader,artifact)
+    }
+  }
+  const saved=globalThis.fetch,endpoint=new Endpoint()
+  globalThis.fetch=(url,init)=>{requests++;return newHttpBatchRpcResponse(new Request(url,init),endpoint)}
+  try{
+    const rpc=RPC(http('https://fixture.invalid/owned-map-key-identities'))
+    await assert.rejects(async()=>rpc.run('left',plan.format,alternate),/artifact differs/)
+    await assert.rejects(async()=>rpc.run('left',plan.format,invalid),/artifact differs/)
+    await assert.rejects(async()=>rpc.run('scalar',plan.format,plan),/unregistered artifact owner or profile/)
+    assert.deepEqual(observed,[])
+    const before=requests
+    const [left,right,fresh,old,n]=await Promise.all([
+      rpc.run('left',plan.format,plan),rpc.run('right',alternate.format,alternate),rpc.run('fresh-again',plan.format,plan),
+      rpc.run('scalar',legacy.format,legacy),rpc.run('number',tagged.format,tagged),
+    ])
+    assert.equal(requests-before,1)
+    assert.deepEqual(copy(n),{kind:'normal',value:{type:'number',value:'-0'}})
+    assert.deepEqual(copy(old),[2,'updated',[0,'0']])
+    const {execFileSync}=await import('node:child_process')
+    const expected=JSON.parse(execFileSync('node',['--max-old-space-size=32','--input-type=module','-e',
+      'console.log(JSON.stringify([false,true].map('+native.toString()+')))'],
+      {timeout:2000,maxBuffer:8192,encoding:'utf8',env:{PATH:process.env.PATH}}))
+    assert.deepEqual([copy(left),copy(right)],expected)
+    assert.deepEqual(copy(left).slice(0,5),[2,'update','b','update',true])
+    assert.deepEqual(copy(right).slice(0,5),[2,'a','update','update',true])
+    assert.deepEqual(copy(fresh),expected[0])
+    const label=copy(fresh).at(-1)[0]
+    const injected=structuredClone(plan);injected.writes[0][1]=label
+    assert.throws(()=>run(injected),/Outside/)
+    await assert.rejects(async()=>rpc.run('left',plan.format,injected),/artifact differs/)
+    await assert.rejects(async()=>rpc.run('left',plan.format,plan,label),/no caller Map identity or object handle/)
+    assert.deepEqual(observed,['left','right','fresh-again'])
+  }finally{globalThis.fetch=saved}
+})
