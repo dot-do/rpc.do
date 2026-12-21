@@ -319,6 +319,18 @@ function ownTransition(object,operands){
     return {kind:'normal',value:d?.value}
   }
   if(op==='delete')return deleteOwn(object,key)
+  if(op==='prototype-is')return object.parent===key
+  if(op==='prototype-set'){
+    if(object.parent===key)return true
+    if(!object.extensible)return false
+    let depth=0
+    for(let current=key;current;current=current.parent){
+      if(current===object)return false
+      need(++depth<=2)
+    }
+    object.parent=key
+    return true
+  }
   if(op==='inspect')return own.has(key)?{...own.get(key)}:null
   if(op==='has')return own.has(key)
   if(op==='keys'||op==='names'||op==='ownKeys'){
@@ -852,4 +864,61 @@ export function runReflectSet(artifact){
   const noWrite=reflect('data',p.refused,locked)
   return [setter,shadow,noAdd,threw,noWrite,alternate('inherited-data','own'),alternate('inherited-data','data'),
     parent('inherited-data','data'),start('has','own'),sealed('has','data'),lockedStep('inherited-data','data')]
+}
+
+const prototypeChangeFormat='portable-prototype-change/1'
+const prototypeChangeGrammar=parse(`export function run(){
+  const base={p:0},alt={p:0},leaf=Object.create(base);
+  const before=leaf.p;
+  const changed=Reflect.setPrototypeOf(leaf,alt);
+  const inherited=leaf.p;
+  leaf.p=0;
+  let cycle=false;
+  try{Object.setPrototypeOf(alt,leaf);}catch(error){cycle=error instanceof TypeError;}
+  Object.preventExtensions(leaf);
+  const same=Object.setPrototypeOf(leaf,alt)===leaf;
+  const refused=Reflect.setPrototypeOf(leaf,base);
+  return [before,changed,inherited,leaf.p,base.p,alt.p,cycle,same,refused,Object.getPrototypeOf(leaf)===alt];
+}`)
+
+export function lowerPrototypeChange(source){
+  need(typeof source==='string'&&source.length<=900)
+  const file=parse(source),values=[]
+  function compare(want,got){
+    need(want.kind===got.kind)
+    if(ts.isNumericLiteral(want)){
+      need(/^(0|[1-9][0-9]{0,2})$/.test(got.getText()))
+      values.push(Number(got.text))
+      return
+    }
+    if(ts.isIdentifier(want))need(want.text===got.text)
+    const a=want.getChildren(prototypeChangeGrammar),b=got.getChildren(file)
+    need(a.length===b.length)
+    for(let i=0;i<a.length;i++)compare(a[i],b[i])
+  }
+  compare(prototypeChangeGrammar,file)
+  const [base,alt,shadow]=values
+  return Object.freeze({format:prototypeChangeFormat,base,alt,shadow})
+}
+
+export function runPrototypeChange(artifact){
+  const p=copy(artifact)
+  need(exact(p,'alt,base,format,shadow')&&p.format===prototypeChangeFormat&&
+    [p.base,p.alt,p.shadow].every(v=>integer(v)&&v>=0&&v<=999))
+  const base=ownState(0),alt=ownState(1),leaf=ownState(2,base)
+  const fromBase=ownMachine(base),fromAlt=ownMachine(alt),fromLeaf=ownMachine(leaf)
+  const data=value=>({kind:'data',value,writable:true,configurable:true,enumerable:true})
+  fromBase('define','p',data(p.base))
+  fromAlt('define','p',data(p.alt))
+  const before=fromLeaf('inherited-data','p')
+  const changed=fromLeaf('prototype-set',alt)
+  const inherited=fromLeaf('inherited-data','p')
+  need(fromLeaf('inherited-set','p',p.shadow).kind==='normal')
+  const objectSet=(step,prototype)=>step('prototype-set',prototype)?normalCompletion:strictTypeError
+  const cycle=caughtTypeError(objectSet(fromAlt,leaf))
+  fromLeaf('integrity','preventExtensions')
+  const same=objectSet(fromLeaf,alt).kind==='normal'
+  const refused=fromLeaf('prototype-set',base)
+  return [before,changed,inherited,fromLeaf('inherited-data','p'),fromBase('inherited-data','p'),
+    fromAlt('inherited-data','p'),cycle,same,refused,fromLeaf('prototype-is',alt)]
 }

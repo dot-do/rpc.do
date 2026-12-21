@@ -438,3 +438,35 @@ test('Reflect.set keeps lookup and receiver separate and reports refusal without
  assert.throws(()=>lowerReflectSet(source.replace("'via',4,other","'via',4,leaf")),/Outside/)
  assert.throws(()=>runReflectSet({...artifact,receiver:null}),/Outside/)
 })
+
+test('prototype replacement affects lookup, refuses cycle and preserves frozen link',async()=>{
+ const {lowerPrototypeChange,runPrototypeChange}=await import('./portable-accessor.mjs')
+ const source=`export function run(){
+   const base={p:2},alt={p:4},leaf=Object.create(base);
+   const before=leaf.p;
+   const changed=Reflect.setPrototypeOf(leaf,alt);
+   const inherited=leaf.p;
+   leaf.p=8;
+   let cycle=false;
+   try{Object.setPrototypeOf(alt,leaf);}catch(error){cycle=error instanceof TypeError;}
+   Object.preventExtensions(leaf);
+   const same=Object.setPrototypeOf(leaf,alt)===leaf;
+   const refused=Reflect.setPrototypeOf(leaf,base);
+   return [before,changed,inherited,leaf.p,base.p,alt.p,cycle,same,refused,Object.getPrototypeOf(leaf)===alt];
+ }`
+ const base={p:2},alt={p:4},leaf=Object.create(base)
+ const before=leaf.p
+ const changed=Reflect.setPrototypeOf(leaf,alt)
+ const inherited=leaf.p
+ leaf.p=8
+ let cycle=false
+ try{Object.setPrototypeOf(alt,leaf)}catch(error){cycle=error instanceof TypeError}
+ Object.preventExtensions(leaf)
+ const same=Object.setPrototypeOf(leaf,alt)===leaf
+ const refused=Reflect.setPrototypeOf(leaf,base)
+ const artifact=JSON.parse(JSON.stringify(lowerPrototypeChange(source)))
+ assert.deepEqual(runPrototypeChange(artifact),
+   [before,changed,inherited,leaf.p,base.p,alt.p,cycle,same,refused,Object.getPrototypeOf(leaf)===alt])
+ assert.throws(()=>lowerPrototypeChange(source.replace('leaf,alt','leaf,Object.prototype')),/Outside/)
+ assert.throws(()=>runPrototypeChange({...artifact,newPrototype:0}),/Outside/)
+})
