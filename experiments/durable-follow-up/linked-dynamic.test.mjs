@@ -340,3 +340,64 @@ test('two importers and a late reader share one intrinsic TLA evaluation and cac
     }
   }finally{globalThis.fetch=saved}
 })
+
+test('one dynamic target runs the same intrinsic dependency DAG as a static graph, with transitive completion gating', async()=>{
+  const base=new URL('./dynamic-esm-fixtures/intrinsic-import-dag/',import.meta.url),entry='./entry.mjs'
+  const port={exportRead:{module:entry,export:'latest',type:'number',cell:entry+':latest'}}
+  const compile=source=>lowerLinkedModuleEnvelope(compileStaticGraph(source,entry,{dynamic:'intrinsic-dag-branches'}))
+  class Endpoint extends RpcTarget { run(request, options) { return runLinkedModuleDispatch(request, options) } }
+  const saved=globalThis.fetch
+  globalThis.fetch=(url,init)=>{
+    assert.equal(String(url),'https://fixture.invalid/intrinsic-import-dag')
+    return newHttpBatchRpcResponse(new Request(url,init),new Endpoint())
+  }
+  try{
+    for(const fixture of ['success','failure']){
+      const source=Object.fromEntries(['entry','left','right','target','relay','leaf','unused'].map(name=>['./'+name+'.mjs',
+        readFileSync(new URL(fixture+'/'+name+'.mjs',base),'utf8')]))
+      const envelope=compile(source),descriptor=describeLinkedModuleCapability(envelope)
+      assert.equal(descriptor.capability,'portable-linked-module-deferred-intrinsic-dag/1')
+      assert.deepEqual(descriptor.deferredIntrinsicDag.owners,['./leaf.mjs','./relay.mjs'])
+      assert.deepEqual(descriptor.deferredIntrinsicDag.initiallyReady,['./leaf.mjs'])
+      const work=createLinkedModuleStepper(envelope,port),records=[]
+      for(let step;(step=work.step());)records.push(step)
+      const actual=work.result(),signals=records.flatMap(r=>r.signals)
+      const native=JSON.parse(execFileSync('node',['--max-old-space-size=32',fileURLToPath(new URL('native.mjs',base)),fixture],
+        {timeout:2000,maxBuffer:8192,env:{PATH:process.env.PATH}}))
+      assert.deepEqual(native,{trace:fixture==='success'?[1,2,3,6,7,8,8,4,5,true,7,true,true]:[1,2,3,4,5,true,7,true,true],latest:9})
+      assert.deepEqual({trace:actual.trace.map(([,v])=>v),latest:actual.output.value},native)
+      const parked=records.find(r=>r.job.kind==='import-start').after
+      assert.deepEqual(parked.importerContinuations.map(r=>r.state),['pending','pending'])
+      assert.equal(parked.modules.find(m=>m.url==='./relay.mjs').status,'waiting')
+      assert.equal(parked.modules.find(m=>m.url==='./target.mjs').status,'waiting')
+      const subtreeOrder=parked.modules.filter(m=>descriptor.deferredIntrinsicDag.members.includes(m.url))
+        .sort((a,b)=>a.dfsIndex-b.dfsIndex).map(m=>m.url)
+      assert.deepEqual(subtreeOrder,['./target.mjs','./relay.mjs','./leaf.mjs'])
+      assert.equal(parked.cells.find(c=>c.id==='./target.mjs:value').contents.kind,'uninitialized')
+      assert.deepEqual(parked.namespaces,[])
+      assert.equal(records.filter(r=>r.job.kind==='import-start').length,1)
+      const final=signals.find(s=>s.kind==='intrinsic-import-dag-settled')
+      assert.equal(final.status,fixture==='success'?'ok':'PromiseRejection')
+      if(fixture==='failure')assert.deepEqual({origin:final.origin,value:final.value},{origin:'./leaf.mjs',value:42})
+      const subtreeSource=Object.fromEntries(Object.entries(source).filter(([k])=>descriptor.deferredIntrinsicDag.members.includes(k)))
+      const staticEnvelope=lowerLinkedModuleEnvelope(compileStaticGraph(subtreeSource,'./target.mjs',{asyncDag:'intrinsic-dependency-dag'}))
+      const staticWork=createLinkedModuleStepper(staticEnvelope), staticJobs=[]
+      for(let step;(step=staticWork.step());)staticJobs.push(step.job)
+      assert.deepEqual(signals.filter(s=>s.kind==='intrinsic-import-dag-step').map(s=>s.job),staticJobs)
+      const staticResult=staticWork.result()
+      assert.deepEqual(actual.trace.filter(([url])=>descriptor.deferredIntrinsicDag.members.includes(url)),staticResult.trace)
+      assert.equal(work.snapshot().namespaces.length,fixture==='success'?3:0)
+      assert.equal(work.snapshot().cells.find(c=>c.id==='./target.mjs:value').contents.kind,fixture==='success'?'number':'uninitialized')
+      assert.equal(work.snapshot().modules.find(m=>m.url==='./unused.mjs').status,'unstarted')
+      assert.throws(()=>createLinkedModuleStepper(envelope,{...port,fixtureReply:{module:'./leaf.mjs',fulfilled:true}}),/Invalid export read descriptor/)
+      const forged=structuredClone(records), reaction=forged.find(r=>r.signals.some(s=>s.kind==='intrinsic-import-dag-settled'))
+      reaction.signals.find(s=>s.kind==='intrinsic-import-dag-settled').origin='./relay.mjs'
+      assert.throws(()=>replayLinkedModulePrefix(envelope,{format:linkedReplayWitnessFormat,envelope,prefix:forged},port),/prefix mismatch/)
+      assert.deepEqual(replayLinkedModulePrefix(envelope,{format:linkedReplayWitnessFormat,envelope,
+        prefix:JSON.parse(JSON.stringify(records))},port).result,actual)
+      assert.deepEqual(await RPC(http('https://fixture.invalid/intrinsic-import-dag')).run({descriptor,envelope},port),actual)
+      assert.throws(()=>compile({...source,'./entry.mjs':"import './leaf.mjs';\n"+source['./entry.mjs']}),
+        /Expected two independent and one late importer/)
+    }
+  }finally{globalThis.fetch=saved}
+})

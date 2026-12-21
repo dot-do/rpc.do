@@ -1378,3 +1378,27 @@ including one target observation, one resume, and an unstarted unused
 bundle module. No general dynamic resolver, path loading, external
 thenable, host receipt, new wire command, or general async import
 semantics is implied. See [GetModuleNamespace](https://tc39.es/ecma262/2026/multipage/ecmascript-language-scripts-and-modules.html#sec-getmodulenamespace).
+
+The `dynamic:'intrinsic-dag-branches'` capability extends the deferred
+target to a bounded closed intrinsic dependency DAG. Source linker and
+receiver derive the existing intrinsic readiness shape over only the
+target's reachable static requests. The outer static importers cannot
+share a module with this subtree; two Promise-chain owners must be
+serial with one initially ready and at most two scalar reaction stages
+each. The selected transitive fixture is target → relay → leaf. A forged
+eager entry edge into the subtree is refused. This profile admits no
+SCC, parallel/competing subtree or outer TLA owners, and no dynamic
+import inside the subtree.
+
+The deferred subtree executes the same `createIntrinsicDependencyStepper`
+and scalar body transition as the static intrinsic dependency reader.
+The outer linked FIFO steps its intrinsic jobs and latches only the
+completed subtree outcome before notifying the independent importers.
+The original rejection scalar and origin propagate from the leaf;
+relay and target bodies do not start after that rejection, and no
+target namespace or scalar publishes. A later literal import reuses
+the previously settled namespace or rejection. Static and deferred
+forms of the same source subtree have identical ordered kernel jobs
+and subtree trace; native fixtures verify success and rejection while
+checked replay and local Cap’n Web use the linked envelope. No host
+loader, receipt, ambient Promise, or new transport command is required.

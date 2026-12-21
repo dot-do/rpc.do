@@ -14,6 +14,11 @@ export function runSccTransitions(entry, records, execute) {
   return machine.result()
 }
 
+// Shared by intrinsically owned static DAGs and closed deferred subtrees.
+export function createIntrinsicDependencyStepper(entry,records,execute) {
+  return createSccTransitionStepper(entry,records,execute,true,false,2,true)
+}
+
 export function createSccTransitionStepper(entry, records, execute, splitReactions = false, manualReplies = false, maxAwaits = 2, firstRejection = false) {
   if (firstRejection && (!splitReactions || manualReplies || maxAwaits !== 2)) throw Error('Invalid first-rejection profile')
   if (maxAwaits !== 2 && !(maxAwaits === 3 && splitReactions && manualReplies)) throw Error('Invalid reference await budget')
