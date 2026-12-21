@@ -599,3 +599,13 @@ scope. B may finish while A is awaited, storing B's own completion without
 resuming A. When execution reaches await B it queues a separate body
 reaction even if already settled. Both groups preserve their command and
 input identities, while there is still one module evaluation settlement.
+
+The activated-groups /2 fixture is a supervised rejection control:
+both groups are bounded all-groups, all A inputs fulfill, and exactly one
+B input rejects before A becomes ready. B stores its rejected completion
+without resuming A. Later await B queues a rejected body reaction with the
+same reason; no dependent body or live export is released. The native
+comparator attaches a no-recovery observer at group construction and runs
+under strict unhandled-rejection rules. That observer is not part of the
+portable source grammar, and host unhandled-rejection reporting is not a
+portable behavior claimed by /2. The /1 reader remains fulfillment-only.
