@@ -2535,3 +2535,60 @@ test('typed live Array.values distinguishes sparse undefined before done and sti
     assert.throws(() => lowerLiveArrayIterator(emit(typed.replace('source.values()', 'source.keys()'))), /Outside/)
   }, 'portable-array-spread.mjs', ['portable-array-cursor.mjs'])
 })
+
+test('typed argument spread follows the awaited leading mutation and precedes trailing push', async () => {
+  await withGenerator('abce727a49f083bee9044a6482308f5b68a088c2', async ({
+    lowerArgumentSpread, beginArgumentSpread, finishArgumentSpread,
+  }) => {
+    const typed = `
+      import type { Slot } from "./types.js";
+      declare function pause(label: "lead"): Promise<number>;
+      export async function run(): Promise<unknown[]> {
+        const collect = (...args: Slot[]): Slot[] => args;
+        const source: Slot[] = [, null, 6], alias: Slot[] = source;
+        const result = collect((alias[2] = await pause("lead")), ...source, (alias.push(8), 9));
+        return [result.length, result[0], 1 in result, result[1] === undefined, result[2] === null,
+          result[3], result[4], source.length, source[3]];
+      }`
+    const emit = source => {
+      const { entry, javascript } = clone(emitTypeScriptModuleArtifact({
+        './state.ts': 'export {};', './types.ts': 'export type Slot = number | null | undefined;',
+        './entry.ts': source,
+      }).moduleArtifact)
+      assert.deepEqual(Object.keys(javascript), ['./entry.js'])
+      assert.match(javascript[entry], /const collect = \(\.\.\.args\) => args;/)
+      assert.doesNotMatch(javascript[entry], /import|declare|Slot/)
+      return javascript[entry]
+    }
+    const js = emit(typed)
+    assert.match(js, /collect\(\(alias\[2\] = await pause\("lead"\)\), \.\.\.source, \(alias\.push\(8\), 9\)\)/)
+    const plan = clone(lowerArgumentSpread(js))
+    const frame = beginArgumentSpread(plan)
+    assert.deepEqual(frame.request, { id: 0, label: 'lead' })
+    assert.equal(frame.initialThird, 6)
+    for (const value of [0, 15]) {
+      let release
+      const gate = new Promise(resolve => { release = resolve })
+      const trace = [], source = [, null, 6], alias = source
+      const collect = (...args) => { trace.push('collect'); return args }
+      const pause = () => { trace.push('lead'); return gate }
+      const native = (async () => collect((alias[2] = await pause()), ...source,
+        (trace.push('trailing'), alias.push(8), 9)))()
+      assert.deepEqual(trace, ['lead'])
+      assert.deepEqual(source, [, null, 6])
+      release(value)
+      const result = await native
+      assert.deepEqual(trace, ['lead', 'trailing', 'collect'])
+      const actual = finishArgumentSpread(plan, clone(frame), { id: 0, value })
+      assert.deepEqual(actual, [result.length, result[0], 1 in result, result[1] === undefined,
+        result[2] === null, result[3], result[4], source.length, source[3]])
+      assert.deepEqual(actual, [5, value, true, true, true, value, 9, 4, 8])
+    }
+    assert.throws(() => finishArgumentSpread(plan, { ...frame, initialThird: 15 }, { id: 0, value: 15 }), /Outside/)
+    assert.throws(() => finishArgumentSpread(plan, frame, { id: 1, value: 0 }), /Outside/)
+    assert.throws(() => emit(typed.replace('alias.push(8)', 'alias.push("bad")')),
+      error => error.phase === 'typecheck' && error.codes.includes(2345))
+    const outside = emit(typed.replace('...source, (alias.push', '...source.values(), (alias.push'))
+    assert.throws(() => lowerArgumentSpread(outside), /Outside/)
+  }, 'portable-array-spread.mjs', ['portable-array-cursor.mjs'])
+})
