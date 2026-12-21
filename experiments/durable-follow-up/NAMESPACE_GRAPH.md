@@ -289,3 +289,13 @@ an admitted cleanup return can replace it; a cleanup fixture rejection
 propagates with site 3. The caller's publication remains gated until
 the cleanup completes. Existing standalone catch/finally encodings remain
 unchanged.
+
+The bounded inverse nesting is also admitted: an inner awaited
+`try/finally` enclosed by an outer awaited `catch`. The checked
+scope order is inner cleanup, then outer handler only if the
+resulting completion is abrupt. The inner cleanup shares the
+existing return/throw/rejection transition; the outer handler
+binds the resulting numeric payload, including a cleanup-site
+fixture rejection. Evidence shows the two-handler stack projection
+at each owned site, and replay rejects resurrecting it. This is
+one fixed two-handler nesting class, not arbitrary stack unwinding.

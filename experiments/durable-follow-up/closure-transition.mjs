@@ -17,7 +17,8 @@ export function normalizeClosureDelta(value) {
     return { tree: ['add', ['read', 'argument'], ['read', 'reply']], argument: true, reply: true }
   }
   const staged = value[0] === 'staged-local-program'
-  const handledFinally = value[0] === 'catch-finally-program'
+  const nested = value[0] === 'nested-handler-program'
+  const handledFinally = nested || value[0] === 'catch-finally-program'
   const catcher = handledFinally || value[0] === 'catch-return-program'
   const pendingReturn = value[0] === 'return-cleanup-program' || catcher
   const cleanup = pendingReturn || value[0] === 'cleanup-local-program'
@@ -103,7 +104,8 @@ export function normalizeClosureDelta(value) {
       const tail = value[7]
       if (!Array.isArray(tail) || tail.length !== 3 || !['finally', 'finally-return'].includes(tail[0]) ||
           !closureArgumentName(tail[1]) || [value[1], value[2], value[3], edge[1], edge[2]].includes(tail[1]) ||
-          walk(tail[2], 0, true) !== 'number') return null
+          walk(tail[2], 0, true) !== 'number' ||
+          nested && !normalizeClosureDelta(['return-cleanup-program', ...value.slice(1, 6), tail])) return null
     }
   } else if (cleanup) {
     const edge = value[6]
@@ -115,7 +117,7 @@ export function normalizeClosureDelta(value) {
   const priorReads = new Set(reads)
   if (branch || loop || cleanup) reads.clear()
   return walk(tree, 0, local) === 'number' && (branch || loop || cleanup ? (join || !reads.has('reply')) && new Set([...priorReads, ...reads]).size === 2 : reads.size === 2) ?
-    { tree, argument: true, reply: true, ...(local ? { local: value[4], ...(preAwait ? { preAwait: true } : {}) } : {}), ...(conditional ? { conditional: true } : {}), ...(staged ? { stages: stages.map(([, expression]) => expression) } : {}), ...(branch ? { branch: value[6][1], ...(join ? { joins: true } : {}) } : {}), ...(catcher ? { catcher: value[6][3], bodyKind: value[4][1][0], ...(handledFinally ? { tail: value[7] } : {}) } : cleanup ? { cleanup: value[6][2], ...(pendingReturn ? { pendingReturn: true, bodyKind: value[4][1][0],
+    { tree, argument: true, reply: true, ...(local ? { local: value[4], ...(preAwait ? { preAwait: true } : {}) } : {}), ...(conditional ? { conditional: true } : {}), ...(staged ? { stages: stages.map(([, expression]) => expression) } : {}), ...(branch ? { branch: value[6][1], ...(join ? { joins: true } : {}) } : {}), ...(catcher ? { catcher: value[6][3], bodyKind: value[4][1][0], ...(handledFinally ? { tail: value[7], ...(nested ? { nested: true } : {}) } : {}) } : cleanup ? { cleanup: value[6][2], ...(pendingReturn ? { pendingReturn: true, bodyKind: value[4][1][0],
     ...(value[6][0] !== 'finally' ? { overrideKind: value[6][0] === 'finally-throw' ? 'throw' : 'return' } : {}) } : {}) } : {}), ...(loop ? { loop: value[6][1], ...(value[6].length === 4 ? { control: value[6][3] } : {}) } : {}) } : null
 }
 export const isClosureDelta = (value) => normalizeClosureDelta(value) !== null
@@ -204,7 +206,7 @@ export function stepClosureCleanup(delta, { site, argument, retained, bodyComple
 export function stepClosureCatch(delta, { site, argument, retained, caught, fulfillment, reply }) {
   const model = normalizeClosureDelta(delta)
   const fromCaught = caught && (caught.kind === 'throw' && caught.origin?.kind === 'source' && caught.origin.site === 1 ||
-    caught.kind === 'fixture-rejection' && caught.site === 1) && Number.isSafeInteger(caught.value)
+    caught.kind === 'fixture-rejection' && (caught.site === 1 || model?.nested && caught.site === 2)) && Number.isSafeInteger(caught.value)
   if (!model?.catcher || !closureNumber(argument) || !Number.isSafeInteger(retained) || typeof fulfillment !== 'boolean' ||
       (site === 1 ? caught !== undefined : site !== 2 || !fromCaught) ||
       (fulfillment || site === 1 ? !closureNumber(reply) : reply !== undefined)) throw Error('Invalid closure catch transition')
@@ -234,6 +236,32 @@ export function stepClosureCatchFinally(delta, input) {
   return model.tail[0] === 'finally-return' ?
     { local: retained, completion: { kind: 'return', value }, next: null } :
     { local: value, completion: prior, next: null }
+}
+
+export function nestedClosureNext(delta, site, fulfillment, pendingKind) {
+  const model = normalizeClosureDelta(delta)
+  if (!model?.nested || ![1, 2, 3].includes(site)) throw Error('Invalid nested handler site')
+  if (site === 1) return 2 // Inner finally runs before the outer handler.
+  if (site === 3) return null
+  return !fulfillment || model.tail[0] !== 'finally-return' && pendingKind !== 'return' ? 3 : null
+}
+
+export function stepNestedClosureHandlers(delta, input) {
+  const model = normalizeClosureDelta(delta)
+  if (!model?.nested) throw Error('Invalid nested closure handlers')
+  if (input.site === 3) {
+    const step = stepClosureCatch(delta, { ...input, site: 2 })
+    return { local: input.retained, completion: step.completion.kind === 'fixture-rejection' ?
+      { ...step.completion, site: 3 } : step.completion, next: null }
+  }
+  if (!input.fulfillment && !closureNumber(input.reply)) throw Error('Invalid nested fixture rejection payload')
+  // Reuse inner cleanup semantics; the outer handler adds a bounded
+  // payload to owned fixture rejections rather than reclassifying them.
+  const inner = ['return-cleanup-program', ...delta.slice(1, 6), delta[7]]
+  const result = stepClosureCleanup(inner, { ...input, bodyCompletion: input.caught,
+    reply: input.fulfillment ? input.reply : undefined })
+  const completion = !input.fulfillment ? { ...result.completion, value: input.reply } : result.completion
+  return { local: result.local, completion, next: nestedClosureNext(delta, input.site, input.fulfillment, input.caught?.kind) }
 }
 
 export function stepClosureAddition(delta, captured, argument, completion, reply, retained, skipEffect = false) {

@@ -987,3 +987,55 @@ test('catch and finally compose with one later site on both protected-body paths
       fixtureReplies: [...fixtureReplies.slice(0, -1), { ...fixtureReplies.at(-1), site: 2 }] }), /inactive or stale/)
   }
 })
+
+test('inner awaited finally unwinds before the outer catch binds the pending completion', () => {
+  const files = new URL('./lexical-callable-fixtures/nested/', import.meta.url)
+  const entry = './entry.mjs', owner = './producer.mjs'
+  for (const mode of ['return', 'throw', 'body-reject', 'cleanup-reject', 'override', 'catch-reject']) {
+    const suffix = ['return', 'override'].includes(mode) ? '-' + mode : ''
+    const sources = Object.fromEntries(['entry', 'producer', 'barrel', 'side'].map(name => ['./' + name + '.mjs',
+      readFileSync(new URL(name + (name === 'producer' ? suffix : '') + '.mjs', files), 'utf8')]))
+    const paired = compileNamespaceSourceMapping(sources, entry), { envelope } = paired
+    assert.match(requiredLinkedEnvelopeCapability(envelope), /\+owned-catch\+nested-handlers$/)
+    const source = verifyNamespaceSourceMapping(sources, entry, paired).sites.find(({ kind }) => kind === 'factory-create')
+    assert.deepEqual(source.completion.sites, [[1, 'reply'], [2, 'cleanup'], [3, 'recovery']])
+    const exportRead = { module: entry, export: 'latest', type: 'number', cell: entry + ':latest' }
+    const fixtureReplies = (suffix ? [1, 2] : [1, 2, 3]).map((site, index) => {
+      const fulfilled = !(mode === 'body-reject' && site === 1 || mode === 'cleanup-reject' && site === 2 ||
+        mode === 'catch-reject' && site === 3)
+      return { owner, site, occurrence: index + 1, fulfilled,
+        ...(fulfilled ? { value: [4, 5, 2][site - 1] } : site === 1 ? { value: 13 } : site === 2 ? { value: 11 } : {}) }
+    })
+    const options = { exportRead, fixtureReplies }, machine = createLinkedModuleStepper(envelope, options), records = []
+    for (let r; (r = machine.step());) records.push(r)
+    const result = machine.result(), observations = [], checkpoints = []
+    for (const { job, signals } of records) {
+      if (job.kind === 'deliver-namespace-fixture') checkpoints.push([...observations])
+      observations.push(...signals.filter(({ kind }) => kind === 'observe').map(({ value }) => value.value))
+    }
+    const native = JSON.parse(execFileSync('node', ['--max-old-space-size=32',
+      fileURLToPath(new URL('native.mjs', files)), mode],
+    { timeout: 2000, maxBuffer: 8192, env: { PATH: process.env.PATH } }))
+    assert.deepEqual({ checkpoints, trace: result.trace.map(([, value]) => value), awaits: checkpoints.length,
+      ...(result.output ? { latest: result.output.value } : { reason: result.completion.site === 3 ? 'outer-await' : '?' }) }, native)
+    assert.deepEqual(records[0].after.asyncClosureFrames[0].handlers, ['outer-catch', 'inner-finally'])
+    assert.deepEqual(records[2].after.asyncClosureFrames[0].handlers, ['outer-catch'])
+    assert.equal(records[2].after.asyncClosureFrames[0].site, 2)
+    const caught = records[4].signals.find(({ kind }) => kind === 'enter-closure-catch')?.caught
+    if (suffix) assert.equal(caught, undefined)
+    else {
+      assert.deepEqual(records[4].after.asyncClosureFrames[0].handlers, [])
+      assert.deepEqual(caught, mode === 'cleanup-reject' ? { kind: 'fixture-rejection', site: 2, value: 11 } :
+        mode === 'body-reject' ? { kind: 'fixture-rejection', site: 1, value: 13 } :
+          { kind: 'throw', value: 7, origin: { kind: 'source', site: 1 } })
+      assert.equal(records[4].after.cells.find(({ id }) => id === exportRead.cell).contents.kind, 'uninitialized')
+    }
+    const witness = { format: linkedReplayWitnessFormat, envelope, prefix: records.slice(0, 3) }
+    assert.deepEqual(replayLinkedModulePrefix(envelope, witness, options).next, records[3])
+    const forged = structuredClone(witness)
+    forged.prefix[2].after.asyncClosureFrames[0].handlers.unshift('inner-finally')
+    assert.throws(() => replayLinkedModulePrefix(envelope, forged, options), /prefix mismatch/)
+    assert.throws(() => createLinkedModuleStepper(envelope, { exportRead,
+      fixtureReplies: [fixtureReplies[0], { ...fixtureReplies[1], site: 3 }, ...fixtureReplies.slice(2)] }), /inactive or stale/)
+  }
+})

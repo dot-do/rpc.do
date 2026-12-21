@@ -28,12 +28,13 @@ export function compileNamespaceSourceMapping(sources, entry) {
       check(op?.[0] === 'async-closure-write', 'Source site lost linked async closure call')
       return { ...site, cell: op[1], closure: op[2], ...(op.length === 4 ? { argument: op[3] } : {}) }
     }
-    if (kind === 'factory-create' && ['catch-return-program', 'catch-finally-program'].includes(op?.[2]?.[2]?.[0])) {
+    if (kind === 'factory-create' && ['catch-return-program', 'catch-finally-program', 'nested-handler-program'].includes(op?.[2]?.[2]?.[0])) {
       const [, argument, body, local, [initializer, pending], , handler, cleanup] = op[2][2]
       return { ...site, cell: op[1], parameter: op[2][1], completion: {
         argument, local, initializer: structuredClone(initializer), pending: structuredClone(pending),
         handler: structuredClone(handler), ...(cleanup ? { cleanup: structuredClone(cleanup) } : {}),
-        sites: [[1, body], [2, handler[2]], ...(cleanup ? [[3, cleanup[1]]] : [])],
+        sites: op[2][2][0] === 'nested-handler-program' ? [[1, body], [2, cleanup[1]], [3, handler[2]]] :
+          [[1, body], [2, handler[2]], ...(cleanup ? [[3, cleanup[1]]] : [])],
       } }
     }
     if (kind === 'factory-create' && op?.[2]?.[2]?.[0] === 'return-cleanup-program') {
