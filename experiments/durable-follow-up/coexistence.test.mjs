@@ -14953,3 +14953,98 @@ test('parameter TDZ follows argument evaluation but prevents body effects over w
     assert.deepEqual(published,['tuple','renamed','older-tuple','older-unary'])
   }finally{globalThis.fetch=saved}
 })
+
+test('standalone typed lexical defaults coexist with the older raw JavaScript forward case',async()=>{
+  const runtime=await load('lexical-defaults-wire/portable-array-spread.mjs')
+  const earlier=await load('lexical-defaults-old-wire/portable-array-spread.mjs')
+  const {emitTypeScriptModuleArtifact}=await load('lexical-defaults-wire/portable-ts.mjs')
+  const typed=(first,observed)=>`import type { Pair } from "./types.js";
+    declare function observe(label: "a" | "b"): void;
+    export function run(): Pair {
+      let [a = ${observed?`(observe("a"), ${first})`:first},
+        b = ${observed?'(observe("b"), a + 4)':'a + 4'}]: Pair = [,];
+      return [a, b];
+    }`
+  function emit(source){
+    const {entry,javascript}=emitTypeScriptModuleArtifact({
+      './entry.ts':source,'./types.ts':'export type Pair = [number?, number?];','./state.ts':'export {};',
+    }).moduleArtifact
+    assert.deepEqual(Object.keys(javascript),['./entry.js'])
+    assert.doesNotMatch(javascript[entry],/import|declare|Pair/)
+    return javascript[entry]
+  }
+  const pure=runtime.lowerBindingDefaults(emit(typed(3,false))),observed=runtime.lowerBindingDefaults(emit(typed(5,true)))
+  assert.equal(pure.format,'portable-array-binding-defaults/2')
+  assert.equal(observed.format,pure.format)
+  assert.throws(()=>emit(typed(3,true).replace('observe("a"), 3','observe("a"), b')),
+    error=>error.phase==='typecheck'&&error.codes.includes(2448))
+  assert.throws(()=>runtime.runBindingDefaults({...pure,holes:3}),/Outside/)
+  const raw=`export function run(forward){
+    let b=90;
+    try{
+      if(forward){
+        let [a=(observe('a'),b),b=(observe('b'),2)]=[,];
+        return [a,b];
+      }
+      let [a=(observe('a'),1),b=(observe('b'),a+2)]=[,];
+      return [a,b];
+    }catch(error){return [error instanceof ReferenceError,b];}
+  }`
+  const legacy=earlier.lowerBindingDefaults(raw)
+  assert.equal(legacy.format,'portable-array-binding-defaults/1')
+  assert.equal(JSON.stringify(runtime.lowerBindingDefaults(raw)),JSON.stringify(legacy))
+  const lanes=new Map([['pure',pure],['observed',observed],['legacy-success',legacy],['legacy-forward',legacy]])
+  const seen=[]
+  class Endpoint extends RpcTarget{
+    run(owner,format,artifact,...extra){
+      assert.equal(extra.length,0,'no caller binding or branch selector')
+      const allowed=lanes.get(owner)
+      assert(allowed&&format===allowed.format,'wrong lexical defaults reader')
+      assert.deepEqual(artifact,allowed,'wrong registered lexical defaults artifact')
+      let out
+      if(allowed===legacy){
+        const forward=owner==='legacy-forward'
+        out=runtime.runBindingDefaults(allowed,forward)
+        assert.deepEqual(out,earlier.runBindingDefaults(allowed,forward))
+      }else out=runtime.runBindingDefaults(allowed)
+      seen.push(owner)
+      return out
+    }
+  }
+  const native=()=>{
+    const trace=[], observe=kind=>trace.push(kind)
+    const pure=()=>{let [a=3,b=a+4]=[,];return [a,b]}
+    const observed=()=>{let [a=(observe('a'),5),b=(observe('b'),a+4)]=[,];return [a,b]}
+    const legacy=forward=>{
+      let b=90
+      try{
+        if(forward){let [a=(observe('a'),b),b=(observe('b'),2)]=[,];return [a,b]}
+        let [a=(observe('a'),1),b=(observe('b'),a+2)]=[,]
+        return [a,b]
+      }catch(error){return [error instanceof ReferenceError,b]}
+    }
+    return [pure,observed,()=>legacy(false),()=>legacy(true)].map(run=>{
+      trace.length=0;const result=run();return {result,trace:[...trace]}
+    })
+  }
+  const {execFileSync}=await import('node:child_process')
+  const expected=JSON.parse(execFileSync('node',['--max-old-space-size=32','--input-type=module','-e',
+    'console.log(JSON.stringify(('+native.toString()+')()))'],
+    {timeout:2000,maxBuffer:8192,encoding:'utf8',env:{PATH:process.env.PATH}}))
+  const saved=globalThis.fetch,endpoint=new Endpoint();let requests=0
+  globalThis.fetch=(url,init)=>{requests++;return newHttpBatchRpcResponse(new Request(url,init),endpoint)}
+  try{
+    const rpc=RPC(http('https://fixture.invalid/lexical-array-binding-defaults'))
+    await assert.rejects(async()=>rpc.run('pure',observed.format,observed),/wrong registered lexical defaults artifact/)
+    await assert.rejects(async()=>rpc.run('pure',legacy.format,pure),/wrong lexical defaults reader/)
+    await assert.rejects(async()=>rpc.run('legacy-success',legacy.format,legacy,true),/no caller binding or branch selector/)
+    assert.deepEqual(seen,[])
+    const before=requests
+    const out=copy(await Promise.all([...lanes].map(([owner,artifact])=>rpc.run(owner,artifact.format,artifact))))
+    assert.equal(requests-before,1)
+    assert.deepEqual(out,expected)
+    assert.deepEqual(out,[{result:[3,7],trace:[]},{result:[5,9],trace:['a','b']},
+      {result:[1,3],trace:['a','b']},{result:[true,90],trace:['a']}])
+    assert.deepEqual(seen,[...lanes.keys()])
+  }finally{globalThis.fetch=saved}
+})

@@ -1896,3 +1896,14 @@ case, yet a read of its uninitialized binding throws a modeled
 ReferenceError. The pair body does not run on either failing case.
 Native traces agree; supplying the first argument succeeds. Prior
 earlier-parameter default and unary profiles remain byte-identical.
+
+### Standalone typed lexical defaults
+
+Pins `a54b328d18435e44c5311a7ec72bb68e3863cb00` and
+`0dcb42a4445f4db7890cf372e86e1d290e4d6534`. Checked pure and observed
+TypeScript emissions lower unchanged to /2. Native results distinguish
+the empty trace from defaults observed left-to-right. Raw authored
+JavaScript /1 covers the separate legacy forward binding and retains
+its exact artifact; the compiler reports the typed forward case as
+a diagnostic before lowering. No invalid typed emission is executed.
+No caller branch selection or binding object crosses the local wire.

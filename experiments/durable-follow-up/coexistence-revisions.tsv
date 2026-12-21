@@ -1924,3 +1924,15 @@ rpc	1c9d3475aeb4541a8ce33258c93f711ca14eda53	experiments/durable-follow-up/lexic
 rpc	1c9d3475aeb4541a8ce33258c93f711ca14eda53	experiments/durable-follow-up/lexical-callable-fixtures/parameter-tdz/side.mjs	parameter-tdz-wire/lexical-callable-fixtures/parameter-tdz/side.mjs
 rpc	1c9d3475aeb4541a8ce33258c93f711ca14eda53	experiments/durable-follow-up/lexical-callable-fixtures/parameter-tdz/native.mjs	parameter-tdz-wire/lexical-callable-fixtures/parameter-tdz/native.mjs
 rpc	1c9d3475aeb4541a8ce33258c93f711ca14eda53	experiments/durable-follow-up/language-completion.mjs	parameter-tdz-wire/language-completion.mjs
+rpc	a54b328d18435e44c5311a7ec72bb68e3863cb00	experiments/durable-follow-up/portable-array-spread.mjs	lexical-defaults-wire/portable-array-spread.mjs
+rpc	2bdba9242673d39137aae41a13b8e834636505f2	experiments/durable-follow-up/portable-array-spread.mjs	lexical-defaults-old-wire/portable-array-spread.mjs
+rpc	a54b328d18435e44c5311a7ec72bb68e3863cb00	experiments/durable-follow-up/portable-array-cursor.mjs	lexical-defaults-wire/portable-array-cursor.mjs
+rpc	2bdba9242673d39137aae41a13b8e834636505f2	experiments/durable-follow-up/portable-array-cursor.mjs	lexical-defaults-old-wire/portable-array-cursor.mjs
+rpc	a54b328d18435e44c5311a7ec72bb68e3863cb00	experiments/durable-follow-up/portable-helper-location.mjs	lexical-defaults-wire/portable-helper-location.mjs
+rpc	2bdba9242673d39137aae41a13b8e834636505f2	experiments/durable-follow-up/portable-helper-location.mjs	lexical-defaults-old-wire/portable-helper-location.mjs
+rpc	a54b328d18435e44c5311a7ec72bb68e3863cb00	experiments/durable-follow-up/portable-completion.mjs	lexical-defaults-wire/portable-completion.mjs
+rpc	2bdba9242673d39137aae41a13b8e834636505f2	experiments/durable-follow-up/portable-completion.mjs	lexical-defaults-old-wire/portable-completion.mjs
+rpc	a54b328d18435e44c5311a7ec72bb68e3863cb00	experiments/durable-follow-up/portable-operators.mjs	lexical-defaults-wire/portable-operators.mjs
+rpc	2bdba9242673d39137aae41a13b8e834636505f2	experiments/durable-follow-up/portable-operators.mjs	lexical-defaults-old-wire/portable-operators.mjs
+rpc	0dcb42a4445f4db7890cf372e86e1d290e4d6534	experiments/durable-follow-up/portable-ts.mjs	lexical-defaults-wire/portable-ts.mjs
+rpc	0dcb42a4445f4db7890cf372e86e1d290e4d6534	experiments/durable-follow-up/portable-esm.mjs	lexical-defaults-wire/portable-esm.mjs
