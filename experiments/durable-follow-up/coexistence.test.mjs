@@ -20354,3 +20354,139 @@ test('independent abrupt witness checks the throw masked by cleanup over local w
     assert.deepEqual(events.slice(-2),['wire','run:ordinary'])
   }finally{globalThis.fetch=saved}
 })
+
+test('optional async translation witness cannot grant either owned same-site wire receipt',async()=>{
+  const {compileNamespaceSourceMapping:compile}=await load('async-witness-wire/linked-source-manifest.mjs')
+  const reader=await load('async-witness-wire/linked-module-envelope.mjs')
+  const {createAsyncTranslationWitness:derive,verifyAsyncTranslationWitness:verify,
+    projectAsyncTranslationSource:projectSource,projectAsyncTranslationTarget:projectTarget}
+      =await load('async-witness-wire/async-translation-witness.mjs')
+  const entry='./entry.mjs',left='./left.mjs',right='./right.mjs',chosen={module:left,factory:'make',closure:'work',result:'sequence'}
+  const rightChosen={...chosen,module:right},dir='async-witness-wire/lexical-callable-fixtures/async-witness'
+  const read=(path,names)=>Object.fromEntries(names.map(name=>[name,readFileSync(resolve(root,path,name),'utf8')]))
+  const source=read(dir,[entry,left,right]),paired=compile(source,entry),plan=paired.envelope,profile=paired.manifest.capability
+  const witness=copy(derive(source[left],plan,chosen)),rightWitness=copy(derive(source[right],plan,rightChosen))
+  const project=projectSource(source[left],chosen)
+  assert.equal(source[left].slice(...project.await.span),'await pause(1)')
+  const {closureContinuationGraph}=await load('async-witness-wire/closure-transition.mjs')
+  assert.deepEqual(projectTarget(plan,chosen).continuation,closureContinuationGraph(plan.modules.find(m=>m.url===left).steps[0][2][2]))
+  assert.equal(witness.continuation.entry,rightWitness.continuation.entry)
+  assert.notEqual(witness.owner,rightWitness.owner)
+  const changedSources={...source,[left]:source[left].replace('reply + 10','reply + 11')}
+  const changed=compile(changedSources,entry),changedWitness=derive(changedSources[left],changed.envelope,chosen)
+  const exportRead={module:entry,export:'latest',type:'number',cell:entry+':latest'}
+  const options=value=>({exportRead,fixtureReplies:[{owner:left,occurrence:1,fulfilled:value>0,...(value>0?{value}:{})},
+    {owner:right,occurrence:1,fulfilled:true,value:9}]})
+  assert.throws(()=>reader.createLinkedModuleStepper(plan,{...options(4),
+    fixtureReplies:[{...options(4).fixtureReplies[0],owner:entry},options(4).fixtureReplies[1]]}),/owned namespace fixture/)
+  const ordinary=[]
+  for(const [name,base,fixture] of [['v1','ordinary-witness-wire','ordinary-witness'],['v2','ordinary-abrupt-wire','ordinary-witness-abrupt']]){
+    const {compileNamespaceSourceMapping:prior}=await load(base+'/linked-source-manifest.mjs')
+    const basis=read(base+'/lexical-callable-fixtures/'+fixture,[entry,'./side.mjs']),record=prior(basis,entry)
+    assert.equal(JSON.stringify(compile(basis,entry)),JSON.stringify(record))
+    ordinary.push({name,record})
+  }
+  const modes=new Map([['lt',4],['ge',1],['reject',0]]),sessions=new Map(),checked=[],published=[]
+  function next(session){
+    const witness={format:reader.linkedReplayWitnessFormat,envelope:plan,prefix:copy(session.records)}
+    return reader.replayLinkedModulePrefix(plan,witness,session.options).next?.job
+  }
+  function genReceipt(name,session){
+    const job=next(session)
+    return job?{name,cursor:session.records.length,kind:job.kind,owner:job.kind==='deliver-namespace-fixture'?job.url:null,
+      occurrence:job.occurrence??null,site:job.kind==='deliver-namespace-fixture'?1:null}:null
+  }
+  class Endpoint extends RpcTarget{
+    open(name,capability,artifact,...extra){
+      assert.equal(extra.length,0,'static witness cannot authorize open or configure replies')
+      assert(modes.has(name)&&capability===profile&&!sessions.has(name),'wrong registered continuation owner or profile')
+      assert.deepEqual(artifact,plan,'wrong registered continuation artifact')
+      const setup=options(modes.get(name)),session={machine:reader.createLinkedModuleStepper(plan,setup),options:setup,records:[]}
+      session.receipt=genReceipt(name,session);sessions.set(name,session)
+      return session.receipt
+    }
+    advance(name,receipt,...extra){
+      assert.equal(extra.length,0,'static witness cannot authorize delivery')
+      const state=sessions.get(name)
+      assert(state?.receipt,'no live owned continuation receipt')
+      assert.deepEqual(receipt,state.receipt,'foreign or stale owned continuation receipt')
+      const record=state.machine.step()
+      assert(record)
+      state.records.push(record);state.receipt=genReceipt(name,state)
+      return {receipt:state.receipt,delivered:record.job.kind==='deliver-namespace-fixture',
+        deliveryOwner:record.job.kind==='deliver-namespace-fixture'?record.job.url:null,observations:record.signals.filter(signal=>signal.kind==='observe').map(signal=>signal.value.value),
+        right:record.after.cells.find(cell=>cell.id===right+':sequence').contents.value}
+    }
+    finish(name){
+      const state=sessions.get(name),result=state.machine.result()
+      if(result.output)published.push(name)
+      return {trace:result.trace.map(([,value])=>value),...(result.output?{latest:result.output.value}:{reason:'fixture'})}
+    }
+    prior(name,capability,artifact){
+      const record=ordinary.find(row=>row.name===name)?.record
+      assert(record&&record.manifest.capability===capability)
+      assert.deepEqual(artifact,record.envelope)
+      const result=reader.runLinkedModuleEnvelope(record.envelope,{exportRead})
+      return {trace:result.trace.map(([,value])=>value),latest:result.output.value}
+    }
+  }
+  const {execFileSync}=await import('node:child_process')
+  const native=value=>JSON.parse(execFileSync('node',['--max-old-space-size=32',resolve(root,dir,'native.mjs'),
+    value?'success':'reject',String(value)],{timeout:2000,maxBuffer:8192,env:{PATH:process.env.PATH}}))
+  const saved=globalThis.fetch,endpoint=new Endpoint();let requests=0
+  globalThis.fetch=(url,init)=>{requests++;return newHttpBatchRpcResponse(new Request(url,init),endpoint)}
+  try{
+    const rpc=RPC(http('https://fixture.invalid/owned-async-witness'))
+    const open=(name,body,artifact,reported)=>{
+      assert.deepEqual(verify(body,artifact,chosen,reported),reported)
+      checked.push(name)
+      return rpc.open(name,profile,artifact)
+    }
+    const wrong=copy(witness);wrong.continuation.entry=2
+    assert.throws(()=>open('lt',source[left],plan,wrong),/witness mismatch/i)
+    const wrongBranch=copy(plan),expr=wrongBranch.modules.find(m=>m.url===left).steps[0][2][2][3]
+    ;[expr[2],expr[3]]=[expr[3],expr[2]]
+    assert.throws(()=>open('lt',source[left],wrongBranch,witness),/expression mismatch/i)
+    assert.throws(()=>open('ge',source[left],plan,rightWitness),/witness mismatch/i)
+    assert.equal(requests,0)
+    assert.deepEqual(checked,[])
+    const names=[...modes.keys()]
+    const jobs=names.map(name=>open(name,source[left],plan,witness)).concat(ordinary.map(({name,record})=>
+      rpc.prior(name,record.manifest.capability,record.envelope)))
+    const rejected=[
+      assert.rejects(async()=>open('reject',changedSources[left],changed.envelope,copy(changedWitness)),/wrong registered continuation/),
+      assert.rejects(async()=>rpc.open('lt',profile,plan,witness),/cannot authorize open/)]
+    const [initial]=await Promise.all([Promise.all(jobs),Promise.all(rejected)])
+    assert.equal(requests,1)
+    assert.deepEqual(copy(initial.slice(3)),Array.from({length:2},()=>({trace:[9,7],latest:12})))
+    let receipts=initial.slice(0,3),history=names.map(()=>[])
+    const tick=async()=>{await Promise.all(names.flatMap((name,index)=>!receipts[index]?[]:[(async()=>{
+      const update=copy(await rpc.advance(name,receipts[index]));history[index].push(update);receipts[index]=update.receipt
+    })()]))}
+    await tick()
+    assert(receipts.every(r=>r.owner===left&&r.site===1&&r.occurrence===1))
+    const first=copy(receipts[0])
+    await assert.rejects(async()=>rpc.advance('lt',receipts[1]),/foreign or stale/)
+    await assert.rejects(async()=>rpc.advance('lt',rightWitness),/foreign or stale/)
+    await assert.rejects(async()=>rpc.advance('lt',first,witness),/cannot authorize delivery/)
+    for(let i=0;i<3;i++)await tick()
+    assert(receipts.every(r=>r.owner===right&&r.site===1&&r.occurrence===1))
+    await assert.rejects(async()=>rpc.advance('lt',first),/foreign or stale/)
+    await assert.rejects(async()=>rpc.finish('reject'),/suspended owners|queued jobs/)
+    while(receipts.some(Boolean)&&history[0].length<12)await tick()
+    assert(!receipts.some(Boolean))
+    const terminal=copy(await Promise.all(names.map(name=>rpc.finish(name))))
+    for(const [index,name] of names.entries()){
+      const trace=[],checkpoints=[]
+      for(const step of history[index]){
+        if(step.delivered)checkpoints.push([...trace])
+        trace.push(...step.observations)
+      }
+      assert.deepEqual(history[index].filter(step=>step.delivered).map(step=>step.deliveryOwner),[left,right])
+      assert.equal(history[index].at(-1).right,26)
+      assert.deepEqual({...terminal[index],checkpoints,awaits:checkpoints.length},native(modes.get(name)))
+    }
+    assert.deepEqual(terminal.map(result=>result.latest),[10,18,undefined])
+    assert.deepEqual(published,['lt','ge'])
+  }finally{globalThis.fetch=saved}
+})
