@@ -2228,3 +2228,30 @@ test('strict named function arguments retain original actuals across parameter m
   assert.throws(() => compileNamespaceSourceMapping({ ...sources, [entry]: sources[entry].replace('function inspect(n)', '(n) =>') }, entry),
     /bounded observable leaf/)
 })
+
+test('an owned rest spread forwards only present raw actuals after evaluating its fixed expression', () => {
+  const files = new URL('./lexical-callable-fixtures/rest-spread/', import.meta.url), entry = './entry.mjs'
+  const sources = Object.fromEntries(['entry', 'side'].map(name => ['./' + name + '.mjs',
+    readFileSync(new URL(name + '.mjs', files), 'utf8')]))
+  const paired = compileNamespaceSourceMapping(sources, entry), { envelope } = paired
+  assert.match(verifyNamespaceSourceMapping(sources, entry, paired).capability, /\+bounded-rest-spread\+bounded-rest-index\+bounded-rest-count\+/)
+  const options = { exportRead: { module: entry, export: 'latest', type: 'number', cell: entry + ':latest' } }
+  const machine = createLinkedModuleStepper(envelope, options), records = []
+  for (let r; (r = machine.step());) records.push(r)
+  const result = machine.result()
+  const native = JSON.parse(execFileSync('node', ['--max-old-space-size=32', fileURLToPath(new URL('native.mjs', files))],
+    { timeout: 2000, maxBuffer: 8192, env: { PATH: process.env.PATH } }))
+  assert.deepEqual({ trace: result.trace.map(([, v]) => v), latest: result.output.value }, native)
+  assert.deepEqual(native, { trace: [9, 3, 8, 8, 3, 8, 109, 4, 3, 8, 110, 3, 2, 7], latest: 109 })
+  const tag = { kind: 'undefined' }
+  const calls = records.flatMap(r => r.signals.filter(s => s.kind === 'bounded-ordinary-call'))
+  assert.deepEqual(calls.map(c => c.events.find(([op]) => op === 'argument-spread-rest')[2]),
+    [[8], [8, tag], [8, tag, 9], [7, tag, 8]])
+  assert.deepEqual(replayLinkedModulePrefix(envelope, { format: linkedReplayWitnessFormat, envelope,
+    prefix: JSON.parse(JSON.stringify(records)) }, options).result, result)
+  const forged = structuredClone(envelope)
+  forged.modules.find(({ url }) => url === entry).steps.find(op => op[1] === entry + ':relay')[2][1][1] = entry + ':g'
+  assert.throws(() => createLinkedModuleStepper(forged), /linked ordinary callee within depth 4/)
+  assert.throws(() => compileNamespaceSourceMapping({ ...sources, [entry]: sources[entry].replace('g(n + 1), ...rest)', 'g(n + 1), ...n)') }, entry),
+    /own lexical rest spread/)
+})

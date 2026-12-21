@@ -160,6 +160,9 @@ export function isBoundedExpressionBody(b) {
     if (node.length === 3 && op === 'call' && typeof a === 'string' && a.length > 0 && a.length <= 64 && child(c) === 'number') return 'number'
     if (node.length === 4 && op === 'typed-call' && typeof a === 'string' && a.length > 0 && a.length <= 64 &&
         ['boolean', 'null', 'string', 'undefined', 'bigint'].includes(c) && child(d) === 'number') return c
+    if (rest && (node.length === 3 || node.length === 4 && d === 'boolean') &&
+        op === 'call-spread-rest' && typeof a === 'string' && a.length > 0 && a.length <= 64 &&
+        child(c) === 'number') return d ?? 'number'
     if ((node.length === 3 || node.length === 4 && d === 'boolean') &&
         op === 'call-rest' && typeof a === 'string' && a.length > 0 && a.length <= 64 &&
         Array.isArray(c) && c.length >= 1 && c.length <= 3 && child(c[0]) === 'number' &&
@@ -209,6 +212,7 @@ const explicitUndefinedArg = node => Array.isArray(node) && node.length === 1 &&
 export const usesOrdinaryRest = body => isBoundedExpressionBody(body) && (restResultHeader(body) || hasLocalOp(body[1], 'call-rest'))
 export const usesStrictArguments = body => isBoundedExpressionBody(body) && body[2] === 'strict-arguments-number'
 export const ordinaryRest = body => isBoundedExpressionBody(body) && (restResultHeader(body) || body[2] === 'strict-arguments-number')
+export const usesOrdinaryRestSpread = body => isBoundedExpressionBody(body) && hasLocalOp(body[1], 'call-spread-rest')
 export const usesOrdinaryRestIndex = body => isBoundedExpressionBody(body) &&
   (hasLocalOp(body[1], 'rest-index') || hasLocalOp(body[1], 'rest-has'))
 export const ordinaryHasFirstDefault = body => isBoundedExpressionBody(body) && body.length === 5
@@ -248,6 +252,10 @@ function ordinarySummary(tree, callWeight, choice) {
   if (op === 'typed-call') {
     const weight = callWeight(a, 1, false, false, false, b)
     return ordinarySummary(c, callWeight, choice) + weight
+  }
+  if (op === 'call-spread-rest') {
+    const weight = callWeight(a, 3, false, false, false, c ?? 'number', true)
+    return ordinarySummary(b, callWeight, choice) + weight
   }
   if (op === 'call-rest') {
     const weight = callWeight(a, b.length, false, false, false, c ?? 'number', true)
@@ -478,6 +486,16 @@ export function runBoundedOrdinaryCall(id, body, resolveEarlier, argument, deriv
           const selected = evaluate(a)
           events.push(['branch', id, selected])
           return evaluate(selected ? b : c)
+        }
+        case 'call-spread-rest': {
+          const first = evaluate(b)
+          if (!Number.isSafeInteger(first) || !frame.rest || frame.actualCount < 1 || frame.actualCount > 3)
+            throw Error('Invalid bounded owned spread actuals')
+          // The raw owned vector is dense. A tagged explicit undefined is
+          // copied as a present actual; missing tail slots are not created.
+          const actual = Object.freeze([first, ...frame.rest.slice(1)])
+          events.push(['argument-spread-rest', a, publicActual(actual)])
+          return invoke(a, resolveEarlier(a), actual)
         }
         case 'call-rest': {
           const actual = Object.freeze(b.map(node => explicitUndefinedArg(node) ? explicitUndefined : evaluate(node)))

@@ -447,6 +447,14 @@ function boundedCallTree(node, parameter, enclosing, depth = 0, localNames = new
     if (defaultTuples.has('rest:' + node.expression.text)) {
       check(node.arguments.length >= 1 && node.arguments.length <= 3, 'Expected one to three bounded rest actuals')
       const callee = id(node.expression)
+      if (node.arguments.some(ts.isSpreadElement)) {
+        const [fixed, spread] = node.arguments
+        check(restName && restName !== 'arguments' && node.arguments.length === 2 && ts.isSpreadElement(spread) &&
+          ts.isIdentifier(spread.expression) && spread.expression.text === restName && !ts.isSpreadElement(fixed),
+        'Expected one fixed actual followed by own lexical rest spread')
+        const result = typedResults.get(callee)
+        return ['call-spread-rest', callee, recurse(fixed), ...(result ? [result] : [])]
+      }
       const actuals = node.arguments.map((actual, index) => index > 0 && ts.isVoidExpression(actual) &&
         ts.isNumericLiteral(actual.expression) && Number(actual.expression.text) === 0 ?
         ['explicit-undefined-argument'] : recurse(actual))
@@ -476,6 +484,7 @@ function boundedCallTree(node, parameter, enclosing, depth = 0, localNames = new
 }
 function lowerOrdinaryTree([op, a, b, c], map) {
   if (op === 'call') return [op, map(a), lowerOrdinaryTree(b, map)]
+  if (op === 'call-spread-rest') return [op, map(a), lowerOrdinaryTree(b, map), ...(c ? [c] : [])]
   if (op === 'typed-call') return [op, map(a), b, lowerOrdinaryTree(c, map)]
   if (op === 'call-tuple' || op === 'call-rest') return [op, map(a), b.map(node => lowerOrdinaryTree(node, map)), ...(c ? [c] : [])]
   if (['let', 'let-mutable', 'let-shadow', 'set', 'catch-number'].includes(op)) return [op, a, lowerOrdinaryTree(b, map), lowerOrdinaryTree(c, map)]
