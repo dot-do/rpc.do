@@ -2226,3 +2226,7 @@ integer zero. No arbitrary arithmetic or caller authority is implied.
 ### Lexical switch-to-block transfer
 
 The exact `8e3839253e574f4e62cbb1f7df1e3bf93a586a9c` reader runs a receiver-registered bounded labeled block with a nested switch. The labeled break skips the block suffix, the plain break only leaves the switch, and the default keeps running. The wire result matches a fixed native Node fixture; internal target-consumption events and replay are distinct model checks. Ordinary and shadowed CaseBlock plans and manifests stay byte-equivalent in the same batch. A wrong reader or changed target is not admitted. This is not generalized label support.
+
+### Lexical switch-to-loop continue
+
+The exact `f7e7386e5244697234d5be29884ecd56795288d0` reader consumes the nested switch's labeled continue at the owning counted loop, advances its iteration, and skips the remainder of that iteration. The fixed native trace and terminal value match over Cap’n Web. Replayed internal target and iteration events, invalid target refusal, unchanged ordinary/labeled-break readers, and publication isolation are tested separately. No general label or loop-target coverage is implied.

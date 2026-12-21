@@ -18080,3 +18080,68 @@ test('an owned labeled switch break skips the containing block suffix over Capâ€
     assert.deepEqual(published,[...lanes.keys()])
   }finally{globalThis.fetch=fetch}
 })
+
+test('an owned labeled continue advances only its counted loop over Capâ€™n Web',async()=>{
+  const {compileNamespaceSourceMapping:compile,verifyNamespaceSourceMapping:verify}=await load('for-label-wire/linked-source-manifest.mjs')
+  const reader=await load('for-label-wire/linked-module-envelope.mjs')
+  const entry='./entry.mjs',dir='for-label-wire/lexical-callable-fixtures/for-label'
+  const read=path=>Object.fromEntries([entry,'./side.mjs'].map(name=>[name,readFileSync(resolve(root,path,name),'utf8')]))
+  const source=read(dir),latest=compile(source,entry)
+  assert.match(verify(source,entry,latest).capability,/\+bounded-for-label\+/)
+  assert.throws(()=>compile({...source,[entry]:source[entry].replace('continue outer','continue absent')},entry),
+    /Invalid bounded loop continue target/)
+  const lanes=new Map([['label',latest]])
+  for(const [prefix,name] of [['ordinary-switch-wire','ordinary-switch'],['switch-label-wire','switch-label']]){
+    const {compileNamespaceSourceMapping:older}=await load(prefix+'/linked-source-manifest.mjs')
+    const input=read(prefix+'/lexical-callable-fixtures/'+name),previous=older(input,entry),current=compile(input,entry)
+    assert.equal(JSON.stringify(current.envelope),JSON.stringify(previous.envelope))
+    assert.equal(JSON.stringify(current.manifest),JSON.stringify(previous.manifest))
+    lanes.set(name,previous)
+  }
+  const options={exportRead:{module:entry,export:'latest',type:'number',cell:entry+':latest'}}
+  const forged=structuredClone(latest.envelope)
+  const [, , [,tree]]=forged.modules.find(({url})=>url===entry).steps.find(op=>op[1]===entry+':f')
+  tree[3][1][4][3][0][2]='nonexistent'
+  assert.throws(()=>reader.createLinkedModuleStepper(forged),/linked defining callable declaration/)
+  const published=[]
+  class Endpoint extends RpcTarget {
+    run(owner,capability,plan,...extra){
+      assert.equal(extra.length,0,'no caller control of labels')
+      const lane=lanes.get(owner)
+      assert(lane&&reader.requiredLinkedEnvelopeCapability(lane.envelope)===capability,'wrong switch reader')
+      assert.deepEqual(plan,lane.envelope,'wrong registered switch artifact')
+      const machine=reader.createLinkedModuleStepper(lane.envelope,options),records=[]
+      for(let step;(step=machine.step());)records.push(step)
+      const result=machine.result()
+      if(owner==='label'){
+        const calls=records.flatMap(step=>step.signals.filter(signal=>signal.kind==='bounded-ordinary-call'))
+        assert.deepEqual(calls.map(call=>call.events.filter(([op])=>op==='for-iteration').map(event=>event[3])),
+          [[],[0],[0,1,2]])
+        assert.deepEqual(calls.flatMap(call=>call.events.filter(([op])=>op==='consume-loop-target')),
+          Array.from({length:2},()=>['consume-loop-target',entry+':f','outer',0,'continue']))
+        assert.deepEqual(reader.replayLinkedModulePrefix(lane.envelope,{format:reader.linkedReplayWitnessFormat,
+          envelope:lane.envelope,prefix:copy(records)},options).result,result)
+      }
+      published.push(owner)
+      return {trace:result.trace.map(([,v])=>v),latest:result.output.value}
+    }
+  }
+  const {execFileSync}=await import('node:child_process')
+  const native=JSON.parse(execFileSync('node',['--max-old-space-size=32',resolve(root,dir,'native.mjs'),'entry'],
+    {timeout:2000,maxBuffer:8192,env:{PATH:process.env.PATH}}))
+  assert.deepEqual(native,{trace:[9,0,1,6,1,8,23,31,46],latest:51})
+  const fetch=globalThis.fetch,endpoint=new Endpoint();let requests=0
+  globalThis.fetch=(url,init)=>{requests++;return newHttpBatchRpcResponse(new Request(url,init),endpoint)}
+  const client=RPC(http('https://fixture.invalid/for-label'))
+  try{
+    const jobs=[...lanes].map(([owner,lane])=>client.run(owner,lane.manifest.capability,lane.envelope))
+    const rejected=[
+      assert.rejects(async()=>client.run('label',latest.manifest.capability,forged),/wrong registered switch artifact/),
+      assert.rejects(async()=>client.run('ordinary-switch',latest.manifest.capability,latest.envelope),/wrong switch reader/)]
+    const [results]=await Promise.all([Promise.all(jobs),Promise.all(rejected)])
+    assert.equal(requests,1)
+    assert.deepEqual(results[0],native)
+    assert.equal(results[2].latest,28)
+    assert.deepEqual(published,[...lanes.keys()])
+  }finally{globalThis.fetch=fetch}
+})
