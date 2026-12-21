@@ -1876,3 +1876,13 @@ tuple callee entry after either throw. Older unary expression and
 rethrow artifacts/maps remain byte-identical in the same batch. A
 valid renamed artifact is separate; callers cannot supply arguments,
 and malformed call arity fails admission.
+
+### Tuple defaults after argument evaluation
+
+Pin `a2d29c94b2ad6d8451490f740ce9dc337b105ca4`. The bounded default
+runs for omission and explicit void zero but not supplied numeric zero.
+Receiver audit sees actual argument evaluations and tuple admission
+before the default reads the earlier initialized parameter. Native
+scalar traces match. Earlier required tuples and unary plans remain
+byte-identical in the same batch; malformed default slots, a missing
+default used by a short call, and caller data are refused.
