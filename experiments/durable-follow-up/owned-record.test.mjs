@@ -552,3 +552,64 @@ test('OrdinaryGet runs a bounded inherited getter with the receiver and precise 
     assert.throws(() => compile('const base={get x(){return other.x;}};'), /Expected bounded expression tree/)
   } finally { globalThis.fetch = saved }
 })
+
+test('OrdinarySet dispatches inherited setters with evaluated RHS and preserves writes across abrupt completion', async () => {
+  const base = new URL('./lexical-callable-fixtures/owned-record/', import.meta.url), entry = './entry.mjs'
+  const port = { exportRead: { module: entry, export: 'latest', type: 'number', cell: entry + ':latest' } }
+  const compile = source => lowerLinkedModuleEnvelope(compileStaticGraph({ [entry]: source }, entry, { ownedRecords: 'setter' }))
+  class Endpoint extends RpcTarget {
+    run(request, options) { return runLinkedModuleDispatch(request, options) }
+  }
+  const saved = globalThis.fetch
+  globalThis.fetch = (url, init) => {
+    assert.equal(String(url), 'https://fixture.invalid/owned-record')
+    return newHttpBatchRpcResponse(new Request(url, init), new Endpoint())
+  }
+  try {
+    for (const fixture of ['success', 'abrupt', 'no-setter']) {
+      const path = fixture === 'no-setter' ? 'accessor/no-setter.mjs' : 'setter/' + fixture + '.mjs'
+      const envelope = compile(readFileSync(new URL(path, base), 'utf8')), descriptor = describeLinkedModuleCapability(envelope)
+      assert.equal(descriptor.capability, 'portable-linked-module-owned-record/10')
+      const stepper = createLinkedModuleStepper(envelope, port), records = []
+      for (let step; (step = stepper.step());) records.push(step)
+      const actual = stepper.result(), signals = records.flatMap(r => r.signals)
+      const native = JSON.parse(execFileSync('node', ['--max-old-space-size=32',
+        fileURLToPath(new URL('native/setter.mjs', base)), fixture],
+        { timeout: 2000, maxBuffer: 8192, env: { PATH: process.env.PATH } }))
+      assert.deepEqual(native, fixture === 'success' ? { trace: [88, 7, 8, 5, 12, { kind: 'undefined' }, 13, 19, 12], latest: 5 } :
+        fixture === 'abrupt' ? { trace: [7], error: 42 } : { trace: [], error: 'TypeError' })
+      assert.deepEqual({ trace: actual.trace.map(([, v]) => v), ...(actual.output ? { latest: actual.output.value } : {
+        error: signals.find(s => s.kind === 'owned-setter-throw')?.completion.value ??
+          signals.find(s => s.kind === 'owned-getter-write-throw')?.error,
+      }) }, native)
+      const enters = signals.filter(s => s.kind === 'owned-setter-enter')
+      const writes = signals.filter(s => s.kind === 'owned-setter-write')
+      if (fixture === 'success') {
+        assert.deepEqual(enters.map(s => s.argument.value), [7, 11, 13])
+        assert.deepEqual(writes.map(s => s.value.value), [8, 12, 13])
+        assert.equal(new Set(enters.map(s => s.holder)).size, 1)
+        assert.equal(new Set(enters.map(s => s.receiver)).size, 2)
+        assert.deepEqual(enters.map(s => s.receiver), writes.map(s => s.receiver))
+        assert.equal(signals.filter(s => s.kind === 'owned-getter-enter' && s.key === 'fresh').length, 1)
+      } else if (fixture === 'abrupt') {
+        assert.deepEqual(signals.filter(s => s.kind.startsWith('owned-setter-') && s.kind !== 'owned-setter-install')
+          .map(s => s.kind), ['owned-setter-enter', 'owned-setter-write', 'owned-setter-throw'])
+        assert.equal(writes[0].value.value, 9)
+        assert.equal(actual.output, undefined)
+      } else {
+        assert.equal(enters.length, 0)
+        assert.equal(signals.filter(s => s.kind === 'owned-getter-enter').length, 0)
+      }
+      assert.deepEqual(replayLinkedModulePrefix(envelope, { format: linkedReplayWitnessFormat, envelope,
+        prefix: JSON.parse(JSON.stringify(records)) }, port).result, actual)
+      assert.deepEqual(await RPC(http('https://fixture.invalid/owned-record')).run({ descriptor, envelope }, port), actual)
+      if (fixture !== 'no-setter') {
+        const forged = structuredClone(envelope)
+        forged.modules[0].steps.find(s => s[0] === 'owned-setter-install')[3][1][1][1] = '__proto__'
+        assert.throws(() => createLinkedModuleStepper(forged, port), /Invalid linked owned accessor installation/)
+      }
+    }
+    assert.throws(() => compile('const obj={set value(v){other.raw=v;}};'), /Expected bounded setter own receiver write/)
+    assert.throws(() => compile('const obj={set value(v){this.raw=v;},set value(v){this.raw=v;}};'), /Invalid owned getter declaration/)
+  } finally { globalThis.fetch = saved }
+})

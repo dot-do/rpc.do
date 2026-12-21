@@ -93,7 +93,7 @@ function isCountedLoopBody(node, guards = 0) {
   return Array.isArray(node) && (node[0] === 'set' || guards < 2 && node[0] === 'choose' &&
     Array.isArray(node[2]) && node[2][0] === 'loop-control' && isCountedLoopBody(node[3], guards + 1))
 }
-export function isBoundedExpressionBody(b, ownedCondition = null, ownedGetter = false) {
+export function isBoundedExpressionBody(b, ownedCondition = null, ownedAccessor = false) {
   if (!Array.isArray(b) || b[0] !== 'bounded-ordinary-expression') return false
   const strictTuple = b[2] === 'strict-arguments-tuple', strictArguments = b[2] === 'strict-arguments-number' || strictTuple, rest = restResultHeader(b)
   const nullable = b[2] === 'nullable-second', resultType = expressionResultType(b)
@@ -119,6 +119,7 @@ export function isBoundedExpressionBody(b, ownedCondition = null, ownedGetter = 
         new Set([a, ...c]).size === 3 && typeof d === 'string' && typeof e === 'string') return 'number'
     if (op === 'argument' && node.length === 1 && arity === 1 || op === 'number' && node.length === 2 && closureNumber(a)) return 'number'
     if (['owned-read', 'receiver-read'].includes(op) && node.length === 2 && ownedCondition?.(a, op)) return 'number'
+    if (op === 'receiver-set' && ownedAccessor && node.length === 3 && ownedCondition?.(a, op) && child(c) === 'number') return 'number'
     if (op === 'arguments-length' && node.length === 1 && strictArguments) return 'number'
     if (strictArguments && node.length === 2 && [0, 1, 2].includes(a)) {
       if (op === 'arguments-index') return a === 0 ? 'number' : 'rest-scalar'
@@ -144,7 +145,7 @@ export function isBoundedExpressionBody(b, ownedCondition = null, ownedGetter = 
     if (op === 'let-shadow' && node.length === 4 && locals.has(a) &&
         check(c, depth + 1, locals, a, caught) === 'number' && !containsLocalRead(c, a))
       return check(d, depth + 1, new Map([...locals, [a, false]]), tdz, caught)
-    if (op === 'observe-value' && node.length === 2 && (ownedGetter || caught || arity === 2 || rest || strictArguments || resultType !== 'number') && child(a) === 'number') return 'number'
+    if (op === 'observe-value' && node.length === 2 && (ownedAccessor || caught || arity === 2 || rest || strictArguments || resultType !== 'number') && child(a) === 'number') return 'number'
     if (op === 'catch-tdz' && node.length === 3 && !caught &&
         check(a, depth + 1, locals, null, 'tdz') === 'number' && containsTdzRead(a) &&
         check(c, depth + 1, locals, null, 'tdz') === 'number') return 'number'
@@ -154,7 +155,7 @@ export function isBoundedExpressionBody(b, ownedCondition = null, ownedGetter = 
     if (op === 'catch-const-write' && node.length === 3 && !caught && Array.isArray(a) &&
         a[0] === 'const-write-error' && check(a, depth + 1, locals, null, 'type') === 'number' &&
         check(c, depth + 1, locals, null, 'type') === 'number') return 'number'
-    if (op === 'throw-number' && node.length === 2 && (ownedGetter || ['number', 'root-number', 'finally'].includes(caught)) && child(a) === 'number') return 'number'
+    if (op === 'throw-number' && node.length === 2 && (ownedAccessor || ['number', 'root-number', 'finally'].includes(caught)) && child(a) === 'number') return 'number'
     if (op === 'throw-number-at' && node.length === 3 &&
         (a === 1 && caught === 'number' || a === 2 && caught === 'rethrow') && child(c) === 'number') return 'number'
     if (op === 'catch-number' && node.length === 4 && (!caught || caught === 'finally') && closureArgumentName(a) && !locals.has(a) &&
@@ -441,7 +442,7 @@ export function runBoundedOrdinaryCall(id, body, resolveEarlier, argument, deriv
     completions.has(value) && value.kind === 'throw' && value.reason === reason
   let fuel = derivedBudget
   function invoke(id, body, argument, capture) {
-    const tree = owned && isBoundedExpressionBody(body, owned.validKey, owned.arity === 0) ? body[1] : normalizeOrdinaryBody(body)
+    const tree = owned && isBoundedExpressionBody(body, owned.validKey, owned.accessor === true || owned.arity === 0) ? body[1] : normalizeOrdinaryBody(body)
     const { arity, nullable, rawRest, strictTuple, firstDefault, secondDefault } = owned ? { arity: owned.arity } : ordinaryParameterProfile(body)
     const validArgs = arity === 0 ? Array.isArray(argument) && argument.length === 0 : rawRest ? Array.isArray(argument) && argument.length >= 1 && argument.length <= 3 &&
       Number.isSafeInteger(argument[0]) && argument.slice(1).every(v => v === explicitUndefined || Number.isSafeInteger(v)) : arity === 1 ?
@@ -530,6 +531,14 @@ export function runBoundedOrdinaryCall(id, body, resolveEarlier, argument, deriv
         case 'rest-index': {
           const value = frame.raw[a + 1]
           return value === explicitUndefined ? undefined : value
+        }
+        case 'receiver-set': {
+          if (!owned?.validKey(a, op) || !owned.write) throw Error('Invalid ordinary owned write')
+          const value = evaluate(b)
+          if (!closureNumber(value)) throw new TypeError('Ordinary owned write is not numeric')
+          owned.write(a, value)
+          events.push(['receiver-set', id, a, value])
+          return value
         }
         case 'receiver-read':
         case 'owned-read': {

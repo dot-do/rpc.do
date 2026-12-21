@@ -895,3 +895,18 @@ No writable setter, accessor object authority, descriptor flags,
 prototype mutation, host getter evaluation or arbitrary callbacks.
 Recursive accessor execution is capped at four active frames and
 128 invoked getter bodies per run.
+
+The /10 profile pairs a bounded numeric setter and getter in the same
+private descriptor (either half can be absent). OrdinarySet evaluates
+the right-hand expression once, then resolves the descriptor without
+invoking its getter. It invokes the setter with one bounded numeric
+parameter and the original receiver, or creates/updates ordinary own
+data if the selected field is writable data/absent. A getter-only
+descriptor throws without running the getter; reading a setter-only
+descriptor yields undefined. The setter frame performs one checked
+numeric write to an owned receiver field. A normal setter return is
+discarded and assignment yields the evaluated RHS; abrupt completion
+preserves the earlier own write and suppresses the assignment result.
+A setter body cannot dispatch another setter through its write port.
+No generic descriptor mutation, writable flags, arbitrary setter
+callbacks, primitive host receivers or new transport commands.
