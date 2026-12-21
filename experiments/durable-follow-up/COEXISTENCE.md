@@ -2266,3 +2266,7 @@ The exact `0313ced2aba786cee85da8b1bab27b1b28a88c16` reader keeps both per-itera
 ### Live ESM BigInt to owned Scalar/4
 
 Exact checked ESM producer `500b9133`/`3c237a3` feeds a receiver-owned Scalar/4 Function through `3244500`/`17dc987`. The large live value 9007199254740993 is transported as an exact decimal tag and skips the RHS of `||`; a separately checked source probe really exports `0n`, which admits the RHS and then carries the ready large value. The same Function plan and native comparator cover both paths. No permit exists before the registered export is ready. Wrong type, wrong producer plan, noncanonical tag, caller operand and stale permit are refused. Scalar/3 remains byte-identical and keeps negative zero but does not admit a BigInt tag. This does not establish BigInt arithmetic or general execution.
+
+### Source-derived private capture count
+
+The exact `61efcc626b459b29ac81514b29af5d753eae9ec8` runner admits the old two-callback artifact and the new three-callback artifact in one local Cap’n Web batch. Both wait at one owned gate; the frontier exposes only counts. Native success calls 0 then 1, or 0 then 1 then 2, and both native rejection paths call none and publish no output. Genuine cross-owner gate receipts, malformed capture declarations and reordered replay data are refused. The two-callback plan and manifest stay byte-identical. The test does not imply arbitrary callback counts or escaping handles.
