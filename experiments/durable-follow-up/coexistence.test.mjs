@@ -21866,3 +21866,115 @@ test('shared MemberCall aborts before invocation after a later owned argument th
     assert.deepEqual(verified,[])
   }finally{globalThis.fetch=saved}
 })
+
+test('owned /8 prototype lookup preserves the receiver and own undefined across mixed wire',async()=>{
+  const {compileStaticGraph:compile}=await load('owned-prototype-wire/static-esm-graph.mjs')
+  const reader=await load('owned-prototype-wire/linked-module-envelope.mjs')
+  const oldCompiler=await load('member-abrupt-wire/static-esm-graph.mjs')
+  const oldReader=await load('member-abrupt-wire/linked-module-envelope.mjs')
+  const entry='./entry.mjs',dir='owned-prototype-wire/lexical-callable-fixtures/owned-record'
+  const port={exportRead:{module:entry,export:'latest',cell:entry+':latest',type:'number'}}
+  const make=(text,ownedRecords='prototype')=>reader.lowerLinkedModuleEnvelope(compile({[entry]:text},entry,{ownedRecords}))
+  const request=envelope=>({envelope,descriptor:reader.describeLinkedModuleCapability(envelope)})
+  const collect=(runtime,envelope)=>{
+    const machine=runtime.createLinkedModuleStepper(envelope,port),prefix=[]
+    for(let step;(step=machine.step());)prefix.push(step)
+    return {result:machine.result(),witness:{format:runtime.linkedReplayWitnessFormat,envelope,prefix:copy(prefix)}}
+  }
+  const {execFileSync}=await import('node:child_process')
+  const expected=mode=>JSON.parse(execFileSync('node',['--max-old-space-size=32',resolve(root,dir,'native/prototype.mjs'),mode],
+    {timeout:2000,maxBuffer:8192,env:{PATH:process.env.PATH}}))
+  const rows=new Map(['success','detached'].map(mode=>{
+    const source=readFileSync(resolve(root,dir,'prototype',mode+'.mjs'),'utf8'),plan=request(make(source))
+    assert.equal(plan.descriptor.capability,'portable-linked-module-owned-record/8')
+    const {result,witness}=collect(reader,plan.envelope),signals=witness.prefix.flatMap(record=>record.signals)
+    assert.deepEqual(reader.replayLinkedModulePrefix(plan.envelope,witness,port).result,result)
+    const native=expected(mode)
+    assert.deepEqual(native,mode==='success'?{trace:[11,15,9,{kind:'undefined'},8,3,4,15],latest:10}:{trace:[15],error:'TypeError'})
+    assert.deepEqual({trace:result.trace.map(([,value])=>value),...(result.output?{latest:result.output.value}:
+      {error:signals.find(signal=>signal.kind==='owned-method-throw').error})},native)
+    const refs=signals.filter(signal=>signal.kind==='owned-member-reference')
+    const creations=signals.filter(signal=>signal.kind==='owned-prototype-create')
+    const final=witness.prefix.at(-1).after
+    if(mode==='success'){
+      assert.equal(refs.length,6)
+      assert.equal(new Set(refs.slice(0,3).map(signal=>signal.receiver)).size,3)
+      assert.equal(new Set(refs.slice(0,3).map(signal=>signal.target)).size,1)
+      assert.equal(refs[0].receiver,refs[3].receiver)
+      assert.notEqual(refs[0].target,refs[3].target)
+      assert.equal(refs[1].receiver,refs[4].receiver)
+      assert.equal(refs[1].target,refs[4].target)
+      assert.equal(creations[1].prototype,creations[0].object)
+      assert.equal(creations[0].prototype,creations[2].prototype)
+      const properties=name=>Object.fromEntries(final.cells.find(cell=>cell.id===entry+':'+name).contents.fields)
+      assert.deepEqual(properties('left').root,{kind:'undefined'})
+      assert(!Object.hasOwn(properties('right'),'root'))
+      assert.deepEqual(properties('base').root,{kind:'number',value:8})
+    }else{
+      assert.equal(result.status,'SourceThrow')
+      assert.equal(result.output,undefined)
+      assert.equal(signals.find(signal=>signal.kind==='owned-method-extract').target,refs[0].target)
+      assert.equal(final.cells.find(cell=>cell.id===port.exportRead.cell).contents.kind,'uninitialized')
+    }
+    return [mode,{plan,result,witness}]
+  }))
+  const earlier=readFileSync(resolve(root,'member-abrupt-wire/lexical-callable-fixtures/owned-record/reference-arguments/abrupt.mjs'),'utf8')
+  const old=oldReader.lowerLinkedModuleEnvelope(oldCompiler.compileStaticGraph({[entry]:earlier},entry,{ownedRecords:'reference-arguments'}))
+  const prior=make(earlier,'reference-arguments')
+  assert.equal(JSON.stringify(prior),JSON.stringify(old))
+  const priorRun=collect(reader,prior),oldRun=collect(oldReader,old)
+  assert.equal(JSON.stringify(priorRun.witness),JSON.stringify(oldRun.witness))
+  assert.deepEqual(priorRun.result,oldRun.result)
+  rows.set('prior-abrupt',{plan:request(prior),...priorRun})
+  const success=rows.get('success'),detached=rows.get('detached')
+  const cycle=copy(success.plan.envelope),edge=cycle.modules[0].steps.find(step=>step[0]==='owned-record-prototype')
+  edge[2]=edge[1]
+  assert.throws(()=>reader.createLinkedModuleStepper(cycle,port),/Invalid linked owned prototype chain/)
+  assert.throws(()=>make('const first={};const second={__proto__:missing};observe(second.x);'),/Invalid owned prototype chain/)
+  assert.throws(()=>make('function f(x){return x;} const child={__proto__:f}; observe(child.x);'),/Invalid owned prototype chain/)
+  const falseReceiver=copy(success.witness)
+  const refs=falseReceiver.prefix.flatMap(record=>record.signals).filter(signal=>signal.kind==='owned-member-reference')
+  refs[0].receiver=refs[1].receiver
+  const ran=[],published=[],reviews=[]
+  function bind(name,plan){
+    const lane=rows.get(name)
+    assert(lane,'no registered prototype lane')
+    assert.deepEqual(plan,lane.plan,'wrong registered owned prototype artifact')
+    return lane
+  }
+  class Endpoint extends RpcTarget{
+    run(name,plan,options,...extra){
+      bind(name,plan)
+      assert.deepEqual(options,port,'no caller prototype or raw handle')
+      assert.equal(extra.length,0,'no caller prototype or receiver')
+      const result=reader.runLinkedModuleDispatch(plan,options)
+      ran.push(name)
+      if(result.output)published.push(name)
+      return result
+    }
+    review(name,plan,witness){
+      const lane=bind(name,plan)
+      const verdict=reader.replayLinkedModulePrefix(plan.envelope,witness,port).result
+      assert.deepEqual(verdict,lane.result)
+      reviews.push(name)
+      return verdict.status
+    }
+  }
+  const saved=globalThis.fetch,endpoint=new Endpoint();let requests=0
+  globalThis.fetch=(url,init)=>{requests++;return newHttpBatchRpcResponse(new Request(url,init),endpoint)}
+  try{
+    const rpc=RPC(http('https://fixture.invalid/owned-prototype-lookup'))
+    const jobs=[...rows].map(([name,lane])=>rpc.run(name,lane.plan,port))
+    const denied=[
+      assert.rejects(async()=>rpc.run('success',{...success.plan,envelope:cycle},port),/wrong registered owned prototype artifact/),
+      assert.rejects(async()=>rpc.run('success',success.plan,port,{prototype:3}),/no caller prototype/),
+      assert.rejects(async()=>rpc.review('success',success.plan,falseReceiver),/prefix mismatch/),
+      assert.rejects(async()=>rpc.review('detached',detached.plan,success.witness),/envelope mismatch/)]
+    const [results]=await Promise.all([Promise.all(jobs),Promise.all(denied)])
+    assert.equal(requests,1)
+    assert.deepEqual(copy(results),[...rows.values()].map(lane=>lane.result))
+    assert.deepEqual(ran,[...rows.keys()])
+    assert.deepEqual(published,['success'])
+    assert.deepEqual(reviews,[])
+  }finally{globalThis.fetch=saved}
+})
