@@ -107,6 +107,9 @@ export function isBoundedExpressionBody(b) {
     if (!Array.isArray(node) || depth > (loop ? 10 : 6) || ++count > maximum) return null
     const [op, a, c, d, e] = node
     const child = n => check(n, depth + 1, locals, tdz, caught, loop, caseScope)
+    if (op === 'local-function-live' && depth === 0 && arity === 1 && node.length === 6 &&
+        closureArgumentName(a) && closureArgumentName(c) && a !== c && closureNumber(d) &&
+        closureNumber(e) && typeof node[5] === 'boolean') return 'number'
     if (op === 'local-function-hoist' && depth === 0 && arity === 1 && node.length === 5 &&
         ['function', 'const'].includes(a) && closureArgumentName(c) && closureNumber(d) && typeof e === 'boolean') return 'number'
     if (op === 'declaration-observation' && depth === 0 && arity === 1 && node.length === 5 &&
@@ -321,6 +324,7 @@ export const usesOrdinaryConstCatch = body => isBoundedExpressionBody(body) && h
 export const usesOrdinaryTdzCatch = body => isBoundedExpressionBody(body) && hasLocalOp(body[1], 'catch-tdz')
 export const usesOrdinaryShadow = body => isBoundedExpressionBody(body) && hasLocalOp(body[1], 'let-shadow')
 export const usesOrdinarySwitchScope = body => isBoundedExpressionBody(body) && (hasLocalOp(body[1], 'switch-case-scope') || hasLocalOp(body[1], 'switch-case-shadow'))
+export const usesOrdinaryLocalFunctionLive = body => isBoundedExpressionBody(body) && hasLocalOp(body[1], 'local-function-live')
 export const usesOrdinaryLocalFunctionHoist = body => isBoundedExpressionBody(body) && hasLocalOp(body[1], 'local-function-hoist')
 export const usesOrdinaryDeclarationObservation = body => isBoundedExpressionBody(body) && hasLocalOp(body[1], 'declaration-observation')
 export const usesOrdinaryIterationCaptures = body => isBoundedExpressionBody(body) && hasLocalOp(body[1], 'iteration-captures')
@@ -400,14 +404,14 @@ export const ordinaryCallees = body => ordinaryCallSites(body).map(([id]) => id)
 export const ordinaryCallDepth = (body, earlierDepths = []) => {
   if (!isBoundedOrdinaryBody(body) || earlierDepths.length !== ordinaryCallees(body).length ||
       !earlierDepths.every(d => Number.isInteger(d) && d > 0 && d < 4)) return null
-  return 1 + Math.max(usesOrdinaryLocalFunctionHoist(body) && body[1][1] === 'function' ? 1 : 0, ...earlierDepths)
+  return 1 + Math.max((usesOrdinaryLocalFunctionLive(body) || usesOrdinaryLocalFunctionHoist(body) && body[1][1] === 'function') ? 1 : 0, ...earlierDepths)
 }
 
 export function ordinaryCallBudget(body, earlierBudgets = []) {
   if (!isBoundedOrdinaryBody(body) || earlierBudgets.length !== ordinaryCallees(body).length ||
       !earlierBudgets.every(n => Number.isInteger(n) && n > 0 && n < 15)) return null
   let index = 0
-  const budget = (usesOrdinaryLocalFunctionHoist(body) && body[1][1] === 'function' ? 2 : 1) + ordinarySummary(normalizeOrdinaryBody(body), () => earlierBudgets[index++], Math.max)
+  const budget = (usesOrdinaryLocalFunctionLive(body) ? 3 : usesOrdinaryLocalFunctionHoist(body) && body[1][1] === 'function' ? 2 : 1) + ordinarySummary(normalizeOrdinaryBody(body), () => earlierBudgets[index++], Math.max)
   return budget <= 15 ? budget : null
 }
 
@@ -684,6 +688,30 @@ export function runBoundedOrdinaryCall(id, body, resolveEarlier, argument, deriv
           return value
         }
         case 'loop-control': return controlCompletion(a)
+        case 'local-function-live': {
+          const cell = { mutable: true, uninitialized: true }
+          const callable = { capture: cell, body: ['bounded-ordinary-leaf', d, ...(e ? [true] : [])] }
+          locals.set(a, { callable })
+          locals.set(b, cell)
+          try {
+            events.push(['instantiate-local-function', id, a])
+            cell.value = frame.formals[0]
+            cell.uninitialized = false
+            events.push(['initialize-local', id, b, cell.value])
+            const run = () => {
+              const closure = locals.get(a).callable
+              return invoke(id + '#' + a, closure.body, closure.capture.value)
+            }
+            const first = run()
+            writeLocal(b, ['add', ['argument'], ['number', c]])
+            const sum = first + run()
+            if (!Number.isSafeInteger(sum)) throw Error('Bounded live call result overflow')
+            return sum
+          } finally {
+            locals.delete(a)
+            locals.delete(b)
+          }
+        }
         case 'local-function-hoist': {
           const cell = a === 'function' ? { activation: frame, body: ['bounded-ordinary-leaf', c, ...(d ? [true] : [])] } : null
           locals.set(b, { callable: cell, uninitialized: a === 'const' })

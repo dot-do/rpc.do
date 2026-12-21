@@ -531,3 +531,9 @@ parameter and the existing ordinary dispatcher charges one internal call and
 stack frame. The equivalent lexical `const` function expression stays in
 TDZ at that read, so it cannot be invoked. The helper remains private and
 cannot become a transport capability.
+
+The live local function probe retains one private hoisted callable with a
+reference to an outer lexical cell. It calls through the existing ordinary
+dispatch once before and once after an actual write, reconstructing both
+observations by replay. The AST restricts the capture and write to that cell;
+the descriptor does not carry a callable handle. Bounds charge both calls.

@@ -3058,3 +3058,26 @@ test('a function declaration is callable before its statement and captures the i
       /bounded local function declaration probe/)
   }
 })
+
+test('a hoisted nested function reads the same live outer cell on either side of a write', () => {
+  const entry = './entry.mjs', files = new URL('./lexical-callable-fixtures/function-live/', import.meta.url)
+  const sources = Object.fromEntries([entry, './side.mjs'].map(name => [name, readFileSync(new URL(name, files), 'utf8')]))
+  const paired = compileNamespaceSourceMapping(sources, entry), { envelope } = paired
+  assert.match(verifyNamespaceSourceMapping(sources, entry, paired).capability, /\+bounded-local-function-live\+/)
+  const options = { exportRead: { module: entry, export: 'latest', type: 'number', cell: entry + ':latest' } }
+  const machine = createLinkedModuleStepper(envelope, options), records = []
+  for (let r; (r = machine.step());) records.push(r)
+  const result = machine.result()
+  const native = JSON.parse(execFileSync('node', ['--max-old-space-size=32',
+    fileURLToPath(new URL('native.mjs', files)), 'entry'], { timeout: 2000, maxBuffer: 8192, env: { PATH: process.env.PATH } }))
+  assert.deepEqual({ trace: result.trace.map(([, v]) => v), latest: result.output.value }, native)
+  assert.deepEqual(native, { trace: [9, 0, 3, 13, 3, 6], latest: 19 })
+  const calls = records.flatMap(r => r.signals.filter(s => s.kind === 'bounded-ordinary-call'))
+  assert.deepEqual(calls.map(c => c.events.filter(([kind, id]) => kind === 'set-local' || kind === 'enter' && id.endsWith('#helper'))),
+    [0, 3].map(n => [['enter', entry + ':f#helper', n], ['set-local', entry + ':f', 'value', n, n + 3],
+      ['enter', entry + ':f#helper', n + 3]]))
+  assert.deepEqual(replayLinkedModulePrefix(envelope, { format: linkedReplayWitnessFormat, envelope,
+    prefix: JSON.parse(JSON.stringify(records)) }, options).result, result)
+  assert.throws(() => compileNamespaceSourceMapping({ ...sources, [entry]: sources[entry].replace('observe(value)', 'observe(n)') }, entry),
+    /bounded live local function capture/)
+})
