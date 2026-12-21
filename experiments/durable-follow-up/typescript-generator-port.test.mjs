@@ -2699,3 +2699,44 @@ test('typed object destructuring skips defaults on nullish source but runs them 
     assert.throws(() => runDestructureSource(plan, {}), /Outside/)
   }, 'portable-accessor.mjs')
 })
+
+test('typed string spread emits unchanged and reports code points rather than graphemes', async () => {
+  await withGenerator('6184103bc3c274e56696cc712150a5e890f853c5', ({
+    lowerStringIterator, runStringIterator,
+  }) => {
+    const typed = value => `
+      import type { Reading } from "./types.js";
+      export function run(): Reading[] {
+        const s: string = ${JSON.stringify(value)};
+        const parts: string[] = [...s];
+        return [s.length, s[1].charCodeAt(0), parts.length,
+          parts.map(x => [x.length, x.codePointAt(0)]), s[2].charCodeAt(0)];
+      }`
+    const emit = source => {
+      const { entry, javascript } = clone(emitTypeScriptModuleArtifact({
+        './state.ts': 'export {};', './types.ts': 'export type Reading = number | [number, number | undefined][];',
+        './entry.ts': source,
+      }).moduleArtifact)
+      assert.deepEqual(Object.keys(javascript), ['./entry.js'])
+      assert.match(javascript[entry], /const parts = \[\.\.\.s\];/)
+      assert.doesNotMatch(javascript[entry], /import|Reading|: string/)
+      return javascript[entry]
+    }
+    for (const s of ['A😀\uD800X\uDC00', '\uDC00\uD800\uDC00\uD800', '👩‍💻', 'A\uD800Z']) {
+      const parts = [...s]
+      const plan = clone(lowerStringIterator(emit(typed(s))))
+      assert.deepEqual(plan.units, Array.from({ length: s.length }, (_, i) => s.charCodeAt(i)))
+      const result = runStringIterator(plan)
+      const expected = [s.length, s[1].charCodeAt(0), parts.length,
+        parts.map(x => [x.length, x.codePointAt(0)]), s[2].charCodeAt(0)]
+      assert.deepEqual(result, expected)
+      assert.equal(result.flat(2).every(Number.isInteger), true)
+      if (s === '👩‍💻') assert.deepEqual(result, [5, 56425, 3, [[2, 128105], [1, 8205], [2, 128187]], 8205])
+      if (s === 'A\uD800Z') assert.deepEqual(result[3], [[1, 65], [1, 55296], [1, 90]])
+    }
+    assert.throws(() => lowerStringIterator(emit(typed('AB'))), /Outside/)
+    assert.throws(() => runStringIterator({ format: 'portable-string-iterator/1', units: [65, 65536, 66] }), /Outside/)
+    assert.throws(() => emit(typed('abc').replace('const s: string', 'const s: number')),
+      error => error.phase === 'typecheck' && error.codes.includes(2322))
+  }, 'portable-string-iterator.mjs')
+})
