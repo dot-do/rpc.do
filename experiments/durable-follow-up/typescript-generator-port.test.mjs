@@ -2872,3 +2872,57 @@ test('typed ArraySetLength preserves partial deletions and optional locking afte
     assert.throws(() => lowerProtectedArrayLength(emit(typed.replace('configurable: false', 'configurable: true'))), /Outside/)
   }, 'portable-array-spread.mjs', ['portable-array-cursor.mjs', 'portable-helper-location.mjs', 'portable-completion.mjs'])
 })
+
+test('typed indexed array definitions respect length locking without filling gaps', async () => {
+  await withGenerator('aa39d3bbbb01b588ce86029ff68da113c8d8efa7', ({ lowerArrayIndexDefine, runArrayIndexDefine }) => {
+    const typed = `
+      import type { Reading } from "./types.js";
+      export function run(writable: boolean): Reading[] {
+        const a: number[] = [11];
+        Object.defineProperty(a, "length", { writable: writable });
+        const reflected: boolean = Reflect.defineProperty(a, "2", { value: 12, configurable: true });
+        let threw: boolean = false, assignmentThrew: boolean = false;
+        try { Object.defineProperty(a, "3", { value: 13, configurable: true }); } catch (e: unknown) { threw = e instanceof TypeError; }
+        try { a[4] = 14; } catch (e: unknown) { assignmentThrew = e instanceof TypeError; }
+        a[0] = 15;
+        const reflectedDescriptor = Object.getOwnPropertyDescriptor(a, "2"), ordinaryDescriptor = Object.getOwnPropertyDescriptor(a, "4");
+        return [reflected, threw, assignmentThrew, a.length, 1 in a, 2 in a, 3 in a, 4 in a, a[0],
+          reflectedDescriptor === undefined ? null : reflectedDescriptor.writable,
+          ordinaryDescriptor === undefined ? null : ordinaryDescriptor.writable];
+      }`
+    const emit = source => {
+      const { entry, javascript } = clone(emitTypeScriptModuleArtifact({
+        './state.ts': 'export {};', './types.ts': 'export type Reading = number | boolean | null | undefined;',
+        './entry.ts': source,
+      }).moduleArtifact)
+      assert.deepEqual(Object.keys(javascript), ['./entry.js'])
+      assert.match(javascript[entry], /Object\.defineProperty\(a, "length", \{ writable: writable \}\);/)
+      assert.doesNotMatch(javascript[entry], /import|Reading|: unknown|: boolean/)
+      return javascript[entry]
+    }
+    const reference = writable => {
+      const a = [11]
+      Object.defineProperty(a, 'length', { writable })
+      const reflected = Reflect.defineProperty(a, '2', { value: 12, configurable: true })
+      let threw = false, assignmentThrew = false
+      try { Object.defineProperty(a, '3', { value: 13, configurable: true }) } catch (e) { threw = e instanceof TypeError }
+      try { a[4] = 14 } catch (e) { assignmentThrew = e instanceof TypeError }
+      a[0] = 15
+      const d = Object.getOwnPropertyDescriptor(a, '2'), ordinary = Object.getOwnPropertyDescriptor(a, '4')
+      return [reflected, threw, assignmentThrew, a.length, 1 in a, 2 in a, 3 in a, 4 in a, a[0],
+        d === undefined ? null : d.writable, ordinary === undefined ? null : ordinary.writable]
+    }
+    const plan = clone(lowerArrayIndexDefine(emit(typed)))
+    for (const writable of [true, false]) {
+      const actual = runArrayIndexDefine(plan, writable)
+      assert.deepEqual(actual, reference(writable))
+      assert.deepEqual(actual, [writable, !writable, !writable, writable ? 5 : 1, false,
+        writable, writable, writable, 15, writable ? false : null, writable ? true : null])
+    }
+    assert.throws(() => emit(typed.replace('a[0] = 15', 'a[0] = "bad"')),
+      error => error.phase === 'typecheck' && error.codes.includes(2322))
+    const outside = emit(typed.replace('Reflect.defineProperty(a, "2"', 'Reflect.defineProperty(a, "02"'))
+    assert.throws(() => lowerArrayIndexDefine(outside), /Outside/)
+    assert.throws(() => runArrayIndexDefine({ ...plan, reflected: {} }, true), /Outside/)
+  }, 'portable-array-spread.mjs', ['portable-array-cursor.mjs', 'portable-helper-location.mjs', 'portable-completion.mjs'])
+})
