@@ -614,3 +614,9 @@ fulfilled null, and rejected null. Only fulfillment reaches the existing
 synchronous Values port and the direct versioned stepped scalar reply.
 The stepped array length becomes zero and the assignment remains null;
 caller substitution, mismatched numeric port, and forged replay fail.
+
+Three open-SCC executions start in the same Cap’n Web batch and keep
+independent transition cursors. The unrelated ESM sibling progresses
+during the tail suspension. Tail rejection cannot start root; root
+rejection produces no export. Only successful final settlement exposes 8.
+Wrong reader, owner cursor, or caller snapshot is rejected.
