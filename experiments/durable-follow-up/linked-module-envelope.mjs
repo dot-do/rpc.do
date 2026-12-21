@@ -204,7 +204,7 @@ function admit(envelope) {
       const cell = cells.get(op[1])
       const factory = namespaceGraph && op[0] === 'eval-default-callable' &&
         ((tuple(op[2], 2) || (tuple(op[2], 3) && closureNumber(op[2][2]) || tuple(op[2], 4) && !['pause', 'eval', 'arguments'].includes(op[2][1]) &&
-          [0, 1].includes(op[2][3]) && isClosureDelta(op[2][2]) && op[2][2]?.[1] !== op[2][1] && op[2][2]?.[2] !== op[2][1] && (op[2][2]?.[0] !== 'nested-reply-call' || op[2][3] === 1 && op[2][2][3] !== op[2][1]) && (!['local-program', 'suspended-local-program', 'staged-local-program', 'branch-local-program', 'join-branch-local-program', 'loop-local-program', 'loop-finally-program', 'cleanup-local-program', 'return-cleanup-program', 'catch-return-program', 'catch-finally-program', 'nested-handler-program', 'nested-finally-program'].includes(op[2][2]?.[0]) || op[2][2][3] !== op[2][1]) && (op[2][2]?.[0] !== 'staged-local-program' ||
+          [0, 1].includes(op[2][3]) && isClosureDelta(op[2][2]) && op[2][2]?.[1] !== op[2][1] && op[2][2]?.[2] !== op[2][1] && (!['nested-reply-call', 'retained-reply-call'].includes(op[2][2]?.[0]) || op[2][3] === 1 && !op[2][2].slice(1).includes(op[2][1])) && (!['local-program', 'suspended-local-program', 'staged-local-program', 'branch-local-program', 'join-branch-local-program', 'loop-local-program', 'loop-finally-program', 'cleanup-local-program', 'return-cleanup-program', 'catch-return-program', 'catch-finally-program', 'nested-handler-program', 'nested-finally-program'].includes(op[2][2]?.[0]) || op[2][2][3] !== op[2][1]) && (op[2][2]?.[0] !== 'staged-local-program' ||
           op[2][3] === 1 && closureStageBindings(op[2][2]).every(([binding]) => binding !== op[2][1])) &&
           (!['branch-local-program', 'join-branch-local-program'].includes(op[2][2]?.[0]) || op[2][3] === 1 &&
           op[2][2][6][2] !== op[2][1] && op[2][2]?.[7] !== op[2][1]) &&
@@ -232,8 +232,8 @@ function admit(envelope) {
         tag === 'eval-default-callable' && cell === op[2][1] && descriptor?.[0] === 'factory-create' && descriptor.length === 4)
       cell.asyncClosure = Boolean(asyncFactory)
       cell.parameterizedClosure = Boolean(asyncFactory && Array.isArray(asyncFactory[2][2]))
-      cell.stagedClosure = Boolean(asyncFactory && ['staged-local-program', 'branch-local-program', 'join-branch-local-program', 'loop-local-program', 'loop-finally-program', 'cleanup-local-program', 'return-cleanup-program', 'catch-return-program', 'catch-finally-program', 'nested-handler-program', 'nested-finally-program'].includes(asyncFactory[2][2]?.[0]))
-      cell.replyClosure = Boolean(asyncFactory && ['nested-reply-call', 'argument-reply', 'numeric-expression', 'local-program', 'suspended-local-program', 'staged-local-program', 'branch-local-program', 'join-branch-local-program', 'loop-local-program', 'loop-finally-program', 'cleanup-local-program', 'return-cleanup-program', 'catch-return-program', 'catch-finally-program', 'nested-handler-program', 'nested-finally-program'].includes(asyncFactory[2][2]?.[0]))
+      cell.stagedClosure = Boolean(asyncFactory && ['retained-reply-call', 'staged-local-program', 'branch-local-program', 'join-branch-local-program', 'loop-local-program', 'loop-finally-program', 'cleanup-local-program', 'return-cleanup-program', 'catch-return-program', 'catch-finally-program', 'nested-handler-program', 'nested-finally-program'].includes(asyncFactory[2][2]?.[0]))
+      cell.replyClosure = Boolean(asyncFactory && ['nested-reply-call', 'retained-reply-call', 'argument-reply', 'numeric-expression', 'local-program', 'suspended-local-program', 'staged-local-program', 'branch-local-program', 'join-branch-local-program', 'loop-local-program', 'loop-finally-program', 'cleanup-local-program', 'return-cleanup-program', 'catch-return-program', 'catch-finally-program', 'nested-handler-program', 'nested-finally-program'].includes(asyncFactory[2][2]?.[0]))
     }
     assert(ordered(m.cells, ([id]) => id), 'Noncanonical cells')
   }
@@ -668,6 +668,7 @@ function admit(envelope) {
   const scalarReplyOwners = new Set(asyncClosureSites.filter(({ closure }) => cells.get(closure).replyClosure).map(({ owner }) => owner))
   const stagedSites = asyncClosureSites.filter(({ closure }) => cells.get(closure).stagedClosure)
   const stagedDelta = stagedSites.length ? structuredClone(cells.get(cells.get(stagedSites[0].closure).literal[1]).literal[2]) : null
+  const retainedCallable = stagedDelta?.[0] === 'retained-reply-call'
   const nestedHandlers = ['nested-handler-program', 'nested-finally-program'].includes(stagedDelta?.[0])
   const nestedFinally = stagedDelta?.[0] === 'nested-finally-program'
   const handledFinally = nestedHandlers || stagedDelta?.[0] === 'catch-finally-program'
@@ -681,8 +682,9 @@ function admit(envelope) {
   const continuation = stagedDelta ? closureContinuationGraph(stagedDelta) : null
   const controlGraph = continuation?.family === 'local-control' ? continuation : null
   const stagedClosure = stagedSites.length ? {
-    ...stagedSites[0], ...(continuation ? { continuation } : {}), ...(controlGraph ? { controlGraph, delta: stagedDelta } : {}), stages: loopFinally ? loop * 2 : loop ?? (handledFinally ? 3 : cleanup || catcher ? 2 : joins ? 3 : branch ? 2 : closureStageBindings(stagedDelta).length + 1),
+    ...stagedSites[0], ...(continuation ? { continuation } : {}), ...(controlGraph ? { controlGraph, delta: stagedDelta } : {}), stages: loopFinally ? loop * 2 : loop ?? (handledFinally ? 3 : cleanup || catcher || retainedCallable ? 2 : joins ? 3 : branch ? 2 : closureStageBindings(stagedDelta).length + 1),
     ...(joins ? { joins, sites: true } : {}),
+    ...(retainedCallable ? { retainedCallable, sites: true, delta: stagedDelta } : {}),
     ...(catcher ? { catcher, handledFinally, nestedHandlers, nestedFinally, sites: true, delta: stagedDelta } : {}),
     ...(cleanup ? { cleanup, cleanupReturn, sites: true, delta: stagedDelta,
       sourceThrows: cleanupReturn && (stagedDelta[4][1][0] === 'throw' || stagedDelta[6][0] === 'finally-throw') } : {}),
@@ -845,7 +847,7 @@ export function requiredLinkedEnvelopeCapability(envelope) {
 
 function capabilityFor(format, { imports, pauses, sccSize, namespaceJson, namespaceCallableUsed, namespaceCaptureUsed, namespaceFactoryUsed, namespaceMutableFactoryUsed, namespaceAsyncClosureUsed, parallelAsyncClosures, namespaceNestedReplyUsed, namespaceClosureChoiceUsed, namespaceClosureArgumentUsed, scalarReplyOwners, namespaceExpressionUsed, namespaceConditionalUsed, namespaceLocalProgramUsed, namespaceSuspendedLocalUsed, stagedClosure }) {
   if (format === linkedNamespaceGraphFormat && (namespaceJson || namespaceCallableUsed)) {
-    return format + (namespaceNestedReplyUsed ? '+nested-reply-call' : '') + (namespaceClosureChoiceUsed ? '+owned-closure-choice' : '') + (namespaceJson ? '+closed-json' : '') + (namespaceMutableFactoryUsed ? '+mutable-parameter-factory' + (pauses ? '+capture-checkpoint' : '') + (namespaceAsyncClosureUsed ? '+async-closure' + (parallelAsyncClosures ? '+parallel-owned' : '') + (namespaceClosureArgumentUsed ? '+scalar-call-frame' : '') + (scalarReplyOwners.size ? '+scalar-fixture-reply' : '') + (namespaceExpressionUsed ? '+numeric-expression' : '') + (namespaceConditionalUsed ? '+conditional-expression' : '') + (namespaceLocalProgramUsed ? '+scoped-local-program' : '') + (namespaceSuspendedLocalUsed ? '+retained-local' : '') + (stagedClosure ? '+sequential-closure' + (stagedClosure.catcher ? '+owned-catch' + (stagedClosure.nestedHandlers ? '+nested-handlers' + (stagedClosure.nestedFinally ? '+outer-finally' : '') : stagedClosure.handledFinally ? '+owned-finally-join' : '') : stagedClosure.cleanup ? '+owned-finally' + (stagedClosure.cleanupReturn ? '+pending-return' : '') + (stagedClosure.sourceThrows ? '+source-throw' : '') : stagedClosure.loop ? '+bounded-loop' + (stagedClosure.loopFinally ? '+loop-finally' : stagedClosure.controlled ? '+loop-control' : '') : stagedClosure.joins ? '+site-join' : stagedClosure.stages > 2 ? '+three-stages' : '') + (stagedClosure.branch ? '+guarded-await' : '') : '') : '') : namespaceFactoryUsed ? '+parameter-factory' : namespaceCaptureUsed ? '+lexical-callable' : namespaceCallableUsed ? '+literal-callable' : '')
+    return format + (namespaceNestedReplyUsed ? '+nested-reply-call' : '') + (namespaceClosureChoiceUsed ? '+owned-closure-choice' : '') + (namespaceJson ? '+closed-json' : '') + (namespaceMutableFactoryUsed ? '+mutable-parameter-factory' + (pauses ? '+capture-checkpoint' : '') + (namespaceAsyncClosureUsed ? '+async-closure' + (parallelAsyncClosures ? '+parallel-owned' : '') + (namespaceClosureArgumentUsed ? '+scalar-call-frame' : '') + (scalarReplyOwners.size ? '+scalar-fixture-reply' : '') + (namespaceExpressionUsed ? '+numeric-expression' : '') + (namespaceConditionalUsed ? '+conditional-expression' : '') + (namespaceLocalProgramUsed ? '+scoped-local-program' : '') + (namespaceSuspendedLocalUsed ? '+retained-local' : '') + (stagedClosure ? '+sequential-closure' + (stagedClosure.catcher ? '+owned-catch' + (stagedClosure.nestedHandlers ? '+nested-handlers' + (stagedClosure.nestedFinally ? '+outer-finally' : '') : stagedClosure.handledFinally ? '+owned-finally-join' : '') : stagedClosure.cleanup ? '+owned-finally' + (stagedClosure.cleanupReturn ? '+pending-return' : '') + (stagedClosure.sourceThrows ? '+source-throw' : '') : stagedClosure.loop ? '+bounded-loop' + (stagedClosure.loopFinally ? '+loop-finally' : stagedClosure.controlled ? '+loop-control' : '') : stagedClosure.retainedCallable ? '+retained-reply-call' : stagedClosure.joins ? '+site-join' : stagedClosure.stages > 2 ? '+three-stages' : '') + (stagedClosure.branch ? '+guarded-await' : '') : '') : '') : namespaceFactoryUsed ? '+parameter-factory' : namespaceCaptureUsed ? '+lexical-callable' : namespaceCallableUsed ? '+literal-callable' : '')
   }
   if (format === linkedNamespaceGraphFormat || format === linkedNamespaceAsyncFormat || format === linkedNamespaceCallableFormat || format === linkedUnicodeNamespaceExportsFormat || format === linkedQuotedNamespaceExportsFormat || format === linkedNamespaceExportsFormat || format === linkedDefaultCallableFormat || format === linkedDynamicBlockedFormat || format === linkedJsonHostFormat || format === linkedImportMetaFormat || format === linkedDynamicBranchFormat || format === linkedDynamicJoinFormat || format === linkedDynamicCatchFormat || format === linkedSyncOpenFormat || Object.hasOwn(chordModes, format)) return format
   if (sccSize >= 4) return linkedEnvelopeBoundedRingCapability
@@ -882,7 +884,7 @@ export function createLinkedModuleStepper(envelope, options = undefined) {
     let stack = stagedClosure?.nestedHandlers ? closureHandlerStack(stagedClosure.delta) : stagedClosure?.loopFinally ? loopClosureHandlerStack(stagedClosure.delta) : null
     const stageArgument = stagedClosure && modules.get(stagedClosure.owner).m.steps
       .find(([tag]) => tag === 'async-closure-write')[3]
-    let retained = stagedClosure?.continuation ? initializeClosureLocal(stagedClosure.delta, stageArgument) : undefined
+    let retained = stagedClosure?.continuation && !stagedClosure.retainedCallable ? initializeClosureLocal(stagedClosure.delta, stageArgument) : undefined
     namespaceReplies = replies.map((reply) => {
       const expectsScalar = (reply?.fulfilled === true || stagedClosure?.catcher && (reply?.site === 1 || stagedClosure.nestedHandlers && (reply?.site === 2 || stagedClosure.nestedFinally && reply?.site === 3)) && reply.fulfilled === false) &&
         scalarReplyOwners.has(reply.owner)
@@ -1253,6 +1255,7 @@ export function createLinkedModuleStepper(envelope, options = undefined) {
       ...(namespaceAsyncClosureUsed ? { asyncClosureFrames: [...asyncFrames].map(([module, frame]) =>
         ({ module, closure: frame.cell, output: frame.dest, phase: frame.phase, ...(frame.occurrence ? { occurrence: frame.occurrence } : {}), ...(frame.site ? { site: frame.site } : {}), ...(frame.bodyCompletion ? { bodyCompletion: structuredClone(frame.bodyCompletion) } : {}),
           ...(frame.iteration ? { iteration: frame.iteration } : {}), ...(stagedClosure?.nestedHandlers || stagedClosure?.loopFinally ? { handlers: frame.handlers.map(({ scope, kind }) => scope + '-' + kind) } : {}), ...(frame.argument === undefined ? {} : { argument: frame.argument }),
+          ...(frame.nested ? { nested: { ...frame.nested.record } } : {}),
           ...(frame.retained === undefined ? {} : { local: { name: frame.local, value: frame.retained } }) })) } : {}),
       ...(activationInspections ? { capturedParameters: [...activationInspections].map(([closure, state]) => ({
         closure, factory: state.factory, parameter: state.activation.name, value: state.activation.value,
@@ -1312,7 +1315,33 @@ export function createLinkedModuleStepper(envelope, options = undefined) {
       assert(frame?.phase === 'waiting-body' && states.get(url).phase === 'paused' &&
         (!(parallelAsyncClosures || stagedClosure) || job.closure === frame.cell &&
           job.occurrence === (frame.occurrence ?? 1)) && (!stagedClosure?.sites || job.site === frame.site), 'Inactive async closure frame')
-      if (stagedClosure?.loopFinally) {
+      if (stagedClosure?.retainedCallable) {
+        const effect = stepClosureContinuation(stagedClosure.delta, { site: frame.site, occurrence: frame.occurrence,
+          argument: frame.argument, fulfilled: job.fulfilled, reply: job.value, local: frame.nested?.record.value })
+        if (effect.allocation) {
+          const { name, binding, value } = effect.allocation
+          const record = Object.freeze({ name, binding, value, allocatedAt: frame.site, occurrence: frame.occurrence })
+          frame.nested = { record, handle: registerCallable({ activation: Object.freeze({ name: binding, value }) }) }
+          signals.push({ kind: 'allocate-nested-callable', module: url, closure: frame.cell, ...record })
+          frame.site = effect.next
+          frame.occurrence++
+          suspendedNamespace.set(url, frame.occurrence)
+        } else {
+          if (effect.invocation) {
+            const value = invokeCallable(frame.nested.handle, url)
+            assert(value === effect.invocation.expectedCapture, 'Invalid retained callable capture')
+            const body = resolveCallable(frame.callable, 'async'), before = body.activation.value
+            frame.value = before + (value + effect.invocation.addend)
+            assert(Number.isSafeInteger(frame.value), 'Invalid modeled scalar update')
+            body.activation.value = frame.value
+            signals.push({ kind: 'write-parameter-cell', module: url, closure: frame.cell, factory: body.factory,
+              parameter: body.activation.name, before, after: frame.value })
+          }
+          frame.nested = undefined
+          frame.phase = job.fulfilled ? 'fulfilled' : 'rejected'
+          enqueue({ kind: 'resume-async-closure-caller', url, closure: frame.cell, occurrence: frame.occurrence, site: frame.site })
+        }
+      } else if (stagedClosure?.loopFinally) {
         const effect = stepClosureContinuation(stagedClosure.delta, { site: frame.site, occurrence: frame.occurrence, argument: frame.argument,
           local: frame.retained, caught: frame.bodyCompletion, fulfilled: job.fulfilled, reply: job.value,
           stack: frame.handlers, handler: frame.handler, iteration: frame.iteration })

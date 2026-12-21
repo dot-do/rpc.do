@@ -1351,3 +1351,39 @@ test('an owned resume allocates and calls a new lexical closure over that invoca
     assert.deepEqual(records[4].after.capturedParameters.map(({ value }) => value), reject ? [11, 11] : [11, 20])
   }
 })
+
+test('a fresh nested callable survives the next owned await without escaping its frame', () => {
+  const files = new URL('./lexical-callable-fixtures/retained-reply/', import.meta.url)
+  const entry = './entry.mjs', owner = './producer.mjs'
+  const sources = Object.fromEntries(['entry', 'producer', 'barrel', 'side'].map(name => ['./' + name + '.mjs',
+    readFileSync(new URL(name + '.mjs', files), 'utf8')]))
+  const paired = compileNamespaceSourceMapping(sources, entry), { envelope } = paired
+  assert.match(requiredLinkedEnvelopeCapability(envelope), /\+retained-reply-call$/)
+  for (const reject of [false, true]) {
+    const options = { exportRead: { module: entry, export: 'latest', type: 'number', cell: entry + ':latest' },
+      fixtureReplies: [{ owner, site: 1, occurrence: 1, fulfilled: true, value: 2 },
+        { owner, site: 2, occurrence: 2, fulfilled: !reject, ...(!reject ? { value: 1 } : {}) }] }
+    const machine = createLinkedModuleStepper(envelope, options), records = []
+    for (let rec; (rec = machine.step());) records.push(rec)
+    const result = machine.result()
+    const native = JSON.parse(execFileSync('node', ['--max-old-space-size=32',
+      fileURLToPath(new URL('native.mjs', files)), reject ? 'reject' : 'fulfill'],
+    { timeout: 2000, maxBuffer: 8192, env: { PATH: process.env.PATH } }))
+    assert.deepEqual({ trace: result.trace.map(([, value]) => value),
+      ...(result.output ? { latest: result.output.value } : { reason: 'fixture' }) },
+    { trace: native.trace, ...(native.latest !== undefined ? { latest: native.latest } : { reason: native.reason }) })
+    const parked = records.findIndex(({ signals }) => signals.some(({ kind }) => kind === 'allocate-nested-callable'))
+    assert.equal(parked, 2)
+    assert.deepEqual(records[parked].after.asyncClosureFrames[0].nested,
+      { name: 'read', binding: 'incoming', value: 2, allocatedAt: 1, occurrence: 1 })
+    assert.equal(records[parked].after.capturedParameters[0].value, 7)
+    const prefix = records.slice(0, parked + 1)
+    assert.deepEqual(replayLinkedModulePrefix(envelope, { format: linkedReplayWitnessFormat, envelope, prefix }, options).next, records[parked + 1])
+    const forged = structuredClone(prefix)
+    forged[parked].after.asyncClosureFrames[0].nested.occurrence = 2
+    assert.throws(() => replayLinkedModulePrefix(envelope, { format: linkedReplayWitnessFormat, envelope, prefix: forged }, options), /prefix mismatch/)
+    const terminalBody = records.find(({ job }) => job.kind === 'resume-async-closure' && job.site === 2)
+    assert.equal(terminalBody.after.capturedParameters[0].value, reject ? 7 : 10)
+    assert.equal(terminalBody.after.asyncClosureFrames[0].nested, undefined)
+  }
+})

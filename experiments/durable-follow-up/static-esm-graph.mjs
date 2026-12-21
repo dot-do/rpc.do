@@ -775,20 +775,25 @@ export function compileStaticGraph(sources, entry, { asyncDag = false, reexports
               }
               // One actual nested allocation, lexically scoped to the resumed
               // invocation. No raw executable body is stored in the plan.
-              if (hasFormal && replyName && statements.length === 3 && outcome === 1 &&
+              if (hasFormal && replyName && [3, 4].includes(statements.length) && outcome === 1 &&
                   ts.isBinaryExpression(result) && result.operatorToken.kind === ts.SyntaxKind.PlusEqualsToken &&
                   ts.isIdentifier(result.left) && result.left.text === parameter.name.text) {
                 const nested = statements[1]
                 const d = ts.isVariableStatement(nested) && !nested.modifiers?.length &&
                   nested.declarationList.flags & ts.NodeFlags.Const && nested.declarationList.declarations.length === 1 &&
                   nested.declarationList.declarations[0]
-                const arrow = d && d.initializer, call = result.right
+                const arrow = d && d.initializer, sum = statements.length === 4 && result.right
+                const second = sum && ts.isBinaryExpression(sum) && sum.operatorToken.kind === ts.SyntaxKind.PlusToken &&
+                  ts.isIdentifier(sum.right) && boundIntermediateAwait(statements[2])
+                const call = second ? sum.left : result.right
                 if (d && ts.isIdentifier(d.name) && !d.type && !d.exclamationToken && arrow && ts.isArrowFunction(arrow) &&
                     !arrow.modifiers?.length && !arrow.parameters.length && !arrow.type && !arrow.typeParameters &&
                     ts.isIdentifier(arrow.body) && arrow.body.text === replyName &&
                     ts.isCallExpression(call) && !call.questionDotToken && !call.typeArguments && !call.arguments.length &&
                     ts.isIdentifier(call.expression) && call.expression.text === d.name.text) {
-                  const candidate = ['nested-reply-call', formal.name.text, replyName, d.name.text]
+                  const candidate = second && second === sum.right.text ?
+                    ['retained-reply-call', formal.name.text, replyName, d.name.text, second] :
+                    statements.length === 3 && ['nested-reply-call', formal.name.text, replyName, d.name.text]
                   check(isClosureDelta(candidate) && !candidate.slice(1).includes(parameter.name.text) &&
                     !initializer.modifiers?.length && !initializer.type && !initializer.typeParameters && !modifiers.length &&
                     initializer.parameters.length === 1 && !parameter.dotDotDotToken && !parameter.type && !parameter.questionToken &&
@@ -1060,7 +1065,7 @@ function link(plan) {
       const capture = namespaceGraph && step[0] === 'eval-default-callable' && tuple(step[1], 2) && step[1][0] === 'capture' && name(step[1][1])
       const factory = namespaceGraph && step[0] === 'eval-default-callable' && tuple(step, 3) && name(target) &&
         ((tuple(step[1], 2) || (tuple(step[1], 3) && number(step[1][2]) || tuple(step[1], 4) && !['pause', 'eval', 'arguments'].includes(step[1][1]) &&
-          [0, 1].includes(step[1][3]) && isClosureDelta(step[1][2]) && step[1][2]?.[1] !== step[1][1] && step[1][2]?.[2] !== step[1][1] && (step[1][2]?.[0] !== 'nested-reply-call' || step[1][3] === 1 && step[1][2][3] !== step[1][1]) && (!['local-program', 'suspended-local-program', 'staged-local-program', 'branch-local-program', 'join-branch-local-program', 'loop-local-program', 'loop-finally-program', 'cleanup-local-program', 'return-cleanup-program', 'catch-return-program', 'catch-finally-program', 'nested-handler-program', 'nested-finally-program'].includes(step[1][2]?.[0]) || step[1][2][3] !== step[1][1]) && (step[1][2]?.[0] !== 'staged-local-program' ||
+          [0, 1].includes(step[1][3]) && isClosureDelta(step[1][2]) && step[1][2]?.[1] !== step[1][1] && step[1][2]?.[2] !== step[1][1] && (!['nested-reply-call', 'retained-reply-call'].includes(step[1][2]?.[0]) || step[1][3] === 1 && !step[1][2].slice(1).includes(step[1][1])) && (!['local-program', 'suspended-local-program', 'staged-local-program', 'branch-local-program', 'join-branch-local-program', 'loop-local-program', 'loop-finally-program', 'cleanup-local-program', 'return-cleanup-program', 'catch-return-program', 'catch-finally-program', 'nested-handler-program', 'nested-finally-program'].includes(step[1][2]?.[0]) || step[1][2][3] !== step[1][1]) && (step[1][2]?.[0] !== 'staged-local-program' ||
           step[1][3] === 1 && closureStageBindings(step[1][2]).every(([binding]) => binding !== step[1][1])) &&
           (!['branch-local-program', 'join-branch-local-program'].includes(step[1][2]?.[0]) || step[1][3] === 1 &&
           step[1][2][6][2] !== step[1][1] && step[1][2]?.[7] !== step[1][1]) &&

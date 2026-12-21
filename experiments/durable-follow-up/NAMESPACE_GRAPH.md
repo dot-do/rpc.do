@@ -384,3 +384,11 @@ reaction. This closes the staged/one-shot semantic split for admitted
 async closure bodies without changing either the serial/same-turn
 delivery queue or source artifacts. Synchronous call bodies and the
 module scheduler itself remain separate.
+
+The bounded retained-reply callable graph allocates a fresh private nullary
+callable at successful site 1, capturing that activation's immutable reply
+cell. The next owned site retains the handle (not just an inspected number)
+until successful invocation or rejection; the caller's result is still a
+separate reaction. Replay matches the allocation site and occurrence record
+against fresh execution. That record cannot recreate a callable, grant a
+fixture delivery, or escape its owning frame.

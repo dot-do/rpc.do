@@ -16,6 +16,10 @@ export function normalizeClosureDelta(value) {
   if (value.length === 3 && value[0] === 'argument-reply') {
     return { tree: ['add', ['read', 'argument'], ['read', 'reply']], argument: true, reply: true }
   }
+  if (value[0] === 'retained-reply-call') {
+    if (value.length !== 5 || new Set(value.slice(1)).size !== 4 || !value.slice(1).every(closureArgumentName)) return null
+    return { tree: ['read', 'reply'], argument: true, reply: true, retainedReplyCallable: value[3] }
+  }
   if (value[0] === 'nested-reply-call') {
     if (value.length !== 4 || !closureArgumentName(value[3]) || [value[1], value[2]].includes(value[3])) return null
     return { tree: ['read', 'reply'], argument: true, reply: true, allocateReplyCallable: value[3] }
@@ -428,6 +432,8 @@ export function closureContinuationGraph(delta) {
   const control = closureControlGraph(delta)
   if (control) return { ...control, family: 'local-control', maximumHandlerDepth: 0 }
   const model = normalizeClosureDelta(delta)
+  if (model?.retainedReplyCallable) return { version: 1, family: 'retained-reply-call', entry: 1, budget: 2,
+    maximumHandlerDepth: 0, sites: [{ id: 1, successors: [2, null] }, { id: 2, successors: [null] }] }
   if (model?.nested) return {
     version: 1, family: 'nested-handlers', entry: 1, budget: 3, maximumHandlerDepth: 2,
     sites: [{ id: 1, successors: [2] }, { id: 2, successors: [3, null] }, { id: 3, successors: [null] }],
@@ -452,6 +458,15 @@ export function stepClosureContinuation(delta, input) {
   const graph = closureContinuationGraph(delta), node = graph?.sites.find(({ id }) => id === input?.site)
   if (!node || !Number.isInteger(input.occurrence) || input.occurrence < 1 || input.occurrence > graph.budget) {
     throw Error('Invalid owned continuation graph step')
+  }
+  if (graph.family === 'retained-reply-call') {
+    const { site, occurrence, argument, fulfilled, reply, local } = input
+    if (site !== occurrence || !closureNumber(argument) || typeof fulfilled !== 'boolean' ||
+        (fulfilled ? !closureNumber(reply) : reply !== undefined) ||
+        (site === 1 ? local !== undefined : !closureNumber(local))) throw Error('Invalid retained callable step')
+    if (!fulfilled) return { next: null, completion: { kind: 'reject' } }
+    if (site === 1) return { next: 2, local: reply, allocation: { name: delta[3], binding: delta[2], value: reply } }
+    return { next: null, invocation: { name: delta[3], expectedCapture: local, addend: reply } }
   }
   if (graph.family === 'direct-closure') {
     if (typeof input.fulfilled !== 'boolean' || input.stack?.length || input.handler || input.caught) {

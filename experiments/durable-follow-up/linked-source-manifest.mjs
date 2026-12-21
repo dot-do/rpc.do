@@ -51,9 +51,9 @@ export function compileNamespaceSourceMapping(sources, entry) {
         cleanup: structuredClone(cleanup), sites: [[1, body], [2, cleanup[1]]],
       } }
     }
-    if (kind === 'factory-create' && op?.[2]?.[2]?.[0] === 'nested-reply-call') {
-      const [_, argument, reply, nested] = op[2][2]
-      return { ...site, cell: op[1], parameter: op[2][1], captureWrite: { operation: 'add', nested, captures: reply, argument } }
+    if (kind === 'factory-create' && ['nested-reply-call', 'retained-reply-call'].includes(op?.[2]?.[2]?.[0])) {
+      const [_, argument, reply, nested, nextReply] = op[2][2]
+      return { ...site, cell: op[1], parameter: op[2][1], captureWrite: { operation: 'add', nested, captures: reply, argument, ...(nextReply ? { nextReply } : {}) } }
     }
     if (kind === 'closure-choice') {
       const [_, selector, threshold, whenTrue, whenFalse] = op[2]
