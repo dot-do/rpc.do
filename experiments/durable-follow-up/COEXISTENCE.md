@@ -1992,3 +1992,14 @@ results. The independently authored native control confirms the trace
 and exact tagged live value. Bad decimal encodings, unmodeled BigInt
 arithmetic and wrong output types fail. Earlier Boolean, undefined
 and numeric plans and maps retain exact bytes and coexist in the batch.
+
+### Canonical rest count preserves supplied undefined
+
+Pin `559ec184f4638b89541779bfc8a9b44cdc0cbdc0`. Actual ESM calls
+produce rest lengths zero, one and two. Explicit void zero consumes
+a slot and is tagged in the rest audit; an omitted slot does not
+exist. Receiver observations verify left-to-right argument effects
+before invocation, and native results match. Earlier default and TDZ
+readers retain both their byte-identical artifacts and their earlier
+tuple audit projections. Incompatible callee, more than three actuals,
+caller data and foreign artifacts fail admission.
