@@ -31601,3 +31601,126 @@ test('registered serial and shared deferred DAGs preserve closed dependency topo
     assert(results.every(outcome=>['steps','queue','intrinsic','terminals','modules','namespaces','waiters','cells','job'].every(k=>!Object.hasOwn(outcome,k))))
   }finally{globalThis.fetch=saved}
 })
+
+test('registered deferred SCC derives root before revealing initialized exports', async () => {
+  const {fileURLToPath}=await import('node:url')
+  const {execFileSync}=await import('node:child_process')
+  const {default:ts}=await import('typescript')
+  const entry='./entry.mjs',target='./target.mjs',unused='./unused.mjs',plainUrls=[entry,'./left.mjs','./right.mjs',target,unused]
+  const leaf='./leaf.mjs',relay='./relay.mjs',other='./other.mjs',cases=[],alternates=new Map(),vectors=[]
+  function checkedSource(base,mode,urls=plainUrls){
+  const path=url=>fileURLToPath(new URL(mode+'/'+url,base))
+  const options={strict:true,checkJs:true,allowJs:true,noEmit:true,types:[],lib:['lib.es2022.d.ts'],
+    libReplacement:false,target:ts.ScriptTarget.ES2022,module:ts.ModuleKind.ESNext,moduleResolution:ts.ModuleResolutionKind.Bundler}
+  const host=ts.createCompilerHost(options),get=host.getSourceFile.bind(host),ambient=path('fixture.d.ts')
+  host.getSourceFile=(file,...args)=>file===ambient?ts.createSourceFile(file,'declare function observe(value:number|boolean):void;',args[0]):get(file,...args)
+  const program=ts.createProgram([ambient,...urls.map(path)],options,host)
+  assert.equal(ts.version,'5.9.3')
+  assert.deepEqual(ts.getPreEmitDiagnostics(program).map(d=>ts.flattenDiagnosticMessageText(d.messageText,' ')),[])
+  return Object.fromEntries(urls.map(url=>{
+    const code=readFileSync(path(url),'utf8')
+    assert.equal(program.getSourceFile(path(url)).text,code)
+    return [url,code]
+  }))
+}
+
+  async function lane(pin){
+    const {compileStaticGraph}=await load(pin+'/static-esm-graph.mjs')
+    const {lowerLinkedModuleEnvelope}=await load(pin+'/linked-module-envelope.mjs')
+    const {readDeferredImportCut:read,encodeDeferredImportCut:encode,runDeferredImportReference:ref}
+      =await load(pin+'/deferred-import-program-cut.mjs')
+    const {inspectDeferredImportCutAdapter}=await load(pin+'/deferred-import-program-cut-adapter.mjs')
+    return {pin,read,ref,compile:(source,dynamic,rootEntry=entry)=>encode(lowerLinkedModuleEnvelope(compileStaticGraph(source,rootEntry,{dynamic}))),
+      run:raw=>inspectDeferredImportCutAdapter(raw,{readDeferredImportCut:read})}
+  }
+  const component=await lane('mixed-computed-deferred-component')
+  const base=pathToFileURL(resolve(root,component.pin,'fixtures','intrinsic-condensation')+'/')
+  const deferred='./deferred.mjs',left='./left.mjs',right='./right.mjs'
+  const ids=[deferred,entry,'./external.mjs','./importleft.mjs','./importright.mjs',left,right]
+  const sourceByMode=Object.fromEntries(['rootsuccess','tailtdz'].map(mode=>[mode,checkedSource(base,mode,ids)]))
+  assert.deepEqual(ids.filter(key=>sourceByMode.rootsuccess[key]!==sourceByMode.tailtdz[key]),[entry])
+  assert.equal(sourceByMode.rootsuccess[entry].replace("import './right.mjs'","import './left.mjs'"),sourceByMode.tailtdz[entry])
+  const append=(owner,bytes,outcome,lane)=>cases.push({owner,bytes,outcome,format:lane.read(bytes).format,run:raw=>lane.run(raw).outcome})
+  let alternate
+  for(const [mode,cycleRoot] of [['rootsuccess',right],['tailtdz',left]]){
+    const source=sourceByMode[mode],bytes=component.compile(source,'intrinsic-condensation',deferred)
+    const result=component.run(bytes),{steps,outcome}=result
+    assert.deepEqual(result,component.ref(bytes))
+    // Node v26.9.0 is the fixture oracle for observable traces, not hidden jobs.
+    const native=JSON.parse(execFileSync('node',['--max-old-space-size=32',fileURLToPath(new URL('native-deferred.mjs',base)),mode],
+      {timeout:2000,maxBuffer:8192,env:{PATH:process.env.PATH}}))
+    assert.deepEqual(outcome.effects.map(([,v])=>v),native.trace)
+    assert.deepEqual(outcome.result,['number',native.latest])
+    const success=mode==='rootsuccess',started=steps.find(s=>s.job[0]==='import-start')
+    assert.equal(started.after.modules.find(m=>m[0]===right)[4],cycleRoot)
+    assert.deepEqual(started.after.cells.find(c=>c[0]===left+':value'),
+      success?[left+':value','number',7]:[left+':value','uninitialized'])
+    assert.deepEqual(started.after.cells.find(c=>c[0]===entry+':latest'),[entry+':latest','uninitialized'])
+    assert.deepEqual(started.after.namespaces,[])
+    const chain=steps.filter(s=>s.intrinsic).map(s=>s.intrinsic.job)
+    assert.deepEqual(chain.filter(j=>j[1]===right).map(j=>j[0]),['then','adopt','forward','then','resume','settle'])
+    assert.deepEqual(steps.find(s=>s.terminal).terminal,success?[entry,'ok']:[entry,'ReferenceError',right])
+    assert.equal(steps.at(-1).after.namespaces.length,success?3:0)
+    assert.equal(steps.flatMap(s=>s.caught).length,success?0:3)
+    assert.equal(steps.filter(s=>s.job[0]==='import-start').length,1)
+    const published=steps.at(-1).after.cells.find(c=>c[0]===entry+':latest')
+    assert.deepEqual(published,success?[entry+':latest','number',100]:[entry+':latest','uninitialized'])
+    assert.equal(success?published[2]:'ReferenceError',native.target)
+    assert.deepEqual(outcome.effects.filter(([url,v])=>[entry,right].includes(url)&&[7,11,99].includes(v)),
+      success?[[right,7],[right,11],[entry,99]]:[])
+    const forged=JSON.parse(new TextDecoder().decode(bytes))
+    forged.program.modules.find(m=>m.url===right).requests[0]=entry
+    assert.throws(()=>component.ref(new TextEncoder().encode(JSON.stringify(forged))),/Invalid deferred import Program/)
+    if(!success){
+      const dormant={...source,[entry]:source[entry].replace('observe(99)','observe(98)')}
+      assert.notEqual(dormant[entry],source[entry])
+      alternate=component.compile(dormant,'intrinsic-condensation',deferred)
+      assert.notDeepEqual(alternate,bytes)
+      assert.deepEqual(component.run(alternate),result)
+      assert.deepEqual(component.ref(alternate),result)
+    }
+    append(mode,bytes,outcome,component)
+  }
+  for(const [pin,folder,graph,extra] of [
+    ['mixed-computed-serial-dag','intrinsic-import-dag','intrinsic-dag-branches',[leaf,relay]],
+    ['mixed-computed-shared-dag','shared-intrinsic-import-dag','shared-intrinsic-dag',[leaf,relay,other]],
+  ]){
+    const old=await lane(pin),oldBase=pathToFileURL(resolve(root,pin,'fixtures',folder)+'/')
+    for(const mode of ['success','failure']){
+      const source=checkedSource(oldBase,mode,[...plainUrls,...extra]),bytes=old.compile(source,graph),result=old.run(bytes)
+      assert.deepEqual(component.compile(source,graph),bytes)
+      assert.deepEqual(component.run(bytes),result)
+      assert.deepEqual(component.ref(bytes),result)
+      append(folder+'-'+mode,bytes,result.outcome,old)
+    }
+  }
+  const ran=[],seen=[],pack=(format,bytes)=>({format,bytes})
+  const registry=createRegisteredArtifacts(cases.map(({owner,format,bytes,run})=>({
+    owner,profile:format,artifact:pack(format,bytes),run(artifact){
+      assert.deepEqual(artifact.bytes,bytes);ran.push(owner);return run(artifact.bytes)
+    },
+  })))
+  class Endpoint extends RpcTarget {
+    run(owner,format,bytes,...extra){
+      assert.equal(extra.length,0,'no external SCC root or cell')
+      assert(bytes instanceof Uint8Array);seen.push([owner,bytes])
+      return registry.run(owner,format,pack(format,bytes))
+    }
+  }
+  const saved=globalThis.fetch,endpoint=new Endpoint();let requests=0
+  globalThis.fetch=(url,init)=>{requests++;return newHttpBatchRpcResponse(new Request(url,init),endpoint)}
+  try{
+    const rpc=RPC(http('https://fixture.invalid/registered-deferred-scc'))
+    const failing=cases[1],prior=cases.at(-1)
+    const [results]=await Promise.all([
+      Promise.all(cases.map(({owner,format,bytes})=>rpc.run(owner,format,bytes))),
+      assert.rejects(async()=>rpc.run(failing.owner,failing.format,alternate),/artifact differs from receiver registration/),
+      assert.rejects(async()=>rpc.run(prior.owner,prior.format,failing.bytes),/artifact differs from receiver registration/),
+      assert.rejects(async()=>rpc.run(failing.owner,failing.format,failing.bytes,{root:right}),/no external SCC root or cell/),
+    ])
+    assert.equal(requests,1);assert.deepEqual(copy(results),cases.map(record=>record.outcome))
+    assert.deepEqual(ran,cases.map(record=>record.owner))
+    assert.deepEqual(seen,cases.map(({owner,bytes})=>[owner,bytes]).concat([[failing.owner,alternate],[prior.owner,failing.bytes]]))
+    assert(results.every(outcome=>['steps','queue','intrinsic','terminal','origin','modules','namespaces','waiters','cells'].every(k=>!Object.hasOwn(outcome,k))))
+  }finally{globalThis.fetch=saved}
+})
