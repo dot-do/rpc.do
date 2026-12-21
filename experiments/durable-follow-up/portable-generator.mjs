@@ -22,13 +22,15 @@ export function lowerGenerator(source) {
   need(ident(param.name,'cell') && !param.initializer && !param.type && !param.dotDotDotToken && !param.questionToken &&
     !param.modifiers?.length && fn.body?.statements.length===1)
   const [block]=fn.body.statements
-  need(ts.isTryStatement(block) && !block.catchClause && block.finallyBlock?.statements.length===1)
+  need(ts.isTryStatement(block) && block.finallyBlock?.statements.length===1)
   const end=block.finallyBlock.statements[0]
   need(ts.isExpressionStatement(end) && ts.isCallExpression(end.expression) && !end.expression.questionDotToken &&
     !end.expression.typeArguments && ident(end.expression.expression,'observe') &&
     end.expression.arguments.length===1 && ident(end.expression.arguments[0],'cell'))
+  let handlerTerms=false
   function expr(n,depth=0){
     need(n && depth<=4)
+    if(handlerTerms && ident(n,'error')) return ['error']
     if(ident(n,'cell')) return ['cell']
     if(ts.isParenthesizedExpression(n)) return expr(n.expression,depth+1)
     if(ts.isNumericLiteral(n) && /^(0|[1-9][0-9]{0,5})$/.test(n.getText()))return ['value',Number(n.text)]
@@ -37,9 +39,10 @@ export function lowerGenerator(source) {
     need(ts.isBinaryExpression(n) && n.operatorToken.kind===ts.SyntaxKind.PlusToken)
     return ['+',expr(n.left,depth+1),expr(n.right,depth+1)]
   }
-  const statements=block.tryBlock.statements
-  need(statements.length>=2 && statements.length<=4)
-  const code=statements.map((stmt,index)=>{
+  function compile(statements, isHandler=false){
+    need(statements.length>=(isHandler?1:2) && statements.length<=4)
+    handlerTerms=isHandler
+    return statements.map((stmt,index)=>{
     if(index===statements.length-1){need(ts.isReturnStatement(stmt));return ['return',expr(stmt.expression)]}
     need(ts.isExpressionStatement(stmt))
     let root=stmt.expression, stores=false
@@ -50,26 +53,35 @@ export function lowerGenerator(source) {
     }
     need(ts.isYieldExpression(root)&&!root.asteriskToken)
     return ['yield',expr(root.expression),stores]
-  })
-  const plan={format:planFormat,code}
+    })
+  }
+  const code=compile(block.tryBlock.statements)
+  const caught=block.catchClause?.variableDeclaration
+  if(block.catchClause)need(caught && ident(caught.name,'error') && !caught.initializer && !caught.type && !caught.exclamationToken)
+  const plan={format:planFormat,code,...(caught?{handler:compile(block.catchClause.block.statements,true)}:{})}
   admit(plan)
   return plan
 }
 
 function admit(plan) {
-  need(exact(plan,'code,format') && plan.format===planFormat && Array.isArray(plan.code) && plan.code.length>=2 && plan.code.length<=4)
-  function term(n,depth=0){
+  need((exact(plan,'code,format')||exact(plan,'code,format,handler')) && plan.format===planFormat)
+  function term(n,depth=0,isHandler=false){
     need(Array.isArray(n)&&depth<=4)
-    if(n[0]==='cell')need(n.length===1)
+    if(n[0]==='cell'||isHandler&&n[0]==='error')need(n.length===1)
     else if(n[0]==='value')need(n.length===2 && scalar(n[1]))
-    else {need(n[0]==='+'&&n.length===3);term(n[1],depth+1);term(n[2],depth+1)}
+    else {need(n[0]==='+'&&n.length===3);term(n[1],depth+1,isHandler);term(n[2],depth+1,isHandler)}
   }
-  for(const [index,row] of plan.code.entries()){
-    need(Array.isArray(row))
-    if(index===plan.code.length-1)need(row[0]==='return'&&row.length===2)
+  function rows(code,isHandler=false){
+    need(Array.isArray(code)&&code.length>=(isHandler?1:2)&&code.length<=4)
+    for(const [index,row] of code.entries()){
+      need(Array.isArray(row))
+      if(index===code.length-1)need(row[0]==='return'&&row.length===2)
     else need(row[0]==='yield'&&row.length===3&&typeof row[2]==='boolean')
-    term(row[1])
+      term(row[1],0,isHandler)
+    }
   }
+  rows(plan.code)
+  if(Object.hasOwn(plan,'handler'))rows(plan.handler,true)
 }
 function admitControl(record,expectedStep) {
   need(record && typeof record==='object' && !types.isProxy(record) &&
@@ -78,11 +90,11 @@ function admitControl(record,expectedStep) {
   const names=['format','kind','step','value']
   need(Reflect.ownKeys(fields).length===names.length && names.every(k=>Object.hasOwn(fields,k)&&Object.hasOwn(fields[k],'value')&&fields[k].enumerable))
   const [format,kind,step,value]=names.map(k=>fields[k].value)
-  need(format===controlFormat && (kind==='next'||kind==='return')&&step===expectedStep&&scalar(value))
+  need(format===controlFormat && ['next','return','throw'].includes(kind)&&step===expectedStep&&scalar(value))
   return Object.freeze({format,kind,step,value})
 }
 
-const pin=(plan)=>JSON.stringify([plan.format,plan.code])
+const pin=(plan)=>JSON.stringify([plan.format,plan.code,...(Object.hasOwn(plan,'handler')?[plan.handler]:[])])
 const initial=(plan,input)=>({format:stateFormat,plan:pin(plan),input,frame:{pc:0,cell:input,status:'start'},journal:[],observations:[]})
 export function startGenerator(plan,input){
   admit(plan);need(scalar(input));return initial(plan,input)
@@ -90,26 +102,34 @@ export function startGenerator(plan,input){
 function transition(plan,state,control){
   const frame=state.frame
   const done=(value)=>({done:true,value})
-  if(frame.status==='done')return done(control.kind==='return'?control.value:noValue)
+  const raised=(value)=>({done:true,throw:value})
+  if(frame.status==='done')return control.kind==='throw'?raised(control.value):done(control.kind==='return'?control.value:noValue)
   state.journal.push(control)
-  const finish=(value)=>{
+  const finish=(value,abrupt=false)=>{
     if(frame.status!=='start')state.observations.push(frame.cell)
     frame.status='done'
-    return done(value)
+    return abrupt?raised(value):done(value)
   }
   if(control.kind==='return')return finish(control.value)
-  if(frame.status==='yield'){
-    if(plan.code[frame.pc][2])frame.cell=control.value
+  let code=Object.hasOwn(frame,'error')?plan.handler:plan.code
+  if(control.kind==='throw'){
+    if(frame.status==='start'||Object.hasOwn(frame,'error')||!plan.handler)return finish(control.value,true)
+    frame.error=control.value
+    frame.pc=0
+    code=plan.handler
+  } else if(frame.status==='yield'){
+    if(code[frame.pc][2])frame.cell=control.value
     frame.pc++
   }
   function evaluate([op,arg,right]){
     if(op==='cell')return frame.cell
+    if(op==='error')return frame.error
     if(op==='value')return arg
     const value=applyEagerOperator('+',evaluate(arg),evaluate(right),need)
     need(scalar(value))
     return value
   }
-  const [op,term]=plan.code[frame.pc]
+  const [op,term]=code[frame.pc]
   const value=evaluate(term)
   frame.status='yield'
   return op==='yield'?{done:false,value}:finish(value)

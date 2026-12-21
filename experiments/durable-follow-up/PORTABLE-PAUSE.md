@@ -807,4 +807,9 @@ carries the exact owned step and a scalar `next` or `return` value.
 Calling return after suspension executes finally; returning before
 entry does not. Terminal next returns a tagged undefined result and
 does not advance state. Yield delegation, arbitrary callbacks,
-exception injection, and yielding from finally are unsupported.
+and yielding from finally are unsupported. An owned `throw`
+request injects a scalar: before entry it escapes without finally;
+at a yield it enters the bounded catch if present. The catch can
+yield and resume with its own bound error. An uncaught injection
+runs finally and escapes as a tagged throw result rather than a
+host exception.

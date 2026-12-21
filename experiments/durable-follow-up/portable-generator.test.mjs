@@ -43,3 +43,41 @@ test('forced return runs finally only after entry and cannot resume stopped gene
   for(const bad of [source.replace('yield cell','yield* cell'),source.replace('observe(cell)','pause(cell)')])
     assert.throws(()=>lowerGenerator(bad),/Outside/)
 })
+
+test('owned generator throw enters catch only after suspension and may yield again',()=>{
+  const caught=lowerGenerator('export function* run(cell){try{cell=yield cell;return cell;}catch(error){cell=yield error;return cell;}finally{observe(cell);}}')
+  const uncaught=lowerGenerator(source)
+  for(const [caseName,plan,sequence] of [
+    ['start',caught,[['throw',6],['next',0]]],
+    ['caught',caught,[['next',0],['throw',6],['next',9],['next',0]]],
+    ['competing',caught,[['next',0],['throw',6],['throw',9]]],
+    ['uncaught',uncaught,[['next',0],['throw',6],['next',0]]],
+  ]){
+    const tape=[]
+    function* handler(cell){try{cell=yield cell;return cell}catch(error){cell=yield error;return cell}finally{tape.push(cell)}}
+    function* plain(cell){try{cell=yield cell;yield cell+1;return cell}finally{tape.push(cell)}}
+    const native=(caseName==='uncaught'?plain:handler)(4)
+    let state=startGenerator(plan,4)
+    let stale
+    for(const [kind,value] of sequence){
+      let expected
+      try{
+        expected=native[kind](value)
+        if(expected.value===undefined)expected.value={kind:'undefined'}
+      }catch(error){expected={done:true,throw:error}}
+      const request=control(kind,value,state)
+      if(stale)assert.throws(()=>stepGenerator(plan,clone(state),stale),/Outside/)
+      const next=stepGenerator(plan,clone(state),request)
+      assert.deepEqual(next.result,expected)
+      assert.deepEqual(next.state.observations,tape)
+      if(caseName==='caught'&&kind==='throw'){
+        assert.equal(next.state.frame.error,6)
+        assert.equal(next.state.frame.status,'yield')
+        const bad=clone(next.state);bad.frame.error=7
+        assert.throws(()=>stepGenerator(plan,bad,control('next',9,next.state)),/Outside/)
+      }
+      stale=next.state.journal.length>state.journal.length?request:undefined
+      state=next.state
+    }
+  }
+})
