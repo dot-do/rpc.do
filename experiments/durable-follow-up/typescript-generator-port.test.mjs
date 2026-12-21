@@ -2926,3 +2926,41 @@ test('typed indexed array definitions respect length locking without filling gap
     assert.throws(() => runArrayIndexDefine({ ...plan, reflected: {} }, true), /Outside/)
   }, 'portable-array-spread.mjs', ['portable-array-cursor.mjs', 'portable-helper-location.mjs', 'portable-completion.mjs'])
 })
+
+test('typed Number and String calls keep exact coercion semantics through ordinary emit', async () => {
+  await withGenerator('02ac9f9150358a906eff56d2b83617c534ba168f', ({ lowerNumeric, runNumeric }) => {
+    const emit = (expression, output = 'Coerced') => {
+      const { entry, javascript } = clone(emitTypeScriptModuleArtifact({
+        './state.ts': 'export {};', './types.ts': 'export type Coerced = number | string;',
+        './entry.ts': `import type { Coerced } from "./types.js";
+          export function run(): ${output} { return ${expression}; }`,
+      }).moduleArtifact)
+      assert.deepEqual(Object.keys(javascript), ['./entry.js'])
+      assert.match(javascript[entry], /return (?:Number|String)\(/)
+      assert.doesNotMatch(javascript[entry], /import|Coerced|: string|: number/)
+      return javascript[entry]
+    }
+    const cases = [
+      ['Number(null)', Number(null), 0],
+      ['Number(undefined)', Number(undefined), 'NaN'],
+      ['Number(" \\u00a0 0x10 ")', Number(' \u00a0 0x10 '), 16],
+      ['Number("-0")', Number('-0'), '-0'],
+      ['Number(9007199254740993n)', Number(9007199254740993n), 9007199254740992],
+      ['String(9007199254740993n)', String(9007199254740993n), '9007199254740993'],
+      ['String(null)', String(null), 'null'],
+      ['String(undefined)', String(undefined), 'undefined'],
+      ['String(-0)', String(-0), '0'],
+    ]
+    for (const [source, native, expected] of cases) {
+      const encoded = typeof native === 'number' && Object.is(native, -0) ? '-0'
+        : typeof native === 'number' && !Number.isFinite(native) ? String(native) : native
+      const plan = clone(lowerNumeric(emit(source)))
+      assert.equal(encoded, expected)
+      assert.deepEqual(runNumeric(plan), { kind: 'normal', value: { type: typeof native, value: encoded } })
+    }
+    assert.throws(() => emit('Number(undefined)', 'string'),
+      error => error.phase === 'typecheck' && error.codes.includes(2322))
+    assert.throws(() => lowerNumeric(emit('Number({})')), /Outside/)
+    assert.throws(() => runNumeric({ format: 'portable-numeric/2', code: ['Number', ['literal', null]] }), /Outside/)
+  }, 'portable-numeric.mjs')
+})
