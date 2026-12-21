@@ -842,5 +842,8 @@ microtasks. Fixture rejection runs finally and settles the active
 request abruptly; a later next sees the completed generator. A
 numeric return request can queue behind an active next and closes a
 yielding generator only after the earlier settlement. Unstarted
-return skips cleanup. Async delegation, injected throw, source catch,
-and arbitrary await expressions are not included.
+return skips cleanup. A bounded source catch may yield its bound
+error and consume the next argument. A fixture rejection enters it
+for the original next request; a separately queued throw enters it
+only after the earlier next settles. Async delegation and arbitrary
+await expressions are not included.

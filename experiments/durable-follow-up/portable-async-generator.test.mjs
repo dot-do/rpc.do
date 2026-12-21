@@ -99,3 +99,49 @@ test('queued return follows the active next and only then executes finally',asyn
   while(unstarted.jobs.length)unstarted=stepAsyncGenerator(plan,unstarted,event('tick')).state
   assert.deepEqual(unstarted.observations,[])
 })
+
+test('source catch can yield either fixture rejection or a later queued throw without swapping owners',async()=>{
+  const authored=source.replace('}finally','}catch(error){cell=yield error;return cell+1;}finally')
+  const plan=clone(lowerAsyncGenerator(authored))
+  for(const origin of ['fixture','queued']){
+    const observed=[],settled=[]
+    let resolve,reject
+    const wait=new Promise((yes,no)=>{resolve=yes;reject=no})
+    async function* native(cell){
+      try{cell=await wait;yield cell;cell=yield cell+1;return cell}
+      catch(error){cell=yield error;return cell+1}
+      finally{observed.push(cell)}
+    }
+    const reference=native(4)
+    const first=reference.next(0).then(r=>settled.push({id:0,...r}))
+    const next=origin==='queued'?reference.throw('injected'):reference.next(8)
+    const second=next.then(r=>settled.push({id:1,...r}))
+    let state=startAsyncGenerator(plan,4)
+    const step=(kind,fields)=>{const next=stepAsyncGenerator(plan,clone(state),event(kind,fields));state=next.state}
+    step('next',{id:0,value:0});step('tick')
+    if(origin==='queued'){
+      step('throw',{id:1,value:'injected'})
+      step('fixture-resolve',{step:0,value:5})
+      resolve(5)
+    }else{
+      step('next',{id:1,value:8})
+      step('fixture-reject',{step:0,value:'fixture'})
+      reject('fixture')
+    }
+    while(state.jobs.length){
+      step('tick')
+      if(Object.hasOwn(state.frame,'error')){
+        const forged=clone(state);forged.frame.error='swapped'
+        assert.throws(()=>stepAsyncGenerator(plan,forged,event('tick')),/Outside/)
+      }
+    }
+    await Promise.all([first,second])
+    assert.deepEqual(state.results,settled)
+    if(origin==='queued'){
+      step('next',{id:2,value:8})
+      while(state.jobs.length)step('tick')
+      assert.deepEqual(state.results[2],{id:2,...await reference.next(8)})
+    }
+    assert.deepEqual(state.observations,observed)
+  }
+})

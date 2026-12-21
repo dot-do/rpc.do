@@ -22,21 +22,25 @@ export function lowerAsyncGenerator(source){
   const [parameter]=fn.parameters
   need(ident(parameter.name,'cell')&&!parameter.initializer&&!parameter.type&&!parameter.dotDotDotToken&&!parameter.questionToken)
   const [body]=fn.body.statements
-  need(ts.isTryStatement(body)&&!body.catchClause&&body.finallyBlock?.statements.length===1)
+  need(ts.isTryStatement(body)&&body.finallyBlock?.statements.length===1)
   const [cleanup]=body.finallyBlock.statements
   need(ts.isExpressionStatement(cleanup)&&ts.isCallExpression(cleanup.expression)&&!cleanup.expression.questionDotToken&&
     !cleanup.expression.typeArguments&&ident(cleanup.expression.expression,'observe')&&
     cleanup.expression.arguments.length===1&&ident(cleanup.expression.arguments[0],'cell'))
+  let handlerTerms=false
   function expression(node,depth=0){
     need(node&&depth<=4)
+    if(handlerTerms&&ident(node,'error'))return ['error']
     if(ident(node,'cell'))return ['cell']
     if(ts.isParenthesizedExpression(node))return expression(node.expression,depth+1)
     if(ts.isNumericLiteral(node)&&/^(0|[1-9][0-9]{0,5})$/.test(node.getText()))return ['value',Number(node.text)]
     need(ts.isBinaryExpression(node)&&node.operatorToken.kind===ts.SyntaxKind.PlusToken)
     return ['+',expression(node.left,depth+1),expression(node.right,depth+1)]
   }
-  const statements=body.tryBlock.statements
-  const code=statements.map((stmt,index)=>{
+  function compile(statements,isHandler=false){
+    handlerTerms=isHandler
+    return statements.map((stmt,index)=>{
+
     if(index===statements.length-1){
       need(ts.isReturnStatement(stmt))
       return ['return',expression(stmt.expression)]
@@ -47,7 +51,7 @@ export function lowerAsyncGenerator(source){
       need(root.operatorToken.kind===ts.SyntaxKind.EqualsToken&&ident(root.left,'cell'))
       store=true;root=root.right
     }
-    if(index===0){
+    if(index===0&&!isHandler){
       need(store&&ts.isAwaitExpression(root)&&ts.isCallExpression(root.expression))
       const call=root.expression
       need(!call.questionDotToken&&!call.typeArguments&&ident(call.expression,'pause')&&call.arguments.length===1&&
@@ -56,29 +60,38 @@ export function lowerAsyncGenerator(source){
     }
     need(ts.isYieldExpression(root)&&!root.asteriskToken)
     return ['yield',expression(root.expression),store]
-  })
-  const plan={format:planFormat,code}
+    })
+  }
+  const code=compile(body.tryBlock.statements)
+  const caught=body.catchClause?.variableDeclaration
+  if(body.catchClause)need(caught&&ident(caught.name,'error')&&!caught.initializer&&!caught.type&&!caught.exclamationToken)
+  const plan={format:planFormat,code,...(caught?{handler:compile(body.catchClause.block.statements,true)}:{})}
   admit(plan)
   return plan
 }
 
 function admit(plan){
-  need(exact(plan,'code,format')&&plan.format===planFormat&&Array.isArray(plan.code)&&plan.code.length>=3&&plan.code.length<=4)
-  function term(row,depth=0){
+  need((exact(plan,'code,format')||exact(plan,'code,format,handler'))&&plan.format===planFormat)
+  function term(row,depth=0,isHandler=false){
     need(Array.isArray(row)&&depth<=4)
-    if(row[0]==='cell')need(row.length===1)
+    if(row[0]==='cell'||isHandler&&row[0]==='error')need(row.length===1)
     else if(row[0]==='value')need(row.length===2&&integer(row[1]))
-    else {need(row[0]==='+'&&row.length===3);term(row[1],depth+1);term(row[2],depth+1)}
+    else {need(row[0]==='+'&&row.length===3);term(row[1],depth+1,isHandler);term(row[2],depth+1,isHandler)}
   }
-  for(const [i,row] of plan.code.entries()){
-    need(Array.isArray(row))
-    if(i===0)need(row.length===2&&row[0]==='await'&&label(row[1]))
-    else if(i===plan.code.length-1){need(row.length===2&&row[0]==='return');term(row[1])}
-    else {need(row.length===3&&row[0]==='yield'&&typeof row[2]==='boolean');term(row[1])}
+  function rows(code,isHandler=false){
+    need(Array.isArray(code)&&code.length>=(isHandler?1:3)&&code.length<=4)
+    for(const [i,row] of code.entries()){
+      need(Array.isArray(row))
+      if(i===0&&!isHandler)need(row.length===2&&row[0]==='await'&&label(row[1]))
+      else if(i===code.length-1){need(row.length===2&&row[0]==='return');term(row[1],0,isHandler)}
+      else {need(row.length===3&&row[0]==='yield'&&typeof row[2]==='boolean');term(row[1],0,isHandler)}
+    }
   }
+  rows(plan.code)
+  if(Object.hasOwn(plan,'handler'))rows(plan.handler,true)
 }
 
-const pin=(plan)=>JSON.stringify([plan.format,plan.code])
+const pin=(plan)=>JSON.stringify([plan.format,plan.code,...(plan.handler?[plan.handler]:[])])
 const initial=(plan,input)=>({format:stateFormat,plan:pin(plan),input,frame:{pc:0,cell:input,status:'start'},
   queue:[],jobs:[],results:[],observations:[],journal:[],nextId:0})
 
@@ -90,7 +103,8 @@ function admitEvent(event){
   const value=Object.fromEntries(Object.entries(descriptors).map(([k,d])=>[k,d.value]))
   need(value.format===eventFormat)
   if(value.kind==='tick')need(exact(value,'format,kind'))
-  else if(value.kind==='next'||value.kind==='return')need(exact(value,'format,id,kind,value')&&Number.isInteger(value.id)&&integer(value.value))
+  else if(['next','return','throw'].includes(value.kind))need(exact(value,'format,id,kind,value')&&Number.isInteger(value.id)&&
+    (integer(value.value)||value.kind==='throw'&&typeof value.value==='string'&&value.value.length<=80))
   else need(exact(value,'format,kind,step,value')&&value.step===0&&
     (value.kind==='fixture-resolve'&&integer(value.value)||value.kind==='fixture-reject'&&
       (integer(value.value)||typeof value.value==='string'&&value.value.length<=80)))
@@ -104,11 +118,11 @@ export function startAsyncGenerator(plan,input){
 function transition(plan,state,event){
   const frame=state.frame
   const current=()=>state.queue[0]
-  const schedule=()=>{if(current())state.jobs.push({kind:current().kind==='return'?'run-return':'run-next',id:current().id})}
-  if(event.kind==='next'||event.kind==='return'){
+  const schedule=()=>{if(current())state.jobs.push({kind:current().kind==='return'?'run-return':current().kind==='throw'?'run-throw':'run-next',id:current().id})}
+  if(['next','return','throw'].includes(event.kind)){
     need(event.id===state.nextId&&state.nextId<5&&state.queue.length<2)
     state.nextId++
-    state.queue.push({id:event.id,value:event.value,...(event.kind==='return'?{kind:'return'}:{})})
+    state.queue.push({id:event.id,value:event.value,...(event.kind==='next'?{}:{kind:event.kind})})
     if(state.queue.length===1)schedule()
   } else if(event.kind==='fixture-resolve'||event.kind==='fixture-reject'){
     need(frame.status==='await'&&state.jobs.length===0&&current())
@@ -118,14 +132,16 @@ function transition(plan,state,event){
     need(state.jobs.length===1&&current())
     const job=state.jobs.shift()
     need(job.id===current().id)
+    let code=Object.hasOwn(frame,'error')?plan.handler:plan.code
     const evaluate=([op,arg,right])=>{
       if(op==='cell')return frame.cell
+      if(op==='error')return frame.error
       if(op==='value')return arg
       const result=applyEagerOperator('+',evaluate(arg),evaluate(right),need)
       need(integer(result));return result
     }
     const advance=()=>{
-      const [op,operand]=plan.code[frame.pc]
+      const [op,operand]=code[frame.pc]
       const value=evaluate(operand)
       if(op==='return'){
         state.observations.push(frame.cell)
@@ -136,14 +152,29 @@ function transition(plan,state,event){
         state.jobs.push({kind:'yield-reaction',id:job.id,value})
       }
     }
+    const fail=(value)=>{
+      if(plan.handler && !Object.hasOwn(frame,'error') && (frame.status==='yield'||frame.status==='await-received')){
+        frame.error=value
+        frame.pc=0
+        code=plan.handler
+        advance()
+        return
+      }
+      if(frame.status!=='done'&&frame.status!=='start')state.observations.push(frame.cell)
+      frame.status='done'
+      state.jobs.push({kind:'settle-next',id:job.id,done:true,throw:value})
+    }
     if(job.kind==='run-next'){
       if(frame.status==='start')frame.status='await'
       else if(frame.status==='done')state.jobs.push({kind:'settle-next',id:job.id,done:true,value:noValue})
       else {
         need(frame.status==='yield')
-        if(plan.code[frame.pc][2])frame.cell=current().value
+        if(code[frame.pc][2])frame.cell=current().value
         frame.pc++;advance()
       }
+    } else if(job.kind==='run-throw'){
+      need(['start','yield','done'].includes(frame.status))
+      fail(current().value)
     } else if(job.kind==='run-return'){
       need(['start','yield','done'].includes(frame.status))
       if(frame.status==='yield')state.observations.push(frame.cell)
@@ -151,11 +182,8 @@ function transition(plan,state,event){
       state.jobs.push({kind:'settle-next',id:job.id,done:true,value:current().value})
     } else if(job.kind==='resume-fixture'){
       need(frame.status==='await-received')
-      if(job.abrupt){
-        state.observations.push(frame.cell)
-        frame.status='done'
-        state.jobs.push({kind:'settle-next',id:job.id,done:true,throw:job.value})
-      } else {frame.cell=job.value;frame.pc++;advance()}
+      if(job.abrupt)fail(job.value)
+      else {frame.cell=job.value;frame.pc++;advance()}
     } else if(job.kind==='yield-reaction'){
       need(frame.status==='yield-pending')
       frame.status='yield'
