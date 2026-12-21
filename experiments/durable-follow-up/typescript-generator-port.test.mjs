@@ -1081,3 +1081,40 @@ test('typed primitive comparisons retain exact cross-type semantics after union 
       error => error.phase === 'typecheck' && error.codes.includes(2367))
   }, 'portable-numeric.mjs')
 })
+
+test('typed symbol widening preserves actual local and registered identity across emit', async () => {
+  await withGenerator('f4a91fa46a75bc393d952ed260777ac9bdc783fe', ({ lowerSymbol, runSymbol }) => {
+    const typed = key => `
+      import type { Result } from "./types.js";
+      export function run(): Result {
+        const a: symbol = Symbol("typed-fixture"), b: symbol = Symbol("typed-fixture"),
+          c: symbol = Symbol.for("typed-fixture"), d: symbol = Symbol.for("${key}");
+        return [a === b, c === d, a === c, Symbol.keyFor(a), Symbol.keyFor(c)];
+      }`
+    const emit = source => {
+      const { entry, javascript } = clone(emitTypeScriptModuleArtifact({
+        './state.ts': 'export {};',
+        './types.ts': 'export type Result = [boolean, boolean, boolean, string | undefined, string | undefined];',
+        './entry.ts': source,
+      }).moduleArtifact)
+      assert.deepEqual(Object.keys(javascript), ['./entry.js'])
+      assert.match(javascript[entry], /Symbol\.for\("typed-fixture"\)/)
+      assert.doesNotMatch(javascript[entry], /import|Result|: symbol/)
+      return javascript[entry]
+    }
+    for (const key of ['typed-fixture', 'typed-other']) {
+      const plan = clone(lowerSymbol(emit(typed(key))))
+      // Native model only; portable results carry booleans, a string and a
+      // branded absence, not raw native symbols or a global-registry promise.
+      const a = Symbol('typed-fixture'), b = Symbol('typed-fixture')
+      const c = Symbol.for('typed-fixture'), d = Symbol.for(key)
+      const tag = value => value === undefined ? { kind: 'undefined' } : value
+      const native = [a === b, c === d, a === c, tag(Symbol.keyFor(a)), tag(Symbol.keyFor(c))]
+      assert.deepEqual(runSymbol(plan), native)
+      assert.deepEqual(native, [false, key === 'typed-fixture', false, { kind: 'undefined' }, 'typed-fixture'])
+    }
+    assert.throws(() => emit(typed('typed-fixture').replaceAll(': symbol', '')),
+      error => error.phase === 'typecheck' && error.codes.includes(2367))
+    assert.throws(() => lowerSymbol(emit(typed('typed-fixture').replace('a === b', 'a == b'))), /Outside/)
+  }, 'portable-symbol.mjs')
+})
