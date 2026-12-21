@@ -2258,3 +2258,7 @@ The exact `ae2b7a00e8cb93f98cb1cf8c50c04caaa90c4ecc` reader captures a fresh pri
 ### Owned async per-iteration captures
 
 The exact `870454c83a18a4030c43d992580b132192c81cb4` reader privately captures the two iteration cells across separate deliveries to the same await site. Native success and both rejection paths match wire checkpoints: first rejection calls neither closure, second rejection calls only the earlier closure, and success returns 13 after both calls. An authentic earlier occurrence cannot advance the second; pending output stays unavailable. Only scalar observations and result cross the wire. Earlier synchronous iteration capture and retained async closure artifacts/manifests are unchanged in the same batch.
+
+### Two private captures through one owned gate
+
+The exact `0313ced2aba786cee85da8b1bab27b1b28a88c16` reader keeps both per-iteration callbacks alive at a single owned suspension. Wire inspection exposes counts and scalar observations, never a callback, cell, or frame. Fulfillment calls 0 then 1 and matches native result 10; rejection calls neither, clears both by terminal state and publishes no value. Reversed capture-order replay and foreign scope are refused; proof data is not a receipt. The earlier one-live async, retained-reply, and synchronous capture readers and their manifests coexist unchanged.

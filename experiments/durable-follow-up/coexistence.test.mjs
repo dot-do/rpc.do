@@ -18845,3 +18845,122 @@ test('owned iteration closures retain separate captures through each awaited rep
     assert.deepEqual([...published].sort(),['retained','success','sync'])
   }finally{globalThis.fetch=saved}
 })
+
+test('paired private iteration closures share one owned gate on wire',async()=>{
+  const {compileNamespaceSourceMapping:compile,verifyNamespaceSourceMapping:verify}=await load('iteration-pair-wire/linked-source-manifest.mjs')
+  const reader=await load('iteration-pair-wire/linked-module-envelope.mjs')
+  const entry='./entry.mjs',owner='./producer.mjs',opts={exportRead:{module:entry,export:'latest',type:'number',cell:entry+':latest'}}
+  const dir='iteration-pair-wire/lexical-callable-fixtures/iteration-pair-await'
+  const read=(path,names)=>Object.fromEntries(names.map(name=>[name,readFileSync(resolve(root,path,name),'utf8')]))
+  const files=[entry,owner,'./barrel.mjs','./side.mjs']
+  const source=read(dir,files),paired=compile(source,entry)
+  assert.match(verify(source,entry,paired).capability,/\+owned-iteration-pair$/)
+  assert.throws(()=>compile({...source,[owner]:source[owner].replace('second = () => i','second = () => delta')},entry),/bounded lexical factory/)
+  const modes=['success','reject'],lanes=new Map()
+  const scheduled=mode=>[{owner,site:1,occurrence:1,fulfilled:mode==='success',...(mode==='success'?{value:2}:{})}]
+  const previousReplies=[2,1].map((value,index)=>({owner,site:1,occurrence:index+1,fulfilled:true,value}))
+  for(const mode of modes)lanes.set(mode,{paired,options:{...opts,fixtureReplies:scheduled(mode)}})
+  for(const [key,path,names,fixtureReplies] of [
+    ['one-live','iteration-await-wire/lexical-callable-fixtures/iteration-await',files,previousReplies],
+    ['sync','iteration-captures-wire/lexical-callable-fixtures/iteration-captures',[entry,'./side.mjs'],undefined],
+    ['retained','retained-callable-wire/lexical-callable-fixtures/retained-reply',files,previousReplies.map((reply,index)=>({...reply,site:index+1}))],
+  ]){
+    const {compileNamespaceSourceMapping:previous}=await load(path.split('/')[0]+'/linked-source-manifest.mjs')
+    const priorSource=read(path,names),prior=previous(priorSource,entry)
+    assert.equal(JSON.stringify(compile(priorSource,entry)),JSON.stringify(prior))
+    lanes.set(key,{paired:prior,options:{...opts,...(fixtureReplies?{fixtureReplies}:{})}})
+  }
+  assert.throws(()=>reader.createLinkedModuleStepper(paired.envelope,{...opts,fixtureReplies:
+    scheduled('success').map((reply,index)=>index===0?{...reply,occurrence:2}:reply)}),/inactive or stale/)
+  const live=new Map(),published=[]
+  class Endpoint extends RpcTarget{
+    open(name,capability,plan,...extra){
+      assert.equal(extra.length,0,'no callable or caller fixture authority')
+      const lane=lanes.get(name)
+      assert(lane&&!live.has(name)&&reader.requiredLinkedEnvelopeCapability(lane.paired.envelope)===capability,'wrong iteration await reader or owner')
+      assert.deepEqual(plan,lane.paired.envelope,'wrong registered iteration artifact')
+      const receipt={name,cursor:0,site:0,occurrence:0}
+      live.set(name,{receipt,prefix:[],machine:reader.createLinkedModuleStepper(plan,lane.options)})
+      return receipt
+    }
+    advance(name,receipt){
+      const state=live.get(name)
+      assert(state?.receipt,'no iteration permit')
+      assert.deepEqual(receipt,state.receipt,'wrong iteration occurrence permit')
+      const record=state.machine.step()
+      if(!record){state.receipt=null;return {done:true}}
+      state.prefix.push(record)
+      const wait=record.after.suspendedAwaits?.[0],frame=record.after.asyncClosureFrames?.[0]
+      state.receipt={name,cursor:receipt.cursor+1,site:wait?frame?.site??0:0,occurrence:wait?.occurrence??0}
+      const kind=type=>record.signals.filter(signal=>signal.kind===type).map(signal=>[signal.occurrence,signal.value])
+      return {receipt:state.receipt,delivered:record.job.kind==='deliver-namespace-fixture',
+        calls:record.signals.filter(signal=>signal.kind==='invoke-iteration-callable').map(signal=>signal.value),
+        capture:kind('allocate-nested-callable').length,privateCount:frame?.nestedPair?.length??0,
+        observations:record.signals.filter(signal=>signal.kind==='observe').map(signal=>signal.value.value)}
+    }
+    result(name){
+      const state=live.get(name),lane=lanes.get(name),result=state.machine.result()
+      if(modes.includes(name)){
+        assert((state.prefix.at(-1).after.asyncClosureFrames??[]).every(frame=>!frame.nestedPair))
+        const index=state.prefix.findIndex(r=>r.after.asyncClosureFrames?.[0]?.nestedPair?.length===2)
+        assert(index>=0)
+        const wrong={format:reader.linkedReplayWitnessFormat,envelope:lane.paired.envelope,prefix:copy(state.prefix.slice(0,index+1))}
+        wrong.prefix[index].after.asyncClosureFrames[0].nestedPair.reverse()
+        assert.throws(()=>reader.replayLinkedModulePrefix(lane.paired.envelope,wrong,lane.options),/prefix mismatch/)
+        assert.deepEqual(reader.replayLinkedModulePrefix(lane.paired.envelope,
+          {format:reader.linkedReplayWitnessFormat,envelope:lane.paired.envelope,prefix:copy(state.prefix)},lane.options).result,result)
+      }
+      if(result.output)published.push(name)
+      return {trace:result.trace.map(([,value])=>value),...(result.output?{latest:result.output.value}:{reason:'fixture'})}
+    }
+  }
+  const {execFileSync}=await import('node:child_process')
+  const native=mode=>JSON.parse(execFileSync('node',['--max-old-space-size=32',resolve(root,dir,'native.mjs'),mode],
+    {timeout:2000,maxBuffer:8192,env:{PATH:process.env.PATH}}))
+  const saved=globalThis.fetch,endpoint=new Endpoint();let requests=0
+  globalThis.fetch=(url,init)=>{requests++;return newHttpBatchRpcResponse(new Request(url,init),endpoint)}
+  try{
+    const rpc=RPC(http('https://fixture.invalid/owned-iteration-pair'))
+    const names=[...lanes.keys()]
+    const permits=await Promise.all(names.map(name=>{const {paired}=lanes.get(name);return rpc.open(name,paired.manifest.capability,paired.envelope)}))
+    assert.equal(requests,1)
+    const results=await Promise.all(names.map(async(name,index)=>{
+      let permit=permits[index],observedPair=false
+      const trace=[],checkpoints=[],captures=[],calls=[]
+      for(let i=0;i<20;i++){
+        const edge=await rpc.advance(name,permit)
+        if(edge.done){
+          const result=await rpc.result(name)
+          assert.deepEqual(result.trace,trace)
+          return {result,checkpoints,captures,calls,observedPair}
+        }
+        permit=edge.receipt
+        if(edge.delivered)checkpoints.push([...trace])
+        trace.push(...edge.observations);captures.push(edge.capture);calls.push(...edge.calls)
+        if(modes.includes(name)&&permit.site===1&&permit.occurrence===1&&edge.privateCount===2){
+          observedPair=true
+          assert.deepEqual(Object.keys(edge).sort(),['calls','capture','delivered','observations','privateCount','receipt'])
+          assert.equal(calls.length,0)
+          const foreign={...permit,name:name==='success'?'reject':'success'}
+          await assert.rejects(async()=>rpc.advance(name,foreign),/wrong iteration occurrence permit/)
+          await assert.rejects(async()=>rpc.result(name),/queued jobs/)
+        }
+
+
+      }
+      assert.fail('iteration fixture exceeded test budget')
+    }))
+    for(const [i,mode] of modes.entries()){
+      const {result,checkpoints,captures,calls,observedPair}=results[i]
+      assert.deepEqual({...result,checkpoints,awaits:checkpoints.length},native(mode))
+      assert(observedPair)
+      assert.deepEqual(captures.filter(Boolean),[2])
+      assert.deepEqual(calls,mode==='success'?[0,1]:[])
+    }
+    assert.equal(results[0].result.latest,10)
+    assert.equal(results[2].result.latest,13)
+    assert.equal(results[3].result.latest,11)
+    assert.equal(results[4].result.latest,10)
+    assert.deepEqual([...published].sort(),['one-live','retained','success','sync'])
+  }finally{globalThis.fetch=saved}
+})
