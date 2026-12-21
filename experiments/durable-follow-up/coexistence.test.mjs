@@ -31246,3 +31246,178 @@ test('registered bare async return and return await preserve frame boundaries an
     assert(results.every(outcome=>['steps','queue','asyncCatch','asyncTransitions','pending','job'].every(k=>!Object.hasOwn(outcome,k))))
   }finally{globalThis.fetch=saved}
 })
+
+test('registered simultaneous async owners and single deferred target preserve private scheduling boundaries', async () => {
+  const entry='./entry.mjs',owner='./owner.mjs',urls=[entry,owner,'./sibling.mjs'],cases=[]
+  const {fileURLToPath}=await import('node:url')
+  const {execFileSync}=await import('node:child_process')
+  const {default:ts}=await import('typescript')
+  function checkedSource(base, mode, adjust=x=>x){
+  const path=url=>fileURLToPath(new URL(mode+'/'+url,base))
+  const options={strict:true,checkJs:true,allowJs:true,noEmit:true,types:[],lib:['lib.es2022.d.ts'],
+    libReplacement:false,target:ts.ScriptTarget.ES2022,module:ts.ModuleKind.ESNext,
+    moduleResolution:ts.ModuleResolutionKind.Bundler,moduleDetection:ts.ModuleDetectionKind.Force,verbatimModuleSyntax:true}
+  const host=ts.createCompilerHost(options),get=host.getSourceFile.bind(host)
+  const ambient=path('./ambient.d.ts')
+  const contents=new Map(urls.map(url=>[path(url),adjust(readFileSync(path(url),'utf8'),url)]))
+  host.getSourceFile=(file,...args)=>file===ambient?ts.createSourceFile(file,'export {}; declare global { function observe(value: number | boolean): void; }',ts.ScriptTarget.ES2022):
+    contents.has(file)?ts.createSourceFile(file,contents.get(file),args[0]):get(file,...args)
+  const program=ts.createProgram([ambient,...urls.map(path)],options,host)
+  assert.equal(ts.version,'5.9.3')
+  assert.deepEqual(ts.getPreEmitDiagnostics(program).map(d=>ts.flattenDiagnosticMessageText(d.messageText,' ')),[])
+  return Object.fromEntries(urls.map(url=>{
+    const code=contents.get(path(url))
+    assert.equal(program.getSourceFile(path(url)).text,code)
+    return [url,code]
+  }))
+}
+  async function computed(pin){
+    const {compileStaticGraph}=await load(pin+'/static-esm-graph.mjs')
+    const {lowerLinkedModuleEnvelope}=await load(pin+'/linked-module-envelope.mjs')
+    const {readComputedAggregateCut:read,encodeComputedAggregateCut:encode,runComputedAggregateReference:ref}
+      =await load(pin+'/computed-aggregate-program-cut.mjs')
+    const {inspectComputedAggregateCutAdapter:inspect}=await load(pin+'/computed-aggregate-program-cut-adapter.mjs')
+    return {pin,read,ref,compile:(source,asyncDag)=>encode(lowerLinkedModuleEnvelope(compileStaticGraph(source,entry,{asyncDag}))),
+      lower:(source,opts)=>lowerLinkedModuleEnvelope(compileStaticGraph(source,entry,opts)),
+      run:raw=>inspect(raw,{readComputedAggregateCut:read})}
+  }
+
+
+  const append=(owner,bytes,outcome,read,run)=>cases.push({owner,bytes,outcome,format:read(bytes).format,run})
+  const simultaneous=await computed('mixed-computed-simultaneous')
+  const base=pathToFileURL(resolve(root,simultaneous.pin,'fixtures','mixed-async-promise-phases')+'/')
+  const callbackType='/** @this {{value:number}} @param {(value:number)=>void} resolve @param {(value:number)=>void} reject */ '
+  const getterType='/** @returns {(resolve:(value:number)=>void,reject:(value:number)=>void)=>void} */ '
+  const annotate=(source,url)=>url===owner?source.replaceAll('return function(resolve, reject)','return '+callbackType+'function(resolve, reject)')
+    .replaceAll('get then()',getterType+'get then()').replaceAll('return error + 1','return /** @type {number} */ (error) + 1')
+    .replace('export const result = ','export const result = /** @type {PromiseRejectedResult} */ (').replace('[0].reason','[0]).reason'):source
+  const checked=checkedSource(base,'.',annotate)
+  const source=Object.fromEntries(urls.map(url=>[url,readFileSync(new URL(url,base),'utf8')]))
+  for(const url of urls) assert.equal(checked[url].replaceAll(callbackType,'').replaceAll(getterType,'')
+    .replaceAll('return /** @type {number} */ (error) + 1','return error + 1')
+    .replace(' = /** @type {PromiseRejectedResult} */ (',' = ').replace('[0]).reason','[0].reason'),source[url])
+  const format='computed-aggregate-dag', bytes=simultaneous.compile(source,format)
+  const {steps,outcome}=simultaneous.run(bytes)
+  assert.deepEqual({steps,outcome},simultaneous.ref(bytes))
+  const nativeOptions={timeout:2000,maxBuffer:8192,env:{PATH:process.env.PATH}}
+  const native=(base,mode)=>JSON.parse(execFileSync('node',['--max-old-space-size=32',fileURLToPath(new URL('native.mjs',base)),mode],nativeOptions))
+  assert.deepEqual(outcome.effects.map(([,v])=>v),native(base,'.').trace)
+  assert.deepEqual(outcome.result,['number',42])
+  assert.equal(native(base,'.').latest,42)
+  const startup=steps[0],adopts=steps.filter(s=>s.job[0]==='computed-async-return-adopt')
+  assert.deepEqual(startup.effects.map(([,v])=>v),[1,3,5,30,50,2])
+  assert.deepEqual(startup.queue,[['computed-async-return-adopt',owner,0,true],['computed-async-return-adopt',owner,1,true],
+    ['then','./sibling.mjs',1,true,3]])
+  const frame=[{inputIndex:1,phase:'await-return'}]
+  assert.deepEqual(startup.asyncCatch,frame)
+  assert.deepEqual(adopts.map(s=>[s.job[2],s.effects[0][1],s.asyncTransitions[0].slice(3)]),[[0,7,[false,42]],[1,70,[false,52]]])
+  assert.ok(adopts.every(s=>s.result===null&&s.latest===null))
+  assert.deepEqual(adopts.map(s=>s.asyncCatch),[frame,frame])
+  const resumes=steps.filter(s=>s.job[0]==='computed-async-return-resume')
+  assert.deepEqual(resumes.map(s=>[s.job,s.effects,s.asyncCatch]),[[['computed-async-return-resume',owner,1,false,52],[[owner,54]],undefined]])
+  assert.deepEqual(steps.filter(s=>s.job[0]==='arrival').at(-1).group.slots,[{fulfilled:false,payload:42},{fulfilled:true,payload:54}])
+  assert.equal(outcome.effects.some(([,v])=>v===14||v===53),false)
+  append('simultaneous',bytes,outcome,simultaneous.read,raw=>simultaneous.run(raw).outcome)
+  const alternate=simultaneous.compile({...source,[owner]:source[owner].replace('observe(14)','observe(15)')},format)
+  assert.notDeepEqual(alternate,bytes)
+  assert.deepEqual(simultaneous.run(alternate),{steps,outcome})
+  assert.deepEqual(simultaneous.ref(alternate),{steps,outcome})
+
+  const pin='mixed-computed-deferred',target='./target.mjs',unused='./unused.mjs'
+  const dynamicBase=pathToFileURL(resolve(root,pin,'fixtures','intrinsic-branches')+'/')
+  const dynamicUrls=[entry,'./left.mjs','./right.mjs',target,unused]
+  function checkedDynamic(mode){
+    const filename=url=>fileURLToPath(new URL(mode+'/'+url,dynamicBase))
+    const options={strict:true,checkJs:true,allowJs:true,noEmit:true,types:[],lib:['lib.es2022.d.ts'],libReplacement:false,
+      target:ts.ScriptTarget.ES2022,module:ts.ModuleKind.ESNext,moduleResolution:ts.ModuleResolutionKind.Bundler}
+    const host=ts.createCompilerHost(options),get=host.getSourceFile.bind(host),ambient=filename('fixture.d.ts')
+    host.getSourceFile=(file,...args)=>file===ambient?ts.createSourceFile(file,'declare function observe(value:number|boolean):void;',args[0]):get(file,...args)
+    const program=ts.createProgram([ambient,...dynamicUrls.map(filename)],options,host)
+    assert.equal(ts.version,'5.9.3')
+    assert.deepEqual(ts.getPreEmitDiagnostics(program).map(d=>ts.flattenDiagnosticMessageText(d.messageText,' ')),[])
+    return Object.fromEntries(dynamicUrls.map(url=>{
+      const code=readFileSync(filename(url),'utf8')
+      assert.equal(program.getSourceFile(filename(url)).text,code)
+      return [url,code]
+    }))
+  }
+  const {compileStaticGraph}=await load(pin+'/static-esm-graph.mjs')
+  const {lowerLinkedModuleEnvelope}=await load(pin+'/linked-module-envelope.mjs')
+  const {readDeferredImportCut:readDyn,encodeDeferredImportCut:encodeDyn,runDeferredImportReference:refDyn}
+    =await load(pin+'/deferred-import-program-cut.mjs')
+  const {inspectDeferredImportCutAdapter}=await load(pin+'/deferred-import-program-cut-adapter.mjs')
+  const runDyn=raw=>inspectDeferredImportCutAdapter(raw,{readDeferredImportCut:readDyn})
+  const compileDyn=source=>encodeDyn(lowerLinkedModuleEnvelope(compileStaticGraph(source,entry,{dynamic:'intrinsic-branches'})))
+  let dynamicAlternate
+  for(const mode of ['success','failure']){
+    const sources=checkedDynamic(mode),bytes=compileDyn(sources),result=runDyn(bytes)
+    const {steps,outcome}=result
+    assert.deepEqual(result,refDyn(bytes))
+    // Node 26.9.0 is this fixture's native oracle. Bun 1.3.4 differs in target
+    // start order and, on failure, in identity results; no Bun parity claim.
+    const node=native(dynamicBase,mode)
+    assert.deepEqual(outcome.effects.map(([,v])=>v),node.trace)
+    assert.deepEqual(outcome.result,['number',node.latest])
+    assert.deepEqual(outcome.effects.filter(([url,v])=>url===entry&&typeof v==='boolean'),Array(3).fill([entry,true]))
+    assert.equal(steps.filter(s=>s.job[0]==='import-start').length,1)
+    assert.equal(steps.filter(s=>s.job[0]==='intrinsic-import-resume').length,1)
+    const parked=steps.find(s=>s.job[0]==='import-start').after
+    assert.deepEqual(parked.waiters.map(w=>w[3]),['pending','pending'])
+    assert.deepEqual(parked.modules.find(m=>m[0]===target),[target,'intrinsic-import-await',2])
+    assert.deepEqual(parked.cells.find(c=>c[0]===target+':value'),[target+':value','uninitialized'])
+    assert.deepEqual(parked.namespaces,[])
+    const done=steps.at(-1).after
+    assert.deepEqual(done.modules.find(m=>m[0]===unused),[unused,'unstarted',0])
+    assert.deepEqual(done.waiters.map(w=>[w[0],w[3]]),[['./left.mjs','settled'],['./right.mjs','settled'],[entry,'settled']])
+    assert.equal(done.namespaces.length,mode==='success'?3:0)
+    assert.equal(steps.flatMap(s=>s.caught).length,mode==='failure'?3:0)
+    assert.ok(steps.flatMap(s=>s.binds).every(([, ,t,state])=>t===target&&state===(mode==='success'?'ok':'SourceThrow')))
+    if(mode==='success'){
+      dynamicAlternate=compileDyn({...sources,[unused]:sources[unused].replace('observe(99)','observe(98)')})
+      assert.notDeepEqual(dynamicAlternate,bytes)
+      assert.deepEqual(runDyn(dynamicAlternate),result)
+      assert.deepEqual(refDyn(dynamicAlternate),result)
+    }
+    append('deferred-'+mode,bytes,outcome,readDyn,raw=>runDyn(raw).outcome)
+  }
+  const old=await computed('mixed-computed-return-boundary')
+  for(const mode of ['bare','awaited']){
+    const oldSrc=Object.fromEntries(urls.map(url=>[url,readFileSync(resolve(root,old.pin,'fixtures','computed-return-await',mode,url),'utf8')]))
+    const oldBytes=old.compile(oldSrc,format)
+    assert.deepEqual(simultaneous.compile(oldSrc,format),oldBytes)
+    assert.deepEqual(simultaneous.run(oldBytes),old.run(oldBytes))
+    assert.deepEqual(simultaneous.ref(oldBytes),old.run(oldBytes))
+    assert.deepEqual(simultaneous.run(oldBytes),old.ref(oldBytes))
+    append('prior-'+mode,oldBytes,old.run(oldBytes).outcome,old.read,raw=>old.run(raw).outcome)
+  }
+
+  const ran=[],seen=[],pack=(format,bytes)=>({format,bytes})
+  const registry=createRegisteredArtifacts(cases.map(({owner,format,bytes,run})=>({
+    owner,profile:format,artifact:pack(format,bytes),run(artifact){
+      assert.deepEqual(artifact.bytes,bytes);ran.push(owner);return run(artifact.bytes)
+    },
+  })))
+  class Endpoint extends RpcTarget {
+    run(owner,format,bytes,...extra){
+      assert.equal(extra.length,0,'no external async or deferred frame')
+      assert(bytes instanceof Uint8Array);seen.push([owner,bytes])
+      return registry.run(owner,format,pack(format,bytes))
+    }
+  }
+  const saved=globalThis.fetch,endpoint=new Endpoint();let requests=0
+  globalThis.fetch=(url,init)=>{requests++;return newHttpBatchRpcResponse(new Request(url,init),endpoint)}
+  try{
+    const rpc=RPC(http('https://fixture.invalid/registered-owner-and-deferred'))
+    const wrong=[[cases[0],alternate],[cases[1],dynamicAlternate],[cases.at(-1),cases[1].bytes]]
+    const first=cases[0]
+    const [results]=await Promise.all([
+      Promise.all(cases.map(({owner,format,bytes})=>rpc.run(owner,format,bytes))),
+      ...wrong.map(([{owner,format},bytes])=>assert.rejects(async()=>rpc.run(owner,format,bytes),/artifact differs from receiver registration/)),
+      assert.rejects(async()=>rpc.run(first.owner,first.format,first.bytes,{phase:'await-return'}),/no external async or deferred frame/),
+    ])
+    assert.equal(requests,1);assert.deepEqual(copy(results),cases.map(record=>record.outcome))
+    assert.deepEqual(ran,cases.map(record=>record.owner))
+    assert.deepEqual(seen,cases.map(({owner,bytes})=>[owner,bytes]).concat(wrong.map(([record,bytes])=>[record.owner,bytes])))
+    assert(results.every(outcome=>['steps','queue','asyncCatch','asyncTransitions','namespaces','waiters','job'].every(k=>!Object.hasOwn(outcome,k))))
+  }finally{globalThis.fetch=saved}
+})
