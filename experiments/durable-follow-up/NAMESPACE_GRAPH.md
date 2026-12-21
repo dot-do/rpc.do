@@ -100,3 +100,14 @@ the linked destination and releases its dependents. On rejection neither
 the capture nor output changes. The inspection exposes frame provenance
 and phase only. This models the fixture's single suspension path, not
 arbitrary AsyncFunction, general Promise reactions, or external I/O.
+
+With two independent statically reachable async closure callers in
+different modules, the same data plan derives `+parallel-owned`.
+Both admitted `pause(1)` markers suspend awaiting a controlled fixture
+reply; the option supplies settlement by module and occurrence, not the
+plan. Only the owning body may resume. A reply drains its body and
+caller reactions before the next modeled host delivery turn. Native
+fixtures compare forward, reversed, and failing deliveries, including
+the independent body's continuation after one failure. Dependent
+owners, mixed ordinary awaits, multiple invocations per module,
+general Promise scheduling, and same-turn co-delivery remain outside.

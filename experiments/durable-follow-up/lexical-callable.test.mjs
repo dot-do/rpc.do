@@ -192,3 +192,45 @@ test('bounded async closure resumes its own body before its module caller can pu
     for (const item of cases) assert.deepEqual(await rpc.run(item.envelope, options), item.result)
   } finally { globalThis.fetch = saved }
 })
+
+test('parallel async bodies consume only owned replies and independent activation survives other rejection', () => {
+  const files = new URL('./lexical-callable-fixtures/parallel/', import.meta.url)
+  const sources = Object.fromEntries(['entry', 'left', 'right'].map(name => ['./' + name + '.mjs',
+    readFileSync(new URL(name + '.mjs', files), 'utf8')]))
+  const entry = './entry.mjs', { envelope } = compileNamespaceSourceMapping(sources, entry)
+  assert.match(requiredLinkedEnvelopeCapability(envelope), /\+async-closure\+parallel-owned$/)
+  assert.throws(() => compileNamespaceSourceMapping({ ...sources,
+    './right.mjs': "import './left.mjs'\n" + sources['./right.mjs'] }, entry), /independent owners/)
+  assert.throws(() => compileNamespaceSourceMapping({ ...sources,
+    './right.mjs': sources['./right.mjs'].replace('pause(1)', 'pause(0)') }, entry), /externally settled fixture markers/)
+  const exportRead = { module: entry, export: 'latest', type: 'number', cell: entry + ':latest' }
+  for (const order of ['forward', 'reverse', 'reject-right']) {
+    const owners = order === 'forward' ? ['./left.mjs', './right.mjs'] : ['./right.mjs', './left.mjs']
+    const fixtureReplies = owners.map(owner => ({ owner, occurrence: 1, fulfilled: order !== 'reject-right' || owner !== './right.mjs' }))
+    const options = { exportRead, fixtureReplies }, machine = createLinkedModuleStepper(envelope, options), records = []
+    for (let record; (record = machine.step());) records.push(record)
+    const labels = records.map(({ job }) => job.kind)
+    assert.deepEqual(labels, ['start', ...Array(2).fill(['deliver-namespace-fixture', 'resume-async-closure', 'resume-async-closure-caller']).flat()])
+    assert.deepEqual(records[0].after.asyncClosureFrames.map(({ closure }) => closure), ['./left.mjs:work', './right.mjs:work'])
+    const observations = []
+    const checkpoints = []
+    for (const { job, signals } of records) {
+      if (job.kind === 'deliver-namespace-fixture') checkpoints.push([...observations])
+      observations.push(...signals.filter(({ kind }) => kind === 'observe').map(({ value }) => value.value))
+    }
+    const result = machine.result()
+    const native = JSON.parse(execFileSync('node', ['--max-old-space-size=32',
+      fileURLToPath(new URL('native.mjs', files)), order],
+    { timeout: 2000, maxBuffer: 8192, env: { PATH: process.env.PATH } }))
+    assert.deepEqual({ checkpoints, trace: result.trace.map(([, value]) => value),
+      ...(result.output ? { latest: result.output.value } : { reason: result.status === 'FixtureRejection' ? 'fixture' : result.status }) }, native)
+    assert.deepEqual(records.at(-1).after.capturedParameters.map(({ value }) => value), order === 'reject-right' ? [10, 11] : [10, 14])
+    const witness = { format: linkedReplayWitnessFormat, envelope, prefix: records.slice(0, 3) }
+    assert.deepEqual(replayLinkedModulePrefix(envelope, witness, options).next, records[3])
+    const forged = structuredClone(witness)
+    forged.prefix[2].job.closure = owners[1] + ':work'
+    assert.throws(() => replayLinkedModulePrefix(envelope, forged, options), /prefix mismatch/)
+    assert.throws(() => createLinkedModuleStepper(envelope, { exportRead,
+      fixtureReplies: [fixtureReplies[0], fixtureReplies[0]] }), /stale owner/)
+  }
+})
