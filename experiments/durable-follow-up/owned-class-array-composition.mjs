@@ -90,13 +90,19 @@ export function describeOwnedClassArrayComposition(entry,modules,linked=false){
 // the same private heap admits independently typed lifetimes. A numeric
 // class slot can be an ordered argument of an array-spread/default call,
 // without adding any inter-module route for the receiver or callable.
-export function describeOwnedLocalClassArrayComposition(entry,modules,linked=false){
+export function describeOwnedLocalClassArrayComposition(entry,modules,linked=false,provider=null){
   if(!Array.isArray(modules)||modules.length!==1)return null
   const m=modules[0],{steps,exports}=m??{}
   const empty=value=>Array.isArray(value)&&value.length===0
   if(m?.url!==entry||!Array.isArray(steps)||steps.length<1||steps.length>30||
-     !empty(m.requests)||!empty(linked?m.namespaces:m.namespaceImports)||
-     !empty(linked?m.aliases:m.imports)||!Array.isArray(exports)||!linked&&(!empty(exports)||!empty(m.effectImports)))return null
+     !empty(linked?m.namespaces:m.namespaceImports)||!Array.isArray(exports)||!linked&&(!empty(exports)||!empty(m.effectImports)))return null
+  const routes=linked?m.aliases:m.imports
+  if(provider){
+    if(!Array.isArray(m.requests)||m.requests.length!==1||m.requests[0]!==provider.module||!Array.isArray(routes)||routes.length!==1)return null
+    const route=routes[0]
+    if(!Array.isArray(route)||(linked?route.length!==2||route[1]!==provider.cell:
+      route.length!==3||route[0]!==provider.module||route[1]!==provider.export))return null
+  }else if(!empty(m.requests)||!empty(routes))return null
   const cells=new Map()
   const counts={classes:0,instances:0,arrays:0,arraySlots:0,classCalls:0,spreadCalls:0,classArgumentReads:0,steps:steps.length}
   const record=(cell,kind,length)=>{
@@ -105,6 +111,8 @@ export function describeOwnedLocalClassArrayComposition(entry,modules,linked=fal
     return true
   }
   const typed=(cell,kind)=>cells.get(cell)?.kind===kind
+  let scalarJoins=0
+  if(provider)record(routes[0][linked?1:2],'imported-scalar')
   for(const op of steps){
     if(!Array.isArray(op)||typeof op[0]!=='string')return null
     const [tag,cell,value]=op
@@ -131,7 +139,9 @@ export function describeOwnedLocalClassArrayComposition(entry,modules,linked=fal
       if(!Array.isArray(operand))return null
       const [kind,owner,member,args]=operand
       if(!numeric(operand)){
-        if(kind===(linked?'cell':'binding')&&operand.length===2&&typed(owner,'scalar')){
+        if(kind===(linked?'cell':'binding')&&operand.length===2&&typed(owner,'imported-scalar')){
+          scalarJoins++
+        }else if(kind===(linked?'cell':'binding')&&operand.length===2&&typed(owner,'scalar')){
           // A scalar result may be observed or copied after initialization.
         }else if(kind==='owned-member-call'&&operand.length===4&&typed(owner,'instance')&&Array.isArray(args)&&
           args.length<=2&&Array.from(args).every(numeric)){
@@ -156,5 +166,30 @@ export function describeOwnedLocalClassArrayComposition(entry,modules,linked=fal
   const exported=linked?exports.map(pair=>pair?.[1]):m.bindings?.filter(b=>b?.[2]).map(b=>b[0])
   if(!Array.isArray(exported)||!exported.length||exported.some(id=>!typed(id,'scalar'))||
      !counts.classCalls||!counts.classArgumentReads||!counts.instances||!counts.arrays)return null
-  return {module:entry,...counts}
+  if(provider&&!scalarJoins)return null
+  return {module:entry,...counts,...(provider?{scalarJoins}: {})}
+}
+
+export function describeOwnedIntrinsicClassArrayComposition(entry,modules,linked=false){
+  if(!Array.isArray(modules)||modules.length!==2)return null
+  const consumer=modules.find(m=>m?.url===entry),provider=modules.find(m=>m?.url!==entry)
+  const empty=x=>Array.isArray(x)&&x.length===0
+  if(!consumer||!provider||!empty(provider.requests)||!empty(linked?provider.aliases:provider.imports)||
+      !empty(linked?provider.namespaces:provider.namespaceImports)||!linked&&(!empty(provider.effectImports)||!empty(provider.exports))||
+      !Array.isArray(provider.steps)||provider.steps.length>8)return null
+  const exported=linked?provider.exports:provider.bindings?.filter(b=>b?.[2]).map(b=>[b[0],b[0]])
+  if(!Array.isArray(exported)||exported.length!==1||!Array.isArray(exported[0])||exported[0].length!==2)return null
+  const [name,cell]=exported[0]
+  let awaits=0,inits=0
+  for(const op of provider.steps){
+    if(!Array.isArray(op))return null
+    if(op[0]==='observe'&&op.length===2&&numeric(op[1]))continue
+    if(op[0]==='promise-await'&&op.length===3&&typeof op[1]==='boolean'&&integer(op[2])&&++awaits===1)continue
+    if(op[0]==='init'&&op.length===3&&op[1]===cell&&numeric(op[2])&&awaits===1&&++inits===1)continue
+    return null
+  }
+  if(awaits!==1||inits!==1)return null
+  const asyncProvider={module:provider.url,export:name,cell}
+  const owned=describeOwnedLocalClassArrayComposition(entry,[consumer],linked,asyncProvider)
+  return owned&&owned.steps+provider.steps.length<=34?{...owned,asyncProvider,providerSteps:provider.steps.length}:null
 }

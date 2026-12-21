@@ -1916,3 +1916,72 @@ test('one checked TypeScript module feeds an owned class field into the array/de
     assert.throws(()=>compile('await Promise.resolve(0);\n'+emitted),/Unsupported owned record syntax/)
   }finally{globalThis.fetch=saved}
 })
+
+test('a checked ESM class/array/default body waits for one intrinsic TLA scalar dependency',async()=>{
+  const base=new URL('./lexical-callable-fixtures/owned-record/class-array-intrinsic-composition/',import.meta.url),entry='./entry.mjs'
+  class Endpoint extends RpcTarget {run(request,options){return runLinkedModuleDispatch(request,options)}}
+  const saved=globalThis.fetch
+  globalThis.fetch=(url,init)=>{
+    assert.equal(String(url),'https://fixture.invalid/owned-intrinsic-class-array')
+    return newHttpBatchRpcResponse(new Request(url,init),new Endpoint())
+  }
+  try{
+    for(const fixture of ['success','failure']){
+      const source=Object.fromEntries([entry,'./state.mjs'].map(id=>[id,readFileSync(new URL(fixture+'/emitted/'+id.slice(2),base),'utf8')]))
+      assert.equal(ts.version,'5.9.3')
+      const options={strict:true,types:[],lib:['lib.es2022.d.ts'],libReplacement:false,target:ts.ScriptTarget.ES2022,
+        module:ts.ModuleKind.ESNext,moduleResolution:ts.ModuleResolutionKind.Bundler,verbatimModuleSyntax:true,erasableSyntaxOnly:true,
+        isolatedModules:true,sourceMap:true,inlineSources:true,noEmitOnError:true}
+      const program=ts.createProgram(['entry','state'].map(id=>fileURLToPath(new URL(fixture+'/typed/'+id+'.mts',base))),options)
+      assert.deepEqual(ts.getPreEmitDiagnostics(program),[])
+      const js={}
+      assert.equal(program.emit(undefined,(file,data)=>{if(file.endsWith('.mjs'))js['./'+file.split('/').at(-1)]=data}).emitSkipped,false)
+      assert.deepEqual(js,source)
+      const envelope=lowerLinkedModuleEnvelope(compileStaticGraph(source,entry,{ownedRecords:'class-array-intrinsic-composition'}))
+      const descriptor=describeLinkedModuleCapability(envelope)
+      const prior=readFileSync(new URL('lexical-callable-fixtures/owned-record/class-array-local-composition/emitted/entry.mjs',import.meta.url),'utf8')
+      const control=lowerLinkedModuleEnvelope(compileStaticGraph({[entry]:prior},entry,{ownedRecords:'class-array-local-composition'}))
+      // Apart from the imported observation, the same private heap body
+      // executes exactly the v2 Construct/Array/Default instructions.
+      assert.deepEqual(envelope.modules.find(m=>m.url===entry).steps.slice(1),control.modules[0].steps)
+      assert.equal(descriptor.capability,'portable-linked-module-owned-class-array-composition/3')
+      assert.equal(descriptor.awaits,1)
+      assert.deepEqual(descriptor.ownedComposition.asyncProvider,{module:'./state.mjs',export:'ready',cell:'./state.mjs:ready'})
+      const native=JSON.parse(execFileSync('node',['--max-old-space-size=32',fileURLToPath(new URL('native.mjs',base)),fixture],
+        {timeout:2000,maxBuffer:8192,env:{PATH:process.env.PATH}}))
+      assert.deepEqual(native.timeline,fixture==='success'?[1,'pulse',3,7,10,25]:[1,'pulse'])
+      const outputs=fixture==='success'?native.ports:{latest:undefined}
+      for(const [name,value] of Object.entries(outputs)){
+        const port={exportRead:{module:entry,export:name,type:'number',cell:entry+':'+name}}
+        const machine=createLinkedModuleStepper(envelope,port),steps=[]
+        for(let step;(step=machine.step());)steps.push(step)
+        const result=machine.result()
+        assert.deepEqual(result.trace.map(([,v])=>v),native.trace)
+        assert.equal(result.output?.value,value)
+        assert.equal(steps[0].after.modules.find(m=>m.url===entry).status,'waiting')
+        assert.deepEqual(steps.flatMap(s=>s.signals.filter(r=>r.kind==='intrinsic-dependency-step').map(r=>r.job.kind)),
+          ['start','resume','settle'])
+        assert.ok(steps.slice(0,2).every(step=>step.after.cells.filter(c=>c.id.startsWith(entry+':')&&c.id!==entry+':pair').every(c=>c.contents.kind==='uninitialized')))
+        assert.equal(steps[1].after.cells.find(c=>c.id==='./state.mjs:ready').contents.kind,fixture==='success'?'number':'uninitialized')
+        const last=steps.at(-1)
+        if(fixture==='failure'){
+          assert.deepEqual(result,{status:'SourceThrow',trace:[['./state.mjs',1]],rejectionOrigin:'./state.mjs',rejection:native.reason})
+          assert.ok(last.after.cells.filter(c=>c.id!==entry+':pair').every(c=>c.contents.kind==='uninitialized'))
+          assert.ok(!steps.some(s=>s.signals.some(r=>['owned-constructor-bind','owned-array-allocation','owned-call'].includes(r.kind))))
+        }else{
+          assert.ok(last.signals.findIndex(r=>r.kind==='intrinsic-dependency-settled')<
+            last.signals.findIndex(r=>r.kind==='owned-constructor-bind'))
+        }
+        assert.deepEqual(await RPC(http('https://fixture.invalid/owned-intrinsic-class-array')).run({descriptor,envelope},port),result)
+        assert.deepEqual(replayLinkedModulePrefix(envelope,{format:linkedReplayWitnessFormat,envelope,
+          prefix:JSON.parse(JSON.stringify(steps))},port).result,result)
+      }
+      const forged=structuredClone(envelope)
+      forged.modules.find(m=>m.url==='./state.mjs').steps[1]=['pause',1]
+      assert.throws(()=>createLinkedModuleStepper(forged),/Invalid linked bounded owned class\/array composition/)
+      const port={exportRead:{module:entry,export:'latest',type:'number',cell:entry+':latest'}}
+      assert.throws(()=>createLinkedModuleStepper(envelope,{...port,fixtureReply:{module:'./state.mjs',fulfilled:true}}),
+        /Invalid export read descriptor/)
+    }
+  }finally{globalThis.fetch=saved}
+})

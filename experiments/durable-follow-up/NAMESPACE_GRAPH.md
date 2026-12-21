@@ -1655,3 +1655,17 @@ and uses copied sparse-array cursor semantics. The older two-module
 seam and all existing profiles retain their original artifacts. Nested
 modules, unbounded families, cross-module object/frame handles and
 top-level await are still not admitted by this v2 shape.
+
+The v3 successor, `ownedRecords: 'class-array-intrinsic-composition'`,
+admits one closed scalar provider with a literal intrinsic Promise TLA.
+It normalizes the provider into the same intrinsic module evaluator used
+by the other linked DAG adapters. The owned consumer parks on a genuine
+static dependency. Its existing v2 heap body is unchanged except for
+the admitted scalar import/read; it cannot execute at provider resume
+before the provider's separate module settlement. On rejection the
+origin and scalar propagate and no constructor, array allocation, or
+owned call runs. Ordinary lexical function instantiation remains distinct
+from body execution. Source/receiver admission rederive the provider
+lineage, sole exported numeric cell, literal await, and aggregate
+operation cap independently. No fixture replies, resolver, general TLA
+inside an owned heap body, or wire command is introduced.
