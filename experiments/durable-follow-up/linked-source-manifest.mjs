@@ -1,0 +1,43 @@
+import { compileStaticGraph } from './static-esm-graph.mjs'
+import { describeLinkedModuleCapability, lowerLinkedModuleEnvelope, exactRecord } from './linked-module-envelope.mjs'
+
+export const linkedSourceMappingFormat = 'portable-namespace-source-sites/1'
+const check = (ok, why) => { if (!ok) throw Error(why) }
+
+export function compileNamespaceSourceMapping(sources, entry) {
+  const orderedSources = Object.fromEntries(Object.entries(sources).sort(([a], [b]) => a < b ? -1 : a > b ? 1 : 0))
+  const graph = compileStaticGraph(orderedSources, entry, { namespaceGraph: true, sourceSites: true })
+  const envelope = lowerLinkedModuleEnvelope(graph)
+  const info = describeLinkedModuleCapability(envelope)
+  const modules = new Map(envelope.modules.map((module) => [module.url, module]))
+  const sites = graph.sourceSites.map((site) => {
+    const { module, kind, importIndex, instruction } = site
+    if (kind === 'json-import') {
+      const [owner, target, attribute, binding] = envelope.host?.imports[importIndex] ?? []
+      check(module === owner && attribute === 'json', 'Source site lost linked JSON import')
+      return { ...site, target, attribute, binding }
+    }
+    const op = modules.get(module)?.steps[instruction]
+    if (kind === 'await') {
+      check(op?.[0] === 'pause' && (!info.namespaceFeatures.owners || info.namespaceFeatures.owners.includes(module)),
+        'Source site lost linked await owner')
+      return { ...site, owner: module }
+    }
+    check(kind === 'json-read', 'Unsupported source site kind')
+    const operand = op?.[0] === 'observe' ? op[1] : op?.[2]
+    const request = envelope.host?.imports.find(([owner, , , binding]) => owner === module && binding === operand?.[1])
+    check(operand?.[0] === 'json-count' && request, 'Source site lost linked JSON read')
+    return { ...site, target: request[1], binding: request[3] }
+  }).sort((a, b) => a.module < b.module ? -1 : a.module > b.module ? 1 : a.start - b.start)
+  return { envelope, manifest: { format: linkedSourceMappingFormat, entry, capability: info.capability, sites } }
+}
+
+export function verifyNamespaceSourceMapping(sources, entry, candidate) {
+  check(candidate && Object.keys(candidate).sort().join() === 'envelope,manifest', 'Invalid source mapping pair')
+  // Rebuild from caller-selected input, not from claimed coordinates.
+  // This verifies compiler correspondence only, not origin or authority.
+  const expected = compileNamespaceSourceMapping(sources, entry)
+  check(exactRecord(expected.envelope, candidate.envelope), 'Source mapping linked envelope mismatch')
+  check(exactRecord(expected.manifest, candidate.manifest), 'Source mapping site mismatch')
+  return expected.manifest
+}

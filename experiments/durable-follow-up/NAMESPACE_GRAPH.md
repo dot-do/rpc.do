@@ -29,3 +29,13 @@ the numeric `.count` operand; the ESM evaluator retains ownership of module
 ordering, cells, await jobs, effects, and publication. Neither a source
 record nor its descriptor can grant filesystem or URL authority. The
 standalone JSON host profile keeps its independent negotiation.
+
+`linked-source-manifest.mjs` verifies correspondence between an explicitly
+supplied bundle and its linked envelope. The compiler records module ID,
+zero-based statement index, UTF-16 start/end offsets and emitted instruction
+or import-table index. Entries cover owned awaits, JSON attributes and the
+admitted JSON scalar reads. Verification recompiles and matches the complete
+envelope and mapping rather than trusting either claim. The mapping is
+separate from the execution artifact, replay state, and host reply options.
+It is not source authorship, provenance, a signature, or authority; compiler-
+equivalent inputs can yield the same mapping.

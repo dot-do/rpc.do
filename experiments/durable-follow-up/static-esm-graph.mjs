@@ -272,7 +272,8 @@ function namespaceWriteCatch(stmt) {
     value(attempt.right)[1]]
 }
 
-export function compileStaticGraph(sources, entry, { asyncDag = false, reexports = false, namespaces = false, sourceRequests = false, dynamic = false, namespaceExports = false, quotedNamespaceExports = false, namespaceReflection = false, importMeta = false, defaultCallable = false, namespaceCallable = false, namespaceAsync = false, namespaceGraph = false } = {}) {
+export function compileStaticGraph(sources, entry, { asyncDag = false, reexports = false, namespaces = false, sourceRequests = false, dynamic = false, namespaceExports = false, quotedNamespaceExports = false, namespaceReflection = false, importMeta = false, defaultCallable = false, namespaceCallable = false, namespaceAsync = false, namespaceGraph = false, sourceSites = false } = {}) {
+  check(typeof sourceSites === 'boolean' && (!sourceSites || namespaceGraph), 'Source sites require a namespace graph')
   check(typeof namespaceGraph === 'boolean' && (!namespaceGraph || !namespaceAsync), 'Invalid general namespace graph selection')
   const scheduledNamespaces = namespaceAsync || namespaceGraph
   check(typeof namespaceAsync === 'boolean' && (!scheduledNamespaces ||
@@ -310,7 +311,7 @@ export function compileStaticGraph(sources, entry, { asyncDag = false, reexports
   const allEntries = Object.entries(sources)
   const jsonModules = namespaceGraph ? allEntries.filter(([id]) => jsonModuleId(id)).sort(([a], [b]) => a < b ? -1 : a > b ? 1 : 0) : []
   const entries = namespaceGraph ? allEntries.filter(([id]) => !jsonModuleId(id)) : allEntries
-  const jsonImports = []
+  const jsonImports = [], reportedSourceSites = []
   check(asyncDag === false || asyncDag === true || asyncDag === 'queued' || ((asyncDag === 'paired-cycle' || asyncDag === 'ring-cycle' || asyncDag === 'chord-cycle' || asyncDag === 'parallel-chord-cycle' || asyncDag === 'two-chord-cycle' || asyncDag === 'figure-eight-cycle' || asyncDag === 'closed-scc' || asyncDag === 'async-open-scc' || asyncDag === 'async-open-two-scc' || asyncDag === 'async-open-sibling-scc' || asyncDag === 'async-open-dag-scc' || asyncDag === 'async-open-dependent-scc' || asyncDag === 'intrinsic-promise-scc' || asyncDag === 'intrinsic-bind-scc' || asyncDag === 'intrinsic-bind-null-scc' || asyncDag === 'intrinsic-bind-chain-scc' || asyncDag === 'intrinsic-bind-adoption-scc' || asyncDag === 'intrinsic-bind-projection-scc' || asyncDag === 'intrinsic-bind-status-scc' || asyncDag === 'intrinsic-then-scc' || asyncDag === 'intrinsic-branch-scc' || asyncDag === 'intrinsic-chain-scc' || asyncDag === 'intrinsic-bounded-chain-scc' || asyncDag === 'intrinsic-adoption-scc' || asyncDag === 'intrinsic-adoption-outcome-scc' || asyncDag === 'intrinsic-finally-scc' || asyncDag === 'intrinsic-all-scc' || asyncDag === 'intrinsic-race-scc' || asyncDag === 'intrinsic-all-settled-scc' || asyncDag === 'intrinsic-any-scc' || asyncDag === 'fixture-pending-race-scc' || asyncDag === 'fixture-pending-any-scc' || asyncDag === 'fixture-pending-all-scc' || asyncDag === 'fixture-pending-all-settled-scc' || asyncDag === 'fixture-pending-bounded-scc' || asyncDag === 'fixture-pending-sequence-scc' || asyncDag === 'fixture-pending-groups-scc' || asyncDag === 'fixture-pending-overlap-rejection-scc') && namespaces), 'Unknown async profile')
   check(entries.length > 0 && entries.length <= 16 && path(entry), 'Invalid module graph')
   const modules = entries.map(([url, source]) => {
@@ -319,7 +320,8 @@ export function compileStaticGraph(sources, entry, { asyncDag = false, reexports
     check(!file.parseDiagnostics.length && file.statements.length <= 64)
     const imports = [], bindings = [], steps = [], exports = [], requests = [], namespaceImports = [], effectImports = []
     const jsonAliases = new Set()
-    if (namespaceGraph) for (const stmt of file.statements) {
+    const coordinates = (stmt, statement) => ({ module: url, statement, start: stmt.getStart(file), end: stmt.end })
+    if (namespaceGraph) for (const [statement, stmt] of file.statements.entries()) {
       if (!ts.isImportDeclaration(stmt) || !kind(stmt.moduleSpecifier, 'StringLiteral') || !jsonModuleId(stmt.moduleSpecifier.text)) continue
       const clause = stmt.importClause
       check(hasExactJsonAttribute(stmt) && clause?.name && !clause.isTypeOnly && !clause.namedBindings,
@@ -327,10 +329,21 @@ export function compileStaticGraph(sources, entry, { asyncDag = false, reexports
       const alias = id(clause.name)
       check(!jsonAliases.has(alias), 'Duplicate owned JSON binding')
       jsonAliases.add(alias)
+      if (sourceSites) reportedSourceSites.push({ ...coordinates(stmt, statement), kind: 'json-import', importIndex: jsonImports.length })
       jsonImports.push([url, stmt.moduleSpecifier.text, 'json', alias])
     }
     const request = (url) => { if (!requests.includes(url)) requests.push(url) }
-    for (const stmt of file.statements) {
+    for (const [statement, stmt] of file.statements.entries()) {
+      const emit = (op) => {
+        if (sourceSites) {
+          const operand = op[0] === 'observe' ? op[1] : op[2]
+          if (op[0] === 'pause' || operand?.[0] === 'json-count') {
+            reportedSourceSites.push({ ...coordinates(stmt, statement),
+              kind: op[0] === 'pause' ? 'await' : 'json-read', instruction: steps.length })
+          }
+        }
+        steps.push(op)
+      }
       if (ts.isImportDeclaration(stmt)) {
         const c = stmt.importClause
         if (namespaceGraph && kind(stmt.moduleSpecifier, 'StringLiteral') && jsonModuleId(stmt.moduleSpecifier.text)) continue
@@ -368,10 +381,10 @@ export function compileStaticGraph(sources, entry, { asyncDag = false, reexports
           const localName = id(stmt.name)
           bindings.push([localName, true, false])
           exports.push(['local', 'default', localName])
-          steps.push(['hoist-default-callable', literal, localName])
+          emit(['hoist-default-callable', literal, localName])
         } else {
           bindings.push(['default', false, true])
-          steps.push(['hoist-default-callable', literal])
+          emit(['hoist-default-callable', literal])
         }
       } else if (namespaces && ts.isExportAssignment(stmt)) {
         check(!stmt.isExportEquals)
@@ -380,8 +393,8 @@ export function compileStaticGraph(sources, entry, { asyncDag = false, reexports
           const arrow = stmt.expression
           check(!arrow.modifiers?.length && !arrow.type && !arrow.typeParameters && arrow.parameters.length === 0 &&
             kind(arrow.body, 'NumericLiteral'), 'Expected bounded default arrow expression')
-          steps.push(['eval-default-callable', value(arrow.body)[1]])
-        } else steps.push(['init', 'default', value(stmt.expression, namespaces, dynamic, namespaceExports, quotedNamespaceExports, jsonAliases)])
+          emit(['eval-default-callable', value(arrow.body)[1]])
+        } else emit(['init', 'default', value(stmt.expression, namespaces, dynamic, namespaceExports, quotedNamespaceExports, jsonAliases)])
       } else if (reexports && ts.isExportDeclaration(stmt)) {
         check(!stmt.attributes && !stmt.isTypeOnly)
         const dep = stmt.moduleSpecifier
@@ -441,7 +454,7 @@ export function compileStaticGraph(sources, entry, { asyncDag = false, reexports
               return literal.arguments[0].text
             })
             check(targets[0] === targets[1], 'Joined imports require the same bundle target')
-            steps.push(['dynamic-import-join', aliases, targets[0]])
+            emit(['dynamic-import-join', aliases, targets[0]])
             continue
           }
           const n = id(item.name)
@@ -458,15 +471,15 @@ export function compileStaticGraph(sources, entry, { asyncDag = false, reexports
               node.expression.text === 'pending' && node.arguments.length === 1 &&
               ts.isNumericLiteral(node.arguments[0]) && Number(node.arguments[0].text) === index),
               'Expected indexed pending group markers')
-            steps.push(['pending-group-open', n, callee.name.text, 2])
+            emit(['pending-group-open', n, callee.name.text, 2])
           } else if (['intrinsic-bind-projection-scc', 'intrinsic-bind-status-scc'].includes(asyncDag) && isBindingProjectionExpression(initializer)) {
             check(lexical === ts.NodeFlags.Let && modifiers.length === 1, 'Expected exported let projected await initializer')
             bindings.push([n, true, true])
-            steps.push(['promise-bind-projection-await', 'init', n, ...boundAggregateProjection(initializer, asyncDag === 'intrinsic-bind-status-scc')])
+            emit(['promise-bind-projection-await', 'init', n, ...boundAggregateProjection(initializer, asyncDag === 'intrinsic-bind-status-scc')])
           } else if ((asyncDag === 'intrinsic-bind-null-scc' || asyncDag === 'intrinsic-bind-scc' || asyncDag === 'intrinsic-bind-chain-scc' || asyncDag === 'intrinsic-bind-adoption-scc' ) && ts.isAwaitExpression(initializer)) {
             check(lexical === ts.NodeFlags.Let && modifiers.length === 1, 'Expected exported let await initializer')
             bindings.push([n, true, true])
-            steps.push(!['intrinsic-bind-scc', 'intrinsic-bind-null-scc'].includes(asyncDag) ? ['promise-bind-chain-await', 'init', n, ...boundIntrinsicChain(initializer.expression, asyncDag === 'intrinsic-bind-adoption-scc')] :
+            emit(!['intrinsic-bind-scc', 'intrinsic-bind-null-scc'].includes(asyncDag) ? ['promise-bind-chain-await', 'init', n, ...boundIntrinsicChain(initializer.expression, asyncDag === 'intrinsic-bind-adoption-scc')] :
               ['promise-bind-await', 'init', n, ...boundIntrinsic(initializer.expression, asyncDag === 'intrinsic-bind-null-scc')])
           } else if (dynamic && dynamic !== 'joined' && ts.isAwaitExpression(initializer)) {
             let call = initializer.expression
@@ -486,21 +499,21 @@ export function compileStaticGraph(sources, entry, { asyncDag = false, reexports
               ts.isCallExpression(call) && kind(call.expression, 'ImportKeyword') &&
               !call.questionDotToken && !call.typeArguments && call.arguments.length === 1 &&
               ts.isStringLiteral(call.arguments[0]) && path(call.arguments[0].text), 'Expected entry-local literal bundle import')
-            steps.push([dynamic === 'caught' || dynamic === 'branches' ? 'dynamic-import-catch' : 'dynamic-import', n, call.arguments[0].text])
+            emit([dynamic === 'caught' || dynamic === 'branches' ? 'dynamic-import-catch' : 'dynamic-import', n, call.arguments[0].text])
           } else {
             bindings.push([n, lexical === ts.NodeFlags.Let, modifiers.length !== 0])
-            steps.push(['init', n, value(initializer, namespaces, dynamic, namespaceExports, quotedNamespaceExports, jsonAliases)])
+            emit(['init', n, value(initializer, namespaces, dynamic, namespaceExports, quotedNamespaceExports, jsonAliases)])
           }
         }
       } else if (namespaceReflection && ts.isTryStatement(stmt)) {
-        steps.push(namespaceWriteCatch(stmt))
+        emit(namespaceWriteCatch(stmt))
       } else {
         check(ts.isExpressionStatement(stmt))
         const e = stmt.expression
         if ((asyncDag || dynamic === 'queued' || dynamic === 'caught' || dynamic === 'joined' || dynamic === 'branches') && ts.isAwaitExpression(e)) {
           let call = e.expression
           if (asyncDag === 'fixture-pending-groups-scc' || asyncDag === 'fixture-pending-overlap-rejection-scc') {
-            steps.push(['pending-group-await', id(call)])
+            emit(['pending-group-await', id(call)])
             continue
           }
           const pendingAny = asyncDag === 'fixture-pending-any-scc'
@@ -521,7 +534,7 @@ export function compileStaticGraph(sources, entry, { asyncDag = false, reexports
               node.expression.text === 'pending' && node.arguments.length === 1 &&
               ts.isNumericLiteral(node.arguments[0]) && Number(node.arguments[0].text) === index),
               'Expected pending(0) and pending(1) fixtures in input order')
-            steps.push(pendingBounded ? ['promise-pending-bounded-await', callee.name.text, call.arguments[0].elements.length] : [pendingAllSettled ? 'promise-pending-all-settled-await' : pendingAll ? 'promise-pending-all-await' : pendingAny ? 'promise-pending-any-await' : 'promise-pending-race-await'])
+            emit(pendingBounded ? ['promise-pending-bounded-await', callee.name.text, call.arguments[0].elements.length] : [pendingAllSettled ? 'promise-pending-all-settled-await' : pendingAll ? 'promise-pending-all-await' : pendingAny ? 'promise-pending-any-await' : 'promise-pending-race-await'])
             continue
           }
           const race = asyncDag === 'intrinsic-race-scc'
@@ -547,7 +560,7 @@ export function compileStaticGraph(sources, entry, { asyncDag = false, reexports
               return [method === 'resolve', Number(value.text)]
             })
             check(isTwoSettledScalarInputs(inputs, any || allSettled), 'At most one Promise.all input may reject')
-            steps.push([settledAggregateOpcode(mode), inputs])
+            emit([settledAggregateOpcode(mode), inputs])
             continue
           }
           let increment, handlers, stages, finalizer
@@ -604,26 +617,26 @@ export function compileStaticGraph(sources, entry, { asyncDag = false, reexports
               ts.isNumericLiteral(call.arguments[0]) && number(Number(call.arguments[0].text)),
             'Expected intrinsic Promise.resolve/reject with a bounded integer literal')
             const seed = Number(call.arguments[0].text), fulfilled = callee.name.text === 'resolve'
-            steps.push(finalizer ? ['promise-finally-await', fulfilled, seed, finalizer] : stages ? ['promise-chain-await', fulfilled, seed, stages] : handlers ? ['promise-branch-await', fulfilled, seed, ...handlers] : increment === undefined ? ['promise-await', fulfilled, seed] : ['promise-then-await', fulfilled, seed, increment])
+            emit(finalizer ? ['promise-finally-await', fulfilled, seed, finalizer] : stages ? ['promise-chain-await', fulfilled, seed, stages] : handlers ? ['promise-branch-await', fulfilled, seed, ...handlers] : increment === undefined ? ['promise-await', fulfilled, seed] : ['promise-then-await', fulfilled, seed, increment])
             continue
           }
           check(ts.isCallExpression(call) && !call.questionDotToken && !call.typeArguments &&
             kind(call.expression, 'Identifier') && call.expression.text === 'pause' && call.arguments.length === 1)
           const operand = value(call.arguments[0])
           check(operand[0] === 'number' && (operand[1] === 0 || operand[1] === 1), 'Invalid pause outcome')
-          steps.push(['pause', operand[1]])
+          emit(['pause', operand[1]])
         } else if (ts.isBinaryExpression(e) && kind(e.operatorToken, 'EqualsToken')) {
           if (defaultCallable && ts.isArrowFunction(e.right)) {
             const arrow = e.right
             check(!arrow.modifiers?.length && !arrow.type && !arrow.typeParameters && arrow.parameters.length === 0 &&
               kind(arrow.body, 'NumericLiteral'), 'Expected bounded assigned arrow callable')
-            steps.push(['write-default-callable', id(e.left), value(arrow.body)[1]])
+            emit(['write-default-callable', id(e.left), value(arrow.body)[1]])
           } else if (['intrinsic-bind-projection-scc', 'intrinsic-bind-status-scc'].includes(asyncDag) && isBindingProjectionExpression(e.right)) {
-            steps.push(['promise-bind-projection-await', 'write', id(e.left), ...boundAggregateProjection(e.right, asyncDag === 'intrinsic-bind-status-scc')])
+            emit(['promise-bind-projection-await', 'write', id(e.left), ...boundAggregateProjection(e.right, asyncDag === 'intrinsic-bind-status-scc')])
           } else if ((asyncDag === 'intrinsic-bind-null-scc' || asyncDag === 'intrinsic-bind-scc' || asyncDag === 'intrinsic-bind-chain-scc' || asyncDag === 'intrinsic-bind-adoption-scc' ) && ts.isAwaitExpression(e.right)) {
-            steps.push(!['intrinsic-bind-scc', 'intrinsic-bind-null-scc'].includes(asyncDag) ? ['promise-bind-chain-await', 'write', id(e.left), ...boundIntrinsicChain(e.right.expression, asyncDag === 'intrinsic-bind-adoption-scc')] :
+            emit(!['intrinsic-bind-scc', 'intrinsic-bind-null-scc'].includes(asyncDag) ? ['promise-bind-chain-await', 'write', id(e.left), ...boundIntrinsicChain(e.right.expression, asyncDag === 'intrinsic-bind-adoption-scc')] :
               ['promise-bind-await', 'write', id(e.left), ...boundIntrinsic(e.right.expression, asyncDag === 'intrinsic-bind-null-scc')])
-          } else steps.push(['write', id(e.left), value(e.right, namespaces, dynamic, namespaceExports, quotedNamespaceExports, jsonAliases)])
+          } else emit(['write', id(e.left), value(e.right, namespaces, dynamic, namespaceExports, quotedNamespaceExports, jsonAliases)])
         } else {
           check(ts.isCallExpression(e) && kind(e.expression, 'Identifier') && e.expression.text === 'observe' &&
             !e.questionDotToken && !e.typeArguments && e.arguments.length === 1)
@@ -632,11 +645,11 @@ export function compileStaticGraph(sources, entry, { asyncDag = false, reexports
             check(!operand.questionDotToken && !operand.typeArguments && operand.arguments.length === 0,
               'Expected direct nullary default call')
             if (namespaceCallable && !ts.isIdentifier(operand.expression)) {
-              steps.push(['observe', ['call-namespace-default', namespacePath(operand.expression, true)]])
-            } else steps.push(['observe', ['call-default', id(operand.expression)]])
+              emit(['observe', ['call-namespace-default', namespacePath(operand.expression, true)]])
+            } else emit(['observe', ['call-default', id(operand.expression)]])
             continue
           }
-          steps.push(['observe', (importMeta && importMetaObservation(e.arguments[0])) || ((namespaceReflection || quotedNamespaceExports === 'unicode') && namespaceKeysObservation(e.arguments[0])) ||
+          emit(['observe', (importMeta && importMetaObservation(e.arguments[0])) || ((namespaceReflection || quotedNamespaceExports === 'unicode') && namespaceKeysObservation(e.arguments[0])) ||
             value(e.arguments[0], namespaces, dynamic, namespaceExports, quotedNamespaceExports, jsonAliases)])
         }
       }
@@ -648,7 +661,8 @@ export function compileStaticGraph(sources, entry, { asyncDag = false, reexports
     : reexports ? reexportGraphFormat
       : asyncDag === 'queued' ? queuedGraphFormat
         : asyncDag ? asyncGraphFormat : staticGraphFormat
-  const plan = { format, entry, modules, ...(jsonModules.length || jsonImports.length ?
+  const plan = { format, entry, modules, ...(sourceSites ? { sourceSites: reportedSourceSites } : {}),
+    ...(jsonModules.length || jsonImports.length ?
     { host: { policy: linkedJsonNamespacePolicy, modules: jsonModules, imports: jsonImports } } : {}) }
   link(plan)
   return plan

@@ -1118,7 +1118,7 @@ export const linkedReplayWitnessFormat = 'portable-linked-job-prefix/1'
 
 // Traverse the bounded, locally reconstructed expected shape, never use
 // supplied record values to initialize runtime state.
-function exactRecord(expected, proposed) {
+export function exactRecord(expected, proposed) {
   if (Object.is(expected, proposed)) return true
   if (!expected || !proposed || typeof expected !== 'object' || typeof proposed !== 'object') return false
   if (Array.isArray(expected)) {
