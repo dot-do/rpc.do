@@ -485,8 +485,9 @@ function boundedCallTree(node, parameter, enclosing, depth = 0, localNames = new
 }
 function lowerOrdinaryTree([op, a, b, c, d], map) {
   if (op === 'while-count' || op === 'do-while-count') return [op, a, b, lowerOrdinaryTree(c, map)]
-  if (op === 'switch-number') return [op, a, lowerOrdinaryTree(b, map),
-    c.map(([label, rhs, breaks]) => [label, lowerOrdinaryTree(rhs, map), breaks])]
+  if (op === 'switch-number' || op === 'switch-number-tests') return [op, a, lowerOrdinaryTree(b, map),
+    c.map(([label, rhs, breaks]) => [op === 'switch-number-tests' && label !== null ? lowerOrdinaryTree(label, map) : label,
+      lowerOrdinaryTree(rhs, map), breaks])]
   if (op === 'for-count') return [op, a, lowerOrdinaryTree(b, map), c, lowerOrdinaryTree(d, map)]
   if (op === 'call') return [op, map(a), lowerOrdinaryTree(b, map)]
   if (op === 'call-spread-rest') return [op, map(a), lowerOrdinaryTree(b, map), ...(c ? [c] : [])]
@@ -1000,8 +1001,10 @@ export function compileStaticGraph(sources, entry, { asyncDag = false, reexports
                   }
                   if (ts.isSwitchStatement(stmt)) {
                     const clauses = stmt.caseBlock.clauses
-                    check(clauses.length === 3 && ts.isCaseClause(clauses[0]) && ts.isCaseClause(clauses[1]) &&
-                      ts.isDefaultClause(clauses[2]), 'Expected two bounded numeric cases and final default')
+                    const tested = clauses.length === 3 && ts.isDefaultClause(clauses[1])
+                    check(clauses.length === 3 && ts.isCaseClause(clauses[0]) && (tested ?
+                      ts.isCaseClause(clauses[2]) : ts.isCaseClause(clauses[1]) && ts.isDefaultClause(clauses[2])),
+                    'Expected two bounded numeric cases and a supported default')
                     let target
                     const arms = clauses.map((clause, index) => {
                       const [head, tail] = clause.statements
@@ -1011,12 +1014,15 @@ export function compileStaticGraph(sources, entry, { asyncDag = false, reexports
                       target = assignment.left.text
                       const breaks = tail && ts.isBreakStatement(tail) && !tail.label
                       check((clause.statements.length === 1 || clause.statements.length === 2 && breaks) &&
-                        (index === 1 ? breaks : !breaks),
+                        (index === (tested ? 2 : 1) ? breaks : !breaks),
                       'Expected bounded fall-through and one default-isolating break')
-                      if (index < 2) check(ts.isNumericLiteral(clause.expression), 'Expected bounded numeric case literal')
-                      return [index === 2 ? null : value(clause.expression)[1], assignment.right, Boolean(breaks)]
+                      const fallback = index === (tested ? 1 : 2)
+                      if (!fallback) check(tested ? ts.isCallExpression(clause.expression) : ts.isNumericLiteral(clause.expression),
+                        'Expected bounded numeric literal or known case test')
+                      return [fallback ? null : tested ? clause.expression : value(clause.expression)[1],
+                        assignment.right, Boolean(breaks)]
                     })
-                    steps.push(['switch-set', target, stmt.expression, arms])
+                    steps.push(['switch-set', target, stmt.expression, { tested, arms }])
                     continue
                   }
                   if (ts.isWhileStatement(stmt) || ts.isDoStatement(stmt)) {
@@ -1137,8 +1143,9 @@ export function compileStaticGraph(sources, entry, { asyncDag = false, reexports
                 for (const [op, name, expr, condition] of steps) {
                   if (op === 'switch-set') {
                     check(live.has(name), 'Expected initialized switch accumulator')
-                    lowered.push(['block', null, ['switch-number', name, lower(expr),
-                      condition.map(([label, rhs, breaks]) => [label, lower(rhs), breaks])]])
+                    const { tested, arms } = condition
+                    lowered.push(['block', null, [tested ? 'switch-number-tests' : 'switch-number', name, lower(expr),
+                      arms.map(([label, rhs, breaks]) => [tested && label !== null ? lower(label) : label, lower(rhs), breaks])]])
                     continue
                   }
                   if (op === 'while-set') {

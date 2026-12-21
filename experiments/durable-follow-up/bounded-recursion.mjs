@@ -158,14 +158,19 @@ export function isBoundedExpressionBody(b) {
         check(c, depth + 1, locals, null, 'finally') === 'number') return 'number'
     if (op === 'catch-parameter-reference' && node.length === 3 && !caught && Array.isArray(a) && a[0] === 'call-tuple' &&
         child(a) === 'number' && child(c) === 'number') return 'number'
-    if (op === 'switch-number' && node.length === 4 && !loop && !caught && ++writes === 1 &&
-        locals.get(a) === true && child(c) === 'number' && Array.isArray(d) && d.length === 3) {
-      const [first, second, fallback] = d
-      maximum = Math.max(maximum, 30)
-      if (Array.from(d).every(arm => Array.isArray(arm) && arm.length === 3) &&
-          closureNumber(first[0]) && closureNumber(second[0]) && first[0] !== second[0] &&
-          first[2] === false && second[2] === true && fallback[0] === null && fallback[2] === false &&
-          d.every(arm => child(arm[1]) === 'number')) return 'number'
+    if (['switch-number', 'switch-number-tests'].includes(op) && node.length === 4 && !loop && !caught &&
+        ++writes === 1 && locals.get(a) === true && child(c) === 'number' && Array.isArray(d) && d.length === 3) {
+      const [first, second, third] = d
+      const tested = op === 'switch-number-tests'
+      maximum = Math.max(maximum, tested ? 36 : 30)
+      if (!Array.from(d).every(arm => Array.isArray(arm) && arm.length === 3)) return null
+      if (tested) {
+        const knownTest = value => Array.isArray(value) && value[0] === 'call' && child(value) === 'number'
+        if (first[2] !== false || second[0] !== null || second[2] !== false || third[2] !== true ||
+            !knownTest(first[0]) || !knownTest(third[0])) return null
+      } else if (!closureNumber(first[0]) || !closureNumber(second[0]) || first[0] === second[0] ||
+          first[2] !== false || second[2] !== true || third[0] !== null || third[2] !== false) return null
+      if (d.every(arm => child(arm[1]) === 'number')) return 'number'
     }
     if (op === 'for-count' && node.length === 5 && !loop && !caught && closureArgumentName(a) && !locals.has(a) &&
         Array.isArray(c) && (c.length === 1 && c[0] === 'argument' || isNumericLiteral(c)) &&
@@ -265,12 +270,14 @@ export const usesOrdinaryNumberCatch = body => isBoundedExpressionBody(body) && 
 export const usesOrdinaryConstCatch = body => isBoundedExpressionBody(body) && hasLocalOp(body[1], 'catch-const-write')
 export const usesOrdinaryTdzCatch = body => isBoundedExpressionBody(body) && hasLocalOp(body[1], 'catch-tdz')
 export const usesOrdinaryShadow = body => isBoundedExpressionBody(body) && hasLocalOp(body[1], 'let-shadow')
-export const usesOrdinarySwitch = body => isBoundedExpressionBody(body) && hasLocalOp(body[1], 'switch-number')
+export const usesOrdinarySwitchTests = body => isBoundedExpressionBody(body) && hasLocalOp(body[1], 'switch-number-tests')
+export const usesOrdinarySwitch = body => isBoundedExpressionBody(body) &&
+  (hasLocalOp(body[1], 'switch-number') || hasLocalOp(body[1], 'switch-number-tests'))
 export const usesOrdinaryLoopControl = body => isBoundedExpressionBody(body) && hasLocalOp(body[1], 'loop-control')
 export const usesOrdinaryDoWhile = body => isBoundedExpressionBody(body) && hasLocalOp(body[1], 'do-while-count')
 export const usesOrdinaryWhile = body => isBoundedExpressionBody(body) && hasLocalOp(body[1], 'while-count')
 export const usesOrdinaryFor = body => isBoundedExpressionBody(body) && hasLocalOp(body[1], 'for-count')
-export const usesOrdinaryLocalWrite = body => isBoundedExpressionBody(body) && (hasLocalOp(body[1], 'set') || hasLocalOp(body[1], 'switch-number'))
+export const usesOrdinaryLocalWrite = body => isBoundedExpressionBody(body) && (hasLocalOp(body[1], 'set') || usesOrdinarySwitch(body))
 export const usesOrdinaryLocalBinding = body => isBoundedExpressionBody(body) && (hasLocalOp(body[1], 'let') || hasLocalOp(body[1], 'let-mutable'))
 function hasLocalOp(node, tag) {
   return Array.isArray(node) && (node[0] === tag || node.slice(1).some(child => hasLocalOp(child, tag)))
@@ -302,8 +309,12 @@ function ordinarySummary(tree, callWeight, choice) {
   if (['let', 'let-mutable', 'let-shadow', 'set', 'catch-number'].includes(op)) return ordinarySummary(b, callWeight, choice) + ordinarySummary(c, callWeight, choice)
   if (op === 'choose') return ordinarySummary(a, callWeight, choice) +
     choice(ordinarySummary(b, callWeight, choice), ordinarySummary(c, callWeight, choice))
-  if (op === 'switch-number') return ordinarySummary(b, callWeight, choice) +
-    c.reduce((sum, arm) => sum + ordinarySummary(arm[1], callWeight, choice), 0)
+  if (['switch-number', 'switch-number-tests'].includes(op)) {
+    const discriminant = ordinarySummary(b, callWeight, choice)
+    const tests = op === 'switch-number-tests' ? c.reduce((sum, [test]) =>
+      sum + ordinarySummary(test, callWeight, choice), 0) : 0
+    return discriminant + tests + c.reduce((sum, arm) => sum + ordinarySummary(arm[1], callWeight, choice), 0)
+  }
   if (op === 'while-count' || op === 'do-while-count') return b * ordinarySummary(c, callWeight, choice)
   if (op === 'for-count') return ordinarySummary(b, callWeight, choice) + c * ordinarySummary(tree[4], callWeight, choice)
   if (op === 'default-parameter') return ordinarySummary(a, callWeight, choice) + ordinarySummary(b, callWeight, choice)
@@ -459,20 +470,30 @@ export function runBoundedOrdinaryCall(id, body, resolveEarlier, argument, deriv
         case 'set':
           writeLocal(a, b)
           return evaluate(c)
+        case 'switch-number-tests':
         case 'switch-number': {
-          // The discriminant is evaluated once. A matching case opens the
-          // normal fall-through path; only the validated break consumes it.
-          const value = evaluate(b)
-          let index = c.findIndex(([label]) => label !== null && label === value)
-          if (index < 0) index = c.length - 1
-          events.push(['switch-select', id, value, c[index][0]])
-          for (; index < c.length; index++) {
-            const [label, rhs, breaks] = c[index]
-            events.push(['switch-case', id, label])
+          const value = evaluate(b), tested = op === 'switch-number-tests'
+          let start = -1, fallback = -1
+          // Search source-ordered tests, skipping default unless all fail.
+          // After selecting an entry, bodies fall through without tests.
+          for (let index = 0; index < c.length; index++) {
+            const [label] = c[index]
+            if (label === null) { fallback = index; continue }
+            const candidate = tested ? evaluate(label) : label
+            if (tested) events.push(['switch-test', id, index, candidate])
+            if (candidate === value) { start = index; break }
+          }
+          if (start < 0) start = fallback
+          if (start < 0) throw Error('Missing bounded switch default')
+          const identify = index => tested ? index : c[index][0]
+          events.push(['switch-select', id, value, identify(start)])
+          for (let index = start; index < c.length; index++) {
+            const [, rhs, breaks] = c[index], key = identify(index)
+            events.push(['switch-case', id, key])
             writeLocal(a, rhs)
             const completion = breaks ? controlCompletion('break') : normalCompletion()
             if (completion.kind === 'break') {
-              events.push(['switch-break', id, label])
+              events.push(['switch-break', id, key])
               break
             }
           }
