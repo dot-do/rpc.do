@@ -1258,3 +1258,35 @@ test('one-shot scalar closure registers a terminal graph step without merging bo
     assert.throws(() => stepClosureContinuation(delta, { site: 1, occurrence: 1, argument: 9, captured: 7, fulfilled, reply: 2 }), /transition input/)
   }
 })
+
+test('one graph runs sync and async factory instances without confusing their captures', () => {
+  const files = new URL('./lexical-callable-fixtures/mixed-graph/', import.meta.url)
+  const entry = './entry.mjs', owner = './producer.mjs'
+  const sources = Object.fromEntries(['entry', 'producer', 'barrel', 'side'].map(name => ['./' + name + '.mjs',
+    readFileSync(new URL(name + '.mjs', files), 'utf8')]))
+  for (const fulfilled of [true, false]) {
+    const src = { ...sources, [owner]: sources[owner].replace('pause(1)', fulfilled ? 'pause(1)' : 'pause(0)') }
+    const { envelope } = compileNamespaceSourceMapping(src, entry)
+    const delta = envelope.modules.find(({ url }) => url === owner).steps.find(([, , op]) => op?.[0] === 'factory-create')[2][2]
+    assert.deepEqual(closureContinuationGraph(delta), { version: 1, family: 'direct-closure', entry: 1, budget: 1,
+      maximumHandlerDepth: 0, sites: [{ id: 1, successors: [null] }] })
+    const options = { exportRead: { module: entry, export: 'latest', type: 'number', cell: entry + ':latest' } }
+    const machine = createLinkedModuleStepper(envelope, options), start = machine.step(), body = machine.step(), caller = machine.step()
+    assert.deepEqual([start.job.kind, body.job.kind, caller.job.kind],
+      ['start', 'resume-async-closure', 'resume-async-closure-caller'])
+    const effect = stepClosureContinuation(delta, { site: 1, occurrence: 1, argument: 9, captured: 7, fulfilled })
+    assert.equal(effect.next, null)
+    assert.deepEqual(effect.completion, fulfilled ?
+      { kind: 'return', value: 16, write: { before: 7, after: 16 } } : { kind: 'reject' })
+    assert.equal(body.after.capturedParameters[0].value, fulfilled ? 16 : 7)
+    assert.equal(body.after.cells.find(({ id }) => id === options.exportRead.cell).contents.kind, 'uninitialized')
+    const result = machine.result()
+    const native = JSON.parse(execFileSync('node', ['--max-old-space-size=32',
+      fileURLToPath(new URL('native.mjs', files)), fulfilled ? 'resolve' : 'reject'],
+    { timeout: 2000, maxBuffer: 8192, env: { PATH: process.env.PATH } }))
+    assert.deepEqual({ pending: start.signals.filter(({ kind }) => kind === 'observe').map(({ value }) => value.value),
+      trace: result.trace.map(([, value]) => value), ...(result.output ? { latest: result.output.value } : { reason: 'fixture' }) }, native)
+    assert.deepEqual(native.pending, [4, 3])
+    assert.equal(body.after.capturedParameters.length, 1)
+  }
+})

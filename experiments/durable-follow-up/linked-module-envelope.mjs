@@ -918,13 +918,20 @@ export function createLinkedModuleStepper(envelope, options = undefined) {
     exportRead = { module: spec.module, export: spec.export, cell: spec.cell, type: spec.type }
   }
   const callableBodies = new WeakMap(), activationInspections = namespaceMutableFactoryUsed && pauses ? new Map() : null
+  // Mode comes from the admitted instruction, never caller arguments.
+  function resolveCallable(callable, mode) {
+    const body = callableBodies.get(callable)
+    assert(body && (mode === 'factory' ? body.parameter !== undefined :
+      body.parameter === undefined && (mode === 'async') === (body.awaitedOutcome !== undefined)),
+    'Invalid modeled callable identity')
+    return body
+  }
   function literalCallable(operand, origin) {
     const callable = Object.freeze({})
     let body
     if (operand?.[0] === 'factory-create') body = { parameter: operand[1], delta: operand[2], awaitedOutcome: operand[3] }
     else if (operand?.[0] === 'factory-call') {
-      const factory = callableBodies.get(read(operand[1]))
-      assert(factory?.parameter, 'Invalid modeled factory identity')
+      const factory = resolveCallable(read(operand[1]), 'factory')
       const activation = { name: factory.parameter, value: operand[2] }
       body = factory.delta === undefined ? { activation: Object.freeze(activation) } :
         { activation, delta: factory.delta, origin, factory: operand[1], awaitedOutcome: factory.awaitedOutcome }
@@ -934,8 +941,7 @@ export function createLinkedModuleStepper(envelope, options = undefined) {
     return callable
   }
   function invokeCallable(callable, caller, resuming = false, argument, fulfilled = true, reply, frame, skipEffect = false, continuationJob) {
-    const body = callableBodies.get(callable)
-    assert(body && (body.awaitedOutcome === undefined || resuming), 'Invalid modeled callable identity')
+    const body = resolveCallable(callable, resuming ? 'async' : 'sync')
     if (body.delta !== undefined) {
       const completion = frame?.graph.family === 'direct-closure' ?
         stepClosureContinuation(body.delta, { site: frame.graph.entry, occurrence: continuationJob?.occurrence ?? 1,
@@ -1061,8 +1067,8 @@ export function createLinkedModuleStepper(envelope, options = undefined) {
           continue
         }
         if (tag === 'async-closure-write') {
-          const callable = read(src), body = callableBodies.get(callable)
-          assert(body?.awaitedOutcome !== undefined && !asyncFrames.has(url), 'Invalid async closure frame owner')
+          const callable = read(src), body = resolveCallable(callable, 'async')
+          assert(!asyncFrames.has(url), 'Invalid async closure frame owner')
           const graph = cells.get(src).continuationGraph
           assert(graph && (stagedClosure ? graph.family !== 'direct-closure' : graph.family === 'direct-closure'),
             'Unexpected closure graph for admitted frame')
