@@ -2642,3 +2642,60 @@ test('typed sparse arguments preserve ordered defaults and unmapped strict argum
     assert.throws(() => runDefaultsFromSpread({ ...plan, first: null }), /Outside/)
   }, 'portable-array-spread.mjs', ['portable-array-cursor.mjs', 'portable-helper-location.mjs', 'portable-completion.mjs'])
 })
+
+test('typed object destructuring skips defaults on nullish source but runs them on missing properties', async () => {
+  await withGenerator('42a5a66918a061ddaffdf81ce118e79783808fe3', ({
+    lowerDestructureSource, runDestructureSource,
+  }) => {
+    const typed = `
+      import type { Shape, Slot } from "./types.js";
+      declare function observe(label: "declare" | "assign"): void;
+      export function run(mode: number): unknown[] {
+        const source = mode === 0 ? null : mode === 1 ? undefined : mode === 2 ? {} : mode === 3 ? { p: null } : { p: 0 };
+        let a: Slot = 9, inner: Slot;
+        try {
+          { let { p: a = (observe("declare"), 10) } = source as Shape; inner = a; }
+          ({ p: a = (observe("assign"), 11) } = source as Shape);
+          return [inner, a, false];
+        } catch (error: unknown) { return [inner, a, error instanceof TypeError]; }
+      }`
+    const emit = source => {
+      const { entry, javascript } = clone(emitTypeScriptModuleArtifact({
+        './state.ts': 'export {};',
+        './types.ts': 'export type Slot = number | null | undefined; export interface Shape { p?: Slot }',
+        './entry.ts': source,
+      }).moduleArtifact)
+      assert.deepEqual(Object.keys(javascript), ['./entry.js'])
+      assert.match(javascript[entry], /= source;/)
+      assert.match(javascript[entry], /= source\);/)
+      assert.doesNotMatch(javascript[entry], /import|declare function|Shape|Slot| as |: unknown/)
+      return javascript[entry]
+    }
+    const plan = clone(lowerDestructureSource(emit(typed)))
+    const absent = { kind: 'undefined' }
+    const reference = mode => {
+      const trace = []
+      const source = mode === 0 ? null : mode === 1 ? undefined : mode === 2 ? {} : mode === 3 ? { p: null } : { p: 0 }
+      let a = 9, inner, failed = false
+      try {
+        { let { p: a = (trace.push('declare'), 10) } = source; inner = a }
+        ;({ p: a = (trace.push('assign'), 11) } = source)
+      } catch (error) { failed = error instanceof TypeError }
+      return { trace, result: [inner === undefined ? absent : inner, a, failed] }
+    }
+    for (const [mode, expected] of [
+      [0, { trace: [], result: [absent, 9, true] }],
+      [1, { trace: [], result: [absent, 9, true] }],
+      [2, { trace: ['declare', 'assign'], result: [10, 11, false] }],
+      [3, { trace: [], result: [null, null, false] }],
+      [4, { trace: [], result: [0, 0, false] }],
+    ]) {
+      assert.deepEqual(runDestructureSource(plan, mode), reference(mode))
+      assert.deepEqual(runDestructureSource(plan, mode), expected)
+    }
+    assert.throws(() => emit(typed.replaceAll('source as Shape', 'source')),
+      error => error.phase === 'typecheck' && error.codes.includes(2339))
+    assert.throws(() => lowerDestructureSource(emit(typed.replace('let { p: a', 'const { p: a'))), /Outside/)
+    assert.throws(() => runDestructureSource(plan, {}), /Outside/)
+  }, 'portable-accessor.mjs')
+})
