@@ -2668,6 +2668,8 @@ test('Promise.all wire profiles own input jobs and preserve first rejection', as
     describeLinkedModuleCapability:describe,replayLinkedModulePrefix:replay,linkedReplayWitnessFormat}=await load('two-chord/linked-module-envelope.mjs')
   const {lowerPause}=await load('stepped-function/portable-pause.mjs')
   const {startExplicitState:start,stepExplicitState:step}=await load('stepped-function/portable-step-state.mjs')
+  const {reduceSettledAggregate: moduleReduce, settledAggregateMode}=await load('two-chord/settled-aggregate.mjs')
+  const {reduceSettledAggregate: functionReduce}=await load('stepped-function/settled-aggregate.mjs')
   const names=['all-ok','all-early','all-late','race-ok','race-reject','settled-mixed','settled-both','any-first','any-second','any-reject']
   const modules=names.map((dir)=>lower(compile(Object.fromEntries(
     ['c','watch','sibling','m0','m1','m2','m3'].map((m)=>['./'+m+'.js',
@@ -2694,6 +2696,24 @@ test('Promise.all wire profiles own input jobs and preserve first rejection', as
   const published=[]
   class Endpoint extends RpcTarget {
     capabilities(){return [cap,raceCap,settledCap,anyCap,'fixture-function-all/1','fixture-function-race/1','fixture-function-all-settled/1','fixture-function-any/1']}
+    prefixes(plan,version) {
+      assert.equal(describe(plan).capability,version)
+      const row=plan.modules.find(({url})=>url==='./m1.js').steps.find(([op])=>settledAggregateMode(op))
+      const descriptor={mode:settledAggregateMode(row[0]),inputs:row[1]}, original=copy(descriptor)
+      const m=stepper(plan), observed=[]
+      for(let n=0;n<3;n++) observed.push(m.step().after.records.find(({id})=>id==='./m1.js').aggregate)
+      const prefixes=[0,1,2].map((n)=>moduleReduce(descriptor,n))
+      assert.deepEqual(observed,prefixes.map((p)=>p.state))
+      assert.deepEqual([0,1,2].map((n)=>functionReduce(descriptor,n,{functionScalars:true})),prefixes)
+      assert.deepEqual(descriptor,original)
+      const final=prefixes.find((p)=>p.completion).completion
+      if(Array.isArray(final.payload)){
+        const edited=moduleReduce(descriptor,2)
+        edited.completion.payload.reverse()
+        assert.deepEqual(moduleReduce(descriptor,2),prefixes[2])
+      }
+      return {descriptor,prefixes}
+    }
     module(plan,forged,version=cap){
       assert.equal(describe(plan).capability,version)
       const options=version===anyCap?{exportRead:port}:undefined
@@ -2834,6 +2854,15 @@ test('Promise.all wire profiles own input jobs and preserve first rejection', as
         value=>({kind:'return',value}),error=>({kind:'throw',value:null,error:error.name,errors:error.errors}))
       assert.deepEqual(jobs.map(({kind})=>kind),['any-input','any-input','resume-await'])
       assert.deepEqual(outcome,{result,observations:[8]})
+    }
+    const prefixPins=[0,2,3,6,8,9]
+    const wires=await Promise.all(prefixPins.map((i)=>rpc.prefixes(modules[i],i<3?cap:i<5?raceCap:i<7?settledCap:anyCap)))
+    for(const {descriptor,prefixes} of wires){
+      const native=await Promise[descriptor.mode](descriptor.inputs.map(([ok,v])=>ok?Promise.resolve(v):Promise.reject(v)))
+        .then(payload=>({fulfilled:true,payload}),e=>({fulfilled:false,payload:e instanceof AggregateError?{name:e.name,errors:e.errors}:e}))
+      assert.deepEqual(prefixes.map(({state})=>state.remaining),[2,1,0])
+      assert.equal(prefixes.filter((p)=>p.completion).length,1)
+      assert.deepEqual(prefixes.find((p)=>p.completion).completion,native)
     }
     assert.equal(published.length,20)
   }finally{globalThis.fetch=saved}

@@ -454,3 +454,10 @@ All four bounded aggregate modes coexist in one batch. Promise.any ignores
 an earlier rejection when a later input fulfills and preserves input-ordered
 AggregateError reasons when both reject. A reordered reason witness or
 checkpoint is rejected and no result is published.
+
+The shared reducer revisions agree on each observed prefix for admitted
+intersection inputs across all four aggregate modes. Wire inspection derives
+those prefixes from the immutable Module artifact and checks them against
+actual scheduler snapshots and the Values scalar-admission adapter. The
+inputs stay unchanged and altering a returned payload does not affect replay.
+This checks the common bounded core, not identical wire adapters or domains.
