@@ -1,3 +1,4 @@
+import { isBoundedRecursiveBody, boundedRecursiveArgument, runBoundedRecursiveCall } from './bounded-recursion.mjs'
 import { isClosureDelta, closureNumber, stepClosureAddition, normalizeClosureDelta, initializeClosureLocal, closureStageBindings, closureHandlerStack, loopClosureHandlerStack, closureContinuationGraph, stepClosureContinuation } from './closure-transition.mjs'
 import { jsonImportFormat, prepareJsonImportHost, linkedJsonNamespacePolicy, prepareNamespaceJsonHost } from './json-import.mjs'
 import { createImportMetaRegistry } from './import-meta.mjs'
@@ -215,7 +216,7 @@ function admit(envelope) {
           op[2][0] === 'factory-create' && name(op[2][1]) ||
          tuple(op[2], 3) && op[2][0] === 'factory-call' && own.has(op[2][1]) &&
          Number.isInteger(op[2][2]) && op[2][2] >= 0 && op[2][2] <= 9999 ||
-         tuple(op[2], 5) && op[2][0] === 'closure-choice' && own.has(op[2][1]) && Number.isInteger(op[2][2]) &&
+         op[0] === 'eval-default-callable' && isBoundedRecursiveBody(op[2]) || tuple(op[2], 5) && op[2][0] === 'closure-choice' && own.has(op[2][1]) && Number.isInteger(op[2][2]) &&
          op[2][2] >= 0 && op[2][2] <= 9999 && op[2].slice(3).every((id) => own.has(id)))
       assert(defaultCallable && tuple(op, 3) && own.has(op[1]) &&
         (factory || op[0] === 'hoist-default-callable' || op[1] === m.url + ':default') &&
@@ -458,6 +459,12 @@ function admit(envelope) {
           'Expected two visible linked closures for identity comparison')
         return
       }
+      if (namespaceGraph && v?.[0] === 'call-recursive') {
+        assert(tuple(v, 3) && own.has(v[1]) && cells.get(v[1]).factory === 'bounded-recursion' &&
+          boundedRecursiveArgument(v[2]), 'Invalid linked recursive argument')
+        callableRoutes.push({ module: url, instruction, cell: v[1], result: 'number' })
+        return
+      }
       if (namespaceGraph && ['call-default', 'call-namespace-default'].includes(v?.[0])) {
         assert(tuple(v, 2), 'Invalid linked bounded callable operation')
         const path = v[0] === 'call-namespace-default'
@@ -467,7 +474,7 @@ function admit(envelope) {
           id = namespaceRoute(url, id)
         }
         const cell = cells.get(id)
-        assert(cell?.callable && !cell.asyncClosure && cell.factory !== 'factory-create' && (path || visible.has(id) &&
+        assert(cell?.callable && !cell.asyncClosure && !['factory-create', 'bounded-recursion'].includes(cell.factory) && (path || visible.has(id) &&
           (own.has(id) ? id !== url + ':default' && (cell.callable === 'hoist-default-callable' || cell.factory === 'factory-call') :
             m.aliases.some(([, target]) => target === id))), 'Expected linked bounded callable')
         callableRoutes.push({ module: url, instruction, cell: id, result: 'number' })
@@ -834,6 +841,7 @@ function admit(envelope) {
     namespaceClosureArgumentUsed: namespaceGraph && [...cells.values()].some((cell) => cell.parameterizedClosure),
     namespaceAsyncClosureUsed: namespaceGraph && [...cells.values()].some((cell) => cell.factory === 'factory-create' && cell.literal.length === 4),
     namespaceMutableFactoryUsed: namespaceGraph && [...cells.values()].some((cell) => cell.factory === 'factory-create' && cell.literal.length >= 3),
+    namespaceRecursionUsed: namespaceGraph && [...cells.values()].some(cell => cell.factory === 'bounded-recursion'),
     namespaceNestedReplyUsed: namespaceGraph && [...cells.values()].some(cell => cell.literal?.[0] === 'factory-create' && cell.literal?.[2]?.[0] === 'nested-reply-call'),
     namespaceClosureChoiceUsed: namespaceGraph && [...cells.values()].some((cell) => cell.literal?.[0] === 'closure-choice'),
     namespaceFactoryUsed: namespaceGraph && [...cells.values()].some((cell) => cell.factory),
@@ -845,9 +853,9 @@ export function requiredLinkedEnvelopeCapability(envelope) {
   return capabilityFor(envelope.format, admission)
 }
 
-function capabilityFor(format, { imports, pauses, sccSize, namespaceJson, namespaceCallableUsed, namespaceCaptureUsed, namespaceFactoryUsed, namespaceMutableFactoryUsed, namespaceAsyncClosureUsed, parallelAsyncClosures, namespaceNestedReplyUsed, namespaceClosureChoiceUsed, namespaceClosureArgumentUsed, scalarReplyOwners, namespaceExpressionUsed, namespaceConditionalUsed, namespaceLocalProgramUsed, namespaceSuspendedLocalUsed, stagedClosure }) {
+function capabilityFor(format, { imports, pauses, sccSize, namespaceJson, namespaceCallableUsed, namespaceCaptureUsed, namespaceFactoryUsed, namespaceMutableFactoryUsed, namespaceAsyncClosureUsed, parallelAsyncClosures, namespaceRecursionUsed, namespaceNestedReplyUsed, namespaceClosureChoiceUsed, namespaceClosureArgumentUsed, scalarReplyOwners, namespaceExpressionUsed, namespaceConditionalUsed, namespaceLocalProgramUsed, namespaceSuspendedLocalUsed, stagedClosure }) {
   if (format === linkedNamespaceGraphFormat && (namespaceJson || namespaceCallableUsed)) {
-    return format + (namespaceNestedReplyUsed ? '+nested-reply-call' : '') + (namespaceClosureChoiceUsed ? '+owned-closure-choice' : '') + (namespaceJson ? '+closed-json' : '') + (namespaceMutableFactoryUsed ? '+mutable-parameter-factory' + (pauses ? '+capture-checkpoint' : '') + (namespaceAsyncClosureUsed ? '+async-closure' + (parallelAsyncClosures ? '+parallel-owned' : '') + (namespaceClosureArgumentUsed ? '+scalar-call-frame' : '') + (scalarReplyOwners.size ? '+scalar-fixture-reply' : '') + (namespaceExpressionUsed ? '+numeric-expression' : '') + (namespaceConditionalUsed ? '+conditional-expression' : '') + (namespaceLocalProgramUsed ? '+scoped-local-program' : '') + (namespaceSuspendedLocalUsed ? '+retained-local' : '') + (stagedClosure ? '+sequential-closure' + (stagedClosure.catcher ? '+owned-catch' + (stagedClosure.nestedHandlers ? '+nested-handlers' + (stagedClosure.nestedFinally ? '+outer-finally' : '') : stagedClosure.handledFinally ? '+owned-finally-join' : '') : stagedClosure.cleanup ? '+owned-finally' + (stagedClosure.cleanupReturn ? '+pending-return' : '') + (stagedClosure.sourceThrows ? '+source-throw' : '') : stagedClosure.loop ? '+bounded-loop' + (stagedClosure.loopFinally ? '+loop-finally' : stagedClosure.controlled ? '+loop-control' : '') : stagedClosure.retainedCallable ? '+retained-reply-call' : stagedClosure.joins ? '+site-join' : stagedClosure.stages > 2 ? '+three-stages' : '') + (stagedClosure.branch ? '+guarded-await' : '') : '') : '') : namespaceFactoryUsed ? '+parameter-factory' : namespaceCaptureUsed ? '+lexical-callable' : namespaceCallableUsed ? '+literal-callable' : '')
+    return format + (namespaceRecursionUsed ? '+bounded-recursion' : '') + (namespaceNestedReplyUsed ? '+nested-reply-call' : '') + (namespaceClosureChoiceUsed ? '+owned-closure-choice' : '') + (namespaceJson ? '+closed-json' : '') + (namespaceMutableFactoryUsed ? '+mutable-parameter-factory' + (pauses ? '+capture-checkpoint' : '') + (namespaceAsyncClosureUsed ? '+async-closure' + (parallelAsyncClosures ? '+parallel-owned' : '') + (namespaceClosureArgumentUsed ? '+scalar-call-frame' : '') + (scalarReplyOwners.size ? '+scalar-fixture-reply' : '') + (namespaceExpressionUsed ? '+numeric-expression' : '') + (namespaceConditionalUsed ? '+conditional-expression' : '') + (namespaceLocalProgramUsed ? '+scoped-local-program' : '') + (namespaceSuspendedLocalUsed ? '+retained-local' : '') + (stagedClosure ? '+sequential-closure' + (stagedClosure.catcher ? '+owned-catch' + (stagedClosure.nestedHandlers ? '+nested-handlers' + (stagedClosure.nestedFinally ? '+outer-finally' : '') : stagedClosure.handledFinally ? '+owned-finally-join' : '') : stagedClosure.cleanup ? '+owned-finally' + (stagedClosure.cleanupReturn ? '+pending-return' : '') + (stagedClosure.sourceThrows ? '+source-throw' : '') : stagedClosure.loop ? '+bounded-loop' + (stagedClosure.loopFinally ? '+loop-finally' : stagedClosure.controlled ? '+loop-control' : '') : stagedClosure.retainedCallable ? '+retained-reply-call' : stagedClosure.joins ? '+site-join' : stagedClosure.stages > 2 ? '+three-stages' : '') + (stagedClosure.branch ? '+guarded-await' : '') : '') : '') : namespaceFactoryUsed ? '+parameter-factory' : namespaceCaptureUsed ? '+lexical-callable' : namespaceCallableUsed ? '+literal-callable' : '')
   }
   if (format === linkedNamespaceGraphFormat || format === linkedNamespaceAsyncFormat || format === linkedNamespaceCallableFormat || format === linkedUnicodeNamespaceExportsFormat || format === linkedQuotedNamespaceExportsFormat || format === linkedNamespaceExportsFormat || format === linkedDefaultCallableFormat || format === linkedDynamicBlockedFormat || format === linkedJsonHostFormat || format === linkedImportMetaFormat || format === linkedDynamicBranchFormat || format === linkedDynamicJoinFormat || format === linkedDynamicCatchFormat || format === linkedSyncOpenFormat || Object.hasOwn(chordModes, format)) return format
   if (sccSize >= 4) return linkedEnvelopeBoundedRingCapability
@@ -953,11 +961,17 @@ export function createLinkedModuleStepper(envelope, options = undefined) {
         { activation, delta: factory.delta, origin, factory: operand[1], awaitedOutcome: factory.awaitedOutcome }
       if (factory.delta !== undefined && activationInspections) activationInspections.set(origin, body)
     } else if (operand?.[0] === 'closure-choice') body = { choice: operand.slice(1) }
+    else if (isBoundedRecursiveBody(operand)) body = { recursion: operand, origin }
     else body = operand?.[0] === 'capture' ? { capture: operand[1] } : { literal: operand }
     return registerCallable(body)
   }
   function invokeCallable(callable, caller, resuming = false, argument, fulfilled = true, reply, frame, skipEffect = false, continuationJob) {
     const body = resolveCallable(callable, resuming ? 'async' : 'sync')
+    if (body.recursion) {
+      const { result, events } = runBoundedRecursiveCall(body.recursion, argument)
+      signals.push({ kind: 'bounded-recursive-call', module: caller, closure: body.origin, events })
+      return result
+    }
     if (body.choice) {
       const [selector, threshold, left, right] = body.choice
       return invokeCallable(read(read(selector) < threshold ? left : right), caller)
@@ -1062,6 +1076,7 @@ export function createLinkedModuleStepper(envelope, options = undefined) {
     if (kind === 'namespace-path') return namespaceValue(url, value)
     if (kind === 'namespace-identical') return namespaceValue(url, value) === namespaceValue(url, property)
     if (kind === 'closure-identical') return read(value) === read(property)
+    if (kind === 'call-recursive') return invokeCallable(read(value), url, false, property)
     if (kind === 'call-default') return invokeCallable(read(value), url)
     if (kind === 'json-count') return namespaceJson.count(url, value)
     if (kind === 'json-host-scalar') return jsonHost.readObservation(value)

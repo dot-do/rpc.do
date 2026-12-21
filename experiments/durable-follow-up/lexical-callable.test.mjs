@@ -1387,3 +1387,31 @@ test('a fresh nested callable survives the next owned await without escaping its
     assert.equal(terminalBody.after.asyncClosureFrames[0].nested, undefined)
   }
 })
+
+test('bounded recursive calls preserve frames, operand order and fresh arguments', () => {
+  const files = new URL('./lexical-callable-fixtures/recursive/', import.meta.url)
+  const entry = './entry.mjs'
+  const sources = Object.fromEntries(['entry', 'side'].map(name => ['./' + name + '.mjs',
+    readFileSync(new URL(name + '.mjs', files), 'utf8')]))
+  const paired = compileNamespaceSourceMapping(sources, entry), { envelope } = paired
+  const manifest = verifyNamespaceSourceMapping(sources, entry, paired)
+  assert.match(manifest.capability, /\+bounded-recursion\+/)
+  const options = { exportRead: { module: entry, export: 'latest', type: 'number', cell: entry + ':latest' } }
+  const machine = createLinkedModuleStepper(envelope, options), records = []
+  for (let rec; (rec = machine.step());) records.push(rec)
+  const result = machine.result(), native = JSON.parse(execFileSync('node', ['--max-old-space-size=32',
+    fileURLToPath(new URL('native.mjs', files))],
+  { timeout: 2000, maxBuffer: 8192, env: { PATH: process.env.PATH } }))
+  assert.deepEqual({ latest: result.output.value, trace: result.trace.map(([, value]) => value) }, native)
+  const calls = records.flatMap(({ signals }) => signals.filter(({ kind }) => kind === 'bounded-recursive-call'))
+  assert.deepEqual(calls.map(({ closure }) => closure), [entry + ':left', entry + ':right', entry + ':right'])
+  assert.deepEqual(calls[0].events, [['enter', 3], ['literal', 3, 3], ['enter', 2], ['literal', 2, 3],
+    ['enter', 1], ['literal', 1, 3], ['enter', 0], ['return', 0, 2], ['return', 1, 5], ['return', 2, 8], ['return', 3, 11]])
+  assert.deepEqual(calls[1].events, [['enter', 1], ['enter', 0], ['return', 0, 5], ['literal', 1, 2], ['return', 1, 7]])
+  for (const [find, replace] of [['left(3)', 'left(4)'], ['left(n - 1)', 'left(n - 0)']]) {
+    assert.throws(() => compileNamespaceSourceMapping({ ...sources, [entry]: sources[entry].replace(find, replace) }, entry), /bounded named recursive call|unit recursive decrease/)
+  }
+  const forged = structuredClone(envelope)
+  forged.modules.find(({ url }) => url === entry).steps.find(op => op[1]?.[0] === 'call-recursive')[1][2] = 4
+  assert.throws(() => createLinkedModuleStepper(forged, options), /Invalid linked recursive argument/)
+})

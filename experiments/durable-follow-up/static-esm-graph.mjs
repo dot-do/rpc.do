@@ -1,3 +1,4 @@
+import { isBoundedRecursiveBody, boundedRecursiveArgument } from './bounded-recursion.mjs'
 import { isClosureDelta, closureArgumentName, closureNumber, closureStageBindings } from './closure-transition.mjs'
 import { jsonModuleId, hasExactJsonAttribute, linkedJsonNamespacePolicy, prepareNamespaceJsonHost } from './json-import.mjs'
 import { createImportMetaRegistry } from './import-meta.mjs'
@@ -409,6 +410,10 @@ function value(node, namespaces = false, dynamic = false, namespaceExports = fal
     return ['json-count', node.expression.text]
   }
   if (boundedCall && ts.isCallExpression(node)) {
+    if (!node.questionDotToken && !node.typeArguments && ts.isIdentifier(node.expression) &&
+        node.arguments.length === 1 && ts.isNumericLiteral(node.arguments[0])) {
+      return ['call-recursive', id(node.expression), value(node.arguments[0])[1]]
+    }
     check(!node.questionDotToken && !node.typeArguments && node.arguments.length === 0, 'Expected bounded direct nullary call')
     return ts.isIdentifier(node.expression) ? ['call-default', id(node.expression)] :
       ['call-namespace-default', namespacePath(node.expression, quoted)]
@@ -550,8 +555,8 @@ export function compileStaticGraph(sources, entry, { asyncDag = false, reexports
           const kind = op[0] === 'async-closure-write' ? 'async-closure-call' : op[0] === 'pause' ? 'await' : operand?.[0] === 'json-count' ? 'json-read' :
             op[0] === 'write-default-callable' ? 'callable-write' :
             op[0] === 'eval-default-callable' && Array.isArray(op[1]) ?
-              ({ capture: 'callable-capture', 'factory-create': 'factory-create', 'factory-call': 'factory-call', 'closure-choice': 'closure-choice' })[op[1][0]] :
-            ['call-default', 'call-namespace-default'].includes(operand?.[0]) ? 'callable-call' : null
+              ({ capture: 'callable-capture', 'factory-create': 'factory-create', 'factory-call': 'factory-call', 'closure-choice': 'closure-choice', 'bounded-recursion': 'bounded-recursion' })[op[1][0]] :
+            ['call-default', 'call-namespace-default', 'call-recursive'].includes(operand?.[0]) ? 'callable-call' : null
           if (kind) reportedSourceSites.push({ ...coordinates(stmt, statement), kind, instruction: steps.length })
         }
         steps.push(op)
@@ -713,6 +718,29 @@ export function compileStaticGraph(sources, entry, { asyncDag = false, reexports
               ts.isStringLiteral(call.arguments[0]) && path(call.arguments[0].text), 'Expected entry-local literal bundle import')
             emit([dynamic === 'caught' || dynamic === 'branches' ? 'dynamic-import-catch' : 'dynamic-import', n, call.arguments[0].text])
           } else {
+            if (namespaceGraph && lexical === ts.NodeFlags.Const && ts.isArrowFunction(initializer) &&
+                ts.isConditionalExpression(initializer.body) && initializer.parameters.length === 1) {
+              const parameter = initializer.parameters[0], expr = initializer.body, cond = expr.condition, tail = expr.whenFalse
+              check(!initializer.modifiers?.length && !initializer.type && !initializer.typeParameters &&
+                !parameter.dotDotDotToken && !parameter.initializer && !parameter.type && !parameter.questionToken &&
+                !parameter.modifiers?.length && ts.isIdentifier(parameter.name) && parameter.name.text !== n && ts.isBinaryExpression(cond) &&
+                cond.operatorToken.kind === ts.SyntaxKind.EqualsEqualsEqualsToken &&
+                ts.isIdentifier(cond.left) && cond.left.text === parameter.name.text && ts.isNumericLiteral(cond.right) &&
+                Number(cond.right.text) === 0 && ts.isNumericLiteral(expr.whenTrue) &&
+                ts.isBinaryExpression(tail) && tail.operatorToken.kind === ts.SyntaxKind.PlusToken, 'Expected bounded recursive callable')
+              const before = ts.isNumericLiteral(tail.left), increment = before ? tail.left : tail.right
+              const recur = before ? tail.right : tail.left
+              check(ts.isNumericLiteral(increment) && ts.isCallExpression(recur) && !recur.questionDotToken && !recur.typeArguments &&
+                ts.isIdentifier(recur.expression) && recur.expression.text === n && recur.arguments.length === 1, 'Expected named recursive self call')
+              const decrease = recur.arguments[0]
+              check(ts.isBinaryExpression(decrease) && decrease.operatorToken.kind === ts.SyntaxKind.MinusToken &&
+                ts.isIdentifier(decrease.left) && decrease.left.text === parameter.name.text &&
+                ts.isNumericLiteral(decrease.right) && Number(decrease.right.text) === 1, 'Expected unit recursive decrease')
+              bindings.push([n, false, modifiers.length !== 0])
+              emit(['eval-default-callable', ['bounded-recursion', value(expr.whenTrue)[1], value(increment)[1],
+                before ? 'before' : 'after'], n])
+              continue
+            }
             if (namespaceGraph && lexical === ts.NodeFlags.Const && ts.isArrowFunction(initializer) &&
                 ts.isCallExpression(initializer.body) && ts.isParenthesizedExpression(initializer.body.expression) &&
                 ts.isConditionalExpression(initializer.body.expression.expression)) {
@@ -1074,9 +1102,9 @@ function link(plan) {
           (!['cleanup-local-program', 'return-cleanup-program'].includes(step[1][2]?.[0]) || step[1][3] === 1 && step[1][2][6][1] !== step[1][1]) && (!['catch-return-program', 'catch-finally-program', 'nested-handler-program', 'nested-finally-program'].includes(step[1][2]?.[0]) ||
           step[1][3] === 1 && step[1][2][6][1] !== step[1][1] && (step[1][2][0] === 'nested-finally-program' || step[1][2][6][2] !== step[1][1]) && step[1][2]?.[7]?.[1] !== step[1][1]))) && step[1][0] === 'factory-create' && name(step[1][1]) ||
          tuple(step[1], 3) && step[1][0] === 'factory-call' && name(step[1][1]) && number(step[1][2]) ||
-         tuple(step[1], 5) && step[1][0] === 'closure-choice' && name(step[1][1]) && number(step[1][2]) && step[1].slice(3).every(name))
+         step[0] === 'eval-default-callable' && isBoundedRecursiveBody(step[1]) || tuple(step[1], 5) && step[1][0] === 'closure-choice' && name(step[1][1]) && number(step[1][2]) && step[1].slice(3).every(name))
       check((factory || (named || tuple(step, 2)) && (number(step[1]) || capture)) && def && !def.callable &&
-        (factory ? !def.mutable && (step[1][0] !== 'factory-create' || !def.exported) : named ? !def.exported && bounded(m.exports) && m.exports.some((item) =>
+        (factory ? !def.mutable && (!['factory-create', 'bounded-recursion'].includes(step[1][0]) || !def.exported) : named ? !def.exported && bounded(m.exports) && m.exports.some((item) =>
           tuple(item, 3) && item[0] === 'local' && item[1] === 'default' && item[2] === target) : def.exported && !def.mutable),
         'Invalid defining callable declaration')
       def.callable = step[0]
@@ -1252,13 +1280,18 @@ function link(plan) {
           'Expected two linked closures for identity comparison')
         return
       }
+      if (namespaceGraph && v?.[0] === 'call-recursive') {
+        check(tuple(v, 3) && local.get(v[1])?.own && local.get(v[1]).cell.factory === 'bounded-recursion' &&
+          boundedRecursiveArgument(v[2]), 'Expected bounded named recursive call')
+        return
+      }
       if (namespaceGraph && ['call-default', 'call-namespace-default'].includes(v?.[0])) {
         check(tuple(v, 2), 'Invalid bounded callable operation')
         if (v[0] === 'call-namespace-default') {
-          check(Array.isArray(v[1]) && v[1].length >= 2 && resolvePath(v[1], owner).callable && resolvePath(v[1], owner).factory !== 'factory-create' && !resolvePath(v[1], owner).asyncClosure, 'Expected bounded callable through namespace')
+          check(Array.isArray(v[1]) && v[1].length >= 2 && resolvePath(v[1], owner).callable && resolvePath(v[1], owner).factory !== 'factory-create' && resolvePath(v[1], owner).factory !== 'bounded-recursion' && !resolvePath(v[1], owner).asyncClosure, 'Expected bounded callable through namespace')
         } else {
           const binding = local.get(v[1])
-          check(name(v[1]) && binding?.cell.callable && (!binding.own || binding.cell.callable === 'hoist-default-callable' || binding.cell.factory === 'factory-call') && binding.cell.factory !== 'factory-create' && !binding.cell.asyncClosure,
+          check(name(v[1]) && binding?.cell.callable && (!binding.own || binding.cell.callable === 'hoist-default-callable' || binding.cell.factory === 'factory-call') && !['factory-create', 'bounded-recursion'].includes(binding.cell.factory) && !binding.cell.asyncClosure,
             'Expected a local declaration or imported default callable')
         }
         return
@@ -1751,6 +1784,7 @@ export function describeLinkedModuleOverlap(plan, { syncOpen = false } = {}) {
         if (kind === 'namespace-identical') return [kind, [...x], [...member]]
         if (kind === 'closure-identical') return nsSources.has(x) ?
           ['namespace-identical', [x], [member]] : [kind, ids.get(local.get(x).cell), ids.get(local.get(member).cell)]
+        if (kind === 'call-recursive') return [kind, ids.get(local.get(x).cell), member]
         if (kind === 'call-default') return [kind, ids.get(local.get(x).cell)]
         if (kind === 'import-meta-url' || kind === 'import-meta-same') return [kind]
         if (kind === 'number') return ['number', x]
