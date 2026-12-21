@@ -375,3 +375,29 @@ test('inherited Set distinguishes writable shadow, locked data, and setter recei
  assert.throws(()=>lowerInheritedSet(source.replace('this.own=n+this.data','proto.own=n+this.data')),/Outside/)
  assert.throws(()=>runInheritedSet({...artifact,parent:0}),/Outside/)
 })
+
+test('two-hop lookup separates a getter receiver from its starting object',async()=>{
+ const {lowerReflectGet,runReflectGet}=await import('./portable-accessor.mjs')
+ const source=`export function run(){
+   const base={data:2,get view(){return this.data;}};
+   const mid=Object.create(base);
+   mid.data=5;
+   const leaf=Object.create(mid);
+   const other={data:9};
+   const before=[leaf.view,Reflect.get(leaf,'view',other),Reflect.get(leaf,'data',other)];
+   leaf.data=7;
+   return [before,leaf.view,mid.view,base.view,Object.keys(leaf),Object.keys(mid)];
+ }`
+ const base={data:2,get view(){return this.data}}
+ const mid=Object.create(base)
+ mid.data=5
+ const leaf=Object.create(mid)
+ const other={data:9}
+ const before=[leaf.view,Reflect.get(leaf,'view',other),Reflect.get(leaf,'data',other)]
+ leaf.data=7
+ const artifact=JSON.parse(JSON.stringify(lowerReflectGet(source)))
+ assert.deepEqual(runReflectGet(artifact),[before,leaf.view,mid.view,base.view,Object.keys(leaf),Object.keys(mid)])
+ assert.deepEqual(runReflectGet(lowerReflectGet(source.replace('other={data:9}','other={data:0}')))[0],[5,0,5])
+ assert.throws(()=>lowerReflectGet(source.replace("Reflect.get(leaf,'view',other)","Reflect.get(leaf,'view',base)")),/Outside/)
+ assert.throws(()=>runReflectGet({...artifact,receiver:'host'}),/Outside/)
+})
