@@ -1588,3 +1588,16 @@ its observed binding changes. This is not an internal await or a
 general async-function executor; arbitrary bodies/parameters, objects
 escaping, host callbacks, external receipts, and race timing for this
 new seed type remain outside the contract.
+
+A private async seed can also enclose its return in one source-authored
+`try/catch`. A bare `return ownedThenable` leaves that catch behind before
+adoption. With `return await ownedThenable`, the model retains a live
+slot-owned catch until a separate await continuation consumes the inner
+outcome. A rejecting then method or synchronous Get rejects the temporary
+promise, causing that later continuation to enter the local catch; a
+fulfillment still incurs the distinct continuation without entering the
+handler. The catch body can make one owned observation and return the
+bounded numeric reason plus a literal. Snapshot catch inspection contains
+only slot/phase, not a resumable authority or callback. No finally,
+programmatic handler/receiver escape, or general async interpreter is
+admitted by this particular return form.

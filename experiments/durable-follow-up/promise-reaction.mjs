@@ -90,6 +90,7 @@ export function validComputedAll(inputs, allowFinally=false, allowExecutor=false
         !Array.from(stages).every(pair=>Array.isArray(pair)&&pair.length===2&&Array.from(pair).every(validComputedHandler)||
           allowFinally&&isComputedFinallyStage(pair))||stages.filter(isComputedFinallyStage).length>1)return false
     let [ok,value]=computedInitialOutcome(input)
+    if(!boundedPromiseInteger(value))return false
     for(const handlers of stages){
       [ok,value]=reduceComputedStage(ok,value,handlers)
       if(!boundedPromiseInteger(value))return false

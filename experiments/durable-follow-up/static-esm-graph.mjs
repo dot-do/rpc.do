@@ -265,13 +265,29 @@ function lowerComputedAsyncReturn(call){
   check(!call.questionDotToken&&!call.typeArguments&&call.arguments.length===0&&arrow.parameters.length===0&&
     !arrow.type&&!arrow.typeParameters?.length&&ts.isBlock(arrow.body),'Expected private nullary async function')
   const body=arrow.body.statements,last=body.at(-1)
-  check(last&&ts.isReturnStatement(last)&&last.expression&&ts.isObjectLiteralExpression(last.expression),
-    'Expected an actual returned owned thenable')
+  let returned=last,handler
+  if(last&&ts.isTryStatement(last)){
+    check(last.tryBlock.statements.length===1&&last.catchClause&&!last.finallyBlock,'Expected a single private async return and catch')
+    returned=last.tryBlock.statements[0]
+    const catcher=last.catchClause, param=catcher.variableDeclaration
+    check(param&&ts.isIdentifier(param.name)&&!param.type&&!param.initializer&&param.name.text!=='observe'&&
+      catcher.block.statements.length===2,'Expected one scoped async rejection binding')
+    const [mark,recovery]=catcher.block.statements,[,marker]=ownedThenCall(mark,['observe'])
+    check(ts.isReturnStatement(recovery)&&recovery.expression&&ts.isBinaryExpression(recovery.expression)&&
+      recovery.expression.operatorToken.kind===ts.SyntaxKind.PlusToken&&ts.isIdentifier(recovery.expression.left)&&
+      recovery.expression.left.text===param.name.text&&ts.isNumericLiteral(recovery.expression.right),
+      'Expected bounded caught scalar plus literal')
+    const awaits=ts.isReturnStatement(returned)&&returned.expression&&ts.isAwaitExpression(returned.expression)
+    handler=['catch',awaits?'return-await':'return',marker,Number(recovery.expression.right.text)]
+  }
+  const expression=returned&&ts.isReturnStatement(returned)?returned.expression:null
+  const object=expression&&handler?.[1]==='return-await'?expression.expression:expression
+  check(object&&ts.isObjectLiteralExpression(object),'Expected an actual returned owned thenable')
   const prefix=body.slice(0,-1).map(stmt=>{
     const [,value]=ownedThenCall(stmt,['observe'])
     return value
   })
-  const plan=[prefix,lowerOwnedThenableObject(last.expression,true,false,false,true)]
+  const plan=[prefix,lowerOwnedThenableObject(object,true,false,false,true),...(handler?[handler]:[])]
   check(validOwnedAsyncReturn(plan),'Invalid bounded private async return')
   return plan
 }

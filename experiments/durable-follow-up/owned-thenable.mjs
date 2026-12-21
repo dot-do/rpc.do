@@ -1,3 +1,4 @@
+import { returnCompletion, throwCompletion, selectCatchValue } from './language-completion.mjs'
 import { ownedExpressionValue, reduceOwnedMemberCall } from './owned-member-call.mjs'
 
 import { readResolvedOwnedDescriptor } from './owned-ordinary-get.mjs'
@@ -108,13 +109,29 @@ export function runOwnedPromiseExecutor(body,observe){
   return resolver.result()
 }
 
-export const validOwnedAsyncReturn=plan=>pair(plan)&&Array.isArray(plan[0])&&plan[0].length<=3&&
-  Array.from(plan[0]).every(integer)&&validOwnedThenable(plan[1],true)&&ownedThenableKind(plan[1])!=='noncallable'
-export function ownedAsyncReturnInitialOutcome([,thenable]){
+const validOwnedAsyncCatch=handler=>Array.isArray(handler)&&handler.length===4&&handler[0]==='catch'&&
+  ['return','return-await'].includes(handler[1])&&integer(handler[2])&&integer(handler[3])
+export const validOwnedAsyncReturn=plan=>Array.isArray(plan)&&[2,3].includes(plan.length)&&Array.isArray(plan[0])&&plan[0].length<=3&&
+  Array.from(plan[0]).every(integer)&&validOwnedThenable(plan[1],true)&&ownedThenableKind(plan[1])!=='noncallable'&&
+  (plan.length===2||validOwnedAsyncCatch(plan[2]))
+export const ownedAsyncCatchFrame=plan=>plan[2]?.[1]==='return-await'?plan[2]:null
+function ownedAsyncThenableOutcome(thenable){
   const [receiver,slot]=thenable,accessor=ownedThenableKind(thenable)==='accessor'
   if(accessor&&slot[1].at(-1)[0]==='throw')return [false,slot[1].at(-1)[1]]
   const [tag,value]=(accessor?slot[1].at(-1)[1]:slot).find(([name])=>name!=='observe')
   return [tag==='resolve',value==='this-value'?receiver:value]
+}
+export function ownedAsyncReturnInitialOutcome(plan){
+  const [fulfilled,value]=ownedAsyncThenableOutcome(plan[1]),handler=ownedAsyncCatchFrame(plan)
+  return !fulfilled&&handler?[true,value+handler[3]]:[fulfilled,value]
+}
+export function resumeOwnedAsyncCatch(handler,fulfilled,scalar,observe){
+  if(!validOwnedAsyncCatch(handler)||handler[1]!=='return-await')throw Error('Invalid owned async return frame')
+  const completion=fulfilled?returnCompletion(scalar):throwCompletion({value:scalar})
+  const caught=selectCatchValue(completion,c=>c.kind==='throw')
+  if(!caught)return {fulfilled,scalar}
+  observe(handler[2])
+  return {fulfilled:true,scalar:caught.value+handler[3]}
 }
 export function runOwnedAsyncReturn(plan,observe,onReturn){
   if(!validOwnedAsyncReturn(plan))throw Error('Invalid private async return')

@@ -688,3 +688,45 @@ test('private async function returns owned thenable: synchronous Get, queued cal
     }
   }finally{globalThis.fetch=saved}
 })
+
+test('return await keeps local async catch alive; bare return adopts after leaving it',async()=>{
+  const base=new URL('./lexical-callable-fixtures/computed-return-await/',import.meta.url),entry='./entry.mjs'
+  const compile=source=>lowerLinkedModuleEnvelope(compileStaticGraph(source,entry,{asyncDag:'computed-aggregate-dag'}))
+  const port={exportRead:{module:entry,export:'latest',type:'number',cell:entry+':latest'}}
+  class Endpoint extends RpcTarget {run(request,options){return runLinkedModuleDispatch(request,options)}}
+  const saved=globalThis.fetch
+  globalThis.fetch=(url,init)=>{
+    assert.equal(String(url),'https://fixture.invalid/computed-return-await')
+    return newHttpBatchRpcResponse(new Request(url,init),new Endpoint())
+  }
+  try{
+    for(const [fixture,value] of [['bare',42],['awaited',44],['bareful',8],['awaitful',8],['getter',48]]){
+      const source=Object.fromEntries(['entry','owner','sibling'].map(id=>['./'+id+'.mjs',readFileSync(new URL(fixture+'/'+id+'.mjs',base),'utf8')]))
+      const envelope=compile(source),descriptor=describeLinkedModuleCapability(envelope)
+      const machine=createLinkedModuleStepper(envelope,port),steps=[]
+      for(let step;(step=machine.step());)steps.push(step)
+      const result=machine.result(),awaited=!fixture.startsWith('bare')
+      assert.deepEqual(steps[0].signals.map(s=>s.value.value),[1,3,5,2])
+      assert.equal(steps.filter(r=>r.job.kind==='computed-async-return-adopt').length,fixture==='getter'?0:1)
+      const resumes=steps.filter(r=>r.job.kind==='computed-async-return-resume')
+      assert.equal(resumes.length,awaited?1:0)
+      assert.deepEqual(steps[0].after.records.find(r=>r.id==='./owner.mjs').computedAsyncCatch,
+        awaited?[{inputIndex:0,phase:'await-return'}]:undefined)
+      if(awaited){
+        assert.equal(resumes[0].after.records.find(r=>r.id==='./owner.mjs').computedAsyncCatch,undefined)
+        assert.equal(resumes[0].after.cells.find(c=>c.id==='./owner.mjs:result').contents.kind,'uninitialized')
+        assert.deepEqual(resumes[0].signals.map(s=>s.value.value),fixture==='awaitful'?[]:[14])
+      }
+      assert.equal(result.trace.filter(([,v])=>v===14).length,['awaited','getter'].includes(fixture)?1:0)
+      const native=JSON.parse(execFileSync('node',['--max-old-space-size=32',fileURLToPath(new URL('native.mjs',base)),fixture],
+        {timeout:2000,maxBuffer:8192,env:{PATH:process.env.PATH}}))
+      assert.deepEqual({trace:result.trace.map(([,v])=>v),latest:result.output.value},native)
+      assert.equal(result.output.value,value)
+      assert.deepEqual(await RPC(http('https://fixture.invalid/computed-return-await')).run({descriptor,envelope},port),result)
+      assert.deepEqual(replayLinkedModulePrefix(envelope,{format:linkedReplayWitnessFormat,envelope,
+        prefix:JSON.parse(JSON.stringify(steps))},port).result,result)
+      assert.throws(()=>compile({...source,'./owner.mjs':source['./owner.mjs'].replace('error + 1','other + 1')}),
+        /Expected bounded caught scalar plus literal/)
+    }
+  }finally{globalThis.fetch=saved}
+})
