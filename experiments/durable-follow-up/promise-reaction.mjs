@@ -1,3 +1,4 @@
+import { validOwnedThenable, ownedThenableRejection } from './owned-thenable.mjs'
 export const boundedPromiseInteger = (n) => Number.isInteger(n) && n >= 0 && n <= 9999
 
 // A transportable recipe, not a callable reference.
@@ -60,17 +61,17 @@ export function transitionIntrinsicPromiseJob({ kind, fulfilled, scalar, handler
 // Derive a transport-neutral readiness shape from bounded static
 // dependencies and admitted Promise chain instructions. This does not run
 // the modules, predict job ordering, or accept a sender's ready set.
-export function describeIntrinsicDependencyGraph(entry, modules, { closedPair = false } = {}) {
+export function describeIntrinsicDependencyGraph(entry, modules, { closedPair = false, ownedThenable = false } = {}) {
   if (!Array.isArray(modules) || modules.length < 3 || modules.length > 5) return null
   const byId = new Map(modules.map(m => [m?.url, m]))
   if (byId.size !== modules.length || !byId.has(entry)) return null
   const owners = [], initiallyReady = [], active = new Set(), waits = new Map()
-  let edges = 0, rejections = 0
+  let edges = 0, rejections = 0, thenableCount = 0
   for (const m of modules) {
     if (typeof m?.url !== 'string' || !Array.isArray(m.requests) || m.requests.length > 3 ||
         new Set(m.requests).size !== m.requests.length || m.requests.some(dep => !byId.has(dep)) ||
         !Array.isArray(m.steps) || m.steps.length > 16 ||
-        Array.from(m.steps).some(op => !Array.isArray(op) || !['observe', 'init', 'write', 'promise-chain-await'].includes(op[0]))) return null
+        Array.from(m.steps).some(op => !Array.isArray(op) || !['observe', 'init', 'write', 'promise-chain-await'].includes(op[0]) && !(ownedThenable && op[0]==='promise-owned-thenable-await'))) return null
     edges += m.requests.length
   }
   if (edges > 8 || modules.some(m => m.requests.includes(m.url))) return null
@@ -108,15 +109,21 @@ export function describeIntrinsicDependencyGraph(entry, modules, { closedPair = 
       if (pending === null) return null
       dependsOnAsync ||= pending || Boolean(component?.includes(dep) && !internal)
     }
-    const chains = steps.filter(op => op[0] === 'promise-chain-await')
+    const chains = steps.filter(op => op[0] === 'promise-chain-await'||op[0]==='promise-owned-thenable-await')
     if (chains.length > 1) return null
     if (chains.length) {
       const [op] = chains, [, fulfilled, seed, stages] = op
-      if (op.length !== 4 || typeof fulfilled !== 'boolean' || !boundedPromiseInteger(seed) ||
-          !isBoundedScalarChain(stages) && !isAdoptingScalarChain(stages, true)) return null
-      let outcome = fulfilled, value = seed
-      for (const [yes, no] of stages) [outcome, value] = runScalarReaction(outcome, value, yes, no)
-      if (!outcome) rejections++
+      if(op[0]==='promise-owned-thenable-await'){
+        if(op.length!==3||!validOwnedThenable(seed))return null
+        thenableCount++
+        if(ownedThenableRejection(seed))rejections++
+      }else{
+        if (op.length !== 4 || typeof fulfilled !== 'boolean' || !boundedPromiseInteger(seed) ||
+            !isBoundedScalarChain(stages) && !isAdoptingScalarChain(stages, true)) return null
+        let outcome = fulfilled, value = seed
+        for (const [yes, no] of stages) [outcome, value] = runScalarReaction(outcome, value, yes, no)
+        if (!outcome) rejections++
+      }
       owners.push(url)
       if (!dependsOnAsync) initiallyReady.push(url)
     }
@@ -126,7 +133,7 @@ export function describeIntrinsicDependencyGraph(entry, modules, { closedPair = 
     return asynchronous
   }
   if (visit(entry) !== true || waits.size !== byId.size || owners.length !== 2 ||
-      owners.includes(entry) || initiallyReady.length === 0) return null
+      owners.includes(entry) || initiallyReady.length === 0 || ownedThenable && thenableCount!==1) return null
   const inside = closedPair ? owners.filter(url => component.includes(url)) : []
   if (closedPair && (inside.length !== 1 || !initiallyReady.includes(inside[0]))) return null
   return { owners, initiallyReady, terminalRejections: rejections,

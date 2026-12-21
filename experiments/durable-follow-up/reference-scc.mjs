@@ -1,3 +1,4 @@
+import { validOwnedThenable, captureOwnedThenable, invokeOwnedThenable } from './owned-thenable.mjs'
 import { reduceSettledAggregate, reducePendingAggregate, pendingAggregateSpec, pendingGroupSites, settledAggregateMode } from './settled-aggregate.mjs'
 import { boundedPromiseInteger, isScalarReaction, isBoundedScalarChain, isAdoptingScalarChain, isScalarFinalizer, isTwoSettledScalarInputs, transitionIntrinsicPromiseJob } from './promise-reaction.mjs'
 
@@ -53,6 +54,11 @@ export function createSccTransitionStepper(entry, records, execute, splitReactio
         awaits++
         continue
       }
+      if(Array.isArray(op)&&op[0]==='promise-owned-thenable-await'&&op.length===3&&execute&&splitReactions&&
+          !manualReplies&&validOwnedThenable(op[1])&&Number.isInteger(op[2])&&op[2]>=0&&op[2]<body.length){
+        awaits++
+        continue
+      }
       if (Array.isArray(op) && op[0] === 'promise-finally-await' && op.length === 4 &&
         splitReactions && !manualReplies && typeof op[1] === 'boolean' && boundedPromiseInteger(op[2]) &&
         isScalarFinalizer(op[3])) {
@@ -94,7 +100,7 @@ export function createSccTransitionStepper(entry, records, execute, splitReactio
       if (op[0] === 'await' && typeof op[1] === 'boolean') awaits++
       else if (!(execute && op[0] === 'step' && Number.isSafeInteger(op[1])) && !(op[0] === 'observe' && Number.isSafeInteger(op[1]))) throw Error('Invalid reference operation')
     }
-    map.set(id, { id, requests: [...requests], body: structuredClone(body), hasTla: body.some(([op]) => op === 'promise-bind-projection-await' || op === 'promise-bind-chain-await' || op === 'promise-bind-await' || op === 'pending-group-await' || op === 'promise-pending-bounded-await' || op === 'await' || op === 'promise-await' || op === 'promise-then-await' || op === 'promise-branch-await' || op === 'promise-chain-await' || op === 'promise-finally-await' || op === 'promise-all-await' || op === 'promise-race-await' || op === 'promise-all-settled-await' || op === 'promise-any-await' || op === 'promise-pending-race-await' || op === 'promise-pending-any-await' || op === 'promise-pending-all-await' || op === 'promise-pending-all-settled-await'),
+    map.set(id, { id, requests: [...requests], body: structuredClone(body), hasTla: body.some(([op]) => op === 'promise-bind-projection-await' || op === 'promise-bind-chain-await' || op === 'promise-bind-await' || op === 'pending-group-await' || op === 'promise-pending-bounded-await' || op === 'await' || op === 'promise-await' || op === 'promise-then-await' || op === 'promise-branch-await' || op === 'promise-chain-await' || op === 'promise-owned-thenable-await' || op === 'promise-finally-await' || op === 'promise-all-await' || op === 'promise-race-await' || op === 'promise-all-settled-await' || op === 'promise-any-await' || op === 'promise-pending-race-await' || op === 'promise-pending-any-await' || op === 'promise-pending-all-await' || op === 'promise-pending-all-settled-await'),
       phase: 'new', occurrences: 0,
       ...((groups.length || body.filter(pendingAggregateSpec).length === 2) ? { pendingSequence: [] } : {}), index: null, low: null, root: null, pending: 0, parents: [], order: null, pc: 0 })
   }
@@ -140,6 +146,11 @@ export function createSccTransitionStepper(entry, records, execute, splitReactio
         return
       } else if (op === 'promise-finally-await') {
         jobs.push([m, value, 'finally', undefined, scalar, increment])
+        return
+      } else if(op==='promise-owned-thenable-await'){
+        m.ownedThenReference=captureOwnedThenable(value)
+        transitions.push(['get-owned-then',m.id,m.pc-1])
+        jobs.push([m,true,'resolve-owned-thenable',undefined,undefined,scalar])
         return
       } else if (op === 'promise-chain-await') {
         jobs.push([m, value, 'then', undefined, scalar, undefined, increment[0], increment, 0])
@@ -257,7 +268,7 @@ export function createSccTransitionStepper(entry, records, execute, splitReactio
     kind, url: m.id, outcome, ...(manualReplies && kind === 'resume' ? { occurrence } : {}),
     ...(Array.isArray(scalar) ? { payload: structuredClone(scalar) } : scalar !== undefined ? { scalar: structuredClone(scalar) } : {}),
     ...(['aggregate-input', 'pending-input-reaction'].includes(kind) ? { inputIndex: increment } :
-      kind === 'resume' && increment !== undefined ? { bindingInstruction: increment } :
+      (kind === 'resume' || kind === 'resolve-owned-thenable') && increment !== undefined ? { bindingInstruction: increment } :
       increment !== undefined ? { increment: structuredClone(increment) } : {}),
     ...(kind === 'pending-input-reaction' ? { occurrence } : {}),
     ...(handlers ? { handlers: structuredClone(handlers) } : {}),
@@ -342,6 +353,13 @@ export function createSccTransitionStepper(entry, records, execute, splitReactio
         if (completion && m.aggregateBinding !== undefined) {
           jobs.push([m, completion.fulfilled, 'resume', ++m.occurrences, completion.payload, m.aggregateBinding])
         } else if (completion) downstream(completion.fulfilled, completion.payload)
+      } else if(job.kind==='resolve-owned-thenable'){
+        const reference=m.ownedThenReference
+        if(!reference)throw Error('Owned thenable job lost its reference')
+        delete m.ownedThenReference
+        const outcome=invokeOwnedThenable(reference,value=>execute(m.id,null,value,'thenable-observe'))
+        transitions.push(['settle-owned-thenable',m.id,outcome.fulfilled,outcome.scalar])
+        jobs.push([m,outcome.fulfilled,'resume',++m.occurrences,outcome.scalar,increment])
       } else if (job.kind === 'finally') {
         const [action, value] = increment
         if (action === 'throw') downstream(false, value)

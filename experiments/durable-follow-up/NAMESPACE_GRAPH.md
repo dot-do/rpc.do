@@ -1458,3 +1458,22 @@ inspect Node's nonstandard module-loading microtasks. The checked
 reference history separately establishes active parent attachment.
 Admission intentionally limits this to one joined eager/deferred root
 pair with two serial intrinsic owners; no general graph or loader policy.
+
+### Bounded owned thenable resolution
+
+`asyncDag: 'owned-thenable-dag'` admits a lexical await binding from
+`Promise.resolve({value: n, then(resolve, reject) { … }})` beside one
+other bounded intrinsic job owner. The compiler emits a private method
+recipe, not a source string or a serialized callback. Its receiver and
+ordinary own data method are captured during the synchronous Get("then")
+phase. The existing FIFO invokes the saved method via the shared
+owned-member reduction on a later job; only in-memory fixture observation,
+private scalar resolving functions, and numeric throw are admitted.
+Resolve and Reject share one local AlreadyResolved cell. A throw before
+settlement rejects; a throw after either settlement, or a second call
+through either resolver, does not replace it. The await continuation
+initializes the lexical cell only in a subsequent resume job. Rejected
+results retain the original module and scalar, and the entry does not
+publish. This slice does not claim then accessors, noncallable then fields,
+escaping or async resolving functions, self-resolution, browser/Node
+thenable invocation, or general object/Promise parity.

@@ -8,7 +8,8 @@ export function createIntrinsicModuleEvaluation(entry, linkedModules, execute, a
   const records = Array.from(linkedModules, ({ url, requests, steps }) => ({
     id: url,
     requests: [...requests],
-    body: steps.map((op, index) => op[0] === 'promise-chain-await' ? structuredClone(op) : ['step', index]),
+    body: steps.map((op, index) => op[0] === 'promise-chain-await' ? structuredClone(op) :
+      op[0] === 'promise-owned-thenable-await' ? [op[0], structuredClone(op[2]), index] : ['step', index]),
   }))
   return createIntrinsicDependencyStepper(entry, records, execute, [...additionalRoots])
 }
