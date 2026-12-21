@@ -316,3 +316,83 @@ test('unchanged typed async generator emit preserves ordered pending next and re
       error => error.phase === 'typecheck' && error.codes.includes(2345))
   }, 'portable-async-generator.mjs')
 })
+
+test('typed async-generator rejection or queued return settles in request order after release', async () => {
+  await withGenerator('2321a22a30e4c8d4951cc0bb6ab9157bdf7cb6c9', async ({
+    eventFormat, lowerAsyncGenerator, startAsyncGenerator, stepAsyncGenerator,
+  }) => {
+    const { entry, javascript } = clone(emitTypeScriptModuleArtifact({
+      './state.ts': 'export {};', './types.ts': 'export type Count = number;',
+      './entry.ts': `
+        import type { Count } from "./types.js";
+        declare function observe(value: Count): void;
+        declare function pause(label: "load"): Promise<Count>;
+        export async function* run(cell: Count): AsyncGenerator<Count, Count, Count> {
+          try { cell = await pause("load"); yield cell; cell = yield cell + 1; return cell; }
+          finally { observe(cell); }
+        }`,
+    }).moduleArtifact)
+    assert.deepEqual(Object.keys(javascript), ['./entry.js'])
+    assert.match(javascript[entry], /export async function\* run\(cell\)/)
+    assert.doesNotMatch(javascript[entry], /import|declare|Count|AsyncGenerator</)
+    const plan = clone(lowerAsyncGenerator(javascript[entry]))
+    for (const rejected of [true, false]) {
+      let resolve, reject
+      const gate = new Promise((yes, no) => { resolve = yes; reject = no })
+      const nativeObservations = []
+      async function* reference(cell) {
+        try { cell = await gate; yield cell; cell = yield cell + 1; return cell }
+        finally { nativeObservations.push(cell) }
+      }
+      const native = reference(4)
+      const actual = []
+      const record = (id, promise) => promise.then(
+        ({ done, value }) => actual.push({ id, done, value: value === undefined ? { kind: 'undefined' } : value }),
+        error => actual.push({ id, done: true, throw: error }),
+      )
+      const pending = [record(0, native.next(0)), record(1, rejected ? native.next(9) : native.return(19))]
+      await Promise.resolve()
+      assert.deepEqual([actual, nativeObservations], [[], []])
+
+      let state = startAsyncGenerator(plan, 4)
+      const event = (kind, fields) => ({ format: eventFormat, kind, ...fields })
+      const step = (kind, fields) => {
+        const next = stepAsyncGenerator(plan, clone(state), event(kind, fields))
+        state = next.state
+        return next
+      }
+      step('next', { id: 0, value: 0 })
+      assert.deepEqual(step('tick').request, { step: 0, label: 'load' })
+      step(rejected ? 'next' : 'return', { id: 1, value: rejected ? 9 : 19 })
+      assert.deepEqual([state.results, state.observations], [[], []])
+      if (rejected) {
+        step('fixture-reject', { step: 0, value: 'fail' })
+        const bad = clone(state)
+        delete bad.jobs[0].abrupt
+        assert.throws(() => stepAsyncGenerator(plan, bad, event('tick')), /Outside/)
+        step('tick')
+        assert.deepEqual(state.results, [])
+        step('tick')
+        assert.deepEqual(state.results, [{ id: 0, done: true, throw: 'fail' }])
+        reject('fail')
+      } else {
+        step('fixture-resolve', { step: 0, value: 8 })
+        for (let i = 0; i < 3; i++) step('tick')
+        assert.deepEqual(state.results, [{ id: 0, done: false, value: 8 }])
+        assert.deepEqual(state.observations, [])
+        step('tick')
+        assert.deepEqual(state.observations, [8])
+        assert.equal(state.results.length, 1)
+        resolve(8)
+      }
+      for (let i = 0; state.jobs.length && i < 16; i++) step('tick')
+      assert.equal(state.jobs.length, 0)
+      await Promise.all(pending)
+      assert.deepEqual(actual, rejected ? [
+        { id: 0, done: true, throw: 'fail' }, { id: 1, done: true, value: { kind: 'undefined' } },
+      ] : [{ id: 0, done: false, value: 8 }, { id: 1, done: true, value: 19 }])
+      assert.deepEqual(state.results, actual)
+      assert.deepEqual(state.observations, nativeObservations)
+    }
+  }, 'portable-async-generator.mjs')
+})
