@@ -1352,11 +1352,70 @@ test('typed computed read coerces its property key before getter and await', asy
     }
     assert.throws(() => emit(typed.replace('key as unknown as "p"', 'key')),
       error => error.phase === 'typecheck' && error.codes.includes(2538))
-    // Computed compound writes are excluded: native engines disagree in
+    // Computed compound writes are excluded at this older pin; engines disagree in
     // separately reviewed controls; this fixture does not choose a winner.
     const write = emit(typed.replace('return this.v; }', 'return this.v; }, set p(n: Count) { this.v = n; }')
       .replace(' + await pause', ' += await pause'))
     assert.match(write, /target\[key\] \+= await pause\("rhs"\)/)
     assert.throws(() => lowerPropertyKey(write), /Outside/)
+  }, 'portable-accessor.mjs')
+})
+
+test('typed computed compound writes reuse the standards-pinned converted property reference', async () => {
+  await withGenerator('f4db5863ec2a248d584ed03851395e57af77fb0a', ({
+    lowerPropertyKey, beginPropertyKey, finishPropertyKey,
+  }) => {
+    const source = `
+      import type { Count } from "./types.js";
+      declare function observe(label: string): void;
+      declare function pause(label: "rhs"): Promise<Count>;
+      export async function run(fail: boolean): Promise<Count> {
+        const key = { [Symbol.toPrimitive](hint: string): "p" {
+          observe(hint); if (fail) throw 12; return "p";
+        } };
+        const target = {
+          v: 4, get p(): Count { observe("get"); return this.v; },
+          set p(n: Count) { observe("set"); this.v = n; }
+        };
+        try { target[key as unknown as "p"] += await pause("rhs"); return target.v; }
+        catch (error: unknown) { return error as Count; }
+      }`
+    const { entry, javascript } = clone(emitTypeScriptModuleArtifact({
+      './state.ts': 'export {};', './types.ts': 'export type Count = number;', './entry.ts': source,
+    }).moduleArtifact)
+    assert.deepEqual(Object.keys(javascript), ['./entry.js'])
+    assert.match(javascript[entry], /target\[key\] \+= await pause\("rhs"\);/)
+    assert.match(javascript[entry], /\[Symbol\.toPrimitive\]\(hint\)/)
+    assert.doesNotMatch(javascript[entry], /import|declare|Count|unknown| as /)
+    const plan = clone(lowerPropertyKey(javascript[entry]))
+    const control = fileURLToPath(new URL('./typescript-property-key-native.control.mjs', import.meta.url))
+    const bun = JSON.parse(execFileSync(process.execPath, [control, 'write'],
+      { timeout: 2000, maxBuffer: 8192, encoding: 'utf8' }))
+    assert.deepEqual(bun.map(({ result, trace }) => [result, trace]), [
+      [9, ['string', 'get', 'rhs', 'set']], [42, ['string', 'get', 'rhs']], [12, ['string']],
+    ])
+    for (const { fail, reject, result, trace, heap } of bun) {
+      const first = beginPropertyKey(plan, fail)
+      if (!fail) {
+        assert.deepEqual(first.request, { id: 0, label: 'rhs' })
+        assert.deepEqual(first.reference, { receiver: 0, key: 'p' })
+        assert.deepEqual(first.trace, ['string', 'get', 'rhs'])
+        for (const reference of [{ receiver: 0, key: 'v' }, { receiver: 1, key: 'p' }]) {
+          assert.throws(() => finishPropertyKey(plan, { ...first, reference }, { id: 0, value: 5 }), /Outside/)
+        }
+      }
+      const actual = first.request ? finishPropertyKey(plan, clone(first),
+        reject ? { id: 0, reject: 42 } : { id: 0, value: 5 }) : first
+      assert.deepEqual({ result: actual.result, trace: actual.trace, heap: actual.heap }, { result, trace, heap })
+    }
+    // Node's second coercion is a version-specific diagnostic, never an
+    // alternate contract or a claim that native engines always disagree.
+    const nodeVersion = execFileSync('node', ['--version'], { timeout: 2000, encoding: 'utf8' }).trim()
+    if (nodeVersion === 'v26.9.0') {
+      const node = JSON.parse(execFileSync('node', [control, 'write'],
+        { timeout: 2000, maxBuffer: 8192, encoding: 'utf8' }))
+      assert.deepEqual(node[0].trace, ['string', 'get', 'rhs', 'string', 'set'])
+      assert.deepEqual(node.slice(1), bun.slice(1))
+    }
   }, 'portable-accessor.mjs')
 })
