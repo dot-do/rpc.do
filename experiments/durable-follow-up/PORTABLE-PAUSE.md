@@ -516,3 +516,13 @@ detached; its late reply is not needed for progress and cannot settle
 a second time or satisfy cleanup's next pause. This does not dispatch
 real effects, cancel losing work, or constitute a general live Promise
 scheduler. Races inside loops or helpers are not admitted.
+
+An owner-tagged invocation can construct a separate
+`startDetachedRaceDrain(plan, terminalState)` diagnostic sink from its
+verified terminal checkpoint. It accepts one exact loser delivery for
+that owner and returns only an audit receipt. It cannot resume either
+the Function or a cleanup pause, and does not mutate their state.
+Ownership tags are routing labels, not credentials; the caller must
+supply the authenticated checkpoint. Duplicate rejection is local to
+a single drain instance and is not a cross-process deduplication or
+custody guarantee.

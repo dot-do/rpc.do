@@ -1714,3 +1714,25 @@ test('fixture race exposes both request identities and detaches the loser withou
       {result:await expected,observations:[3]})
   }
 })
+
+test('separate terminal loser drain records one delivery without touching Function state', async () => {
+  const {startDetachedRaceDrain}=await import('./portable-step-state.mjs')
+  const options={functionPort:true,settledAwait:true}
+  const plan=lowerPause("export async function run(cell){try{return await Promise.race([pause('a'), pause('b')]);}finally{observe(await pause('cleanup'));}}",options)
+  const first=runToEdge(plan,startExplicitState(plan,0,{raceOwner:'invocation-one'}))
+  const [winner,loser]=first.requests
+  const cleanup=runToEdge(plan,stepExplicitState(plan,clone(first.state),{step:winner.step,kind:'resolve',value:5}).state)
+  const delivery={owner:'invocation-one',step:loser.step,kind:'reject',value:'late'}
+  assert.throws(()=>startDetachedRaceDrain(plan,clone(cleanup.state)),/Outside/)
+  assert.throws(()=>stepExplicitState(plan,clone(cleanup.state),{kind:delivery.kind,step:delivery.step,value:delivery.value}),/Outside/)
+  const terminal=runToEdge(plan,stepExplicitState(plan,clone(cleanup.state),{step:cleanup.step,kind:'resolve',value:8}).state).state
+  const frozen=clone(terminal)
+  const drain=startDetachedRaceDrain(plan,terminal)
+  assert.throws(()=>drain.deliver({...delivery,owner:'other-invocation'}),/Outside/)
+  assert.throws(()=>drain.deliver({...delivery,step:winner.step}),/Outside/)
+  assert.deepEqual(drain.deliver(delivery),{kind:'detached-race-delivery',owner:'invocation-one',step:loser.step,
+    settled:{kind:'reject',value:'late'}})
+  assert.throws(()=>drain.deliver(delivery),/Outside/)
+  assert.deepEqual(terminal,frozen)
+  assert.deepEqual(stepExplicitState(plan,terminal).state.outcome,{result:{kind:'return',value:5},observations:[8]})
+})

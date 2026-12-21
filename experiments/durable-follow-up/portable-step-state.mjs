@@ -129,9 +129,11 @@ function admit(plan) {
     !rows || rows.every(([op]) => op !== 'callHelper')))
 }
 
-function initial(plan, input) {
+const validRaceOwner = (owner) => typeof owner === 'string' && /^[a-zA-Z0-9_-]{1,64}$/.test(owner)
+
+function initial(plan, input, raceOwner) {
   return { format: tag, plan: pin(plan), input, steps: 0, frame: frame('body'), caller: null,
-    cells: { entry: input }, tape: [], pending: null, loopPending: null, outcome: null, replies: [] }
+    cells: { entry: input }, tape: [], ...(raceOwner === undefined ? {} : { raceOwner }), pending: null, loopPending: null, outcome: null, replies: [] }
 }
 
 function leave(plan, state, completionRecord) {
@@ -293,21 +295,24 @@ function advance(plan, state, reply) {
   return null
 }
 
-export function startExplicitState(plan, input) {
+export function startExplicitState(plan, input, { raceOwner } = {}) {
   admit(plan)
-  need(integer(input))
-  return initial(plan, input)
+  need(integer(input) && (raceOwner === undefined || validRaceOwner(raceOwner)))
+  return initial(plan, input, raceOwner)
 }
 
 // Reconstruct the entire prefix from the declared input and reply history.
 // State supplied by a transport never supplies trusted cells, frames or tape.
 function restore(plan, snapshot) {
-  need((exact(snapshot, 'caller,cells,format,frame,input,loopPending,outcome,pending,plan,replies,steps,tape') ||
-    exact(snapshot, 'caller,cells,format,frame,input,loopPending,outcome,pending,plan,replies,requestRace,steps,tape')) &&
+  const fields = 'caller,cells,format,frame,input,loopPending,outcome,pending,plan,replies,steps,tape'.split(',')
+  if (snapshot && Object.hasOwn(snapshot, 'requestRace')) fields.push('requestRace')
+  if (snapshot && Object.hasOwn(snapshot, 'raceOwner')) fields.push('raceOwner')
+  need(exact(snapshot, fields.sort().join()) &&
+    (!Object.hasOwn(snapshot, 'raceOwner') || validRaceOwner(snapshot.raceOwner)) &&
     snapshot.format === tag && snapshot.plan === pin(plan) && integer(snapshot.input) &&
     Number.isInteger(snapshot.steps) && snapshot.steps >= 0 && snapshot.steps <= executionStepLimit &&
     Array.isArray(snapshot.replies) && snapshot.replies.length <= executionStepLimit)
-  const state = initial(plan, snapshot.input)
+  const state = initial(plan, snapshot.input, snapshot.raceOwner)
   let used = 0
   while (state.steps < snapshot.steps) {
     const pause = advance(plan, state)
@@ -340,8 +345,8 @@ function drain(plan, state) {
   return state.outcome
 }
 
-export function startSteppedPauseFunction(plan, input) {
-  return drain(plan, startExplicitState(plan, input))
+export function startSteppedPauseFunction(plan, input, options) {
+  return drain(plan, startExplicitState(plan, input, options))
 }
 
 export function resumeSteppedPauseFunction(plan, checkpoint, reply) {
@@ -352,4 +357,26 @@ export function resumeSteppedPauseFunction(plan, checkpoint, reply) {
   need(pause !== null && reply !== undefined)
   advance(plan, state, reply)
   return drain(plan, state)
+}
+
+// A separate, one-shot diagnostic sink. Its authority is an already
+// authenticated local execution checkpoint; it has no reference to the
+// runtime frame, tape, resume function, or terminal outcome.
+export function startDetachedRaceDrain(plan, terminal) {
+  admit(plan)
+  const state = restore(plan, terminal)
+  need(state.outcome !== null && validRaceOwner(state.raceOwner) && state.requestRace)
+  const owner = state.raceOwner
+  const loser = state.requestRace.requests.find(({status}) => status === 'detached')
+  let delivered = false
+  return Object.freeze({
+    deliver(delivery) {
+      need(!delivered && exact(delivery,'kind,owner,step,value') && delivery.owner === owner &&
+        delivery.step === loser?.step && (delivery.kind === 'resolve' ? integer(delivery.value) :
+          delivery.kind === 'reject' && typeof delivery.value === 'string' && delivery.value.length <= 80))
+      delivered = true
+      return Object.freeze({kind:'detached-race-delivery', owner, step:delivery.step,
+        settled:Object.freeze({kind:delivery.kind,value:delivery.value})})
+    },
+  })
 }
