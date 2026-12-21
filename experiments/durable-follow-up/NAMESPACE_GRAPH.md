@@ -875,3 +875,23 @@ The native detached control throws without publishing. A missing
 statically admitted method slot, cyclic/forward or callable parent,
 and dangerous computed keys fail at admission; ordinary missing data
 can still be observed as undefined in the admitted scalar grammar.
+
+The /9 profile adds private getter descriptors to the same slot and
+prototype lookup; the structural lookup returns either a data slot,
+a getter plus its holder, or absence. Present undefined remains a data
+slot and never triggers a getter. Internal OrdinaryGet calls the
+modeled getter with the original receiver, not the holder. Getter
+declarations come only from a bounded object literal (one to three
+distinct safe names, optional admitted prototype, no general data or
+object methods in that literal). Each getter is lowered through the
+existing AST expression path and ordinary evaluator with no actual
+arguments. Its single optional scalar observation runs before its
+numeric return or numeric throw. In a member-call argument, that
+observation and preceding argument effects survive a getter throw;
+no subsequent ordinary method frame or output appears. Data writes
+consult the same descriptor selection without invoking a getter;
+strict assignment to an own or inherited getter-only slot throws.
+No writable setter, accessor object authority, descriptor flags,
+prototype mutation, host getter evaluation or arbitrary callbacks.
+Recursive accessor execution is capped at four active frames and
+128 invoked getter bodies per run.

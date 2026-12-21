@@ -494,3 +494,61 @@ test('bounded ordinary prototype lookup keeps inherited callable target distinct
     assert.throws(() => compile('const plain={};const child={["__proto__"]:plain}; observe(child.x);'), /Expected owned prototype initializer/)
   } finally { globalThis.fetch = saved }
 })
+
+test('OrdinaryGet runs a bounded inherited getter with the receiver and precise observable completion', async () => {
+  const base = new URL('./lexical-callable-fixtures/owned-record/', import.meta.url), entry = './entry.mjs'
+  const port = { exportRead: { module: entry, export: 'latest', type: 'number', cell: entry + ':latest' } }
+  const compile = source => lowerLinkedModuleEnvelope(compileStaticGraph({ [entry]: source }, entry, { ownedRecords: 'accessor' }))
+  class Endpoint extends RpcTarget {
+    run(request, options) { return runLinkedModuleDispatch(request, options) }
+  }
+  const saved = globalThis.fetch
+  globalThis.fetch = (url, init) => {
+    assert.equal(String(url), 'https://fixture.invalid/owned-record')
+    return newHttpBatchRpcResponse(new Request(url, init), new Endpoint())
+  }
+  try {
+    for (const fixture of ['success', 'abrupt', 'no-setter']) {
+      const source = readFileSync(new URL('accessor/' + fixture + '.mjs', base), 'utf8')
+      const envelope = compile(source), descriptor = describeLinkedModuleCapability(envelope)
+      assert.equal(descriptor.capability, 'portable-linked-module-owned-record/9')
+      const stepper = createLinkedModuleStepper(envelope, port), records = []
+      for (let step; (step = stepper.step());) records.push(step)
+      const actual = stepper.result(), signals = records.flatMap(r => r.signals)
+      const native = JSON.parse(execFileSync('node', ['--max-old-space-size=32',
+        fileURLToPath(new URL('native/accessor.mjs', base)), fixture],
+        { timeout: 2000, maxBuffer: 8192, env: { PATH: process.env.PATH } }))
+      assert.deepEqual(native, fixture === 'success' ? { trace: [7, 8, 11, 12, { kind: 'undefined' }, 9, { kind: 'undefined' }, 5], latest: 6 } :
+        fixture === 'abrupt' ? { trace: [7, 8], error: 42 } : { trace: [], error: 'TypeError' })
+      const getterThrow = signals.find(s => s.kind === 'owned-getter-throw')
+      assert.deepEqual({ trace: actual.trace.map(([, value]) => value), ...(actual.output ? { latest: actual.output.value } :
+        { error: getterThrow?.completion.value ?? signals.find(s => s.kind === 'owned-getter-write-throw')?.error }) }, native)
+      const enters = signals.filter(s => s.kind === 'owned-getter-enter')
+      if (fixture === 'success') {
+        assert.equal(new Set(enters.map(s => s.receiver)).size, 3)
+        assert.equal(new Set(enters.map(s => s.holder)).size, 1)
+        assert.equal(enters[2].receiver, enters[2].holder)
+      } else if (fixture === 'abrupt') {
+        assert.deepEqual(getterThrow.completion, { kind: 'throw', reason: 'number', value: 42 })
+        assert.deepEqual(signals.filter(s => ['owned-member-reference', 'owned-argument-install', 'owned-getter-enter',
+          'owned-getter-observe', 'owned-getter-throw', 'owned-ordinary-frame'].includes(s.kind)).map(s => s.kind),
+        ['owned-member-reference', 'owned-argument-install', 'owned-getter-enter', 'owned-getter-observe', 'owned-getter-throw'])
+        assert.equal(actual.output, undefined)
+      } else {
+        assert.equal(enters.length, 0)
+        assert.equal(actual.status, 'SourceThrow')
+      }
+      assert.deepEqual(replayLinkedModulePrefix(envelope, { format: linkedReplayWitnessFormat, envelope,
+        prefix: JSON.parse(JSON.stringify(records)) }, port).result, actual)
+      assert.deepEqual(await RPC(http('https://fixture.invalid/owned-record')).run({ descriptor, envelope }, port), actual)
+      const forged = structuredClone(envelope)
+      forged.modules[0].steps.find(s => s[0] === 'owned-accessor-install')[3][1] = ['owned-read', 'raw']
+      assert.throws(() => createLinkedModuleStepper(forged, port), /Invalid linked owned accessor installation/)
+      assert.throws(() => createLinkedModuleStepper({ ...envelope, format: 'portable-linked-module-owned-record/8' }),
+        /Write outside defining module/)
+    }
+    assert.throws(() => compile('const base={get x(){return 7;},get x(){return 9;}};'), /Invalid owned getter declaration/)
+    assert.throws(() => compile('const base={set x(v){observe(v);}};'), /Expected owned prototype initializer/)
+    assert.throws(() => compile('const base={get x(){return other.x;}};'), /Expected bounded expression tree/)
+  } finally { globalThis.fetch = saved }
+})

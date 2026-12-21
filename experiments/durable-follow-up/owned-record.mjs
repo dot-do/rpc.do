@@ -3,6 +3,7 @@ import { ownedExpressionValue } from './owned-member-call.mjs'
 import { isBoundedExpressionBody, runBoundedOrdinaryCall } from './bounded-recursion.mjs'
 
 export const ownedRecordGraphFormat = 'portable-esm-owned-record/1'
+export const ownedRecordAccessorGraphFormat = 'portable-esm-owned-record/9'
 export const ownedRecordPrototypeGraphFormat = 'portable-esm-owned-record/8'
 export const ownedRecordArgumentGraphFormat = 'portable-esm-owned-record/7'
 export const ownedRecordMethodGraphFormat = 'portable-esm-owned-record/6'
@@ -33,6 +34,31 @@ export function validOwnedOrdinary(body, method = false) {
     return false
   }
   return permitted(body[1]) && isBoundedExpressionBody(body, (key, op) => (op === 'owned-read' || method) && ownedRecordKey(key))
+}
+export function validOwnedGetter(body) {
+  if (!tuple(body, 2) || body[0] !== 'bounded-ordinary-expression') return false
+  let count = 0
+  function check(node, depth = 0, control = false) {
+    if (!Array.isArray(node) || depth > 6 || ++count > 24) return false
+    const [tag, a, b, c] = node, expression = x => check(x, depth + 1)
+    if (tag === 'number') return tuple(node, 2) && validNumber(a)
+    if (tag === 'receiver-read') return tuple(node, 2) && ownedRecordKey(a)
+    if (tag === 'add' || tag === 'less') return tuple(node, 3) && expression(a) && expression(b)
+    if (tag === 'choose') return tuple(node, 4) && expression(a) && expression(b) && expression(c)
+    if (control && tag === 'throw-number') return tuple(node, 2) && expression(a)
+    if (control && tag === 'block') return tuple(node, 3) && tuple(a, 2) && a[0] === 'observe-value' &&
+      expression(a[1]) && check(b, depth + 1, true)
+    return false
+  }
+  return check(body[1], 0, true) && isBoundedExpressionBody(body, (key, op) => op === 'receiver-read' && ownedRecordKey(key), true)
+}
+export function runOwnedGetter(body, id, read, observe) {
+  if (!validOwnedGetter(body)) throw Error('Invalid owned getter program')
+  const result = runBoundedOrdinaryCall(id, body, () => { throw Error('External call outside owned getter profile') },
+    [], 1, { arity: 0, validActuals: a => tuple(a, 0), validKey: (key, op) => op === 'receiver-read' && ownedRecordKey(key),
+      read, onObserve: observe })
+  if (!result.completion && !validNumber(result.result)) throw new TypeError('Owned getter result outside numeric profile')
+  return result
 }
 export function createOwnedMethodBindings() {
   const methods = new Map(), prototypes = new Map(), references = new Map()
@@ -304,7 +330,7 @@ function projection(node, nested = false, callable = false, ordinary = false, me
 // AST-only front end. This consumes ordinary emitted JS as-is. The subset
 // is an owned-record capability, not a recognizer for enum names or maps.
 export function compileOwnedRecordGraph(sources, entry, mode = false, lowerOrdinary = null) {
-  const prototypes = mode === 'prototype', argumentTree = prototypes || mode === 'reference-arguments', method = argumentTree || mode === 'method', ordinary = method || mode === 'ordinary', callable = ordinary || mode === 'callable', nested = callable || mode === 'nested', aliases = nested || mode === 'aliases'
+  const accessors = mode === 'accessor', prototypes = accessors || mode === 'prototype', argumentTree = prototypes || mode === 'reference-arguments', method = argumentTree || mode === 'method', ordinary = method || mode === 'ordinary', callable = ordinary || mode === 'callable', nested = callable || mode === 'nested', aliases = nested || mode === 'aliases'
   const entries = Object.entries(sources)
   check(path(entry) && entries.length > 0 && entries.length <= 8, 'Invalid owned record modules')
   const modules = entries.map(([url, source]) => {
@@ -371,14 +397,48 @@ export function compileOwnedRecordGraph(sources, entry, mode = false, lowerOrdin
             recordNames.add(name)
             steps.push(['owned-record-def', name, 'empty'])
           } else if (prototypes && init && ts.isObjectLiteralExpression(init)) {
-            const [property] = init.properties
-            check(flags === ts.NodeFlags.Const && init.properties.length === 1 && ts.isPropertyAssignment(property) &&
-              (named(property.name, '__proto__') || ts.isStringLiteral(property.name) && property.name.text === '__proto__'),
-              'Expected owned prototype initializer')
-            const parent = identifier(property.initializer)
-            check(recordNames.has(parent) && methods.prototype(name, parent), 'Invalid owned prototype chain')
+            const isPrototype = property => ts.isPropertyAssignment(property) &&
+              (named(property.name, '__proto__') || ts.isStringLiteral(property.name) && property.name.text === '__proto__')
+            const props = [...init.properties]
+            const property = props.length && isPrototype(props[0]) ? props.shift() : null
+            check(flags === ts.NodeFlags.Const && (accessors
+              ? props.length <= 3 && props.every(ts.isGetAccessorDeclaration) : property && props.length === 0),
+              'Expected owned prototype initializer or bounded getter slots')
+            if (property) {
+              const parent = identifier(property.initializer)
+              check(recordNames.has(parent) && methods.prototype(name, parent), 'Invalid owned prototype chain')
+              steps.push(['owned-record-prototype', name, parent])
+            } else steps.push(['owned-record-def', name, 'empty'])
             recordNames.add(name)
-            steps.push(['owned-record-prototype', name, parent])
+            const names = new Set()
+            for (const getter of props) {
+              const key = ts.isIdentifier(getter.name) || ts.isStringLiteral(getter.name) ? getter.name.text : null
+              const stmts = getter.body?.statements
+              check(ownedRecordKey(key) && !names.has(key) && !getter.modifiers?.length && !getter.parameters.length &&
+                !getter.type && stmts && stmts.length >= 1 && stmts.length <= 2, 'Invalid owned getter declaration')
+              const property = node => {
+                if (!(ts.isPropertyAccessExpression(node) || ts.isElementAccessExpression(node)) ||
+                  node.questionDotToken || node.expression.kind !== ts.SyntaxKind.ThisKeyword) return null
+                const field = ts.isPropertyAccessExpression(node) ? node.name.text : literal(node.argumentExpression)?.[1]
+                check(ownedRecordKey(field), 'Invalid owned getter receiver field')
+                return ['receiver-read', field]
+              }
+              const lower = node => lowerOrdinary(node, [], name, property)
+              const last = stmts.at(-1)
+              check((ts.isReturnStatement(last) || ts.isThrowStatement(last)) && last.expression, 'Expected owned getter completion')
+              let body = lower(last.expression)
+              if (ts.isThrowStatement(last)) body = ['throw-number', body]
+              if (stmts.length === 2) {
+                const first = stmts[0]
+                check(ts.isExpressionStatement(first) && plainCall(first.expression) && named(first.expression.expression, 'observe') &&
+                  first.expression.arguments.length === 1, 'Expected bounded owned getter observation')
+                body = ['block', ['observe-value', lower(first.expression.arguments[0])], body]
+              }
+              const descriptor = ['bounded-ordinary-expression', body]
+              check(validOwnedGetter(descriptor), 'Invalid owned getter body')
+              names.add(key)
+              steps.push(['owned-accessor-install', name, key, descriptor])
+            }
           } else if (aliases && flags === ts.NodeFlags.Const && ts.isIdentifier(init ?? decl) && recordNames.has(init.text)) {
             recordNames.add(name)
             if (prototypes) methods.alias(name, init.text)
@@ -411,11 +471,11 @@ export function compileOwnedRecordGraph(sources, entry, mode = false, lowerOrdin
     }
     return { url, imports, bindings, steps, exports, requests, namespaceImports, effectImports }
   })
-  return { format: prototypes ? ownedRecordPrototypeGraphFormat : argumentTree ? ownedRecordArgumentGraphFormat : method ? ownedRecordMethodGraphFormat : ordinary ? ownedRecordOrdinaryGraphFormat : callable ? ownedRecordCallableGraphFormat : nested ? ownedRecordNestedGraphFormat : aliases ? ownedRecordAliasGraphFormat : ownedRecordGraphFormat, entry, modules }
+  return { format: accessors ? ownedRecordAccessorGraphFormat : prototypes ? ownedRecordPrototypeGraphFormat : argumentTree ? ownedRecordArgumentGraphFormat : method ? ownedRecordMethodGraphFormat : ordinary ? ownedRecordOrdinaryGraphFormat : callable ? ownedRecordCallableGraphFormat : nested ? ownedRecordNestedGraphFormat : aliases ? ownedRecordAliasGraphFormat : ownedRecordGraphFormat, entry, modules }
 }
 
-export function createOwnedRecordHeap() {
-  const storage = new WeakMap(), prototypes = new WeakMap()
+export function createOwnedRecordHeap(invokeGetter = null) {
+  const storage = new WeakMap(), prototypes = new WeakMap(), accessors = new WeakMap()
   const isHandle = handle => storage.has(handle)
   let count = 0
   const identity = new WeakMap()
@@ -457,19 +517,39 @@ export function createOwnedRecordHeap() {
     if (!object) throw new TypeError('Invalid owned record reference')
     return object
   }
-  function lookup(ref, key) {
+  function resolveDescriptor(ref, key) {
     if (!ownedRecordKey(key)) throw new TypeError('Invalid owned record key')
     const name = String(key)
     let current = ref
     for (let count = 0; count < 4; count++) {
       guardCallableProperty(current, key)
       const own = fields(current)
-      if (own.has(name)) return own.get(name)
+      if (own.has(name)) {
+        const value = own.get(name), getter = accessors.get(value)
+        return getter ? { kind: 'getter', holder: current, getter } :
+          { kind: 'data', holder: current, value }
+      }
       const parent = prototypes.get(current)
       if (parent === undefined) return undefined
       current = parent
     }
     throw Error('Owned prototype depth exceeded')
+  }
+  function lookup(ref, key) {
+    const descriptor = resolveDescriptor(ref, key)
+    return descriptor?.kind === 'getter' ?
+      invokeGetter(descriptor.holder, ref, String(key), descriptor.getter) : descriptor?.value
+  }
+  function assertWritable(ref, key) {
+    if (resolveDescriptor(ref, key)?.kind === 'getter') throw new TypeError('Owned getter has no setter')
+  }
+  function installGetter(ref, key, body) {
+    if (!invokeGetter || !ownedRecordKey(key) || !validOwnedGetter(body)) throw Error('Invalid owned getter install')
+    const record = fields(ref), name = String(key)
+    if (record.has(name) || record.size >= 24) throw Error('Owned getter installation requires a fresh slot')
+    const getter = Object.freeze({})
+    accessors.set(getter, body)
+    record.set(name, getter)
   }
   function read(ref, key) {
     const value = lookup(ref, key)
@@ -484,7 +564,7 @@ export function createOwnedRecordHeap() {
   function execute(ref, body, note, write, nested = false) {
     check(validOwnedProgram(body, nested), 'Invalid bounded owned record program')
     function put(ref, key, value) {
-      guardCallableProperty(ref, key)
+      assertWritable(ref, key)
       const record = fields(ref)
       if (record.size >= 24 && !record.has(key)) throw Error('Owned record limit exceeded')
       record.set(key, value)
@@ -522,7 +602,7 @@ export function createOwnedRecordHeap() {
   }
   function installMethod(ref, key, method) {
     if (!ownedRecordKey(key) || !callTargets.has(method)) throw new TypeError('Invalid owned method installation')
-    guardCallableProperty(ref, key)
+    assertWritable(ref, key)
     const record = fields(ref), name = String(key)
     if (record.size >= 24 && !record.has(name)) throw Error('Owned record limit exceeded')
     record.set(name, method)
@@ -534,10 +614,10 @@ export function createOwnedRecordHeap() {
   }
   const idOf = ref => identity.get(ref)
   function inspect(ref) {
-    return [...fields(ref)].map(([key, value]) => [key, callTargets.has(value) ? { kind: 'owned-method-ref', id: idOf(value) } : isHandle(value)
+    return [...fields(ref)].map(([key, value]) => [key, accessors.has(value) ? { kind: 'owned-getter' } : callTargets.has(value) ? { kind: 'owned-method-ref', id: idOf(value) } : isHandle(value)
       ? { kind: 'owned-child', id: identity.get(value), fields: inspect(value) }
       : value === undefined ? { kind: 'undefined' } : { kind: typeof value, value }])
   }
-  return { make, makeCallable, isHandle, read, path, call, installMethod, methodRef, idOf,
+  return { make, makeCallable, isHandle, read, path, call, installGetter, installMethod, methodRef, idOf,
     memberValue: lookup, prototype: ref => prototypes.get(ref), isCallable: ref => callTargets.has(ref), execute, inspect }
 }

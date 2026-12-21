@@ -93,7 +93,7 @@ function isCountedLoopBody(node, guards = 0) {
   return Array.isArray(node) && (node[0] === 'set' || guards < 2 && node[0] === 'choose' &&
     Array.isArray(node[2]) && node[2][0] === 'loop-control' && isCountedLoopBody(node[3], guards + 1))
 }
-export function isBoundedExpressionBody(b, ownedCondition = null) {
+export function isBoundedExpressionBody(b, ownedCondition = null, ownedGetter = false) {
   if (!Array.isArray(b) || b[0] !== 'bounded-ordinary-expression') return false
   const strictTuple = b[2] === 'strict-arguments-tuple', strictArguments = b[2] === 'strict-arguments-number' || strictTuple, rest = restResultHeader(b)
   const nullable = b[2] === 'nullable-second', resultType = expressionResultType(b)
@@ -144,7 +144,7 @@ export function isBoundedExpressionBody(b, ownedCondition = null) {
     if (op === 'let-shadow' && node.length === 4 && locals.has(a) &&
         check(c, depth + 1, locals, a, caught) === 'number' && !containsLocalRead(c, a))
       return check(d, depth + 1, new Map([...locals, [a, false]]), tdz, caught)
-    if (op === 'observe-value' && node.length === 2 && (caught || arity === 2 || rest || strictArguments || resultType !== 'number') && child(a) === 'number') return 'number'
+    if (op === 'observe-value' && node.length === 2 && (ownedGetter || caught || arity === 2 || rest || strictArguments || resultType !== 'number') && child(a) === 'number') return 'number'
     if (op === 'catch-tdz' && node.length === 3 && !caught &&
         check(a, depth + 1, locals, null, 'tdz') === 'number' && containsTdzRead(a) &&
         check(c, depth + 1, locals, null, 'tdz') === 'number') return 'number'
@@ -154,7 +154,7 @@ export function isBoundedExpressionBody(b, ownedCondition = null) {
     if (op === 'catch-const-write' && node.length === 3 && !caught && Array.isArray(a) &&
         a[0] === 'const-write-error' && check(a, depth + 1, locals, null, 'type') === 'number' &&
         check(c, depth + 1, locals, null, 'type') === 'number') return 'number'
-    if (op === 'throw-number' && node.length === 2 && ['number', 'root-number', 'finally'].includes(caught) && child(a) === 'number') return 'number'
+    if (op === 'throw-number' && node.length === 2 && (ownedGetter || ['number', 'root-number', 'finally'].includes(caught)) && child(a) === 'number') return 'number'
     if (op === 'throw-number-at' && node.length === 3 &&
         (a === 1 && caught === 'number' || a === 2 && caught === 'rethrow') && child(c) === 'number') return 'number'
     if (op === 'catch-number' && node.length === 4 && (!caught || caught === 'finally') && closureArgumentName(a) && !locals.has(a) &&
@@ -441,9 +441,9 @@ export function runBoundedOrdinaryCall(id, body, resolveEarlier, argument, deriv
     completions.has(value) && value.kind === 'throw' && value.reason === reason
   let fuel = derivedBudget
   function invoke(id, body, argument, capture) {
-    const tree = owned && isBoundedExpressionBody(body, owned.validKey) ? body[1] : normalizeOrdinaryBody(body)
+    const tree = owned && isBoundedExpressionBody(body, owned.validKey, owned.arity === 0) ? body[1] : normalizeOrdinaryBody(body)
     const { arity, nullable, rawRest, strictTuple, firstDefault, secondDefault } = owned ? { arity: owned.arity } : ordinaryParameterProfile(body)
-    const validArgs = rawRest ? Array.isArray(argument) && argument.length >= 1 && argument.length <= 3 &&
+    const validArgs = arity === 0 ? Array.isArray(argument) && argument.length === 0 : rawRest ? Array.isArray(argument) && argument.length >= 1 && argument.length <= 3 &&
       Number.isSafeInteger(argument[0]) && argument.slice(1).every(v => v === explicitUndefined || Number.isSafeInteger(v)) : arity === 1 ?
       Number.isSafeInteger(argument) : Array.isArray(argument) &&
       (argument.length === 2 && (strictTuple && argument[1] === explicitUndefined ||
@@ -702,6 +702,7 @@ export function runBoundedOrdinaryCall(id, body, resolveEarlier, argument, deriv
         case 'observe-value': {
           const value = evaluate(a)
           events.push(['observe', id, value])
+          owned?.onObserve?.(value)
           return value
         }
         case 'loop-control': return controlCompletion(a)
