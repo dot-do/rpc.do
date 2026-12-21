@@ -1638,3 +1638,20 @@ still rejected: a future composition needs owned effect instructions to
 be interpreted by the same async module scheduler with a safe common
 cell/heap continuation boundary, rather than adding an asynchronous flag
 to this admission.
+
+The separate v2 successor, `ownedRecords: 'class-array-local-composition'`,
+does not split a module into separate profiles. Its one source module
+lowers class and array/default operations into the existing shared
+private heap. Independent source and linked validation walk the ordered
+operations into a local typed registry: classes, instances, default
+callables, ready arrays (including expanded lengths), and scalar bindings.
+The registry derives whole-module limits, rejects nonlocal/uninitialized
+or wrong-role operands and restricts exports to scalar cells. A spread
+call can consume an own numeric class-instance property alongside a
+private array, which makes the composition more than co-location.
+The checked single-file TypeScript fixture proves a class-written field
+feeds default initialization, distinguishes omission from a spread hole,
+and uses copied sparse-array cursor semantics. The older two-module
+seam and all existing profiles retain their original artifacts. Nested
+modules, unbounded families, cross-module object/frame handles and
+top-level await are still not admitted by this v2 shape.

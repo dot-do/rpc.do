@@ -1,3 +1,4 @@
+import ts from 'typescript'
 import { lowerGenerator } from './portable-generator.mjs'
 import { strict as assert } from 'node:assert'
 import { test } from 'node:test'
@@ -1858,5 +1859,60 @@ test('checked class and tuple-spread/default modules compose through a bounded s
       /Unsupported owned record syntax/)
     assert.throws(()=>compileStaticGraph(source,entry,{ownedRecords:'class-array-composition',asyncDag:'queued'}),
       /separate bounded module profile/)
+  }finally{globalThis.fetch=saved}
+})
+
+test('one checked TypeScript module feeds an owned class field into the array/default frame without exporting handles',async()=>{
+  const base=new URL('./lexical-callable-fixtures/owned-record/class-array-local-composition/',import.meta.url), entry='./entry.mjs'
+  const emitted=readFileSync(new URL('emitted/entry.mjs',base),'utf8')
+  assert.equal(ts.version,'5.9.3')
+  const options={strict:true,types:[],lib:['lib.es2022.d.ts'],libReplacement:false,target:ts.ScriptTarget.ES2022,
+    module:ts.ModuleKind.ESNext,moduleResolution:ts.ModuleResolutionKind.Bundler,verbatimModuleSyntax:true,erasableSyntaxOnly:true,
+    isolatedModules:true,sourceMap:true,inlineSources:true,noEmitOnError:true}
+  const program=ts.createProgram([fileURLToPath(new URL('typed/entry.mts',base))],options)
+  assert.deepEqual(ts.getPreEmitDiagnostics(program),[])
+  const js=[]
+  assert.equal(program.emit(undefined,(file,data)=>{if(file.endsWith('.mjs'))js.push(data)}).emitSkipped,false)
+  assert.deepEqual(js,[emitted])
+  const compile=source=>lowerLinkedModuleEnvelope(compileStaticGraph({[entry]:source},entry,{ownedRecords:'class-array-local-composition'}))
+  const envelope=compile(emitted),descriptor=describeLinkedModuleCapability(envelope)
+  assert.equal(descriptor.capability,'portable-linked-module-owned-class-array-composition/2')
+  assert.deepEqual(descriptor.ownedComposition,{module:entry,classes:1,instances:1,arrays:4,arraySlots:5,classCalls:1,
+    spreadCalls:3,classArgumentReads:2,steps:13})
+  const native=JSON.parse(execFileSync('node',['--max-old-space-size=32',fileURLToPath(new URL('native.mjs',base))],
+    {timeout:2000,maxBuffer:8192,env:{PATH:process.env.PATH}}))
+  assert.deepEqual(native,{trace:[10,25],ports:{copied:18,latest:25,withHole:26},copyHasFirst:true})
+  const saved=globalThis.fetch
+  class Endpoint extends RpcTarget {run(request,options){return runLinkedModuleDispatch(request,options)}}
+  globalThis.fetch=(url,init)=>{
+    assert.equal(String(url),'https://fixture.invalid/owned-local-class-array')
+    return newHttpBatchRpcResponse(new Request(url,init),new Endpoint())
+  }
+  try{
+    for(const [name,value] of Object.entries(native.ports)){
+      const port={exportRead:{module:entry,export:name,type:'number',cell:entry+':'+name}}
+      const machine=createLinkedModuleStepper(envelope,port),steps=[]
+      for(let step;(step=machine.step());)steps.push(step)
+      const result=machine.result(),signals=steps.flatMap(s=>s.signals)
+      assert.deepEqual(result.trace.map(([,v])=>v),native.trace)
+      assert.equal(result.output.value,value)
+      assert.deepEqual(signals.filter(s=>s.kind==='owned-call').map(s=>s.argument),
+        [[{kind:'undefined'},8],[7],[7,{kind:'undefined'}]])
+      assert.deepEqual(await RPC(http('https://fixture.invalid/owned-local-class-array')).run({descriptor,envelope},port),result)
+      assert.deepEqual(replayLinkedModulePrefix(envelope,{format:linkedReplayWitnessFormat,envelope,
+        prefix:JSON.parse(JSON.stringify(steps))},port).result,result)
+    }
+    const forge=edit=>{
+      const out=structuredClone(envelope)
+      edit(out.modules[0])
+      assert.throws(()=>createLinkedModuleStepper(out),/Invalid linked bounded owned class\/array composition/)
+    }
+    forge(m=>m.exports.push(['point','./entry.mjs:point']))
+    forge(m=>m.exports.push(['pair','./entry.mjs:pair']))
+    forge(m=>m.steps.find(op=>op[0]==='owned-array-def'&&op[1]==='./entry.mjs:copy')[2]=[['owned-array-spread','./entry.mjs:point']])
+    forge(m=>m.steps.find(op=>op[0]==='init'&&op[1]==='./entry.mjs:latest')[2][2][0]=['owned-property','./entry.mjs:sparse','0'])
+    const over={...descriptor,ownedComposition:{...descriptor.ownedComposition,arraySlots:4}}
+    assert.throws(()=>runLinkedModuleDispatch({descriptor:over,envelope}),/descriptor mismatch/)
+    assert.throws(()=>compile('await Promise.resolve(0);\n'+emitted),/Unsupported owned record syntax/)
   }finally{globalThis.fetch=saved}
 })

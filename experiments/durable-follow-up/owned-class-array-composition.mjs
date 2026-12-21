@@ -85,3 +85,76 @@ export function describeOwnedClassArrayComposition(entry,modules,linked=false){
   return {provider:provider.url,consumer:consumer.url,classes:1,instances:instances.size,classCalls,
     arrays:arrays.size,arraySlots,spreadCalls,scalarJoins,steps:consumer.steps.length+provider.steps.length}
 }
+
+// A separate successor to the original two-role graph. Within one module,
+// the same private heap admits independently typed lifetimes. A numeric
+// class slot can be an ordered argument of an array-spread/default call,
+// without adding any inter-module route for the receiver or callable.
+export function describeOwnedLocalClassArrayComposition(entry,modules,linked=false){
+  if(!Array.isArray(modules)||modules.length!==1)return null
+  const m=modules[0],{steps,exports}=m??{}
+  const empty=value=>Array.isArray(value)&&value.length===0
+  if(m?.url!==entry||!Array.isArray(steps)||steps.length<1||steps.length>30||
+     !empty(m.requests)||!empty(linked?m.namespaces:m.namespaceImports)||
+     !empty(linked?m.aliases:m.imports)||!Array.isArray(exports)||!linked&&(!empty(exports)||!empty(m.effectImports)))return null
+  const cells=new Map()
+  const counts={classes:0,instances:0,arrays:0,arraySlots:0,classCalls:0,spreadCalls:0,classArgumentReads:0,steps:steps.length}
+  const record=(cell,kind,length)=>{
+    if(typeof cell!=='string'||cells.has(cell))return false
+    cells.set(cell,{kind,length})
+    return true
+  }
+  const typed=(cell,kind)=>cells.get(cell)?.kind===kind
+  for(const op of steps){
+    if(!Array.isArray(op)||typeof op[0]!=='string')return null
+    const [tag,cell,value]=op
+    if(tag==='owned-class-def'){
+      if(!record(cell,'class')||++counts.classes>2)return null
+    }else if(tag==='owned-class-construct'){
+      if(!typed(value,'class')||!integer(op[3])||!record(cell,'instance')||++counts.instances>4)return null
+    }else if(tag==='owned-record-def'){
+      const body=op[3]
+      if(value!=='ordinary'||!Array.isArray(body)||body.length!==5||body[0]!=='bounded-ordinary-expression'||
+         body[2]!=='owned-default-pair'||![body[1],body[3],body[4]].every(b=>scalarDefaultTree(b))||!record(cell,'default-callable'))return null
+    }else if(tag==='owned-array-def'){
+      if(!Array.isArray(value)||++counts.arrays>8)return null
+      let size=0
+      for(const el of value){
+        if(numeric(el)||Array.isArray(el)&&el.length===1&&['hole','owned-undefined'].includes(el[0]))size++
+        else if(Array.isArray(el)&&el.length===2&&el[0]==='owned-array-spread'&&typed(el[1],'array'))size+=cells.get(el[1]).length
+        else return null
+      }
+      counts.arraySlots+=size
+      if(size>8||counts.arraySlots>24||!record(cell,'array',size))return null
+    }else if(tag==='init'||tag==='observe'){
+      const operand=tag==='init'?value:cell
+      if(!Array.isArray(operand))return null
+      const [kind,owner,member,args]=operand
+      if(!numeric(operand)){
+        if(kind===(linked?'cell':'binding')&&operand.length===2&&typed(owner,'scalar')){
+          // A scalar result may be observed or copied after initialization.
+        }else if(kind==='owned-member-call'&&operand.length===4&&typed(owner,'instance')&&Array.isArray(args)&&
+          args.length<=2&&Array.from(args).every(numeric)){
+          if(++counts.classCalls>8)return null
+        }else if(kind==='owned-spread-call'&&operand.length===3&&typed(owner,'default-callable')&&
+          Array.isArray(member)&&member.length>=1&&member.length<=2&&member.some(a=>a?.[0]==='owned-array-spread')){
+          if(++counts.spreadCalls>8)return null
+          let width=0
+          for(const arg of member){
+            if(numeric(arg))width++
+            else if(Array.isArray(arg)&&arg.length===2&&arg[0]==='owned-array-spread'&&typed(arg[1],'array'))width+=cells.get(arg[1]).length
+            else if(Array.isArray(arg)&&arg.length===3&&arg[0]==='owned-property'&&typed(arg[1],'instance')){
+              counts.classArgumentReads++;width++
+            }else return null
+          }
+          if(width>2)return null
+        }else return null
+      }
+      if(tag==='init'&&!record(cell,'scalar'))return null
+    }else return null
+  }
+  const exported=linked?exports.map(pair=>pair?.[1]):m.bindings?.filter(b=>b?.[2]).map(b=>b[0])
+  if(!Array.isArray(exported)||!exported.length||exported.some(id=>!typed(id,'scalar'))||
+     !counts.classCalls||!counts.classArgumentReads||!counts.instances||!counts.arrays)return null
+  return {module:entry,...counts}
+}
