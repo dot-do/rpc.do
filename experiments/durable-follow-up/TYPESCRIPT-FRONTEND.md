@@ -283,3 +283,13 @@ computed member's call. Portable lowering explicitly refuses those emitted
 bytes. Optional chain and nullish coalescing syntax also retain their real JS
 tokens and are explicitly outside this pinned profile. No native execution
 of the enum, optional chain, or any generated fixture is involved.
+
+The newer pinned Values `363bc7f` profile accepts the unchanged TypeScript
+5.9.3 emit of a typed nullish expression. A false or empty-string reply
+returns unchanged without requesting the RHS. A null reply requests the RHS
+and returns its numeric result; a numeric entry value of zero also skips the
+RHS (separate from the tagged scalar reply port). The authored trace and
+finally observation distinguish these paths. A forged prior reply is refused.
+Invalid typed host arguments fail checking; a matching declaration for an
+ungranted host call still fails portable lowering. This checkpoint concerns
+nullish coalescing only, not optional chaining.
