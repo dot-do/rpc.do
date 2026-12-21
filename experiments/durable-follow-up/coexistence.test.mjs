@@ -32996,3 +32996,138 @@ test('optional owned thenable scheduler verifies Get capture and adoption withou
     assert(results.every(outcome=>['steps','capture','queue','observations','route','proof'].every(k=>!Object.hasOwn(outcome,k))))
   }finally{globalThis.fetch=saved}
 })
+
+test('optional exact counted while check distinguishes source cap and interrupted call prefix in the existing registry',async()=>{
+  const pin='counted-while-diagnostic',prior='ordinary-while-wire',entry='./entry.mjs',callee=entry+':f'
+  const directory='lexical-callable-fixtures/ordinary-while'
+  const read=(lane,dir)=>Object.fromEntries(['entry','side'].map(n=>['./'+n+'.mjs',readFileSync(resolve(root,lane,dir,n+'.mjs'),'utf8')]))
+  const {compileNamespaceSourceMapping:compile,verifyNamespaceSourceMapping:verifySource}=await load(pin+'/linked-source-manifest.mjs')
+  const {compileNamespaceSourceMapping:compilePrior}=await load(prior+'/linked-source-manifest.mjs')
+  const latest=await load(pin+'/linked-module-envelope.mjs'),old=await load(prior+'/linked-module-envelope.mjs')
+  const {runBoundedOrdinaryCall}=await load(pin+'/bounded-recursion.mjs')
+  const {readCountedWhileCut,runCountedWhileReference,inspectCountedWhileCall}=await load(pin+'/counted-while-cut.mjs')
+  const {execFileSync}=await import('node:child_process')
+  const encode=artifact=>new TextEncoder().encode(JSON.stringify(artifact))
+  const decode=bytes=>JSON.parse(new TextDecoder('utf-8',{fatal:true}).decode(bytes))
+  const exportRead={module:entry,export:'latest',type:'number',cell:entry+':latest'}
+  const source=read(pin,directory)
+  assert.deepEqual(source,read(prior,directory))
+  const oldArtifact=compilePrior(source,entry),artifact=compile(source,entry),bytes=encode(artifact.envelope)
+  assert.deepEqual(bytes,encode(oldArtifact.envelope))
+  assert.deepEqual(artifact.manifest,oldArtifact.manifest)
+  assert(verifySource(source,entry,artifact).capability.includes('+bounded-ordinary-while+bounded-local-write+'))
+  function project(machine,artifact){
+    const stepper=machine.createLinkedModuleStepper(artifact,{exportRead}),signals=[]
+    for(let step;(step=stepper.step());)signals.push(...step.signals)
+    const result=stepper.result()
+    return {public:{trace:result.trace.map(([,value])=>value),latest:result.output.value},calls:signals
+      .filter(row=>row.kind==='bounded-ordinary-call').map(row=>({callee:row.closure,events:row.events}))}
+  }
+  function verified(input){
+    const {value}=readCountedWhileCut(input),neutral=runCountedWhileReference(input)
+    const runtime=project(latest,value),previous=project(old,value)
+    assert.deepEqual(runtime,previous)
+    assert.deepEqual(runtime.public,{trace:neutral.outcome.effects.map(([,n])=>n),latest:neutral.outcome.result[1]})
+    assert.deepEqual(runtime.calls,neutral.calls.map(({callee,events})=>({callee,events})))
+    return runtime
+  }
+  const expected=verified(bytes)
+  const native=JSON.parse(execFileSync('node',['--max-old-space-size=32',resolve(root,pin,directory,'native.mjs')],
+    {timeout:2000,maxBuffer:8192,env:{PATH:process.env.PATH}}))
+  assert.deepEqual(native,expected.public)
+  assert.equal(expected.public.latest,18)
+  assert.deepEqual(runCountedWhileReference(bytes).calls.map(call=>call.iterations.length),[0,3,3,2])
+
+  const changed={...source,[entry]:source[entry].replace('observe(clamp(1))','observe(clamp(2))')}
+  assert.notEqual(changed[entry],source[entry])
+  const alternate=encode(compile(changed,entry).envelope),alternateEvidence=verified(alternate)
+  assert.notDeepEqual(alternate,bytes)
+  assert.deepEqual(alternateEvidence.public,expected.public)
+  assert.notDeepEqual(alternateEvidence.calls,expected.calls)
+
+  const {value}=readCountedWhileCut(bytes),body=id=>value.modules[0].steps.find(op=>op[0]==='eval-default-callable'&&op[1]===id)[2]
+  for(const fuel of [1,2,4,5]){
+    const prefix=inspectCountedWhileCall(bytes,callee,3,fuel),events=[]
+    const run=()=>runBoundedOrdinaryCall(callee,body(callee),body,3,fuel,{
+      arity:1,validActuals:Number.isSafeInteger,validKey:()=>false,onEvent:event=>events.push(event),
+    })
+    if(fuel<5){
+      assert.throws(run,/Invalid bounded ordinary call graph/)
+      assert.deepEqual([prefix.status,prefix.result,prefix.published],['bounded-call-interruption',null,false])
+    }else{
+      assert.equal(run().result,26)
+      assert.deepEqual([prefix.status,prefix.result,prefix.published],['ok',26,false])
+    }
+    assert.deepEqual(events,prefix.events)
+    assert.deepEqual(prefix.observations,({1:[],2:[3],4:[3,2,1],5:[3,2,1,21]})[fuel])
+  }
+  const cap=readCountedWhileCut(bytes).limit
+  assert.equal(cap,3)
+  const oversized=decode(bytes);oversized.modules[0].steps[3][1][2]=4
+  const wrongCap=decode(bytes);wrongCap.modules[0].steps[1][2][1][3][3][1][2]=4
+  assert.throws(()=>verified(encode(oversized)),/bounded numeric loop operands/)
+  assert.throws(()=>verified(encode(wrongCap)),/outside exact validated Linked while shape/)
+
+  const pack=(format,bytes)=>({format,bytes})
+  const priorCases=[]
+  for(const [owner,lane,folder] of [
+    ['prior-for','ordinary-for-wire','ordinary-for'],
+    ['prior-controlled-for','controlled-for-wire','controlled-for'],
+    ['prior-unary','expression-call-wire','expression-call'],
+  ]){
+    const {compileNamespaceSourceMapping:compileOld}=await load(lane+'/linked-source-manifest.mjs')
+    const oldSource=read(lane,'lexical-callable-fixtures/'+folder)
+    const original=compileOld(oldSource,entry),next=compile(oldSource,entry)
+    const originalBytes=encode(original.envelope)
+    assert.deepEqual(encode(next.envelope),originalBytes)
+    assert.deepEqual(next.manifest,original.manifest)
+    const outcome=project(old,original.envelope).public
+    assert.deepEqual(project(latest,next.envelope).public,outcome)
+    priorCases.push({owner,bytes:originalBytes,format:original.manifest.capability,outcome})
+  }
+  const current={owner:'counted-while',bytes,format:artifact.manifest.capability,outcome:expected.public}
+  const cases=[current,...priorCases],ran=[],seen=[]
+  const registry=createRegisteredArtifacts(cases.map(record=>({
+    owner:record.owner,profile:record.format,artifact:pack(record.format,record.bytes),run(payload){
+      assert.deepEqual(payload.bytes,record.bytes);ran.push(record.owner)
+      const outcome=project(latest,decode(payload.bytes)).public
+      assert.deepEqual(outcome,record.outcome);return outcome
+    },
+  })))
+  class Endpoint extends RpcTarget {
+    run(owner,format,bytes,...extra){
+      assert.equal(extra.length,0,'no caller fuel, closure, or counted-while witness')
+      assert(bytes instanceof Uint8Array);seen.push([owner,bytes])
+      return registry.run(owner,format,pack(format,bytes))
+    }
+  }
+  const saved=globalThis.fetch,endpoint=new Endpoint();let requests=0
+  globalThis.fetch=(url,init)=>{requests++;return newHttpBatchRpcResponse(new Request(url,init),endpoint)}
+  try{
+    const rpc=RPC(http('https://fixture.invalid/optional-counted-while-diagnostic'))
+    let submissions=0
+    const submit=(record,diagnostic=undefined)=>{
+      const payload=diagnostic?.bytes??record.bytes
+      if(diagnostic){
+        const checked=verified(payload)
+        if(diagnostic.claim)assert.deepEqual(diagnostic.claim,checked,'counted-while call evidence differs')
+      }
+      submissions++;return rpc.run(record.owner,record.format,payload)
+    }
+    assert.throws(()=>submit(current,{bytes:encode(oversized)}),/bounded numeric loop operands/)
+    assert.throws(()=>submit(current,{bytes:encode(wrongCap)}),/outside exact validated Linked while shape/)
+    assert.throws(()=>submit(current,{claim:alternateEvidence}),/counted-while call evidence differs/)
+    assert.equal(requests,0);assert.equal(submissions,0);assert.deepEqual(seen,[])
+    const [results]=await Promise.all([
+      Promise.all([submit(current,{claim:expected}),submit(current),...priorCases.map(record=>submit(record))]),
+      assert.rejects(async()=>submit(current,{bytes:alternate,claim:alternateEvidence}),/artifact differs from receiver registration/),
+      assert.rejects(async()=>rpc.run(current.owner,current.format,current.bytes,{fuel:4}),/no caller fuel, closure, or counted-while witness/),
+    ])
+    assert.equal(requests,1);assert.equal(submissions,cases.length+2)
+    assert.deepEqual(copy(results),[current.outcome,...cases.map(record=>record.outcome)])
+    const repeated=[current,...cases]
+    assert.deepEqual(ran,repeated.map(record=>record.owner))
+    assert.deepEqual(seen,repeated.map(({owner,bytes})=>[owner,bytes]).concat([[current.owner,alternate]]))
+    assert(results.every(outcome=>Object.keys(outcome).sort().join(',')==='latest,trace'))
+  }finally{globalThis.fetch=saved}
+})
