@@ -7,7 +7,7 @@ import { RpcTarget, newHttpBatchRpcResponse } from 'capnweb'
 import { RPC } from '../../src/index.ts'
 import { http } from '../../src/transports.ts'
 import { compileStaticGraph, runAsyncGraph } from './static-esm-graph.mjs'
-import { linkedEnvelopeFormat, linkedEnvelopeRingCapability, linkedEnvelopeBoundedRingCapability, linkedChordFormat, linkedChordTwoAwaitFormat, linkedChordParallelFormat, linkedTwoChordFormat, linkedFigureEightFormat, linkedStructuralSccFormat, linkedStructuralTwoAwaitFormat, linkedStructuralSequentialAwaitFormat, linkedStructuralTwoAwaitUnifiedFormat, linkedIntrinsicPromiseFormat, linkedIntrinsicThenFormat, linkedIntrinsicBranchFormat, linkedIntrinsicChainFormat, linkedBoundedChainFormat, linkedAdoptingChainFormat, linkedAdoptingOutcomeFormat, linkedIntrinsicFinallyFormat, linkedIntrinsicAllFormat, describeLinkedModuleCapability, runLinkedModuleDispatch, lowerLinkedModuleEnvelope,
+import { linkedEnvelopeFormat, linkedEnvelopeRingCapability, linkedEnvelopeBoundedRingCapability, linkedChordFormat, linkedChordTwoAwaitFormat, linkedChordParallelFormat, linkedTwoChordFormat, linkedFigureEightFormat, linkedStructuralSccFormat, linkedStructuralTwoAwaitFormat, linkedStructuralSequentialAwaitFormat, linkedStructuralTwoAwaitUnifiedFormat, linkedIntrinsicPromiseFormat, linkedIntrinsicThenFormat, linkedIntrinsicBranchFormat, linkedIntrinsicChainFormat, linkedBoundedChainFormat, linkedAdoptingChainFormat, linkedAdoptingOutcomeFormat, linkedIntrinsicFinallyFormat, linkedIntrinsicAllFormat, linkedIntrinsicRaceFormat, describeLinkedModuleCapability, runLinkedModuleDispatch, lowerLinkedModuleEnvelope,
   requiredLinkedEnvelopeCapability, runLinkedModuleEnvelope, createLinkedModuleStepper,
   replayLinkedModulePrefix, linkedReplayWitnessFormat } from './linked-module-envelope.mjs'
 
@@ -992,5 +992,40 @@ test('intrinsic Promise.all owns per-input reactions and settles once with order
         /exactly two/)
       assert.throws(() => createLinkedModuleStepper({ ...plan, format: linkedIntrinsicPromiseFormat }), /Invalid linked intrinsic all await/)
     }
+  }
+})
+
+test('intrinsic Promise.race settles on the first reaction even when it fulfills', () => {
+  for (const fixture of ['race-ok', 'race-reject']) {
+    const sources = Object.fromEntries(['c', 'watch', 'sibling', 'm0', 'm1', 'm2', 'm3'].map((m) => [
+      './' + m + '.js', readFileSync(new URL('./ring-esm-fixtures/' + fixture + '/' + m + '.js', import.meta.url), 'utf8'),
+    ]))
+    const compile = (source) => lowerLinkedModuleEnvelope(compileStaticGraph(source, './c.js',
+      { asyncDag: 'intrinsic-race-scc', namespaces: true }))
+    const plan = compile(sources)
+    assert.equal(requiredLinkedEnvelopeCapability(plan), linkedIntrinsicRaceFormat)
+    const prefix = [], machine = createLinkedModuleStepper(plan)
+    for (const kind of ['start', 'aggregate-input', 'aggregate-input', 'resume', 'settle']) {
+      const step = machine.step()
+      assert.equal(step.job.kind, kind)
+      assert.deepEqual(replayLinkedModulePrefix(plan, { format: linkedReplayWitnessFormat, envelope: plan, prefix }).next, step)
+      prefix.push(step)
+    }
+    assert.deepEqual(prefix.slice(1,3).map(({ job }) => job.inputIndex), [0, 1])
+    assert.deepEqual(prefix[1].after.queue.map(({ kind }) => kind), ['aggregate-input', 'resume'])
+    assert.deepEqual(prefix[2].after.queue, [prefix[1].after.queue[1]]) // queued loser cannot replace winner
+    assert.equal(prefix[1].after.records.find(({ id }) => id === './m1.js').aggregate.remaining, 1)
+    for (const step of prefix.slice(0,4)) assert.equal(step.after.records.find(({ id }) => id === './m0.js').pending, 1)
+    assert.equal(machine.step(), null)
+    const native = JSON.parse(execFileSync('node', ['--max-old-space-size=32',
+      fileURLToPath(new URL('./ring-esm-fixtures/native-intrinsic-race.mjs', import.meta.url)), fixture],
+    { timeout: 2000, maxBuffer: 8192, env: { PATH: process.env.PATH } }))
+    const { payload, ...control } = native
+    const { trace, ...result } = machine.result()
+    assert.deepEqual({ ...result, observed: trace.map(([, n]) => n) }, control)
+    assert.equal(prefix[3].job.scalar, payload ?? native.rejection)
+    assert.deepEqual(machine.result(), runLinkedModuleEnvelope(plan))
+    assert.throws(() => createLinkedModuleStepper({ ...plan, format: linkedIntrinsicAllFormat }), /Invalid linked intrinsic all await/)
+    assert.throws(() => compile({ ...sources, './m1.js': sources['./m1.js'].replace('Promise.race([', 'Promise.race([...') }))
   }
 })

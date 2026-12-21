@@ -501,3 +501,11 @@ discards the fulfilled array, so no general array cells, mutable array
 operations, iterables, thenables or host promises are enabled. Native
 success/early rejection/late rejection compare sibling and parent order;
 checked replay records both reactions and the once-only completion.
+
+`portable-linked-module-intrinsic-race-scc/1` shares the same two pristine
+already-settled integer input contract but settles with the scalar from the
+first indexed reaction, even when it fulfills. Both reactions are scheduled
+up front. The losing reaction remains queued before the await resume and
+cannot replace the queued outcome or release module parents. Native
+fulfill-first/late-reject and reject-first/late-fulfill controls match the
+replay. The prior Promise.all reader and array-payload contract are unchanged.

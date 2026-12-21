@@ -1,4 +1,4 @@
-import { boundedPromiseInteger, isScalarReaction, isBoundedScalarChain, isAdoptingScalarChain, isScalarFinalizer, isScalarAllInputs, runScalarReaction } from './promise-reaction.mjs'
+import { boundedPromiseInteger, isScalarReaction, isBoundedScalarChain, isAdoptingScalarChain, isScalarFinalizer, isTwoSettledScalarInputs, runScalarReaction } from './promise-reaction.mjs'
 
 // Experimental scheduler oracle, not a wire admission/execution path.
 // Closed inert operations only: observe scalar, and at most one modeled await.
@@ -50,8 +50,8 @@ export function createSccTransitionStepper(entry, records, execute, splitReactio
         awaits++
         continue
       }
-      if (Array.isArray(op) && op[0] === 'promise-all-await' && op.length === 2 &&
-        splitReactions && !manualReplies && isScalarAllInputs(op[1])) {
+      if (Array.isArray(op) && (op[0] === 'promise-all-await' || op[0] === 'promise-race-await') && op.length === 2 &&
+        splitReactions && !manualReplies && isTwoSettledScalarInputs(op[1])) {
         awaits++
         continue
       }
@@ -59,7 +59,7 @@ export function createSccTransitionStepper(entry, records, execute, splitReactio
       if (op[0] === 'await' && typeof op[1] === 'boolean') awaits++
       else if (!(execute && op[0] === 'step' && Number.isSafeInteger(op[1])) && !(op[0] === 'observe' && Number.isSafeInteger(op[1]))) throw Error('Invalid reference operation')
     }
-    map.set(id, { id, requests: [...requests], body: structuredClone(body), hasTla: body.some(([op]) => op === 'await' || op === 'promise-await' || op === 'promise-then-await' || op === 'promise-branch-await' || op === 'promise-chain-await' || op === 'promise-finally-await' || op === 'promise-all-await'),
+    map.set(id, { id, requests: [...requests], body: structuredClone(body), hasTla: body.some(([op]) => op === 'await' || op === 'promise-await' || op === 'promise-then-await' || op === 'promise-branch-await' || op === 'promise-chain-await' || op === 'promise-finally-await' || op === 'promise-all-await' || op === 'promise-race-await'),
       phase: 'new', occurrences: 0, index: null, low: null, root: null, pending: 0, parents: [], order: null, pc: 0 })
   }
   if (awaits > 2 || !map.has(entry) || [...map.values()].some((m) => m.requests.some((id) => !map.has(id)))) {
@@ -71,8 +71,9 @@ export function createSccTransitionStepper(entry, records, execute, splitReactio
     while (m.pc < m.body.length) {
       const [op, value, scalar, increment, onRejected] = m.body[m.pc++]
       if (op === 'observe') trace.push([m.id, value])
-      else if (op === 'promise-all-await') {
-        m.aggregate = { remaining: 2, slots: [null, null], settled: false }
+      else if (op === 'promise-all-await' || op === 'promise-race-await') {
+        m.aggregate = { remaining: 2, slots: [null, null], settled: false,
+          ...(op === 'promise-race-await' ? { firstWins: true } : {}) }
         for (const [inputIndex, [fulfilled, input]] of value.entries()) {
           jobs.push([m, fulfilled, 'aggregate-input', undefined, input, inputIndex])
         }
@@ -227,9 +228,9 @@ export function createSccTransitionStepper(entry, records, execute, splitReactio
         const state = m.aggregate
         state.remaining--
         if (ok) state.slots[increment] = scalar
-        if (!state.settled && (!ok || state.remaining === 0)) {
+        if (!state.settled && (state.firstWins || !ok || state.remaining === 0)) {
           state.settled = true
-          downstream(ok, ok ? [...state.slots] : scalar)
+          downstream(ok, ok && !state.firstWins ? [...state.slots] : scalar)
         }
       } else if (job.kind === 'finally') {
         const [action, value] = increment
