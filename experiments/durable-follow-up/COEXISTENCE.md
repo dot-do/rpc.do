@@ -1294,3 +1294,15 @@ nor output. Native Node corroborates the visible traces. Internal
 step signals distinguish the skipped update, terminal/stale and
 foreign permits are refused, and the old linear, guarded, and bounded
 loop readers still share the batch.
+
+### Awaited cleanup and pending completion
+
+Exact `fd424425` separates the body and cleanup sites (1 and 2).
+Even when body rejection is pending, the admitted receiver owns a
+genuine cleanup permit. Cleanup success preserves the body rejection;
+cleanup rejection supersedes it and is the reported cause when both
+reject. Only all-success reaches published scalar 16, and all four
+paths resume the caller once. Strict Node confirms visible behavior and
+delivery order. Wrong, foreign, or stale permits and caller-supplied
+cleanup state are protocol refusals, not language completion. The
+earlier bounded-loop profile remains in the mixed batch.
