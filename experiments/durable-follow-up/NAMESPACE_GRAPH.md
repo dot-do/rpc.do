@@ -478,3 +478,10 @@ cleanup and terminates both loops. The owned ordinal is checked against both
 loop indices and the current body/cleanup site. No other nested control shape
 is admitted. The unchanged replay protocol checks up to 17 prefix jobs; the
 eight-delivery fixture also validates the next reconstructed job at that cap.
+
+The bounded per-iteration closure fixture admits exactly two zero-argument
+callbacks. Each captures the actual counter cell allocated by the existing
+counted-loop evaluator. The callbacks stay in private frame slots after the
+iteration exits, and two ordinary calls observe the cells in source order.
+Neither the callable nor its captured cell can leave the frame. This is not
+general lexical capture or arbitrary function-call support.

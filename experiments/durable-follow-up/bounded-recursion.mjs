@@ -107,6 +107,9 @@ export function isBoundedExpressionBody(b) {
     if (!Array.isArray(node) || depth > (loop ? 10 : 6) || ++count > maximum) return null
     const [op, a, c, d, e] = node
     const child = n => check(n, depth + 1, locals, tdz, caught, loop, caseScope)
+    if (op === 'iteration-captures' && depth === 0 && arity === 1 && node.length === 5 &&
+        closureArgumentName(a) && Array.isArray(c) && c.length === 2 && Array.from(c).every(closureArgumentName) &&
+        new Set([a, ...c]).size === 3 && typeof d === 'string' && typeof e === 'string') return 'number'
     if (op === 'argument' && node.length === 1 && arity === 1 || op === 'number' && node.length === 2 && closureNumber(a)) return 'number'
     if (op === 'arguments-length' && node.length === 1 && strictArguments) return 'number'
     if (strictArguments && node.length === 2 && [0, 1, 2].includes(a)) {
@@ -314,6 +317,7 @@ export const usesOrdinaryConstCatch = body => isBoundedExpressionBody(body) && h
 export const usesOrdinaryTdzCatch = body => isBoundedExpressionBody(body) && hasLocalOp(body[1], 'catch-tdz')
 export const usesOrdinaryShadow = body => isBoundedExpressionBody(body) && hasLocalOp(body[1], 'let-shadow')
 export const usesOrdinarySwitchScope = body => isBoundedExpressionBody(body) && (hasLocalOp(body[1], 'switch-case-scope') || hasLocalOp(body[1], 'switch-case-shadow'))
+export const usesOrdinaryIterationCaptures = body => isBoundedExpressionBody(body) && hasLocalOp(body[1], 'iteration-captures')
 export const usesOrdinaryNestedLabels = body => isBoundedExpressionBody(body) && hasLocalOp(body[1], 'for-nested-label')
 export const usesOrdinaryLoopTargets = body => isBoundedExpressionBody(body) && hasLocalOp(body[1], 'switch-loop-targets')
 export const usesOrdinaryForLabel = body => isBoundedExpressionBody(body) && hasLocalOp(body[1], 'for-label')
@@ -368,6 +372,8 @@ function ordinarySummary(tree, callWeight, choice) {
       ordinarySummary(arm[1], callWeight, choice), 0)
   }
   if (op === 'while-count' || op === 'do-while-count') return b * ordinarySummary(c, callWeight, choice)
+  if (op === 'iteration-captures') return callWeight(c, 1, false, false, false, 'number') +
+    callWeight(tree[4], 1, false, false, false, 'number')
   if (op === 'loop-suffix') return ordinarySummary(a, callWeight, choice) + ordinarySummary(c, callWeight, choice)
   if (['for-count', 'for-label', 'for-nested-label'].includes(op)) return ordinarySummary(b, callWeight, choice) + c * ordinarySummary(tree[4], callWeight, choice)
   if (op === 'default-parameter') return ordinarySummary(a, callWeight, choice) + ordinarySummary(b, callWeight, choice)
@@ -448,7 +454,7 @@ export function runBoundedOrdinaryCall(id, body, resolveEarlier, argument, deriv
       events.push(['set-local', id, name, before, after])
     }
     const loopTargets = []
-    function runCountedLoop({ mode, counter, limit, cap, body, target, ancestor }) {
+    function runCountedLoop({ mode, counter, limit, cap, body, target, ancestor, visit }) {
       const ascending = mode === 'for', postTest = mode === 'do-while'
       const cell = locals.get(counter)
       if (!Number.isInteger(cap) || cap < 1 || cap > 3 ||
@@ -463,7 +469,7 @@ export function runBoundedOrdinaryCall(id, body, resolveEarlier, argument, deriv
         events.push([mode + '-iteration', id, counter, current, budget])
         let completion
         if (target !== undefined) loopTargets.push(target)
-        try { completion = evaluate(body) } finally {
+        try { completion = visit ? visit(current, locals.get(counter)) : evaluate(body) } finally {
           if (target !== undefined) loopTargets.pop()
           if (ascending) locals.delete(counter)
         }
@@ -671,6 +677,22 @@ export function runBoundedOrdinaryCall(id, body, resolveEarlier, argument, deriv
           return value
         }
         case 'loop-control': return controlCompletion(a)
+        case 'iteration-captures': {
+          const retained = new Map()
+          runCountedLoop({ mode: 'for', counter: a, limit: 2, cap: 2, visit(index, cell) {
+            retained.set(b[index], { cell })
+            events.push(['capture-iteration-cell', id, b[index], index])
+          } })
+          const read = (slot, callee) => {
+            const value = retained.get(slot)?.cell.value
+            if (!Number.isSafeInteger(value)) throw Error('Invalid bounded captured loop cell')
+            events.push(['read-iteration-cell', id, slot, value])
+            return evaluate(['call', callee, ['number', value]])
+          }
+          const left = read(b[0], c), right = read(b[1], d), value = left + right
+          if (!Number.isSafeInteger(value)) throw Error('Bounded iteration result overflow')
+          return value
+        }
         case 'loop-suffix': {
           const completion = evaluate(a)
           if (completion?.target !== undefined) return completion

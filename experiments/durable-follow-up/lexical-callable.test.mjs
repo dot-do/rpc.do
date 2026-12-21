@@ -2789,3 +2789,32 @@ test('two owned async loop targets diverge only after their shared awaited clean
   assert.throws(() => compileNamespaceSourceMapping({ ...sources, [owner]: sources[owner].replace('break outer', 'break inner') }, entry),
     /bounded|closure|program/i)
 })
+
+test('two callbacks retained past a for iteration read their separate lexical cells', () => {
+  const entry = './entry.mjs', files = new URL('./lexical-callable-fixtures/iteration-captures/', import.meta.url)
+  const sources = Object.fromEntries([entry, './side.mjs'].map(name => [name, readFileSync(new URL(name, files), 'utf8')]))
+  const paired = compileNamespaceSourceMapping(sources, entry), { envelope } = paired
+  assert.match(verifyNamespaceSourceMapping(sources, entry, paired).capability, /\+bounded-iteration-captures\+/)
+  const options = { exportRead: { module: entry, export: 'latest', type: 'number', cell: entry + ':latest' } }
+  const machine = createLinkedModuleStepper(envelope, options), records = []
+  for (let r; (r = machine.step());) records.push(r)
+  const result = machine.result()
+  const native = JSON.parse(execFileSync('node', ['--max-old-space-size=32',
+    fileURLToPath(new URL('native.mjs', files)), 'entry'], { timeout: 2000, maxBuffer: 8192, env: { PATH: process.env.PATH } }))
+  assert.deepEqual({ trace: result.trace.map(([, v]) => v), latest: result.output.value }, native)
+  assert.deepEqual(native, { trace: [9, 0, 1, 11, 0, 1], latest: 11 })
+  const calls = records.flatMap(r => r.signals.filter(s => s.kind === 'bounded-ordinary-call'))
+  assert.deepEqual(calls.map(c => c.events.filter(([op]) => op.endsWith('iteration-cell')).map(([op, , name, value]) => [op, name, value])),
+    Array.from({ length: 2 }, () => [
+      ['capture-iteration-cell', 'first', 0], ['capture-iteration-cell', 'second', 1],
+      ['read-iteration-cell', 'first', 0], ['read-iteration-cell', 'second', 1],
+    ]))
+  assert.deepEqual(replayLinkedModulePrefix(envelope, { format: linkedReplayWitnessFormat, envelope,
+    prefix: JSON.parse(JSON.stringify(records)) }, options).result, result)
+  const forged = structuredClone(envelope)
+  const [, , [, tree]] = forged.modules.find(({ url }) => url === entry).steps.find(op => op[1] === entry + ':f')
+  tree[2][1] = tree[2][0]
+  assert.throws(() => createLinkedModuleStepper(forged), /linked defining callable declaration/)
+  assert.throws(() => compileNamespaceSourceMapping({ ...sources, [entry]: sources[entry].replace('second = () => i', 'second = () => n') }, entry),
+    /owned captured-cell calls/)
+})

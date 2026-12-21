@@ -509,6 +509,7 @@ function lowerOrdinaryTree([op, a, b, c, d, e], map) {
   if (op === 'switch-number' || op === 'switch-number-tests') return [op, a, lowerOrdinaryTree(b, map),
     c.map(([label, rhs, breaks]) => [op === 'switch-number-tests' && label !== null ? lowerOrdinaryTree(label, map) : label,
       lowerOrdinaryTree(rhs, map), breaks])]
+  if (op === 'iteration-captures') return [op, a, b, map(c), map(d)]
   if (op === 'loop-suffix') return [op, lowerOrdinaryTree(a, map), b, lowerOrdinaryTree(c, map)]
   if (op === 'for-label' || op === 'for-nested-label') return [op, a, lowerOrdinaryTree(b, map), c, lowerOrdinaryTree(d, map), e]
   if (op === 'for-count') return [op, a, lowerOrdinaryTree(b, map), c, lowerOrdinaryTree(d, map)]
@@ -1003,6 +1004,58 @@ export function compileStaticGraph(sources, entry, { asyncDag = false, reexports
                 bindings.push([n, false, modifiers.length !== 0])
                 emit(['eval-default-callable', descriptor, n])
                 continue
+              }
+              if (first && ts.isVariableStatement(first)) {
+                const [setup, loop, returned] = initializer.body.statements
+                const empty = ts.isVariableStatement(setup) && !setup.modifiers?.length &&
+                  setup.declarationList.flags & ts.NodeFlags.Let && [...setup.declarationList.declarations]
+                if (empty?.length === 2 && empty.every(decl => !decl.initializer && !decl.type && !decl.exclamationToken && ts.isIdentifier(decl.name)) &&
+                    loop && ts.isForStatement(loop) && returned && ts.isReturnStatement(returned)) {
+                  const [left, right] = empty.map(decl => decl.name.text)
+                  const setupLoop = loop.initializer && ts.isVariableDeclarationList(loop.initializer) &&
+                    loop.initializer.flags & ts.NodeFlags.Let && loop.initializer.declarations.length === 1 && loop.initializer.declarations[0]
+                  const counter = setupLoop && ts.isIdentifier(setupLoop.name) && setupLoop.name.text
+                  const numeral = (node, v) => node && ts.isNumericLiteral(node) && Number(node.text) === v
+                  const named = (node, name) => node && ts.isIdentifier(node) && node.text === name
+                  const guard = loop.condition, update = loop.incrementor, result = returned.expression
+                  const store = ts.isBlock(loop.statement) && loop.statement.statements.length === 1 && loop.statement.statements[0]
+                  const branch = store && ts.isIfStatement(store) && store.expression
+                  check(initializer.body.statements.length === 3 && !initializer.type && !initializer.typeParameters &&
+                    ts.isIdentifier(parameter.name) && !parameter.dotDotDotToken && !parameter.initializer && !parameter.type &&
+                    !parameter.questionToken && !parameter.modifiers?.length &&
+                    [left, right, counter].every(closureArgumentName) &&
+                    new Set([left, right, counter, n, parameter.name.text]).size === 5 &&
+                    !setupLoop.type && !setupLoop.exclamationToken && numeral(setupLoop.initializer, 0) &&
+                    guard && ts.isBinaryExpression(guard) && guard.operatorToken.kind === ts.SyntaxKind.LessThanToken &&
+                    named(guard.left, counter) && numeral(guard.right, 2) &&
+                    update && ts.isPostfixUnaryExpression(update) && update.operator === ts.SyntaxKind.PlusPlusToken &&
+                    named(update.operand, counter) && branch && ts.isBinaryExpression(branch) &&
+                    branch.operatorToken.kind === ts.SyntaxKind.EqualsEqualsEqualsToken && named(branch.left, counter) &&
+                    numeral(branch.right, 0) && result && ts.isBinaryExpression(result) &&
+                    result.operatorToken.kind === ts.SyntaxKind.PlusToken, 'Expected bounded per-iteration capture')
+                  const bodyReadsCounter = (stmt, target) => {
+                    const expr = stmt && ts.isExpressionStatement(stmt) && stmt.expression
+                    const arrow = expr && ts.isBinaryExpression(expr) && expr.operatorToken.kind === ts.SyntaxKind.EqualsToken &&
+                      named(expr.left, target) && expr.right
+                    return arrow && ts.isArrowFunction(arrow) && !arrow.modifiers?.length && !arrow.type && !arrow.typeParameters &&
+                      arrow.parameters.length === 0 && named(arrow.body, counter)
+                  }
+                  const projection = (expr, target) => {
+                    const arg = ts.isCallExpression(expr) && !expr.questionDotToken && !expr.typeArguments &&
+                      ts.isIdentifier(expr.expression) && expr.arguments.length === 1 && expr.arguments[0]
+                    return arg && ts.isCallExpression(arg) && !arg.questionDotToken && !arg.typeArguments &&
+                      named(arg.expression, target) && arg.arguments.length === 0 &&
+                      ![left, right, counter, n, parameter.name.text].includes(expr.expression.text) && id(expr.expression)
+                  }
+                  const a = projection(result.left, left), b = projection(result.right, right)
+                  check(bodyReadsCounter(store.thenStatement, left) && bodyReadsCounter(store.elseStatement, right) &&
+                    a && b, 'Expected owned captured-cell calls')
+                  const descriptor = ['bounded-ordinary-expression', ['iteration-captures', counter, [left, right], a, b]]
+                  check(isBoundedExpressionBody(descriptor), 'Expected valid per-iteration capture')
+                  bindings.push([n, false, modifiers.length !== 0])
+                  emit(['eval-default-callable', descriptor, n])
+                  continue
+                }
               }
               if (first && ts.isVariableStatement(first)) {
                 check(!initializer.type && !initializer.typeParameters && ts.isIdentifier(parameter.name) &&
