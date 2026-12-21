@@ -54,18 +54,20 @@ export function reduceSettledAggregate(descriptor, completed) {
 // input order. Preserve both explicitly, and consume at most two reactions.
 export const reducePendingRace = (reactions) => reducePendingAggregate('race', reactions)
 export function reducePendingAggregate(mode, reactions) {
-  if (!['race', 'any', 'all'].includes(mode) || !Array.isArray(reactions) || reactions.length > 2 ||
+  if (!['race', 'any', 'all', 'allSettled'].includes(mode) || !Array.isArray(reactions) || reactions.length > 2 ||
       !Array.from(reactions).every((record) => Array.isArray(record) && record.length === 3 &&
         [0, 1].includes(record[0]) && typeof record[1] === 'boolean' &&
         Number.isInteger(record[2]) && record[2] >= 0 && record[2] <= 9999) ||
       new Set(reactions.map(([index]) => index)).size !== reactions.length) throw Error('Invalid pending race reaction prefix')
   const slots = [null, null]
   for (const [index, fulfilled, payload] of reactions) slots[index] = { fulfilled, payload }
-  const winningIndex = reactions.findIndex(([, fulfilled]) => mode === 'race' || (mode === 'any' ? fulfilled : !fulfilled))
+  const winningIndex = reactions.findIndex(([, fulfilled]) => mode === 'race' || (mode === 'any' ? fulfilled : mode === 'all' && !fulfilled))
   const last = reactions.length - 1
   const allConsumed = winningIndex < 0 && reactions.length === 2
   const completion = winningIndex >= 0 && winningIndex === last ? { ...slots[reactions[last][0]] } :
-    allConsumed ? (mode === 'all' ? { fulfilled: true, payload: slots.map(({ payload }) => payload) } :
+    allConsumed ? (mode === 'allSettled' ? { fulfilled: true, payload: slots.map(({ fulfilled, payload }) =>
+      fulfilled ? { status: 'fulfilled', value: payload } : { status: 'rejected', reason: payload }) } :
+      mode === 'all' ? { fulfilled: true, payload: slots.map(({ payload }) => payload) } :
       { fulfilled: false, payload: { name: 'AggregateError', errors: slots.map(({ payload }) => payload) } }) : null
   return {
     state: { slots, arrived: reactions.map(([index]) => index), settled: winningIndex >= 0 || allConsumed },

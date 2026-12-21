@@ -565,3 +565,9 @@ module until both slots are filled; the output array follows original
 input order. The first rejection instead resumes the rejected await early.
 The other authorized input can still drain afterward without resettling.
 The array is portable inspection data discarded by this expression statement.
+
+Fixture pending-allSettled shares the pending aggregate ABI. Both indexed
+reactions must run before the module resumes with its detached terminal
+records in input order, including when both inputs reject in reverse order.
+No input rejection rejects the aggregate; parent execution and export
+reads remain gated on successful module settlement.
