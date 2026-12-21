@@ -4588,3 +4588,83 @@ test('owned JSON bytes and import metadata negotiate separate readers in one loc
     assert.deepEqual(published.sort(),[json,linkedJson,linkedJson,linkedJson,meta,plain,'registered:'+linkedJson].sort())
   }finally{globalThis.fetch=saved}
 })
+
+test('blocked dynamic top-level import is a diagnostic, not a terminal wire publication',async()=>{
+  const {execFileSync}=await import('node:child_process')
+  const {compileStaticGraph:compile,runStaticGraph:run,namespaceGraphFormat:prior}=await load('wait-cycle/static-esm-graph.mjs')
+  const {lowerLinkedModuleEnvelope:lower,createLinkedModuleStepper:stepper,requiredLinkedEnvelopeCapability:required,
+    replayLinkedModulePrefix:replay,linkedReplayWitnessFormat:witness}=await load('wait-cycle/linked-module-envelope.mjs')
+  const dir=resolve(root,'wait-cycle/dynamic-esm-fixtures')
+  const source=Object.fromEntries(['entry','target','checkpoint','relay','control'].map((n)=>['./'+n+'.mjs',
+    readFileSync(resolve(dir,'wait-cycle',n+'.mjs'),'utf8')]))
+  const blocked=lower(compile(source,'./entry.mjs',{dynamic:'blocked'}))
+  const good=lower(compile({...source,'./relay.mjs':'observe(3);'},'./entry.mjs',{dynamic:true}))
+  const ordinary=compile({'./entry.mjs':"import * as n from './src.mjs'; observe(n.v);",
+    './src.mjs':'export const v = 7;'},'./entry.mjs',{namespaces:true})
+  const blockedCap=required(blocked),successCap=required(good)
+  assert.equal(blockedCap,'portable-linked-module-dynamic-wait-cycle/1')
+  const published=[]
+  let requests=0
+  const admission=new Map([['blocked',{profile:blockedCap,plan:blocked}],
+    ['resolve',{profile:successCap,plan:good}],['prior',{profile:prior,plan:ordinary}]])
+  class Endpoint extends RpcTarget{
+    execute(owner,profile,plan,...extras){
+      assert.equal(extras.length,0,'witness cannot authorize execution')
+      const registration=admission.get(owner)
+      assert(registration&&profile===registration.profile,'wrong wait-cycle owner or reader')
+      assert.deepEqual(plan,registration.plan,'unassigned wait-cycle request')
+      if(profile===prior){
+        const outcome=run(plan)
+        published.push(owner)
+        return {outcome}
+      }
+      assert.equal(required(plan),profile)
+      const machine=stepper(plan),prefix=[]
+      for(let edge;(edge=machine.step());)prefix.push(edge)
+      const result=machine.result()
+      if(result.status==='BlockedModuleCycle'){
+        const inspection={format:witness,envelope:plan,prefix}
+        const checked=replay(plan,inspection)
+        assert.equal(checked.next,null)
+        assert.deepEqual(checked.result,result)
+        return {diagnostic:result,inspection}
+      }
+      published.push(owner)
+      return {outcome:result}
+    }
+    inspect(owner,inspection){
+      assert.equal(owner,'blocked','wrong witness owner')
+      return replay(admission.get(owner).plan,inspection)
+    }
+  }
+  const saved=globalThis.fetch,endpoint=new Endpoint()
+  globalThis.fetch=(url,init)=>{requests++;return newHttpBatchRpcResponse(new Request(url,init),endpoint)}
+  try{
+    const rpc=RPC(http('https://fixture.invalid/wait-cycle'))
+    await assert.rejects(async()=>rpc.execute('blocked',successCap,blocked),/wrong wait-cycle owner or reader/)
+    await assert.rejects(async()=>rpc.execute('blocked',blockedCap,good),/unassigned wait-cycle request/)
+    assert.deepEqual(published,[])
+    const before=requests
+    const [b,g,p]=await Promise.all([rpc.execute('blocked',blockedCap,blocked),rpc.execute('resolve',successCap,good),
+      rpc.execute('prior',prior,ordinary)])
+    assert.equal(requests-before,1)
+    assert.deepEqual(published.sort(),['prior','resolve'])
+    assert.deepEqual(Object.keys(b).sort(),['diagnostic','inspection'])
+    assert.deepEqual(b.diagnostic,{status:'BlockedModuleCycle',trace:[['./entry.mjs',1],['./checkpoint.mjs',2]],
+      waitCycle:[{kind:'await-import',from:'./entry.mjs',to:'./target.mjs'},
+        {kind:'static-module',from:'./target.mjs',to:'./relay.mjs'},{kind:'static-module',from:'./relay.mjs',to:'./entry.mjs'}]})
+    assert.deepEqual(b.inspection.prefix.map(({job})=>job.kind),['start','import-start'])
+    assert.deepEqual((await rpc.inspect('blocked',b.inspection)).result,b.diagnostic)
+    await assert.rejects(async()=>rpc.inspect('resolve',b.inspection),/wrong witness owner/)
+    const wrong=copy(b.inspection);wrong.prefix[1].after.blockedWaitCycle.pop()
+    await assert.rejects(async()=>rpc.inspect('blocked',wrong),/prefix mismatch/)
+    await assert.rejects(async()=>rpc.execute('blocked',blockedCap,blocked,b.inspection),/witness cannot authorize/)
+    assert.deepEqual(g.outcome.trace.map(([,v])=>v),[1,2,3,8,8])
+    assert.equal(g.outcome.status,'ok')
+    assert.deepEqual(p.outcome,{status:'ok',trace:[['./entry.mjs',7]]})
+    const native=JSON.parse(execFileSync('node',['--max-old-space-size=32',resolve(dir,'native-wait-cycle.mjs')],
+      {timeout:2000,maxBuffer:8192,env:{PATH:process.env.PATH}}))
+    assert.deepEqual(native,{outcome:'pending',trace:[...b.diagnostic.trace.map(([,v])=>v),9]})
+    assert.deepEqual(published.sort(),['prior','resolve'])
+  }finally{globalThis.fetch=saved}
+})

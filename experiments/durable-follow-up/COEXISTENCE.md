@@ -699,3 +699,13 @@ registration. The admissible retarget and independently compiled alternate
 both fail this comparison before entering the runner or publishing. This
 local route does not authenticate callers, prove compiler provenance, or
 sign artifacts.
+
+The exact `a77a39b2` dynamic wait-cycle reader returns an inspection
+diagnostic, not a language completion. Its two-step witness ends with an
+empty runnable queue and an observed three-edge cycle. The blocked
+invocation publishes no terminal result, rejection, or export while a
+successful top-level import and older namespace reader finish in the same
+batch. Native control demonstrates the import is still pending at the
+fixture checkpoint; the test makes no assertion about host process exit.
+Owner, reader, and exact request are validated before execution; replay
+inspects a witness but never authorizes execution.

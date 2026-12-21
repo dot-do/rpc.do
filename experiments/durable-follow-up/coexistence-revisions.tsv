@@ -778,3 +778,17 @@ rpc	5bb0b10034595e3f37e29490ec351cde57b623f2	experiments/durable-follow-up/promi
 rpc	5bb0b10034595e3f37e29490ec351cde57b623f2	experiments/durable-follow-up/settled-aggregate.mjs	linked-json/settled-aggregate.mjs
 rpc	5bb0b10034595e3f37e29490ec351cde57b623f2	experiments/durable-follow-up/reference-scc.mjs	linked-json/reference-scc.mjs
 rpc	5bb0b10034595e3f37e29490ec351cde57b623f2	experiments/durable-follow-up/json-import.mjs	linked-json/json-import.mjs
+rpc	a77a39b2560d4d62494bb16980fed48bf5c84b25	experiments/durable-follow-up/import-meta.mjs	wait-cycle/import-meta.mjs
+rpc	a77a39b2560d4d62494bb16980fed48bf5c84b25	experiments/durable-follow-up/json-import.mjs	wait-cycle/json-import.mjs
+rpc	a77a39b2560d4d62494bb16980fed48bf5c84b25	experiments/durable-follow-up/static-esm-graph.mjs	wait-cycle/static-esm-graph.mjs
+rpc	a77a39b2560d4d62494bb16980fed48bf5c84b25	experiments/durable-follow-up/linked-module-envelope.mjs	wait-cycle/linked-module-envelope.mjs
+rpc	a77a39b2560d4d62494bb16980fed48bf5c84b25	experiments/durable-follow-up/module-scalar.mjs	wait-cycle/module-scalar.mjs
+rpc	a77a39b2560d4d62494bb16980fed48bf5c84b25	experiments/durable-follow-up/promise-reaction.mjs	wait-cycle/promise-reaction.mjs
+rpc	a77a39b2560d4d62494bb16980fed48bf5c84b25	experiments/durable-follow-up/settled-aggregate.mjs	wait-cycle/settled-aggregate.mjs
+rpc	a77a39b2560d4d62494bb16980fed48bf5c84b25	experiments/durable-follow-up/reference-scc.mjs	wait-cycle/reference-scc.mjs
+rpc	a77a39b2560d4d62494bb16980fed48bf5c84b25	experiments/durable-follow-up/dynamic-esm-fixtures/native-wait-cycle.mjs	wait-cycle/dynamic-esm-fixtures/native-wait-cycle.mjs
+rpc	a77a39b2560d4d62494bb16980fed48bf5c84b25	experiments/durable-follow-up/dynamic-esm-fixtures/wait-cycle/checkpoint.mjs	wait-cycle/dynamic-esm-fixtures/wait-cycle/checkpoint.mjs
+rpc	a77a39b2560d4d62494bb16980fed48bf5c84b25	experiments/durable-follow-up/dynamic-esm-fixtures/wait-cycle/control.mjs	wait-cycle/dynamic-esm-fixtures/wait-cycle/control.mjs
+rpc	a77a39b2560d4d62494bb16980fed48bf5c84b25	experiments/durable-follow-up/dynamic-esm-fixtures/wait-cycle/entry.mjs	wait-cycle/dynamic-esm-fixtures/wait-cycle/entry.mjs
+rpc	a77a39b2560d4d62494bb16980fed48bf5c84b25	experiments/durable-follow-up/dynamic-esm-fixtures/wait-cycle/relay.mjs	wait-cycle/dynamic-esm-fixtures/wait-cycle/relay.mjs
+rpc	a77a39b2560d4d62494bb16980fed48bf5c84b25	experiments/durable-follow-up/dynamic-esm-fixtures/wait-cycle/target.mjs	wait-cycle/dynamic-esm-fixtures/wait-cycle/target.mjs
