@@ -1781,3 +1781,15 @@ unchanged outer binding. Ground outputs agree with separately authored
 native controls; malformed binding references remain admission errors,
 not language exceptions. The older profile continues to reject its
 uncaught TDZ at compile time. Older success artifacts coexist unchanged.
+
+### Nullish destructuring versus missing own properties
+
+Pins `42a5a66918a061ddaffdf81ce118e79783808fe3` and
+`31d633878e482dd204828aecde97f086dde90e54`. Nullish inputs trace no
+initializer effects and produce a caught TypeError flag with the outer
+value unchanged. A missing own property invokes both defaults in order;
+own null and zero bypass them. The unchanged typed emission is lowered
+without source execution, with output compared to a separate native
+control. Earlier frozen accessor and object spread readers coexist;
+only ground result/trace snapshots travel. Caller-selected sources and
+valid but unregistered alternate artifacts are refused.

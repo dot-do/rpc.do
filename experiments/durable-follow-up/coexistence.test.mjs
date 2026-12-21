@@ -13931,3 +13931,108 @@ test('caught TDZ preserves earlier effects and resumes with the outer binding ov
     assert.deepEqual(published,['original','modified','local-shadow','local-set','expression-call'])
   }finally{globalThis.fetch=save}
 })
+
+test('nullish destructuring fails before defaults unlike absent own properties on wire',async()=>{
+  const runtime=await load('destructure-source-wire/portable-accessor.mjs')
+  const {emitTypeScriptModuleArtifact}=await load('destructure-source-wire/portable-ts.mjs')
+  const oldSpread=await load('object-spread-wire/portable-accessor.mjs')
+  const oldFrozen=await load('frozen-accessor-wire/portable-accessor.mjs')
+  const typed=`import type { Shape, Slot } from "./types.js";
+    declare function observe(label: "declare" | "assign"): void;
+    export function run(mode: number): unknown[] {
+      const source = mode === 0 ? null : mode === 1 ? undefined : mode === 2 ? {} : mode === 3 ? { p: null } : { p: 0 };
+      let a: Slot = 9, inner: Slot;
+      try {
+        { let { p: a = (observe("declare"), 10) } = source as Shape; inner = a; }
+        ({ p: a = (observe("assign"), 11) } = source as Shape);
+        return [inner, a, false];
+      } catch (error: unknown) { return [inner, a, error instanceof TypeError]; }
+    }`
+  const emit=source=>{
+    const {entry,javascript}=emitTypeScriptModuleArtifact({
+      './state.ts':'export {};','./types.ts':'export type Slot = number | null | undefined; export interface Shape { p?: Slot }',
+      './entry.ts':source,
+    }).moduleArtifact
+    assert.deepEqual(Object.keys(javascript),['./entry.js'])
+    return javascript[entry]
+  }
+  const plan=runtime.lowerDestructureSource(emit(typed))
+  const alternate=runtime.lowerDestructureSource(emit(typed.replace('observe("assign"), 11','observe("assign"), 12')))
+  assert.notDeepEqual(plan,alternate)
+  assert.throws(()=>emit(typed.replaceAll('source as Shape','source')),
+    error=>error.phase==='typecheck'&&error.codes.includes(2339))
+  assert.throws(()=>runtime.runDestructureSource(plan,5),/Outside/)
+  const spreadSource=`export function run() {
+      const source = { z: 3, "10": 4, get x() { observe("get"); return 7; }, "2": 5 };
+      Object.defineProperty(source, "hidden", { value: 9 });
+      const target = { set x(n) { observe("set"); }, first: 1, ...source, z: 8 };
+      const d = Object.getOwnPropertyDescriptor(target, "x");
+      return [Object.keys(target), target.z, d.value, d.writable, d.enumerable, d.configurable, Object.hasOwn(target, "hidden")];
+    }`
+  const frozenSource=`export function run(){
+    let captured=2;
+    const o={p:4,get q(){return captured;},set q(n){captured=n+this.p;}};
+    Object.freeze(o);
+    let blocked=false;
+    try{o.p=5;}catch(error){blocked=error instanceof TypeError;}
+    o.q=8;
+    const d=Object.getOwnPropertyDescriptor(o,'q');
+    return [blocked,o.p,o.q,d.configurable,typeof d.set,Object.isFrozen(o)];
+  }`
+  const spread=oldSpread.lowerObjectSpread(spreadSource),frozen=oldFrozen.lowerFrozenAccessor(frozenSource)
+  assert.deepEqual(runtime.lowerObjectSpread(spreadSource),spread)
+  assert.deepEqual(runtime.lowerFrozenAccessor(frozenSource),frozen)
+  const registrations=new Map([...Array(5)].map((_,mode)=>['feature-'+mode,{artifact:plan,mode}]))
+  registrations.set('alternate',{artifact:alternate,mode:2})
+  registrations.set('spread',{artifact:spread})
+  registrations.set('frozen',{artifact:frozen})
+  const published=[]
+  class Endpoint extends RpcTarget{
+    run(owner,format,artifact,...extra){
+      const registration=registrations.get(owner)
+      assert.equal(extra.length,0,'no caller source or selector')
+      assert(registration&&registration.artifact.format===format,'wrong destructure reader')
+      assert.deepEqual(artifact,registration.artifact,'wrong registered destructure artifact')
+      const out=owner==='spread'?runtime.runObjectSpread(artifact):owner==='frozen'?runtime.runFrozenAccessor(artifact):
+        runtime.runDestructureSource(artifact,registration.mode)
+      if(owner==='spread')assert.deepEqual(out,oldSpread.runObjectSpread(spread))
+      if(owner==='frozen')assert.deepEqual(out,oldFrozen.runFrozenAccessor(frozen))
+      published.push(owner)
+      return out
+    }
+  }
+  const native=(mode,assigned=11)=>{
+    const trace=[], source=mode===0?null:mode===1?undefined:mode===2?{}:mode===3?{p:null}:{p:0}
+    let a=9,inner,failed=false
+    try{
+      {let {p:a=(trace.push('declare'),10)}=source;inner=a}
+      ;({p:a=(trace.push('assign'),assigned)}=source)
+    }catch(error){failed=error instanceof TypeError}
+    return {trace,result:[inner===undefined?{kind:'undefined'}:inner,a,failed]}
+  }
+  const {execFileSync}=await import('node:child_process')
+  const expected=JSON.parse(execFileSync('node',['--max-old-space-size=32','--input-type=module','-e',
+    'const ref='+native.toString()+';console.log(JSON.stringify([...Array(5)].map((_,i)=>ref(i)).concat(ref(2,12))))'],
+    {timeout:2000,maxBuffer:8192,encoding:'utf8',env:{PATH:process.env.PATH}}))
+  const saved=globalThis.fetch,endpoint=new Endpoint();let requests=0
+  globalThis.fetch=(url,init)=>{requests++;return newHttpBatchRpcResponse(new Request(url,init),endpoint)}
+  try{
+    const rpc=RPC(http('https://fixture.invalid/owned-destructure-source'))
+    await assert.rejects(async()=>rpc.run('feature-2',spread.format,plan),/wrong destructure reader/)
+    await assert.rejects(async()=>rpc.run('feature-2',plan.format,alternate),/wrong registered destructure artifact/)
+    await assert.rejects(async()=>rpc.run('feature-2',plan.format,plan,null),/no caller source or selector/)
+    assert.deepEqual(published,[])
+    const before=requests
+    const output=copy(await Promise.all([...registrations].map(([name,{artifact}])=>rpc.run(name,artifact.format,artifact))))
+    assert.equal(requests-before,1)
+    assert.deepEqual(output.slice(0,6),expected)
+    assert.deepEqual(output.slice(0,5),[
+      {trace:[],result:[{kind:'undefined'},9,true]},
+      {trace:[],result:[{kind:'undefined'},9,true]},
+      {trace:['declare','assign'],result:[10,11,false]},
+      {trace:[],result:[null,null,false]},
+      {trace:[],result:[0,0,false]},
+    ])
+    assert.deepEqual(published,[...registrations.keys()])
+  }finally{globalThis.fetch=saved}
+})

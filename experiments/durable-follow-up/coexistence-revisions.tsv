@@ -1784,3 +1784,6 @@ rpc	619bd35cb147caf984c1d41422af900a078049c3	experiments/durable-follow-up/bound
 rpc	619bd35cb147caf984c1d41422af900a078049c3	experiments/durable-follow-up/lexical-callable-fixtures/caught-tdz/entry.mjs	caught-tdz-wire/lexical-callable-fixtures/caught-tdz/entry.mjs
 rpc	619bd35cb147caf984c1d41422af900a078049c3	experiments/durable-follow-up/lexical-callable-fixtures/caught-tdz/side.mjs	caught-tdz-wire/lexical-callable-fixtures/caught-tdz/side.mjs
 rpc	619bd35cb147caf984c1d41422af900a078049c3	experiments/durable-follow-up/lexical-callable-fixtures/caught-tdz/native.mjs	caught-tdz-wire/lexical-callable-fixtures/caught-tdz/native.mjs
+rpc	42a5a66918a061ddaffdf81ce118e79783808fe3	experiments/durable-follow-up/portable-accessor.mjs	destructure-source-wire/portable-accessor.mjs
+rpc	31d633878e482dd204828aecde97f086dde90e54	experiments/durable-follow-up/portable-ts.mjs	destructure-source-wire/portable-ts.mjs
+rpc	31d633878e482dd204828aecde97f086dde90e54	experiments/durable-follow-up/portable-esm.mjs	destructure-source-wire/portable-esm.mjs
