@@ -853,3 +853,25 @@ Both existing formats and already admitted artifacts retain their
 original bytes. Older /7 validators reject the newly admitted path
 operand before execution; this is an implementation extension, not a
 claim of bidirectional reading or general completion coverage.
+
+The /8 profile uses a bounded owned prototype edge instead of a host
+prototype. A lexical const initialized with `{__proto__: readyLocalRecord}`
+gets one private immutable edge to a previously initialized same-module
+plain allocation; the quoted property-name form is equivalent, the
+computed form is not. The linker checks that the chain contains at most
+four distinct records, and reconstructed execution does not trust
+inspection or caller IDs. Reads walk own slots first and treat present
+undefined as a shadow, not a license to continue lookup. Writes create
+or update the immediate receiver's own slot in this all-writable
+data-only model; no accessors, generic object factories, prototype
+mutation, remote scope, host objects or builtin prototype exposure.
+
+The same MemberCall reduction receives the originally addressed
+receiver plus the inherited or own GetValue target. Native success
+proves three distinct receivers can share a callable while reading
+different own/inherited scalar fields, an own method shadow changes
+only its receiver's descendants, and extracting drops the receiver.
+The native detached control throws without publishing. A missing
+statically admitted method slot, cyclic/forward or callable parent,
+and dangerous computed keys fail at admission; ordinary missing data
+can still be observed as undefined in the admitted scalar grammar.

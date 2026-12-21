@@ -3,6 +3,7 @@ import { ownedExpressionValue } from './owned-member-call.mjs'
 import { isBoundedExpressionBody, runBoundedOrdinaryCall } from './bounded-recursion.mjs'
 
 export const ownedRecordGraphFormat = 'portable-esm-owned-record/1'
+export const ownedRecordPrototypeGraphFormat = 'portable-esm-owned-record/8'
 export const ownedRecordArgumentGraphFormat = 'portable-esm-owned-record/7'
 export const ownedRecordMethodGraphFormat = 'portable-esm-owned-record/6'
 export const ownedRecordOrdinaryGraphFormat = 'portable-esm-owned-record/5'
@@ -34,11 +35,32 @@ export function validOwnedOrdinary(body, method = false) {
   return permitted(body[1]) && isBoundedExpressionBody(body, (key, op) => (op === 'owned-read' || method) && ownedRecordKey(key))
 }
 export function createOwnedMethodBindings() {
-  const methods = new Map()
+  const methods = new Map(), prototypes = new Map(), references = new Map()
+  const root = owner => references.get(owner) ?? owner
   const slot = (owner, key) => JSON.stringify([owner, String(key)])
+  function chain(owner) {
+    const seen = new Set()
+    for (let next = root(owner); next !== undefined; next = prototypes.get(next)) {
+      if (seen.has(next) || seen.size > 3) return null
+      seen.add(next)
+    }
+    return [...seen]
+  }
   return {
-    install: (owner, key, arity) => methods.set(slot(owner, key), arity),
-    arity: (owner, key) => methods.get(slot(owner, key)),
+    alias: (alias, owner) => references.set(alias, root(owner)),
+    prototype: (owner, parent) => {
+      const prior = chain(parent)
+      if (!prior || prior.includes(root(owner)) || prior.length >= 4) return false
+      prototypes.set(root(owner), root(parent))
+      return true
+    },
+    install: (owner, key, arity) => methods.set(slot(root(owner), key), arity),
+    arity(owner, key) {
+      for (const ref of chain(owner) ?? []) {
+        const size = methods.get(slot(ref, key))
+        if (size !== undefined) return size
+      }
+    },
   }
 }
 // Numeric argument expressions may sequence a ref-valued assignment only
@@ -282,7 +304,7 @@ function projection(node, nested = false, callable = false, ordinary = false, me
 // AST-only front end. This consumes ordinary emitted JS as-is. The subset
 // is an owned-record capability, not a recognizer for enum names or maps.
 export function compileOwnedRecordGraph(sources, entry, mode = false, lowerOrdinary = null) {
-  const argumentTree = mode === 'reference-arguments', method = argumentTree || mode === 'method', ordinary = method || mode === 'ordinary', callable = ordinary || mode === 'callable', nested = callable || mode === 'nested', aliases = nested || mode === 'aliases'
+  const prototypes = mode === 'prototype', argumentTree = prototypes || mode === 'reference-arguments', method = argumentTree || mode === 'method', ordinary = method || mode === 'ordinary', callable = ordinary || mode === 'callable', nested = callable || mode === 'nested', aliases = nested || mode === 'aliases'
   const entries = Object.entries(sources)
   check(path(entry) && entries.length > 0 && entries.length <= 8, 'Invalid owned record modules')
   const modules = entries.map(([url, source]) => {
@@ -348,8 +370,18 @@ export function compileOwnedRecordGraph(sources, entry, mode = false, lowerOrdin
             check(flags === ts.NodeFlags.Const, 'Lexical record binding must be const')
             recordNames.add(name)
             steps.push(['owned-record-def', name, 'empty'])
+          } else if (prototypes && init && ts.isObjectLiteralExpression(init)) {
+            const [property] = init.properties
+            check(flags === ts.NodeFlags.Const && init.properties.length === 1 && ts.isPropertyAssignment(property) &&
+              (named(property.name, '__proto__') || ts.isStringLiteral(property.name) && property.name.text === '__proto__'),
+              'Expected owned prototype initializer')
+            const parent = identifier(property.initializer)
+            check(recordNames.has(parent) && methods.prototype(name, parent), 'Invalid owned prototype chain')
+            recordNames.add(name)
+            steps.push(['owned-record-prototype', name, parent])
           } else if (aliases && flags === ts.NodeFlags.Const && ts.isIdentifier(init ?? decl) && recordNames.has(init.text)) {
             recordNames.add(name)
+            if (prototypes) methods.alias(name, init.text)
             steps.push(['owned-record-alias', name, init.text])
           } else {
             const ref = method && flags === ts.NodeFlags.Const && init &&
@@ -379,11 +411,11 @@ export function compileOwnedRecordGraph(sources, entry, mode = false, lowerOrdin
     }
     return { url, imports, bindings, steps, exports, requests, namespaceImports, effectImports }
   })
-  return { format: argumentTree ? ownedRecordArgumentGraphFormat : method ? ownedRecordMethodGraphFormat : ordinary ? ownedRecordOrdinaryGraphFormat : callable ? ownedRecordCallableGraphFormat : nested ? ownedRecordNestedGraphFormat : aliases ? ownedRecordAliasGraphFormat : ownedRecordGraphFormat, entry, modules }
+  return { format: prototypes ? ownedRecordPrototypeGraphFormat : argumentTree ? ownedRecordArgumentGraphFormat : method ? ownedRecordMethodGraphFormat : ordinary ? ownedRecordOrdinaryGraphFormat : callable ? ownedRecordCallableGraphFormat : nested ? ownedRecordNestedGraphFormat : aliases ? ownedRecordAliasGraphFormat : ownedRecordGraphFormat, entry, modules }
 }
 
 export function createOwnedRecordHeap() {
-  const storage = new WeakMap()
+  const storage = new WeakMap(), prototypes = new WeakMap()
   const isHandle = handle => storage.has(handle)
   let count = 0
   const identity = new WeakMap()
@@ -411,7 +443,15 @@ export function createOwnedRecordHeap() {
   function guardCallableProperty(ref, key) {
     if (callTargets.has(ref) && callableProperties.has(String(key))) throw new TypeError('Intrinsic callable property outside owned profile')
   }
-  const make = () => { if (count >= 8192) throw Error('Owned allocation limit exceeded'); const ref = Object.freeze({}); storage.set(ref, new Map()); identity.set(ref, ++count); return ref }
+  const make = parent => {
+    if (count >= 8192) throw Error('Owned allocation limit exceeded')
+    if (parent !== undefined && (!isHandle(parent) || callTargets.has(parent))) throw Error('Invalid owned prototype allocation')
+    const ref = Object.freeze({})
+    storage.set(ref, new Map())
+    identity.set(ref, ++count)
+    if (parent !== undefined) prototypes.set(ref, parent)
+    return ref
+  }
   function fields(ref) {
     const object = storage.get(ref)
     if (!object) throw new TypeError('Invalid owned record reference')
@@ -419,8 +459,17 @@ export function createOwnedRecordHeap() {
   }
   function lookup(ref, key) {
     if (!ownedRecordKey(key)) throw new TypeError('Invalid owned record key')
-    guardCallableProperty(ref, key)
-    return fields(ref).get(String(key))
+    const name = String(key)
+    let current = ref
+    for (let count = 0; count < 4; count++) {
+      guardCallableProperty(current, key)
+      const own = fields(current)
+      if (own.has(name)) return own.get(name)
+      const parent = prototypes.get(current)
+      if (parent === undefined) return undefined
+      current = parent
+    }
+    throw Error('Owned prototype depth exceeded')
   }
   function read(ref, key) {
     const value = lookup(ref, key)
@@ -490,5 +539,5 @@ export function createOwnedRecordHeap() {
       : value === undefined ? { kind: 'undefined' } : { kind: typeof value, value }])
   }
   return { make, makeCallable, isHandle, read, path, call, installMethod, methodRef, idOf,
-    memberValue: lookup, isCallable: ref => callTargets.has(ref), execute, inspect }
+    memberValue: lookup, prototype: ref => prototypes.get(ref), isCallable: ref => callTargets.has(ref), execute, inspect }
 }

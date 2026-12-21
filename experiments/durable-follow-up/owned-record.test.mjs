@@ -434,3 +434,63 @@ test('abrupt later argument preserves earlier installation and never reaches IsC
   malformed.modules[0].steps.filter(s => s[0] === 'observe')[1][1][3][1][1][2][0] = '__proto__'
   assert.throws(() => createLinkedModuleStepper(malformed, port), /Invalid linked owned member call operand/)
 })
+
+test('bounded ordinary prototype lookup keeps inherited callable target distinct from actual receiver', async () => {
+  const base = new URL('./lexical-callable-fixtures/owned-record/', import.meta.url), entry = './entry.mjs'
+  const port = { exportRead: { module: entry, export: 'latest', type: 'number', cell: entry + ':latest' } }
+  const compile = source => lowerLinkedModuleEnvelope(compileStaticGraph({ [entry]: source }, entry, { ownedRecords: 'prototype' }))
+  class Endpoint extends RpcTarget {
+    run(request, options) { return runLinkedModuleDispatch(request, options) }
+  }
+  const saved = globalThis.fetch
+  globalThis.fetch = (url, init) => {
+    assert.equal(String(url), 'https://fixture.invalid/owned-record')
+    return newHttpBatchRpcResponse(new Request(url, init), new Endpoint())
+  }
+  try {
+    for (const fixture of ['success', 'detached']) {
+      const source = readFileSync(new URL('prototype/' + fixture + '.mjs', base), 'utf8')
+      const envelope = compile(source), descriptor = describeLinkedModuleCapability(envelope)
+      assert.equal(descriptor.capability, 'portable-linked-module-owned-record/8')
+      const stepper = createLinkedModuleStepper(envelope, port), records = []
+      for (let step; (step = stepper.step());) records.push(step)
+      const actual = stepper.result(), signals = records.flatMap(r => r.signals)
+      const native = JSON.parse(execFileSync('node', ['--max-old-space-size=32',
+        fileURLToPath(new URL('native/prototype.mjs', base)), fixture],
+        { timeout: 2000, maxBuffer: 8192, env: { PATH: process.env.PATH } }))
+      assert.deepEqual(native, fixture === 'success' ? { trace: [11, 15, 9, { kind: 'undefined' }, 8, 3, 4, 15], latest: 10 } :
+        { trace: [15], error: 'TypeError' })
+      assert.deepEqual({ trace: actual.trace.map(([, value]) => value), ...(actual.output ? { latest: actual.output.value } :
+        { error: signals.find(s => s.kind === 'owned-method-throw')?.error }) }, native)
+      const refs = signals.filter(s => s.kind === 'owned-member-reference')
+      const allocation = signals.filter(s => s.kind === 'owned-prototype-create')
+      if (fixture === 'success') {
+        assert.equal(refs.length, 6)
+        assert.equal(new Set(refs.slice(0, 3).map(s => s.receiver)).size, 3)
+        assert.equal(new Set(refs.slice(0, 3).map(s => s.target)).size, 1)
+        assert.equal(refs[0].receiver, refs[3].receiver)
+        assert.notEqual(refs[0].target, refs[3].target)
+        assert.equal(refs[1].receiver, refs[4].receiver)
+        assert.equal(refs[1].target, refs[4].target)
+        assert.equal(allocation[1].prototype, allocation[0].object)
+        assert.equal(allocation[0].prototype, allocation[2].prototype)
+      } else {
+        assert.equal(actual.status, 'SourceThrow')
+        assert.equal(actual.output, undefined)
+        assert.equal(signals.find(s => s.kind === 'owned-method-extract').target, refs[0].target)
+      }
+      assert.deepEqual(replayLinkedModulePrefix(envelope, { format: linkedReplayWitnessFormat, envelope,
+        prefix: JSON.parse(JSON.stringify(records)) }, port).result, actual)
+      assert.deepEqual(await RPC(http('https://fixture.invalid/owned-record')).run({ descriptor, envelope }, port), actual)
+      const cyclic = structuredClone(envelope), step = cyclic.modules[0].steps.find(s => s[0] === 'owned-record-prototype')
+      step[2] = step[1]
+      assert.throws(() => createLinkedModuleStepper(cyclic, port), /Invalid linked owned prototype chain/)
+      assert.throws(() => createLinkedModuleStepper({ ...envelope, format: 'portable-linked-module-owned-record/7' }),
+        /Invalid linked owned prototype record declaration/)
+    }
+    assert.throws(() => compile('const plain={};const child={__proto__:plain};observe(child.missing(1));'), /Invalid owned member call operand/)
+    assert.throws(() => compile('const a={};const b={__proto__:a};const c={__proto__:b};const d={__proto__:c};const e={__proto__:d};'), /Invalid owned prototype chain/)
+    assert.throws(() => compile('function f(x){return x;} const child={__proto__:f}; observe(child.x);'), /Invalid owned prototype chain/)
+    assert.throws(() => compile('const plain={};const child={["__proto__"]:plain}; observe(child.x);'), /Expected owned prototype initializer/)
+  } finally { globalThis.fetch = saved }
+})
