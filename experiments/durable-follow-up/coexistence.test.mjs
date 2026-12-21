@@ -12332,3 +12332,106 @@ test('shared invocation keeps synchronous sibling progress distinct from a held 
     assert.deepEqual(published,['resolve'])
   }finally{globalThis.fetch=saved}
 })
+
+test('source-owned closure choice writes only the selected cell until separate invocations run',async()=>{
+  const {execFileSync}=await import('node:child_process')
+  const {compileNamespaceSourceMapping:compile}=await load('choice-graph-wire/linked-source-manifest.mjs')
+  const {createLinkedModuleStepper:stepper,requiredLinkedEnvelopeCapability:required}=await load('choice-graph-wire/linked-module-envelope.mjs')
+  const oldCompiler=await load('mixed-graph-wire/linked-source-manifest.mjs')
+  const oldReader=await load('mixed-graph-wire/linked-module-envelope.mjs')
+  const dir='choice-graph-wire/lexical-callable-fixtures/choice-graph'
+  const path=(dir,names)=>Object.fromEntries(names.map(name=>['./'+name+'.mjs',readFileSync(resolve(root,dir,name+'.mjs'),'utf8')]))
+  const cases=new Map()
+  for(const [entry,side] of [['entry','side'],['alternate','right']]){
+    const id='./'+entry+'.mjs',module='./'+side+'.mjs'
+    const sources=path(dir,[entry,'producer','barrel',side])
+    const {envelope:artifact,manifest}=compile(sources,id)
+    const site=manifest.sites.find(({kind})=>kind==='closure-choice')
+    assert.deepEqual([site.selector,site.threshold,site.whenTrue,site.whenFalse],
+      [module+':selector',5,module+':left',module+':right'])
+    const reader=required(artifact)
+    assert.match(reader,/\+owned-closure-choice/)
+    const options={exportRead:{module:id,export:'latest',type:'number',cell:id+':latest'}}
+    const bad=structuredClone(artifact)
+    const [,self,op]=bad.modules.find(({url})=>url===module).steps.find(([, ,op])=>op?.[0]==='closure-choice')
+    op[3]=self
+    assert.throws(()=>stepper(bad,options),/owned initialized scalar/)
+    cases.set(side,{artifact,reader,options,module})
+  }
+  const oldSource=path('mixed-graph-wire/lexical-callable-fixtures/mixed-graph',['entry','producer','barrel','side'])
+  const legacy=oldCompiler.compileNamespaceSourceMapping(oldSource,'./entry.mjs')
+  assert.equal(JSON.stringify(compile(oldSource,'./entry.mjs')),JSON.stringify(legacy))
+  const old=legacy.envelope,priorReader=oldReader.requiredLinkedEnvelopeCapability(old)
+  assert.equal(required(old),priorReader)
+  const live=new Map(),published=[]
+  let requests=0
+  class Endpoint extends RpcTarget{
+    open(owner,reader,artifact,...extra){
+      assert.equal(extra.length,0,'no caller selector, callable or grant')
+      const route=cases.get(owner)
+      assert(route?.reader===reader&&!live.has(owner),'wrong owned choice profile')
+      assert.deepEqual(artifact,route.artifact,'wrong registered choice artifact')
+      const receipt={owner,cursor:0}
+      live.set(owner,{route,receipt,machine:stepper(artifact,route.options)})
+      return receipt
+    }
+    advance(owner,receipt,...extra){
+      assert.equal(extra.length,0,'no caller selector, callable or grant')
+      const state=live.get(owner)
+      assert(state?.receipt,'no live choice grant')
+      assert.deepEqual(receipt,state.receipt,'foreign choice receipt')
+      const record=state.machine.step()
+      if(!record){state.receipt=null;return {done:true}}
+      state.receipt={owner,cursor:receipt.cursor+1}
+      return {receipt:state.receipt,kind:record.job.kind,
+        trace:record.signals.filter(s=>s.kind==='observe').map(s=>s.value.value),
+        writes:record.signals.filter(s=>s.kind==='write-parameter-cell').map(({closure,before,after})=>[closure,before,after]),
+        port:record.after.cells.find(({id})=>id===state.route.options.exportRead.cell).contents.kind}
+    }
+    result(owner){
+      const out=live.get(owner).machine.result()
+      if(out.output)published.push(owner)
+      return out
+    }
+    prior(reader,artifact){
+      assert.equal(reader,priorReader);assert.deepEqual(artifact,old)
+      const options={exportRead:{module:'./entry.mjs',export:'latest',type:'number',cell:'./entry.mjs:latest'}}
+      const machine=stepper(old,options);while(machine.step()){}
+      return {old:oldReader.runLinkedModuleEnvelope(old,options),current:machine.result()}
+    }
+  }
+  const saved=globalThis.fetch,endpoint=new Endpoint()
+  globalThis.fetch=(url,init)=>{requests++;return newHttpBatchRpcResponse(new Request(url,init),endpoint)}
+  try{
+    const rpc=RPC(http('https://fixture.invalid/scoped-dynamic-closure-choice'))
+    const a=cases.get('side'),b=cases.get('right')
+    await assert.rejects(async()=>rpc.open('side',priorReader,a.artifact),/wrong owned choice profile/)
+    await assert.rejects(async()=>rpc.open('side',a.reader,b.artifact),/wrong registered choice artifact/)
+    await assert.rejects(async()=>rpc.open('side',a.reader,a.artifact,{selector:7}),/no caller selector, callable or grant/)
+    const before=requests
+    const opened=await Promise.all([rpc.open('side',a.reader,a.artifact),rpc.open('right',b.reader,b.artifact),rpc.prior(priorReader,old)])
+    assert.equal(requests-before,1)
+    const prior=opened.pop()
+    assert.deepEqual(copy(prior.old),copy(prior.current));assert.equal(prior.current.output.value,16)
+    const starts=await Promise.all(opened.map(receipt=>rpc.advance(receipt.owner,receipt)))
+    assert.deepEqual(copy(starts.map(s=>s.writes)),[
+      [['./side.mjs:left',3,5],['./side.mjs:left',5,7],['./side.mjs:right',8,10]],
+      [['./right.mjs:right',8,10],['./right.mjs:left',3,5],['./right.mjs:right',10,12]],
+    ])
+    assert.deepEqual(starts.map(s=>s.port),['uninitialized','uninitialized'])
+    await assert.rejects(async()=>rpc.advance('side',starts[1].receipt),/foreign choice receipt/)
+    await assert.rejects(async()=>rpc.result('side'),/queued jobs/)
+    const bodies=await Promise.all(starts.map(({receipt})=>rpc.advance(receipt.owner,receipt)))
+    for(const step of bodies){assert.equal(step.kind,'resume-async-closure');assert.equal(step.port,'uninitialized')}
+    assert.deepEqual(published,[])
+    const callers=await Promise.all(bodies.map(({receipt})=>rpc.advance(receipt.owner,receipt)))
+    for(const step of callers){assert.equal(step.kind,'resume-async-closure-caller');assert.equal((await rpc.advance(step.receipt.owner,step.receipt)).done,true)}
+    for(const [i,side] of ['side','right'].entries()){
+      const out=await rpc.result(side)
+      const native=JSON.parse(execFileSync('node',['--max-old-space-size=32',resolve(root,dir,'native.mjs'),'resolve',side],
+        {timeout:2000,maxBuffer:8192,env:{PATH:process.env.PATH}}))
+      assert.deepEqual({pending:starts[i].trace,trace:out.trace.map(([,value])=>value),latest:out.output.value},native)
+    }
+    assert.deepEqual(published,['side','right'])
+  }finally{globalThis.fetch=saved}
+})

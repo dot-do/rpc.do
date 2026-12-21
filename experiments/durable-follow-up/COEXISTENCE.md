@@ -1566,3 +1566,16 @@ traces. Sync mutable and async-only older source maps and envelopes
 serialize unchanged, and old/new full results coexist in one
 batch. No caller-selected invocation identity, swapped reader,
 artifact, or foreign/late receipt is accepted.
+
+### Source-owned choice between closure cells
+
+Exact `c3da6c80` runs two authored selector assignments through a
+negotiated closure-choice capability. Selector 2 writes left 3→5
+before separately invoking left 5→7 and right 8→10; selector 7
+writes right 8→10 before separately invoking left 3→5 and right
+10→12. The first call never mutates the unselected cell. Native
+Node traces agree. The unrelated async export stays uninitialized
+until its caller resumes. No caller selector or callable, forged
+self-reference, alternate artifact, or foreign permit is admitted.
+The earlier mixed graph has byte-identical source mapping and
+continues to work in the opening batch.
