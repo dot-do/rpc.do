@@ -989,3 +989,11 @@ visible. Native suspension and final traces agree. The earlier mutable
 factory runs in the same wire batch. Only allocation counts and scalar
 values are inspected; no closure identity handle, caller snapshot, or
 cross-owner receipt can resume the invocation.
+
+Exact `61aa6f0` accessor runs unchanged typed emission from `9dc3513`.
+The getter effect precedes the owned RHS request while the stored scalar
+is still 4. Success alone sets 9; rejected RHS returns the caught 42 and
+keeps 4. An early getter throw returns 12 with only the getter observation
+and creates no RHS receipt. Native traces match; a prior numeric reader
+shares the batch. Foreign, replayed and supplied frames/values are refused,
+and the wire exposes no raw accessor or heap handle.

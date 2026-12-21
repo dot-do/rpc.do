@@ -6894,3 +6894,97 @@ test('owned closure activations persist through module await without exposing a 
     assert(!Object.hasOwn(results[1],'output'))
   }finally{globalThis.fetch=saved}
 })
+
+test('owned accessor wire orders getter, RHS, and success-only setter without exposing heap handles',async()=>{
+  const {lowerAccessor:lower,beginAccessor:begin,finishAccessor:finish}=await load('accessor-wire/portable-accessor.mjs')
+  const {emitTypeScriptModuleArtifact}=await load('accessor-wire/portable-ts.mjs')
+  const prior=await load('numeric-wire/portable-numeric.mjs')
+  const old=prior.lowerNumeric('export function run(){return 3+6;}')
+  const typed=`
+    import type { Count } from "./types.js";
+    declare function pause(label: "rhs"): Promise<Count>;
+    export async function run(fail: boolean): Promise<Count> {
+      const target = {
+        v: 4,
+        get p(): Count { if (fail) throw 12; return this.v; },
+        set p(n: Count) { this.v = n; }
+      };
+      try { target.p += await pause("rhs"); return target.v; }
+      catch (error: unknown) { return error as Count; }
+    }`
+  const emit=(source)=>{
+    const {entry,javascript}=emitTypeScriptModuleArtifact({'./state.ts':'export {};',
+      './types.ts':'export type Count = number;','./entry.ts':source}).moduleArtifact
+    return javascript[entry]
+  }
+  const plan=lower(emit(typed)),profile=plan.format
+  assert.throws(()=>lower(emit(typed.replace('target.p +=','target["p"] +='))),/Outside/)
+  const alternate=lower(emit(typed.replace('v: 4','v: 8')))
+  const fixtures=new Map([['success',{fail:false,reply:{id:0,value:5}}],
+    ['rhs-rejection',{fail:false,reply:{id:0,reject:42}}],['getter-throw',{fail:true}]])
+  const active=new Map(),writes=[]
+  let requests=0
+  const project=(frame)=>({result:frame.result,trace:frame.trace,stored:frame.heap[0].v})
+  class Endpoint extends RpcTarget{
+    open(owner,reader,submitted,...extras){
+      const fixture=fixtures.get(owner)
+      assert.equal(extras.length,0,'no caller getter or RHS selector')
+      assert(fixture&&reader===profile&&!active.has(owner),'unregistered accessor owner or reader')
+      assert.deepEqual(submitted,plan,'wrong registered accessor artifact')
+      const frame=begin(plan,fixture.fail)
+      active.set(owner,{frame,receipt:frame.request?{owner,...frame.request}:null})
+      return {...project(frame),receipt:active.get(owner).receipt}
+    }
+    resume(owner,receipt,...extras){
+      assert.equal(extras.length,0,'no caller RHS or continuation')
+      const owned=active.get(owner)
+      assert(owned?.receipt,'no owned RHS grant')
+      assert.deepEqual(receipt,owned.receipt,'foreign RHS grant')
+      const result=finish(plan,owned.frame,fixtures.get(owner).reply)
+      owned.receipt=null
+      if(result.trace.includes('set'))writes.push(owner)
+      return project(result)
+    }
+    previous(){return prior.runNumeric(old)}
+  }
+  const native=(fail,reject)=>{
+    const trace=[]
+    const target={v:4,get p(){trace.push('get');if(fail)throw 12;return this.v},
+      set p(n){trace.push('set');this.v=n}}
+    let release
+    const gate=new Promise((resolve)=>{release=resolve})
+    const pause=async()=>{trace.push('rhs');await gate;if(reject)throw 42;return 5}
+    const result=(async()=>{try{target.p+=await pause();return target.v}catch(error){return error}})()
+    return {release,reference:()=>({trace:[...trace],stored:target.v}),result}
+  }
+  const refs=[native(false,false),native(false,true),native(true,false)]
+  const saved=globalThis.fetch,endpoint=new Endpoint()
+  globalThis.fetch=(url,init)=>{requests++;return newHttpBatchRpcResponse(new Request(url,init),endpoint)}
+  try{
+    const rpc=RPC(http('https://fixture.invalid/owned-accessor'))
+    await assert.rejects(async()=>rpc.open('success',profile,alternate),/wrong registered accessor artifact/)
+    await assert.rejects(async()=>rpc.open('success',old.format,plan),/unregistered accessor owner or reader/)
+    await assert.rejects(async()=>rpc.open('getter-throw',profile,plan,false),/no caller getter or RHS selector/)
+    assert.equal(active.size,0)
+    const before=requests
+    const [a,b,c,p]=await Promise.all([...fixtures.keys()].map((owner)=>rpc.open(owner,profile,plan)).concat(rpc.previous()))
+    assert.equal(requests-before,1)
+    assert.deepEqual(copy(p),{kind:'normal',value:{type:'number',value:9}})
+    for(const [i,outcome] of [a,b,c].entries())assert.deepEqual({trace:outcome.trace,stored:outcome.stored},refs[i].reference())
+    assert.deepEqual([a.receipt,b.receipt,c.receipt],[{owner:'success',id:0,label:'rhs'},{owner:'rhs-rejection',id:0,label:'rhs'},null])
+    assert.equal(c.result,12)
+    await assert.rejects(async()=>rpc.resume('getter-throw',a.receipt),/no owned RHS grant/)
+    await assert.rejects(async()=>rpc.resume('success',b.receipt),/foreign RHS grant/)
+    const forged=copy(active.get('success').frame);forged.prior=8
+    assert.throws(()=>finish(plan,forged,{id:0,value:5}),/Outside/)
+    await assert.rejects(async()=>rpc.resume('success',a.receipt,forged),/no caller RHS or continuation/)
+    assert.deepEqual(writes,[])
+    const outputs=await Promise.all([rpc.resume('success',a.receipt),rpc.resume('rhs-rejection',b.receipt)])
+    refs.forEach(({release})=>release())
+    assert.deepEqual(outputs,await Promise.all(refs.slice(0,2).map(async({result,reference})=>({result:await result,...reference()}))))
+    assert.equal(c.result,await refs[2].result)
+    assert.deepEqual(outputs,[{result:9,trace:['get','rhs','set'],stored:9},{result:42,trace:['get','rhs'],stored:4}])
+    assert.deepEqual(writes,['success'])
+    await assert.rejects(async()=>rpc.resume('success',a.receipt),/no owned RHS grant/)
+  }finally{globalThis.fetch=saved}
+})

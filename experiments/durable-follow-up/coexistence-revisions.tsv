@@ -1061,3 +1061,6 @@ rpc	890bdd55bf5d9159124ac277de174114b7b35f1c	experiments/durable-follow-up/lexic
 rpc	890bdd55bf5d9159124ac277de174114b7b35f1c	experiments/durable-follow-up/lexical-callable-fixtures/suspended/native.mjs	suspended-factory/lexical-callable-fixtures/suspended/native.mjs
 rpc	890bdd55bf5d9159124ac277de174114b7b35f1c	experiments/durable-follow-up/lexical-callable-fixtures/suspended/producer.mjs	suspended-factory/lexical-callable-fixtures/suspended/producer.mjs
 rpc	890bdd55bf5d9159124ac277de174114b7b35f1c	experiments/durable-follow-up/lexical-callable-fixtures/suspended/side.mjs	suspended-factory/lexical-callable-fixtures/suspended/side.mjs
+rpc	61aa6f0b817cfa15fe3c6ee35c9d89ccb78f7956	experiments/durable-follow-up/portable-accessor.mjs	accessor-wire/portable-accessor.mjs
+rpc	9dc3513da1a423a8e9a0e3a520c8cb27a7e9c835	experiments/durable-follow-up/portable-ts.mjs	accessor-wire/portable-ts.mjs
+rpc	9dc3513da1a423a8e9a0e3a520c8cb27a7e9c835	experiments/durable-follow-up/portable-esm.mjs	accessor-wire/portable-esm.mjs
