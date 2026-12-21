@@ -205,7 +205,7 @@ function admit(envelope) {
       const cell = cells.get(op[1])
       const factory = namespaceGraph && op[0] === 'eval-default-callable' &&
         ((tuple(op[2], 2) || (tuple(op[2], 3) && closureNumber(op[2][2]) || tuple(op[2], 4) && !['pause', 'eval', 'arguments'].includes(op[2][1]) &&
-          [0, 1].includes(op[2][3]) && isClosureDelta(op[2][2]) && op[2][2]?.[1] !== op[2][1] && op[2][2]?.[2] !== op[2][1] && (!['nested-reply-call', 'retained-reply-call', 'iteration-retained-call'].includes(op[2][2]?.[0]) || op[2][3] === 1 && !op[2][2].slice(1).includes(op[2][1])) && (!['local-program', 'suspended-local-program', 'staged-local-program', 'branch-local-program', 'join-branch-local-program', 'loop-local-program', 'loop-finally-program', 'cleanup-local-program', 'return-cleanup-program', 'catch-return-program', 'catch-finally-program', 'nested-handler-program', 'nested-finally-program'].includes(op[2][2]?.[0]) || op[2][2][3] !== op[2][1]) && (op[2][2]?.[0] !== 'staged-local-program' ||
+          [0, 1].includes(op[2][3]) && isClosureDelta(op[2][2]) && op[2][2]?.[1] !== op[2][1] && op[2][2]?.[2] !== op[2][1] && (!['nested-reply-call', 'retained-reply-call', 'iteration-retained-call', 'iteration-pair-call'].includes(op[2][2]?.[0]) || op[2][3] === 1 && !op[2][2].slice(1).includes(op[2][1])) && (!['local-program', 'suspended-local-program', 'staged-local-program', 'branch-local-program', 'join-branch-local-program', 'loop-local-program', 'loop-finally-program', 'cleanup-local-program', 'return-cleanup-program', 'catch-return-program', 'catch-finally-program', 'nested-handler-program', 'nested-finally-program'].includes(op[2][2]?.[0]) || op[2][2][3] !== op[2][1]) && (op[2][2]?.[0] !== 'staged-local-program' ||
           op[2][3] === 1 && closureStageBindings(op[2][2]).every(([binding]) => binding !== op[2][1])) &&
           (!['branch-local-program', 'join-branch-local-program'].includes(op[2][2]?.[0]) || op[2][3] === 1 &&
           op[2][2][6][2] !== op[2][1] && op[2][2]?.[7] !== op[2][1]) &&
@@ -240,8 +240,8 @@ function admit(envelope) {
         tag === 'eval-default-callable' && cell === op[2][1] && descriptor?.[0] === 'factory-create' && descriptor.length === 4)
       cell.asyncClosure = Boolean(asyncFactory)
       cell.parameterizedClosure = Boolean(asyncFactory && Array.isArray(asyncFactory[2][2]))
-      cell.stagedClosure = Boolean(asyncFactory && ['retained-reply-call', 'iteration-retained-call', 'staged-local-program', 'branch-local-program', 'join-branch-local-program', 'loop-local-program', 'loop-finally-program', 'cleanup-local-program', 'return-cleanup-program', 'catch-return-program', 'catch-finally-program', 'nested-handler-program', 'nested-finally-program'].includes(asyncFactory[2][2]?.[0]))
-      cell.replyClosure = Boolean(asyncFactory && ['nested-reply-call', 'retained-reply-call', 'iteration-retained-call', 'argument-reply', 'numeric-expression', 'local-program', 'suspended-local-program', 'staged-local-program', 'branch-local-program', 'join-branch-local-program', 'loop-local-program', 'loop-finally-program', 'cleanup-local-program', 'return-cleanup-program', 'catch-return-program', 'catch-finally-program', 'nested-handler-program', 'nested-finally-program'].includes(asyncFactory[2][2]?.[0]))
+      cell.stagedClosure = Boolean(asyncFactory && ['retained-reply-call', 'iteration-retained-call', 'iteration-pair-call', 'staged-local-program', 'branch-local-program', 'join-branch-local-program', 'loop-local-program', 'loop-finally-program', 'cleanup-local-program', 'return-cleanup-program', 'catch-return-program', 'catch-finally-program', 'nested-handler-program', 'nested-finally-program'].includes(asyncFactory[2][2]?.[0]))
+      cell.replyClosure = Boolean(asyncFactory && ['nested-reply-call', 'retained-reply-call', 'iteration-retained-call', 'iteration-pair-call', 'argument-reply', 'numeric-expression', 'local-program', 'suspended-local-program', 'staged-local-program', 'branch-local-program', 'join-branch-local-program', 'loop-local-program', 'loop-finally-program', 'cleanup-local-program', 'return-cleanup-program', 'catch-return-program', 'catch-finally-program', 'nested-handler-program', 'nested-finally-program'].includes(asyncFactory[2][2]?.[0]))
     }
     assert(ordered(m.cells, ([id]) => id), 'Noncanonical cells')
   }
@@ -694,7 +694,8 @@ function admit(envelope) {
   const stagedSites = asyncClosureSites.filter(({ closure }) => cells.get(closure).stagedClosure)
   const stagedDelta = stagedSites.length ? structuredClone(cells.get(cells.get(stagedSites[0].closure).literal[1]).literal[2]) : null
   const iterationCallable = stagedDelta?.[0] === 'iteration-retained-call'
-  const retainedCallable = iterationCallable || stagedDelta?.[0] === 'retained-reply-call'
+  const iterationPair = stagedDelta?.[0] === 'iteration-pair-call'
+  const retainedCallable = iterationPair || iterationCallable || stagedDelta?.[0] === 'retained-reply-call'
   const nestedHandlers = ['nested-handler-program', 'nested-finally-program'].includes(stagedDelta?.[0])
   const nestedFinally = stagedDelta?.[0] === 'nested-finally-program'
   const handledFinally = nestedHandlers || stagedDelta?.[0] === 'catch-finally-program'
@@ -708,9 +709,9 @@ function admit(envelope) {
   const continuation = stagedDelta ? closureContinuationGraph(stagedDelta) : null
   const controlGraph = continuation?.family === 'local-control' ? continuation : null
   const stagedClosure = stagedSites.length ? {
-    ...stagedSites[0], ...(continuation ? { continuation } : {}), ...(controlGraph ? { controlGraph, delta: stagedDelta } : {}), stages: loopFinally ? continuation.budget : loop ?? (handledFinally ? 3 : cleanup || catcher || retainedCallable ? 2 : joins ? 3 : branch ? 2 : closureStageBindings(stagedDelta).length + 1),
+    ...stagedSites[0], ...(continuation ? { continuation } : {}), ...(controlGraph ? { controlGraph, delta: stagedDelta } : {}), stages: loopFinally || iterationPair ? continuation.budget : loop ?? (handledFinally ? 3 : cleanup || catcher || retainedCallable ? 2 : joins ? 3 : branch ? 2 : closureStageBindings(stagedDelta).length + 1),
     ...(joins ? { joins, sites: true } : {}),
-    ...(retainedCallable ? { retainedCallable, iterationCallable, sites: true, delta: stagedDelta } : {}),
+    ...(retainedCallable ? { retainedCallable, iterationCallable, iterationPair, sites: true, delta: stagedDelta } : {}),
     ...(catcher ? { catcher, handledFinally, nestedHandlers, nestedFinally, sites: true, delta: stagedDelta } : {}),
     ...(cleanup ? { cleanup, cleanupReturn, sites: true, delta: stagedDelta,
       sourceThrows: cleanupReturn && (stagedDelta[4][1][0] === 'throw' || stagedDelta[6][0] === 'finally-throw') } : {}),
@@ -917,7 +918,7 @@ export function requiredLinkedEnvelopeCapability(envelope) {
 
 function capabilityFor(format, { imports, pauses, sccSize, namespaceJson, namespaceCallableUsed, namespaceCaptureUsed, namespaceFactoryUsed, namespaceMutableFactoryUsed, namespaceAsyncClosureUsed, parallelAsyncClosures, namespaceOrdinaryIterationCapturesUsed, namespaceOrdinaryNestedLabelsUsed, namespaceOrdinaryLoopTargetsUsed, namespaceOrdinaryForLabelUsed, namespaceOrdinarySwitchLabelUsed, namespaceOrdinarySwitchShadowUsed, namespaceOrdinarySwitchScopeUsed, namespaceOrdinarySwitchTestsUsed, namespaceOrdinarySwitchUsed, namespaceOrdinaryDoWhileUsed, namespaceOrdinaryWhileUsed, namespaceOrdinaryLoopControlUsed, namespaceOrdinaryForUsed, namespaceOrdinaryStrictTupleUsed, namespaceOrdinaryRestSpreadUsed, namespaceOrdinaryStrictArgumentsUsed, namespaceOrdinaryRestIndexUsed, namespaceOrdinaryRestUsed, namespaceOrdinaryBigIntUsed, namespaceOrdinaryUndefinedUsed, namespaceOrdinaryStringResultUsed, namespaceOrdinaryTypedCallerUsed, namespaceOrdinaryScalarResultUsed, namespaceOrdinaryNullableUsed, namespaceOrdinaryParameterTdzUsed, namespaceOrdinaryDefaultUsed, namespaceOrdinaryTupleUsed, namespaceOrdinaryRethrowUsed, namespaceOrdinaryNormalFinallyUsed, namespaceOrdinaryFinallyUsed, namespaceOrdinaryUnwindUsed, namespaceOrdinaryNumberCatchUsed, namespaceOrdinaryConstCatchUsed, namespaceOrdinaryTdzCatchUsed, namespaceOrdinaryShadowUsed, namespaceOrdinaryLocalWriteUsed, namespaceOrdinaryLocalUsed, namespaceOrdinaryExpressionUsed, namespaceOrdinaryChoiceUsed, namespaceOrdinaryPairUsed, namespaceOrdinaryDagUsed, namespaceCallObservationsUsed, namespaceOrdinaryUsed, namespaceRecursionUsed, namespaceNestedReplyUsed, namespaceClosureChoiceUsed, namespaceClosureArgumentUsed, scalarReplyOwners, namespaceExpressionUsed, namespaceConditionalUsed, namespaceLocalProgramUsed, namespaceSuspendedLocalUsed, stagedClosure }) {
   if (format === linkedNamespaceGraphFormat && (namespaceJson || namespaceCallableUsed)) {
-    return format + (namespaceOrdinaryIterationCapturesUsed ? '+bounded-iteration-captures' : '') + (namespaceOrdinaryNestedLabelsUsed ? '+bounded-nested-labels' : '') + (namespaceOrdinaryLoopTargetsUsed ? '+bounded-loop-targets' : '') + (namespaceOrdinaryForLabelUsed ? '+bounded-for-label' : '') + (namespaceOrdinarySwitchLabelUsed ? '+bounded-switch-label' : '') + (namespaceOrdinarySwitchShadowUsed ? '+bounded-switch-case-shadow' : '') + (namespaceOrdinarySwitchScopeUsed ? '+bounded-switch-case-scope' : '') + (namespaceOrdinarySwitchTestsUsed ? '+bounded-switch-tests' : '') + (namespaceOrdinarySwitchUsed ? '+bounded-ordinary-switch' : '') + (namespaceOrdinaryDoWhileUsed ? '+bounded-ordinary-do-while' : '') + (namespaceOrdinaryWhileUsed ? '+bounded-ordinary-while' : '') + (namespaceOrdinaryLoopControlUsed ? '+bounded-ordinary-loop-control' : '') + (namespaceOrdinaryForUsed ? '+bounded-ordinary-for' : '') + (namespaceOrdinaryStrictTupleUsed ? '+bounded-strict-default-arguments' : '') + (namespaceOrdinaryRestSpreadUsed ? '+bounded-rest-spread' : '') + (namespaceOrdinaryStrictArgumentsUsed ? '+bounded-strict-arguments' : '') + (namespaceOrdinaryRestIndexUsed ? '+bounded-rest-index' : '') + (namespaceOrdinaryRestUsed ? '+bounded-rest-count' : '') + (namespaceOrdinaryBigIntUsed ? '+bounded-bigint-result' : '') + (namespaceOrdinaryUndefinedUsed ? '+bounded-undefined-result' : '') + (namespaceOrdinaryStringResultUsed ? '+bounded-string-result' : '') + (namespaceOrdinaryTypedCallerUsed ? '+bounded-typed-call' : '') + (namespaceOrdinaryScalarResultUsed ? '+bounded-typed-result' : '') + (namespaceOrdinaryNullableUsed ? '+bounded-nullable-default' : '') + (namespaceOrdinaryParameterTdzUsed ? '+bounded-parameter-tdz' : '') + (namespaceOrdinaryDefaultUsed ? '+bounded-parameter-default' : '') + (namespaceOrdinaryTupleUsed ? '+bounded-tuple-call' : '') + (namespaceOrdinaryRethrowUsed ? '+bounded-source-rethrow' : '') + (namespaceOrdinaryNormalFinallyUsed ? '+bounded-normal-finally' : '') + (namespaceOrdinaryFinallyUsed ? '+bounded-sync-finally' : '') + (namespaceOrdinaryUnwindUsed ? '+bounded-call-unwind' : '') + (namespaceOrdinaryNumberCatchUsed ? '+bounded-caught-number' : '') + (namespaceOrdinaryConstCatchUsed ? '+bounded-caught-const-write' : '') + (namespaceOrdinaryTdzCatchUsed ? '+bounded-caught-tdz' : '') + (namespaceOrdinaryShadowUsed ? '+bounded-lexical-shadow' : '') + (namespaceOrdinaryLocalWriteUsed ? '+bounded-local-write' : '') + (namespaceOrdinaryLocalUsed ? '+bounded-lexical-binding' : '') + (namespaceOrdinaryExpressionUsed ? '+bounded-expression-tree' : '') + (namespaceOrdinaryChoiceUsed ? '+bounded-call-choice' : '') + (namespaceOrdinaryPairUsed ? '+bounded-paired-calls' : '') + (namespaceOrdinaryDagUsed ? '+bounded-ordinary-dag' : '') + (namespaceCallObservationsUsed ? '+call-observations' : '') + (namespaceOrdinaryUsed ? '+bounded-ordinary-call' : '') + (namespaceRecursionUsed ? '+bounded-recursion' : '') + (namespaceNestedReplyUsed ? '+nested-reply-call' : '') + (namespaceClosureChoiceUsed ? '+owned-closure-choice' : '') + (namespaceJson ? '+closed-json' : '') + (namespaceMutableFactoryUsed ? '+mutable-parameter-factory' + (pauses ? '+capture-checkpoint' : '') + (namespaceAsyncClosureUsed ? '+async-closure' + (parallelAsyncClosures ? '+parallel-owned' : '') + (namespaceClosureArgumentUsed ? '+scalar-call-frame' : '') + (scalarReplyOwners.size ? '+scalar-fixture-reply' : '') + (namespaceExpressionUsed ? '+numeric-expression' : '') + (namespaceConditionalUsed ? '+conditional-expression' : '') + (namespaceLocalProgramUsed ? '+scoped-local-program' : '') + (namespaceSuspendedLocalUsed ? '+retained-local' : '') + (stagedClosure ? '+sequential-closure' + (stagedClosure.catcher ? '+owned-catch' + (stagedClosure.nestedHandlers ? '+nested-handlers' + (stagedClosure.nestedFinally ? '+outer-finally' : '') : stagedClosure.handledFinally ? '+owned-finally-join' : '') : stagedClosure.cleanup ? '+owned-finally' + (stagedClosure.cleanupReturn ? '+pending-return' : '') + (stagedClosure.sourceThrows ? '+source-throw' : '') : stagedClosure.loop ? '+bounded-loop' + (stagedClosure.loopFinally ? '+loop-finally' + (stagedClosure.continuation.loopTarget !== undefined ? '+owned-loop-label' + (stagedClosure.continuation.outerLoop ? '+outer-loop-target' : '') : '') : stagedClosure.controlled ? '+loop-control' : '') : stagedClosure.retainedCallable ? stagedClosure.iterationCallable ? '+owned-iteration-callable' : '+retained-reply-call' : stagedClosure.joins ? '+site-join' : stagedClosure.stages > 2 ? '+three-stages' : '') + (stagedClosure.branch ? '+guarded-await' : '') : '') : '') : namespaceFactoryUsed ? '+parameter-factory' : namespaceCaptureUsed ? '+lexical-callable' : namespaceCallableUsed ? '+literal-callable' : '')
+    return format + (namespaceOrdinaryIterationCapturesUsed ? '+bounded-iteration-captures' : '') + (namespaceOrdinaryNestedLabelsUsed ? '+bounded-nested-labels' : '') + (namespaceOrdinaryLoopTargetsUsed ? '+bounded-loop-targets' : '') + (namespaceOrdinaryForLabelUsed ? '+bounded-for-label' : '') + (namespaceOrdinarySwitchLabelUsed ? '+bounded-switch-label' : '') + (namespaceOrdinarySwitchShadowUsed ? '+bounded-switch-case-shadow' : '') + (namespaceOrdinarySwitchScopeUsed ? '+bounded-switch-case-scope' : '') + (namespaceOrdinarySwitchTestsUsed ? '+bounded-switch-tests' : '') + (namespaceOrdinarySwitchUsed ? '+bounded-ordinary-switch' : '') + (namespaceOrdinaryDoWhileUsed ? '+bounded-ordinary-do-while' : '') + (namespaceOrdinaryWhileUsed ? '+bounded-ordinary-while' : '') + (namespaceOrdinaryLoopControlUsed ? '+bounded-ordinary-loop-control' : '') + (namespaceOrdinaryForUsed ? '+bounded-ordinary-for' : '') + (namespaceOrdinaryStrictTupleUsed ? '+bounded-strict-default-arguments' : '') + (namespaceOrdinaryRestSpreadUsed ? '+bounded-rest-spread' : '') + (namespaceOrdinaryStrictArgumentsUsed ? '+bounded-strict-arguments' : '') + (namespaceOrdinaryRestIndexUsed ? '+bounded-rest-index' : '') + (namespaceOrdinaryRestUsed ? '+bounded-rest-count' : '') + (namespaceOrdinaryBigIntUsed ? '+bounded-bigint-result' : '') + (namespaceOrdinaryUndefinedUsed ? '+bounded-undefined-result' : '') + (namespaceOrdinaryStringResultUsed ? '+bounded-string-result' : '') + (namespaceOrdinaryTypedCallerUsed ? '+bounded-typed-call' : '') + (namespaceOrdinaryScalarResultUsed ? '+bounded-typed-result' : '') + (namespaceOrdinaryNullableUsed ? '+bounded-nullable-default' : '') + (namespaceOrdinaryParameterTdzUsed ? '+bounded-parameter-tdz' : '') + (namespaceOrdinaryDefaultUsed ? '+bounded-parameter-default' : '') + (namespaceOrdinaryTupleUsed ? '+bounded-tuple-call' : '') + (namespaceOrdinaryRethrowUsed ? '+bounded-source-rethrow' : '') + (namespaceOrdinaryNormalFinallyUsed ? '+bounded-normal-finally' : '') + (namespaceOrdinaryFinallyUsed ? '+bounded-sync-finally' : '') + (namespaceOrdinaryUnwindUsed ? '+bounded-call-unwind' : '') + (namespaceOrdinaryNumberCatchUsed ? '+bounded-caught-number' : '') + (namespaceOrdinaryConstCatchUsed ? '+bounded-caught-const-write' : '') + (namespaceOrdinaryTdzCatchUsed ? '+bounded-caught-tdz' : '') + (namespaceOrdinaryShadowUsed ? '+bounded-lexical-shadow' : '') + (namespaceOrdinaryLocalWriteUsed ? '+bounded-local-write' : '') + (namespaceOrdinaryLocalUsed ? '+bounded-lexical-binding' : '') + (namespaceOrdinaryExpressionUsed ? '+bounded-expression-tree' : '') + (namespaceOrdinaryChoiceUsed ? '+bounded-call-choice' : '') + (namespaceOrdinaryPairUsed ? '+bounded-paired-calls' : '') + (namespaceOrdinaryDagUsed ? '+bounded-ordinary-dag' : '') + (namespaceCallObservationsUsed ? '+call-observations' : '') + (namespaceOrdinaryUsed ? '+bounded-ordinary-call' : '') + (namespaceRecursionUsed ? '+bounded-recursion' : '') + (namespaceNestedReplyUsed ? '+nested-reply-call' : '') + (namespaceClosureChoiceUsed ? '+owned-closure-choice' : '') + (namespaceJson ? '+closed-json' : '') + (namespaceMutableFactoryUsed ? '+mutable-parameter-factory' + (pauses ? '+capture-checkpoint' : '') + (namespaceAsyncClosureUsed ? '+async-closure' + (parallelAsyncClosures ? '+parallel-owned' : '') + (namespaceClosureArgumentUsed ? '+scalar-call-frame' : '') + (scalarReplyOwners.size ? '+scalar-fixture-reply' : '') + (namespaceExpressionUsed ? '+numeric-expression' : '') + (namespaceConditionalUsed ? '+conditional-expression' : '') + (namespaceLocalProgramUsed ? '+scoped-local-program' : '') + (namespaceSuspendedLocalUsed ? '+retained-local' : '') + (stagedClosure ? '+sequential-closure' + (stagedClosure.catcher ? '+owned-catch' + (stagedClosure.nestedHandlers ? '+nested-handlers' + (stagedClosure.nestedFinally ? '+outer-finally' : '') : stagedClosure.handledFinally ? '+owned-finally-join' : '') : stagedClosure.cleanup ? '+owned-finally' + (stagedClosure.cleanupReturn ? '+pending-return' : '') + (stagedClosure.sourceThrows ? '+source-throw' : '') : stagedClosure.loop ? '+bounded-loop' + (stagedClosure.loopFinally ? '+loop-finally' + (stagedClosure.continuation.loopTarget !== undefined ? '+owned-loop-label' + (stagedClosure.continuation.outerLoop ? '+outer-loop-target' : '') : '') : stagedClosure.controlled ? '+loop-control' : '') : stagedClosure.retainedCallable ? stagedClosure.iterationPair ? '+owned-iteration-pair' : stagedClosure.iterationCallable ? '+owned-iteration-callable' : '+retained-reply-call' : stagedClosure.joins ? '+site-join' : stagedClosure.stages > 2 ? '+three-stages' : '') + (stagedClosure.branch ? '+guarded-await' : '') : '') : '') : namespaceFactoryUsed ? '+parameter-factory' : namespaceCaptureUsed ? '+lexical-callable' : namespaceCallableUsed ? '+literal-callable' : '')
   }
   if (format === linkedNamespaceGraphFormat || format === linkedNamespaceAsyncFormat || format === linkedNamespaceCallableFormat || format === linkedUnicodeNamespaceExportsFormat || format === linkedQuotedNamespaceExportsFormat || format === linkedNamespaceExportsFormat || format === linkedDefaultCallableFormat || format === linkedDynamicBlockedFormat || format === linkedJsonHostFormat || format === linkedImportMetaFormat || format === linkedDynamicBranchFormat || format === linkedDynamicJoinFormat || format === linkedDynamicCatchFormat || format === linkedSyncOpenFormat || Object.hasOwn(chordModes, format)) return format
   if (sccSize >= 4) return linkedEnvelopeBoundedRingCapability
@@ -1031,12 +1032,13 @@ export function createLinkedModuleStepper(envelope, options = undefined) {
     else body = operand?.[0] === 'capture' ? { capture: operand[1] } : { literal: operand }
     return registerCallable(body)
   }
-  function allocateIterationCallable(frame, url, value) {
-    const [, , , binding, name] = stagedClosure.delta
+  function allocateIterationCallable(frame, url, value, name = stagedClosure.delta[4]) {
+    const binding = stagedClosure.delta[3]
     const cell = Object.freeze({ name: binding, value })
     const record = Object.freeze({ name, binding, value, allocatedAt: frame.site, occurrence: frame.occurrence })
-    frame.nested = { record, handle: registerCallable({ activation: cell }) }
+    const owned = { record, handle: registerCallable({ activation: cell }) }
     signals.push({ kind: 'allocate-nested-callable', module: url, closure: frame.cell, ...record })
+    return owned
   }
   function invokeCallable(callable, caller, resuming = false, argument, fulfilled = true, reply, frame, skipEffect = false, continuationJob) {
     const body = resolveCallable(callable, resuming ? 'async' : 'sync')
@@ -1219,8 +1221,10 @@ export function createLinkedModuleStepper(envelope, options = undefined) {
           if (stagedClosure?.iterationCallable) {
             frame.retained = argument
             frame.local = stagedClosure.delta[5]
-            allocateIterationCallable(frame, url, 0)
+            frame.nested = allocateIterationCallable(frame, url, 0)
           }
+          if (stagedClosure?.iterationPair) frame.nestedPair = stagedClosure.delta.slice(4).map((name, index) =>
+            allocateIterationCallable(frame, url, index, name))
           if (stagedClosure?.nestedHandlers) frame.handlers = closureHandlerStack(stagedClosure.delta)
           if (stagedClosure?.loopFinally) { frame.handlers = loopClosureHandlerStack(stagedClosure.delta); frame.iteration = 1; if (stagedClosure.continuation.outerLoop) frame.outerIteration = 1 }
           asyncFrames.set(url, frame)
@@ -1372,6 +1376,7 @@ export function createLinkedModuleStepper(envelope, options = undefined) {
         ({ module, closure: frame.cell, output: frame.dest, phase: frame.phase, ...(frame.occurrence ? { occurrence: frame.occurrence } : {}), ...(frame.site ? { site: frame.site } : {}), ...(frame.bodyCompletion ? { bodyCompletion: structuredClone(frame.bodyCompletion) } : {}),
           ...(frame.iteration ? { iteration: frame.iteration } : {}), ...(frame.outerIteration ? { outerIteration: frame.outerIteration } : {}), ...(stagedClosure?.nestedHandlers || stagedClosure?.loopFinally ? { handlers: frame.handlers.map(({ scope, kind }) => scope + '-' + kind) } : {}), ...(frame.argument === undefined ? {} : { argument: frame.argument }),
           ...(frame.nested ? { nested: { ...frame.nested.record } } : {}),
+          ...(frame.nestedPair ? { nestedPair: frame.nestedPair.map(slot => ({ ...slot.record })) } : {}),
           ...(frame.retained === undefined ? {} : { local: { name: frame.local, value: frame.retained } }) })) } : {}),
       ...(activationInspections ? { capturedParameters: [...activationInspections].map(([closure, state]) => ({
         closure, factory: state.factory, parameter: state.activation.name, value: state.activation.value,
@@ -1431,7 +1436,28 @@ export function createLinkedModuleStepper(envelope, options = undefined) {
       assert(frame?.phase === 'waiting-body' && states.get(url).phase === 'paused' &&
         (!(parallelAsyncClosures || stagedClosure) || job.closure === frame.cell &&
           job.occurrence === (frame.occurrence ?? 1)) && (!stagedClosure?.sites || job.site === frame.site), 'Inactive async closure frame')
-      if (stagedClosure?.iterationCallable) {
+      if (stagedClosure?.iterationPair) {
+        const effect = stepClosureContinuation(stagedClosure.delta, { site: frame.site, occurrence: frame.occurrence,
+          argument: frame.argument, fulfilled: job.fulfilled, reply: job.value })
+        if (effect.orderedCaptures) {
+          const values = frame.nestedPair.map(({ handle, record }, index) => {
+            const value = invokeCallable(handle, url)
+            assert(value === effect.orderedCaptures[index], 'Invalid retained iteration cell')
+            signals.push({ kind: 'invoke-iteration-callable', module: url, closure: frame.cell, site: frame.site,
+              occurrence: frame.occurrence, value, name: record.name })
+            return value
+          })
+          const body = resolveCallable(frame.callable, 'async'), before = body.activation.value
+          frame.value = before + (values[0] + values[1] + effect.addend)
+          assert(Number.isSafeInteger(frame.value), 'Invalid modeled scalar update')
+          body.activation.value = frame.value
+          signals.push({ kind: 'write-parameter-cell', module: url, closure: frame.cell, factory: body.factory,
+            parameter: body.activation.name, before, after: frame.value })
+        }
+        frame.nestedPair = undefined
+        frame.phase = effect.orderedCaptures ? 'fulfilled' : 'rejected'
+        enqueue({ kind: 'resume-async-closure-caller', url, closure: frame.cell, occurrence: frame.occurrence, site: frame.site })
+      } else if (stagedClosure?.iterationCallable) {
         const effect = stepClosureContinuation(stagedClosure.delta, { site: frame.site, occurrence: frame.occurrence,
           argument: frame.argument, fulfilled: job.fulfilled, reply: job.value })
         if (effect.invocation) {
@@ -1445,7 +1471,7 @@ export function createLinkedModuleStepper(envelope, options = undefined) {
         frame.nested = undefined
         if (effect.next !== null) {
           frame.occurrence++
-          allocateIterationCallable(frame, url, frame.occurrence - 1)
+          frame.nested = allocateIterationCallable(frame, url, frame.occurrence - 1)
           suspendedNamespace.set(url, frame.occurrence)
         } else {
           if (effect.invocation) {

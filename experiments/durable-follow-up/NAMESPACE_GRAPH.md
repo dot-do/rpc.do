@@ -494,3 +494,11 @@ to the retained accumulator; rejection retires it without calling it or
 publishing any factory mutation. Inspection only includes scalar evidence,
 not executable handles or authority. This profile does not support multiple
 simultaneously live captures in one loop frame.
+
+The bounded iteration-pair profile extends private closure lifetime: two
+distinct counter cells and callable slots remain live together across one
+owned suspension. Fulfillment invokes both in source order, then applies the
+outer scalar write; rejection drops both slots without invocation or write.
+The checkpoint records ordered scalar evidence only; replay reconstructs and
+rejects swapped slots. This does not expose callable handles or admit general
+closure escape.
