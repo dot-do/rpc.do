@@ -1,4 +1,4 @@
-import { isBoundedRecursiveBody, boundedRecursiveArgument, isBoundedOrdinaryLeaf, isBoundedOrdinaryCaller, boundedNumericCallable, ordinaryCallDepth, isBoundedOrdinaryPair, ordinaryCallBudget, ordinaryCallees } from './bounded-recursion.mjs'
+import { isBoundedRecursiveBody, boundedRecursiveArgument, isBoundedOrdinaryLeaf, isBoundedOrdinaryCaller, boundedNumericCallable, ordinaryCallDepth, isBoundedOrdinaryPair, isBoundedOrdinaryChoice, ordinaryCallBudget, ordinaryCallees } from './bounded-recursion.mjs'
 import { isClosureDelta, closureArgumentName, closureNumber, closureStageBindings } from './closure-transition.mjs'
 import { jsonModuleId, hasExactJsonAttribute, linkedJsonNamespacePolicy, prepareNamespaceJsonHost } from './json-import.mjs'
 import { createImportMetaRegistry } from './import-meta.mjs'
@@ -402,6 +402,16 @@ function namespacePath(node, quoted = false) {
   }
   return [id(node), ...reversed.reverse()]
 }
+function boundedCallArgument(call, parameter, enclosing) {
+  check(ts.isCallExpression(call) && !call.questionDotToken && !call.typeArguments &&
+    ts.isIdentifier(call.expression) && ![parameter, enclosing].includes(call.expression.text) && call.arguments.length === 1,
+  'Expected named bounded expression callee')
+  const arg = call.arguments[0]
+  check(ts.isBinaryExpression(arg) && arg.operatorToken.kind === ts.SyntaxKind.PlusToken &&
+    ts.isIdentifier(arg.left) && arg.left.text === parameter && ts.isNumericLiteral(arg.right),
+  'Expected bounded numeric argument')
+  return [id(call.expression), value(arg.right)[1]]
+}
 function value(node, namespaces = false, dynamic = false, namespaceExports = false, quoted = false, jsonAliases = undefined, boundedCall = false) {
   check(node)
   if (kind(node, 'PropertyAccessExpression') && !node.questionDotToken && kind(node.expression, 'Identifier') &&
@@ -555,7 +565,7 @@ export function compileStaticGraph(sources, entry, { asyncDag = false, reexports
           const kind = op[0] === 'async-closure-write' ? 'async-closure-call' : op[0] === 'pause' ? 'await' : operand?.[0] === 'json-count' ? 'json-read' :
             op[0] === 'write-default-callable' ? 'callable-write' :
             op[0] === 'eval-default-callable' && Array.isArray(op[1]) ?
-              ({ capture: 'callable-capture', 'factory-create': 'factory-create', 'factory-call': 'factory-call', 'closure-choice': 'closure-choice', 'bounded-recursion': 'bounded-recursion', 'bounded-ordinary-leaf': 'ordinary-callable', 'bounded-ordinary-caller': 'ordinary-callable', 'bounded-ordinary-pair': 'ordinary-callable' })[op[1][0]] :
+              ({ capture: 'callable-capture', 'factory-create': 'factory-create', 'factory-call': 'factory-call', 'closure-choice': 'closure-choice', 'bounded-recursion': 'bounded-recursion', 'bounded-ordinary-leaf': 'ordinary-callable', 'bounded-ordinary-caller': 'ordinary-callable', 'bounded-ordinary-pair': 'ordinary-callable', 'bounded-ordinary-choice': 'ordinary-callable' })[op[1][0]] :
             ['call-default', 'call-namespace-default', 'call-recursive'].includes(operand?.[0]) ? 'callable-call' : null
           if (kind) reportedSourceSites.push({ ...coordinates(stmt, statement), kind, instruction: steps.length })
         }
@@ -754,16 +764,7 @@ export function compileStaticGraph(sources, entry, { asyncDag = false, reexports
               const left = unwrapObservation(expr.left), right = unwrapObservation(expr.right)
               if (ts.isCallExpression(left.node) && ts.isCallExpression(right.node)) {
                 check(left.observed === undefined && right.observed === undefined, 'Unexpected annotation on paired calls')
-                const pair = [left.node, right.node].flatMap(call => {
-                  check(!call.questionDotToken && !call.typeArguments && ts.isIdentifier(call.expression) &&
-                    ![parameter.name.text, n].includes(call.expression.text) && call.arguments.length === 1,
-                  'Expected named paired callee')
-                  const arg = call.arguments[0]
-                  check(ts.isBinaryExpression(arg) && arg.operatorToken.kind === ts.SyntaxKind.PlusToken &&
-                    ts.isIdentifier(arg.left) && arg.left.text === parameter.name.text && ts.isNumericLiteral(arg.right),
-                  'Expected bounded paired argument')
-                  return [id(call.expression), value(arg.right)[1]]
-                })
+                const pair = [left.node, right.node].flatMap(call => boundedCallArgument(call, parameter.name.text, n))
                 bindings.push([n, false, modifiers.length !== 0])
                 emit(['eval-default-callable', ['bounded-ordinary-pair', ...pair], n])
                 continue
@@ -796,6 +797,17 @@ export function compileStaticGraph(sources, entry, { asyncDag = false, reexports
             if (namespaceGraph && lexical === ts.NodeFlags.Const && ts.isArrowFunction(initializer) &&
                 ts.isConditionalExpression(initializer.body) && initializer.parameters.length === 1) {
               const parameter = initializer.parameters[0], expr = initializer.body, cond = expr.condition, tail = expr.whenFalse
+              if (ts.isBinaryExpression(cond) && cond.operatorToken.kind === ts.SyntaxKind.LessThanToken) {
+                check(!initializer.modifiers?.length && !initializer.type && !initializer.typeParameters &&
+                  !parameter.dotDotDotToken && !parameter.initializer && !parameter.type && !parameter.questionToken &&
+                  !parameter.modifiers?.length && ts.isIdentifier(parameter.name) && parameter.name.text !== n &&
+                  ts.isIdentifier(cond.left) && cond.left.text === parameter.name.text && ts.isNumericLiteral(cond.right),
+                'Expected typed scalar call condition')
+                const arms = [expr.whenTrue, expr.whenFalse].flatMap(call => boundedCallArgument(call, parameter.name.text, n))
+                bindings.push([n, false, modifiers.length !== 0])
+                emit(['eval-default-callable', ['bounded-ordinary-choice', value(cond.right)[1], ...arms], n])
+                continue
+              }
               check(!initializer.modifiers?.length && !initializer.type && !initializer.typeParameters &&
                 !parameter.dotDotDotToken && !parameter.initializer && !parameter.type && !parameter.questionToken &&
                 !parameter.modifiers?.length && ts.isIdentifier(parameter.name) && parameter.name.text !== n && ts.isBinaryExpression(cond) &&
@@ -1177,7 +1189,7 @@ function link(plan) {
           (!['cleanup-local-program', 'return-cleanup-program'].includes(step[1][2]?.[0]) || step[1][3] === 1 && step[1][2][6][1] !== step[1][1]) && (!['catch-return-program', 'catch-finally-program', 'nested-handler-program', 'nested-finally-program'].includes(step[1][2]?.[0]) ||
           step[1][3] === 1 && step[1][2][6][1] !== step[1][1] && (step[1][2][0] === 'nested-finally-program' || step[1][2][6][2] !== step[1][1]) && step[1][2]?.[7]?.[1] !== step[1][1]))) && step[1][0] === 'factory-create' && name(step[1][1]) ||
          tuple(step[1], 3) && step[1][0] === 'factory-call' && name(step[1][1]) && number(step[1][2]) ||
-         step[0] === 'eval-default-callable' && (isBoundedRecursiveBody(step[1]) || isBoundedOrdinaryLeaf(step[1]) || (isBoundedOrdinaryCaller(step[1]) || isBoundedOrdinaryPair(step[1])) && ordinaryCallees(step[1]).every(name)) || tuple(step[1], 5) && step[1][0] === 'closure-choice' && name(step[1][1]) && number(step[1][2]) && step[1].slice(3).every(name))
+         step[0] === 'eval-default-callable' && (isBoundedRecursiveBody(step[1]) || isBoundedOrdinaryLeaf(step[1]) || (isBoundedOrdinaryCaller(step[1]) || isBoundedOrdinaryPair(step[1]) || isBoundedOrdinaryChoice(step[1])) && ordinaryCallees(step[1]).every(name)) || tuple(step[1], 5) && step[1][0] === 'closure-choice' && name(step[1][1]) && number(step[1][2]) && step[1].slice(3).every(name))
       check((factory || (named || tuple(step, 2)) && (number(step[1]) || capture)) && def && !def.callable &&
         (factory ? !def.mutable && (step[1][0] !== 'factory-create' && !boundedNumericCallable(step[1][0]) || !def.exported) : named ? !def.exported && bounded(m.exports) && m.exports.some((item) =>
           tuple(item, 3) && item[0] === 'local' && item[1] === 'default' && item[2] === target) : def.exported && !def.mutable),
@@ -1882,6 +1894,7 @@ export function describeLinkedModuleOverlap(plan, { syncOpen = false } = {}) {
       }
       if (tag === 'hoist-default-callable' || tag === 'eval-default-callable') return [tag, ids.get(local.get(b ?? 'default').cell), a?.[0] === 'capture' ? ['capture', ids.get(local.get(a[1]).cell)] :
         a?.[0] === 'factory-call' ? ['factory-call', ids.get(local.get(a[1]).cell), a[2]] :
+        a?.[0] === 'bounded-ordinary-choice' ? [a[0], a[1], ids.get(local.get(a[2]).cell), a[3], ids.get(local.get(a[4]).cell), a[5]] :
         a?.[0] === 'bounded-ordinary-pair' ? [a[0], ids.get(local.get(a[1]).cell), a[2], ids.get(local.get(a[3]).cell), a[4]] :
         a?.[0] === 'bounded-ordinary-caller' ? [a[0], ids.get(local.get(a[1]).cell), ...a.slice(2)] :
         a?.[0] === 'closure-choice' ? ['closure-choice', ids.get(local.get(a[1]).cell), a[2], ...a.slice(3).map(n => ids.get(local.get(n).cell))] : a]

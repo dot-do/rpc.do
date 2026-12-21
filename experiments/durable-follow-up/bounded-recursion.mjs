@@ -44,10 +44,12 @@ export const isBoundedOrdinaryCaller = b => Array.isArray(b) && (b.length === 5 
   typeof b[1] === 'string' && closureNumber(b[2]) && closureNumber(b[3]) && ['before', 'after'].includes(b[4])
 export const isBoundedOrdinaryPair = b => Array.isArray(b) && b.length === 5 && b[0] === 'bounded-ordinary-pair' &&
   typeof b[1] === 'string' && typeof b[3] === 'string' && closureNumber(b[2]) && closureNumber(b[4])
-export const isBoundedOrdinaryBody = b => isBoundedOrdinaryLeaf(b) || isBoundedOrdinaryCaller(b) || isBoundedOrdinaryPair(b)
-export const boundedNumericCallable = kind => ['bounded-recursion', 'bounded-ordinary-leaf', 'bounded-ordinary-caller', 'bounded-ordinary-pair'].includes(kind)
+export const isBoundedOrdinaryChoice = b => Array.isArray(b) && b.length === 6 && b[0] === 'bounded-ordinary-choice' &&
+  closureNumber(b[1]) && typeof b[2] === 'string' && closureNumber(b[3]) && typeof b[4] === 'string' && closureNumber(b[5])
+export const isBoundedOrdinaryBody = b => isBoundedOrdinaryLeaf(b) || isBoundedOrdinaryCaller(b) || isBoundedOrdinaryPair(b) || isBoundedOrdinaryChoice(b)
+export const boundedNumericCallable = kind => ['bounded-recursion', 'bounded-ordinary-leaf', 'bounded-ordinary-caller', 'bounded-ordinary-pair', 'bounded-ordinary-choice'].includes(kind)
 export const ordinaryCallees = body => isBoundedOrdinaryPair(body) ? [body[1], body[3]] :
-  isBoundedOrdinaryCaller(body) ? [body[1]] : []
+  isBoundedOrdinaryChoice(body) ? [body[2], body[4]] : isBoundedOrdinaryCaller(body) ? [body[1]] : []
 
 export const ordinaryCallDepth = (body, earlierDepths = []) => isBoundedOrdinaryLeaf(body) ? 1 :
   isBoundedOrdinaryBody(body) && earlierDepths.length === ordinaryCallees(body).length &&
@@ -56,7 +58,7 @@ export const ordinaryCallDepth = (body, earlierDepths = []) => isBoundedOrdinary
 export function ordinaryCallBudget(body, earlierBudgets = []) {
   if (!isBoundedOrdinaryBody(body) || earlierBudgets.length !== ordinaryCallees(body).length ||
       !earlierBudgets.every(n => Number.isInteger(n) && n > 0 && n < 15)) return null
-  const budget = 1 + earlierBudgets.reduce((a, b) => a + b, 0)
+  const budget = 1 + (isBoundedOrdinaryChoice(body) ? Math.max(...earlierBudgets) : earlierBudgets.reduce((a, b) => a + b, 0))
   return budget <= 15 ? budget : null
 }
 
@@ -86,6 +88,13 @@ export function runBoundedOrdinaryCall(id, body, resolveEarlier, argument, deriv
         events.push(['return', id, result])
         active.delete(id)
         work = null
+      } else if (isBoundedOrdinaryChoice(body)) {
+        const [, threshold, whenTrue, yesAdjustment, whenFalse, noAdjustment] = body
+        const select = argument < threshold
+        const target = select ? whenTrue : whenFalse
+        events.push(['branch', id, select])
+        stack.push({ id, pass: true })
+        work = enterChild(target, argument + (select ? yesAdjustment : noAdjustment))
       } else if (isBoundedOrdinaryPair(body)) {
         const [, left, leftAdjustment, right, rightAdjustment] = body
         stack.push({ id, right, argument, rightAdjustment })
@@ -99,17 +108,14 @@ export function runBoundedOrdinaryCall(id, body, resolveEarlier, argument, deriv
         work = enterChild(callee, argument + adjustment)
       }
     } else {
-      if (!stack.length) {
-        if (fuel !== 0) throw Error('Inconsistent derived ordinary call budget')
-        return { result, events }
-      }
+      if (!stack.length) return { result, events }
       const frame = stack.pop()
       if (frame.right !== undefined && frame.left === undefined) {
         stack.push({ ...frame, left: result })
         work = enterChild(frame.right, frame.argument + frame.rightAdjustment)
         continue
       }
-      result = frame.left === undefined ? result + evaluateLiteral(frame) : frame.left + result
+      if (!frame.pass) result = frame.left === undefined ? result + evaluateLiteral(frame) : frame.left + result
       events.push(['return', frame.id, result])
       active.delete(frame.id)
     }

@@ -392,3 +392,11 @@ until successful invocation or rejection; the caller's result is still a
 separate reaction. Replay matches the allocation site and occurrence record
 against fresh execution. That record cannot recreate a callable, grant a
 fixture delivery, or escape its owning frame.
+
+The ordinary-call evaluator admits immutable numerical parameters and
+own earlier callees only. A paired addition retains the left result before
+starting the right operand; a conditional compares the parameter to an
+integer and admits both arms statically but invokes exactly one. Derive
+maximum depth over all edges (at most four frames); derive call fuel as
+one plus the sum for paired operands and one plus the maximum for a
+conditional. Unused conditional fuel conveys no authority.

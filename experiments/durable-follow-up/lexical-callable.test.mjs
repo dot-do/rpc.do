@@ -1516,3 +1516,27 @@ test('ordinary paired calls finish the left operand before starting the right an
   forged.modules.find(({ url }) => url === entry).steps.find(op => op[1] === entry + ':f')[2][3] = entry + ':pair'
   assert.throws(() => createLinkedModuleStepper(forged, options), /linked ordinary callee within depth 4/)
 })
+
+test('a typed call conditional validates both arms and evaluates only the selected branch', () => {
+  const files = new URL('./lexical-callable-fixtures/conditional-call/', import.meta.url), entry = './entry.mjs'
+  const sources = Object.fromEntries(['entry', 'side'].map(name => ['./' + name + '.mjs',
+    readFileSync(new URL(name + '.mjs', files), 'utf8')]))
+  const paired = compileNamespaceSourceMapping(sources, entry), { envelope } = paired
+  assert.match(verifyNamespaceSourceMapping(sources, entry, paired).capability, /\+bounded-call-choice\+bounded-paired-calls\+/)
+  const options = { exportRead: { module: entry, export: 'latest', type: 'number', cell: entry + ':latest' } }
+  const machine = createLinkedModuleStepper(envelope, options), records = []
+  for (let r; (r = machine.step());) records.push(r)
+  const result = machine.result(), native = JSON.parse(execFileSync('node', ['--max-old-space-size=32',
+    fileURLToPath(new URL('native.mjs', files))],
+  { timeout: 2000, maxBuffer: 8192, env: { PATH: process.env.PATH } }))
+  assert.deepEqual({ latest: result.output.value, trace: result.trace.map(([, value]) => value) }, native)
+  assert.deepEqual(native.trace, [9, 4, 9, 8, 10, 32, 3])
+  const calls = records.flatMap(r => r.signals.filter(s => s.kind === 'bounded-ordinary-call'))
+  assert.deepEqual(calls.map(c => c.events.filter(([kind]) => kind === 'enter').map(([, id]) => id.split(':')[1])),
+    [['f', 'g'], ['f', 'both', 'g', 'h'], ['f', 'g']])
+  const forged = structuredClone(envelope)
+  forged.modules.find(({ url }) => url === entry).steps.find(op => op[1] === entry + ':f')[2][4] = entry + ':f'
+  assert.throws(() => createLinkedModuleStepper(forged, options), /linked ordinary callee within depth 4/)
+  assert.throws(() => compileNamespaceSourceMapping({ ...sources,
+    [entry]: sources[entry].replace('both(n + 1)', 'ambient(n + 1)') }, entry), /ordinary callee within depth 4/)
+})
