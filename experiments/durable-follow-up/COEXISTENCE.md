@@ -2179,3 +2179,15 @@ body; no match searches both then starts at middle default. Native
 ground traces and receiver test/body audits agree. The simpler switch
 remains byte-identical and runs with prior loops in the same batch.
 Forged case callees, mixed case shapes and caller authority fail.
+
+### Boolean short circuit with owned typed scalar replies
+
+Pins `c22cf0adfe252999d5109a0b6318e68ef011908b` and `d12f38a`.
+The actual checked source is one function shape with owned left and
+right awaited operands. Native traces and results distinguish numeric
+positive zero, strings, Boolean and null without coercing the selected
+operand. No RHS grant is issued for a skipped path, and authentic
+foreign/earlier permits cannot resume it. In-range integer wire data
+does not imply all Number values: negative zero, nonfinite/fractional
+values and mistagged strings remain outside. Prior nullish artifact
+and result retain equality in the same local batch.

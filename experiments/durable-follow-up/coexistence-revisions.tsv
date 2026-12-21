@@ -2269,3 +2269,17 @@ rpc	5810ae09b0a912ccdc812ad8e6d052c8d689f0dd	experiments/durable-follow-up/lexic
 rpc	5810ae09b0a912ccdc812ad8e6d052c8d689f0dd	experiments/durable-follow-up/lexical-callable-fixtures/tested-switch/side.mjs	tested-switch-wire/lexical-callable-fixtures/tested-switch/side.mjs
 rpc	5810ae09b0a912ccdc812ad8e6d052c8d689f0dd	experiments/durable-follow-up/lexical-callable-fixtures/tested-switch/native.mjs	tested-switch-wire/lexical-callable-fixtures/tested-switch/native.mjs
 rpc	5810ae09b0a912ccdc812ad8e6d052c8d689f0dd	experiments/durable-follow-up/language-completion.mjs	tested-switch-wire/language-completion.mjs
+rpc	c22cf0adfe252999d5109a0b6318e68ef011908b	experiments/durable-follow-up/portable-pause.mjs	logical-scalar-wire/portable-pause.mjs
+rpc	c22cf0adfe252999d5109a0b6318e68ef011908b	experiments/durable-follow-up/portable-loop-shape.mjs	logical-scalar-wire/portable-loop-shape.mjs
+rpc	c22cf0adfe252999d5109a0b6318e68ef011908b	experiments/durable-follow-up/portable-helper-location.mjs	logical-scalar-wire/portable-helper-location.mjs
+rpc	c22cf0adfe252999d5109a0b6318e68ef011908b	experiments/durable-follow-up/portable-eager-lowering.mjs	logical-scalar-wire/portable-eager-lowering.mjs
+rpc	c22cf0adfe252999d5109a0b6318e68ef011908b	experiments/durable-follow-up/portable-operators.mjs	logical-scalar-wire/portable-operators.mjs
+rpc	c22cf0adfe252999d5109a0b6318e68ef011908b	experiments/durable-follow-up/portable-completion.mjs	logical-scalar-wire/portable-completion.mjs
+rpc	c22cf0adfe252999d5109a0b6318e68ef011908b	experiments/durable-follow-up/portable-function-port.mjs	logical-scalar-wire/portable-function-port.mjs
+rpc	c22cf0adfe252999d5109a0b6318e68ef011908b	experiments/durable-follow-up/portable-step-state.mjs	logical-scalar-wire/portable-step-state.mjs
+rpc	c22cf0adfe252999d5109a0b6318e68ef011908b	experiments/durable-follow-up/portable-promise-reaction.mjs	logical-scalar-wire/portable-promise-reaction.mjs
+rpc	c22cf0adfe252999d5109a0b6318e68ef011908b	experiments/durable-follow-up/settled-aggregate.mjs	logical-scalar-wire/settled-aggregate.mjs
+rpc	c22cf0adfe252999d5109a0b6318e68ef011908b	experiments/durable-follow-up/promise-reaction.mjs	logical-scalar-wire/promise-reaction.mjs
+rpc	c22cf0adfe252999d5109a0b6318e68ef011908b	experiments/durable-follow-up/portable-array-cursor.mjs	logical-scalar-wire/portable-array-cursor.mjs
+rpc	d12f38a494571d7b0096b71f6d0cde826a702e68	experiments/durable-follow-up/portable-ts.mjs	logical-scalar-wire/portable-ts.mjs
+rpc	d12f38a494571d7b0096b71f6d0cde826a702e68	experiments/durable-follow-up/portable-esm.mjs	logical-scalar-wire/portable-esm.mjs

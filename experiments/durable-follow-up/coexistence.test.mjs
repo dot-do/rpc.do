@@ -17603,3 +17603,110 @@ test('effectful case search stops at match and middle default keeps body order',
     assert.deepEqual(published,['tuple','renamed','older-tuple','older-control','older-unary','older-async'])
   }finally{globalThis.fetch=saved}
 })
+
+test('typed logical scalar replies preserve selected operands and authorize RHS only when taken',async()=>{
+  const {emitTypeScriptModuleArtifact:emit}=await load('logical-scalar-wire/portable-ts.mjs')
+  const {lowerPause}=await load('logical-scalar-wire/portable-pause.mjs')
+  const {startSteppedPauseFunction:start,resumeSteppedPauseFunction:resume,valueReplyFormat}=await load('logical-scalar-wire/portable-step-state.mjs')
+  const {lowerPause:olderLower}=await load('scalar-reply-v2-wire/portable-pause.mjs')
+  const {startSteppedPauseFunction:olderStart,resumeSteppedPauseFunction:olderResume}=await load('scalar-reply-v2-wire/portable-step-state.mjs')
+  const opts={functionPort:true,settledAwait:true}
+  const emitOp=op=>{
+    const {entry,javascript}=emit({
+      './types.ts':'export type Value = number | string | boolean | null;','./state.ts':'export {};',
+      './entry.ts':`import type { Value } from "./types.js";
+        declare function observe(value: Value): void;
+        declare function pauseValue(label: "lhs" | "rhs"): Promise<Value>;
+        export async function run(cell: Value): Promise<Value> {
+          try { cell = (await pauseValue("lhs")) ${op} (await pauseValue("rhs")); return cell; }
+          finally { observe(cell); }
+        }`,
+    }).moduleArtifact
+    assert.deepEqual(Object.keys(javascript),['./entry.js'])
+    assert(javascript[entry].includes(`(await pauseValue("lhs")) ${op} (await pauseValue("rhs"))`))
+    return lowerPause(javascript[entry],opts)
+  }
+  const logical=new Map([['&&',emitOp('&&')],['||',emitOp('||')]])
+  const priorSource="export async function run(cell){try{cell=(await pauseValue('lhs')) ?? ((await pauseValue('rhs')) ?? 7);return cell;}finally{observe(cell);}}"
+  const prior=olderLower(priorSource,opts)
+  assert.equal(JSON.stringify(lowerPause(priorSource,opts)),JSON.stringify(prior))
+  const rows=[['and-zero','&&',0,99],['and-empty','&&','',null],['and-string','&&','0',-7],
+    ['and-true','&&',true,null],['or-false','||',false,0],['or-zero','||',0,'0'],
+    ['or-null','||',null,false],['or-string','||','0',-7],['nullish-old','??',null,'older']]
+  const lanes=new Map(rows.map(([owner,op,left,right])=>[owner,{plan:op==='??'?prior:logical.get(op),left,right}]))
+  function makeReply(edge,value){return {format:valueReplyFormat,kind:'resolve',step:edge.step,type:value===null?'null':typeof value,value}}
+  const probe=start(logical.get('&&'),0)
+  for(const value of [-0,NaN,Infinity,1.1,'0'])
+    assert.throws(()=>resume(logical.get('&&'),probe.checkpoint,{...makeReply(probe,value),type:'number'}),/Outside/)
+  const live=new Map(),published=[]
+  class Endpoint extends RpcTarget{
+    open(owner,format,submitted,...extra){
+      assert.equal(extra.length,0,'no caller operand or operator')
+      const route=lanes.get(owner)
+      assert(route&&format===valueReplyFormat&&!live.has(owner),'wrong scalar2 reader or owner')
+      assert.deepEqual(submitted,route.plan,'wrong registered logical program')
+      const edge=start(route.plan,0),receipt={owner,site:edge.label,step:edge.step}
+      live.set(owner,{edge,receipt})
+      return {receipt}
+    }
+    advance(owner,receipt,...extra){
+      assert.equal(extra.length,0,'no caller operand or checkpoint')
+      const current=live.get(owner),route=lanes.get(owner)
+      assert(current?.receipt,'no owned scalar continuation')
+      assert.deepEqual(receipt,current.receipt,'wrong logical operand permit')
+      const value=receipt.site==='lhs'?route.left:route.right,reply=makeReply(current.edge,value)
+      const out=resume(route.plan,current.edge.checkpoint,reply)
+      if(out.kind==='pause'){
+        assert.deepEqual(out.checkpoint.replies.at(-1),reply)
+        current.edge=out;current.receipt={owner,site:out.label,step:out.step}
+        return {receipt:current.receipt,reply}
+      }
+      if(owner==='nullish-old'){
+        const older=olderStart(prior,0)
+        const next=olderResume(prior,older.checkpoint,makeReply(older,route.left))
+        assert.deepEqual(out,olderResume(prior,next.checkpoint,makeReply(next,route.right)))
+      }
+      published.push(owner);current.receipt=null
+      return {terminal:out,reply}
+    }
+  }
+  const native=async rows=>Promise.all(rows.map(async ([owner,op,left,right])=>{
+    const labels=[],observations=[]
+    const pause=async label=>{labels.push(label);return label==='lhs'?left:right}
+    let value
+    try{
+      value=op==='&&'?(await pause('lhs'))&&(await pause('rhs')):
+        op==='||'?(await pause('lhs'))||(await pause('rhs')):(await pause('lhs'))??((await pause('rhs'))??7)
+    }finally{observations.push(value)}
+    return {owner,labels,terminal:{result:{kind:'return',value},observations}}
+  }))
+  const {execFileSync}=await import('node:child_process')
+  const expected=JSON.parse(execFileSync('node',['--max-old-space-size=32','--input-type=module','-e',
+    'console.log(JSON.stringify(await ('+native.toString()+')('+JSON.stringify(rows)+')))'],
+    {timeout:2000,maxBuffer:8192,env:{PATH:process.env.PATH}}))
+  const saved=globalThis.fetch,endpoint=new Endpoint();let requests=0
+  globalThis.fetch=(url,init)=>{requests++;return newHttpBatchRpcResponse(new Request(url,init),endpoint)}
+  try{
+    const rpc=RPC(http('https://fixture.invalid/owned-logical-scalar'))
+    await assert.rejects(async()=>rpc.open('and-zero',valueReplyFormat,logical.get('||')),/wrong registered logical program/)
+    await assert.rejects(async()=>rpc.open('and-zero','portable-scalar-reply/1',logical.get('&&')),/wrong scalar2 reader/)
+    await assert.rejects(async()=>rpc.open('and-zero',valueReplyFormat,logical.get('&&'),0),/no caller operand or operator/)
+    const before=requests,owners=[...lanes.keys()]
+    const first=copy(await Promise.all(owners.map(owner=>rpc.open(owner,valueReplyFormat,lanes.get(owner).plan))))
+    assert.equal(requests-before,1)
+    await assert.rejects(async()=>rpc.advance('and-zero',first[1].receipt),/wrong logical operand permit/)
+    assert.deepEqual(published,[])
+    const left=copy(await Promise.all(first.map(({receipt})=>rpc.advance(receipt.owner,receipt))))
+    assert.deepEqual(left.map(result=>[result.reply.type,result.reply.value]),rows.map(([, ,value])=>[value===null?'null':typeof value,value]))
+    assert.deepEqual(published,['and-zero','and-empty','or-string'])
+    const eligible=left.filter(item=>item.receipt).map(item=>item.receipt)
+    await assert.rejects(async()=>rpc.advance('and-zero',eligible[0]),/no owned scalar continuation/)
+    await assert.rejects(async()=>rpc.advance(eligible[0].owner,first[2].receipt),/wrong logical operand permit/)
+    await assert.rejects(async()=>rpc.advance(eligible[0].owner,eligible[0],false),/no caller operand or checkpoint/)
+    const replies=copy(await Promise.all(eligible.map(receipt=>rpc.advance(receipt.owner,receipt))))
+    const rights=new Map(eligible.map((receipt,i)=>[receipt.owner,replies[i]]))
+    assert.deepEqual(owners.map((owner,i)=>({owner,labels:[first[i].receipt.site,...(left[i].receipt?[left[i].receipt.site]:[])],
+      terminal:left[i].terminal??rights.get(owner).terminal})),expected)
+    assert.deepEqual(published.sort(),owners.sort())
+  }finally{globalThis.fetch=saved}
+})
