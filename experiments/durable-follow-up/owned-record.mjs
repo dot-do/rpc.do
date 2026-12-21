@@ -3,6 +3,7 @@ import { ownedExpressionValue } from './owned-member-call.mjs'
 import { addOrdinaryNumbers, isBoundedExpressionBody, runBoundedOrdinaryCall } from './bounded-recursion.mjs'
 
 export const ownedRecordGraphFormat = 'portable-esm-owned-record/1'
+export const ownedRecordDerivedGraphFormat = 'portable-esm-owned-record/13'
 export const ownedRecordClassGraphFormat = 'portable-esm-owned-record/12'
 export const ownedRecordUpdateGraphFormat = 'portable-esm-owned-record/11'
 export const ownedRecordSetterGraphFormat = 'portable-esm-owned-record/10'
@@ -95,9 +96,37 @@ export function runOwnedReceiverWriter(body, id, value, read, write) {
 export const runOwnedSetter = runOwnedReceiverWriter
 export const ownedClassPrototypeKey = id => id + '#owned-class-prototype'
 export function validOwnedClass(constructor, methods) {
-  return validOwnedSetter(constructor) && Array.isArray(methods) && methods.length >= 1 && methods.length <= 3 &&
+  return validOwnedSetter(constructor) && validOwnedClassMethods(methods)
+}
+function validOwnedClassMethods(methods) {
+  return Array.isArray(methods) && methods.length >= 1 && methods.length <= 3 &&
     Array.from(methods).every(row => tuple(row, 2) && ownedRecordKey(row[0]) && row[0] !== 'constructor' &&
       validOwnedOrdinary(row[1], true)) && new Set(methods.map(([name]) => name)).size === methods.length
+}
+function validOwnedSuperArgument(body) {
+  if (!tuple(body, 2) || !isBoundedExpressionBody(body)) return false
+  let count = 0
+  function check(node, depth = 0) {
+    if (depth > 4 || ++count > 12 || !Array.isArray(node)) return false
+    const [tag, a, b] = node
+    if (tag === 'argument') return tuple(node, 1)
+    if (tag === 'number') return tuple(node, 2) && validNumber(a)
+    return tag === 'add' && tuple(node, 3) && check(a, depth + 1) && check(b, depth + 1)
+  }
+  return check(body[1])
+}
+export function validOwnedDerived(constructor, methods) {
+  return Array.isArray(constructor) && constructor.length >= 1 && constructor.length <= 2 &&
+    Array.from(constructor).every(op => tuple(op, 2) && (op[0] === 'super' ? validOwnedSuperArgument(op[1]) :
+      op[0] === 'write' && validOwnedSetter(op[1]))) && constructor.filter(op => op[0] === 'super').length === 1 &&
+    validOwnedClassMethods(methods)
+}
+export function runOwnedSuperArgument(body, id, actual) {
+  if (!validOwnedSuperArgument(body) || !validNumber(actual)) throw Error('Invalid bounded super argument')
+  const { result } = runBoundedOrdinaryCall(id, body, () => { throw Error('Call outside bounded super argument') },
+    actual, 1, { arity: 1, validActuals: validNumber })
+  if (!validNumber(result)) throw RangeError('Super argument exceeds numeric profile')
+  return result
 }
 export function createOwnedMethodBindings() {
   const methods = new Map(), prototypes = new Map(), references = new Map()
@@ -407,8 +436,8 @@ function lowerOwnedReceiverWriter(declaration, stmts, name, property, lowerOrdin
   return descriptor
 }
 
-function lowerOwnedClass(node, name, lowerOrdinary) {
-  check(!node.heritageClauses?.length && !node.typeParameters && node.members.length >= 2 && node.members.length <= 4,
+function lowerOwnedClass(node, name, lowerOrdinary, derived = false) {
+  check((derived || !node.heritageClauses?.length) && !node.typeParameters && node.members.length >= 2 && node.members.length <= 4,
     'Only bounded base class declarations are admitted')
   let constructor
   const methods = []
@@ -421,7 +450,17 @@ function lowerOwnedClass(node, name, lowerOrdinary) {
     if (ts.isConstructorDeclaration(member)) {
       check(!constructor && member.parameters.length === 1 && stmts.length >= 1 && stmts.length <= 2,
         'Expected one bounded base constructor')
-      constructor = lowerOwnedReceiverWriter(member, stmts, name, ownedReceiverProperty, lowerOrdinary)
+      if (derived) {
+        const param = identifier(member.parameters[0].name)
+        constructor = stmts.map(stmt => {
+          const e = ts.isExpressionStatement(stmt) ? stmt.expression : null
+          if (plainCall(e) && e.expression.kind === ts.SyntaxKind.SuperKeyword) {
+            check(e.arguments.length === 1, 'Expected one bounded super argument')
+            return ['super', ['bounded-ordinary-expression', lowerOrdinary(e.arguments[0], [param], name, null)]]
+          }
+          return ['write', lowerOwnedReceiverWriter(member, [stmt], name, ownedReceiverProperty, lowerOrdinary)]
+        })
+      } else constructor = lowerOwnedReceiverWriter(member, stmts, name, ownedReceiverProperty, lowerOrdinary)
     } else {
       check(ts.isMethodDeclaration(member) && (ts.isIdentifier(member.name) || ts.isStringLiteral(member.name)) &&
         ownedRecordKey(member.name.text) && stmts.length === 1 && ts.isReturnStatement(stmts[0]) && stmts[0].expression,
@@ -432,12 +471,12 @@ function lowerOwnedClass(node, name, lowerOrdinary) {
         lowerOrdinary(stmts[0].expression, params, name, ownedReceiverProperty), ...(params.length === 2 ? [2] : [])]])
     }
   }
-  check(validOwnedClass(constructor, methods), 'Invalid bounded class descriptor')
+  check((derived ? validOwnedDerived(constructor, methods) : validOwnedClass(constructor, methods)), 'Invalid bounded class descriptor')
   return [constructor, methods]
 }
 
 export function compileOwnedRecordGraph(sources, entry, mode = false, lowerOrdinary = null) {
-  const classes = mode === 'class', updates = mode === 'compound', setters = classes || updates || mode === 'setter', accessors = setters || mode === 'accessor', prototypes = accessors || mode === 'prototype', argumentTree = prototypes || mode === 'reference-arguments', method = argumentTree || mode === 'method', ordinary = method || mode === 'ordinary', callable = ordinary || mode === 'callable', nested = callable || mode === 'nested', aliases = nested || mode === 'aliases'
+  const derivedClasses = mode === 'derived-class', classes = derivedClasses || mode === 'class', updates = mode === 'compound', setters = classes || updates || mode === 'setter', accessors = setters || mode === 'accessor', prototypes = accessors || mode === 'prototype', argumentTree = prototypes || mode === 'reference-arguments', method = argumentTree || mode === 'method', ordinary = method || mode === 'ordinary', callable = ordinary || mode === 'callable', nested = callable || mode === 'nested', aliases = nested || mode === 'aliases'
   const entries = Object.entries(sources)
   check(path(entry) && entries.length > 0 && entries.length <= 8, 'Invalid owned record modules')
   const modules = entries.map(([url, source]) => {
@@ -465,10 +504,22 @@ export function compileOwnedRecordGraph(sources, entry, mode = false, lowerOrdin
         const name = identifier(stmt.name), mods = stmt.modifiers ?? []
         check(mods.length === 0 || mods.length === 1 && mods[0].kind === ts.SyntaxKind.ExportKeyword,
           'Unsupported bounded class declaration modifiers')
-        const [constructor, entries] = lowerOwnedClass(stmt, name, lowerOrdinary)
-        classesByName.set(name, entries)
+        const heritage = stmt.heritageClauses
+        let parent
+        if (derivedClasses && heritage?.length) {
+          check(heritage.length === 1 && heritage[0].token === ts.SyntaxKind.ExtendsKeyword && heritage[0].types.length === 1 &&
+            !heritage[0].types[0].typeArguments, 'Expected one bounded base class')
+          parent = identifier(heritage[0].types[0].expression)
+          check(classesByName.has(parent) && !classesByName.get(parent).parent, 'Expected earlier local base class')
+        }
+        const [constructor, entries] = lowerOwnedClass(stmt, name, lowerOrdinary, parent !== undefined)
+        classesByName.set(name, { entries, parent })
+        const proto = ownedClassPrototypeKey(name)
+        if (parent) check(methods.prototype(proto, ownedClassPrototypeKey(parent)), 'Invalid private derived prototype')
+        for (const [key, body] of entries) methods.install(proto, key, ownedArity(body))
         bindings.push([name, true, mods.length === 1])
-        steps.push(['owned-class-def', name, constructor, entries])
+        steps.push(parent ? ['owned-derived-class-def', name, parent, constructor, entries] :
+          ['owned-class-def', name, constructor, entries])
       } else if (callable && ts.isFunctionDeclaration(stmt)) {
         const fn = identifier(stmt.name), mods = stmt.modifiers ?? [], params = stmt.parameters
         check(mods.length === 0 || mods.length === 1 && mods[0].kind === ts.SyntaxKind.ExportKeyword)
@@ -512,7 +563,6 @@ export function compileOwnedRecordGraph(sources, entry, mode = false, lowerOrdin
             check(flags === ts.NodeFlags.Const && !init.typeArguments && args?.length === 1 && numeric(args[0]) &&
               classesByName.has(constructor), 'Expected prior local base class and one bounded constructor argument')
             const proto = ownedClassPrototypeKey(constructor)
-            for (const [key, body] of classesByName.get(constructor)) methods.install(proto, key, ownedArity(body))
             check(methods.prototype(name, proto), 'Invalid owned instance prototype')
             recordNames.add(name)
             steps.push(['owned-class-construct', name, constructor, Number(args[0].text)])
@@ -603,7 +653,7 @@ export function compileOwnedRecordGraph(sources, entry, mode = false, lowerOrdin
     }
     return { url, imports, bindings, steps, exports, requests, namespaceImports, effectImports }
   })
-  return { format: classes ? ownedRecordClassGraphFormat : updates ? ownedRecordUpdateGraphFormat : setters ? ownedRecordSetterGraphFormat : accessors ? ownedRecordAccessorGraphFormat : prototypes ? ownedRecordPrototypeGraphFormat : argumentTree ? ownedRecordArgumentGraphFormat : method ? ownedRecordMethodGraphFormat : ordinary ? ownedRecordOrdinaryGraphFormat : callable ? ownedRecordCallableGraphFormat : nested ? ownedRecordNestedGraphFormat : aliases ? ownedRecordAliasGraphFormat : ownedRecordGraphFormat, entry, modules }
+  return { format: derivedClasses ? ownedRecordDerivedGraphFormat : classes ? ownedRecordClassGraphFormat : updates ? ownedRecordUpdateGraphFormat : setters ? ownedRecordSetterGraphFormat : accessors ? ownedRecordAccessorGraphFormat : prototypes ? ownedRecordPrototypeGraphFormat : argumentTree ? ownedRecordArgumentGraphFormat : method ? ownedRecordMethodGraphFormat : ordinary ? ownedRecordOrdinaryGraphFormat : callable ? ownedRecordCallableGraphFormat : nested ? ownedRecordNestedGraphFormat : aliases ? ownedRecordAliasGraphFormat : ownedRecordGraphFormat, entry, modules }
 }
 
 export function createOwnedRecordHeap(invokeGetter = null, invokeSetter = null) {

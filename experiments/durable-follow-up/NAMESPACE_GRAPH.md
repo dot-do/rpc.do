@@ -940,3 +940,21 @@ constructor objects, arbitrary constructor results, derived classes,
 super/private/static class machinery, prototype mutation, host objects
 or new transport command. Construction must target a previously
 declared same-module class with one literal bounded numeric argument.
+
+The /13 profile supports one derived layer over an earlier same-module
+base class with exactly one direct `super(numeric-expression)` and at
+most one bounded own receiver write. A separate derived state starts
+without `this`. The super operation calls the same base Construct helper
+as ordinary Base construction, retaining the original newTarget and its
+derived prototype allocation. Only successful return from the base
+constructor binds derived this; the derived body can then initialize its
+own field before publishing the destination binding. An early this
+write throws ReferenceError before base invocation or allocation. A
+base throw preserves that constructor's write journal but no this or
+destination binding. The class prototype chains inherit real modeled
+methods through the already checked owned OrdinaryGet/MemberCall path.
+Validated unchanged TypeScript 5.9.3 emit alongside authored native
+success/early-this/base-throw fixtures. No super property/method calls,
+multiple inheritance levels or super invocations, constructor
+substitution/object returns, eager derivation, ambient classes/host
+objects, or wire command change.
