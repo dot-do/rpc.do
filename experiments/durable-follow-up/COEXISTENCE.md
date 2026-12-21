@@ -2254,3 +2254,7 @@ The exact values `04c64e93244bb33a4d6447cabfd273bfaee80e53` and typed fixture re
 ### Per-iteration lexical captures
 
 The exact `ae2b7a00e8cb93f98cb1cf8c50c04caaa90c4ecc` reader captures a fresh private counter cell for each of two bounded `let` iterations. Calls made after the loop still read 0 and 1, respectively. The local wire returns only scalar observations and output; neither cell nor callable escapes. Native trace, internal capture/read events, and replay agree. A merged capture, out-of-profile capture, incorrect reader, and caller-supplied extras are refused. Existing parameter/mutable factory and nested label artifacts remain exact in the same batch.
+
+### Owned async per-iteration captures
+
+The exact `870454c83a18a4030c43d992580b132192c81cb4` reader privately captures the two iteration cells across separate deliveries to the same await site. Native success and both rejection paths match wire checkpoints: first rejection calls neither closure, second rejection calls only the earlier closure, and success returns 13 after both calls. An authentic earlier occurrence cannot advance the second; pending output stays unavailable. Only scalar observations and result cross the wire. Earlier synchronous iteration capture and retained async closure artifacts/manifests are unchanged in the same batch.
