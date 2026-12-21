@@ -433,3 +433,9 @@ ordered cleanup roles: restore the original settlement, then adopt. Module
 shows ordered jobs; Values exposes those roles in one frontier. The native
 pulse sees two extra turns for normal cleanup versus throwing cleanup.
 Reordered roles, forged cleanup state, and external settlement are refused.
+
+The fixed Promise.all wire cohort compares native outcomes and per-input
+ordering. Early rejection queues one resume; later input cannot resettle.
+The Module discards aggregate data and keeps parents blocked through the
+resume; the Function projects one scalar. Wrong owner and external reply
+inputs fail before publication.
