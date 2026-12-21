@@ -1,4 +1,4 @@
-import { validOwnedThenable, resolveOwnedThenable, invokeOwnedThenable, hasOwnedNestedResolution } from './owned-thenable.mjs'
+import { validOwnedThenable, resolveOwnedThenable, invokeOwnedThenable, hasOwnedNestedResolution, runOwnedPromiseExecutor } from './owned-thenable.mjs'
 import { reduceSettledAggregate, reducePendingAggregate, pendingAggregateSpec, pendingGroupSites, settledAggregateMode, projectComputedAnyRejection } from './settled-aggregate.mjs'
 import { boundedPromiseInteger, isScalarReaction, isBoundedScalarChain, isAdoptingScalarChain, isScalarFinalizer, isTwoSettledScalarInputs, transitionIntrinsicPromiseJob, validComputedAll, computedAllHandler, validComputedAggregateProgram, isComputedFinallyStage, retainIntrinsicFinallyOutcome } from './promise-reaction.mjs'
 
@@ -55,7 +55,7 @@ export function createSccTransitionStepper(entry, records, execute, splitReactio
         continue
       }
       if(Array.isArray(op)&&op[0]==='promise-computed-aggregate-bind'&&execute&&splitReactions&&
-          !manualReplies&&(op.length===4&&['allSettled','race'].includes(op[3])&&validComputedAll(op[1],op[3]==='allSettled')||
+          !manualReplies&&(op.length===4&&['allSettled','race'].includes(op[3])&&validComputedAll(op[1],op[3]==='allSettled',true)||
             op.length===5&&op[3]==='any'&&validComputedAggregateProgram('any',op[1],op[4]))&&
           Number.isInteger(op[2])&&op[2]>=0&&op[2]<body.length){
         awaits++
@@ -162,7 +162,16 @@ export function createSccTransitionStepper(entry, records, execute, splitReactio
       } else if(op==='promise-computed-all-bind'||op==='promise-computed-aggregate-bind'){
         const legacy=op==='promise-computed-all-bind'
         m.computedAggregate={binding:scalar,reactions:[],mode:legacy?'all':increment,legacy,catchSelector:onRejected}
-        for(const [input,[fulfilled,seed,chain]] of value.entries()){
+        // Construct every input in source order before registering any
+        // aggregate reaction. Executor bodies never enter the job queue.
+        const inputs=value.map(([kind,seed,chain],input)=>{
+          if(kind!=='executor')return [kind,seed,chain]
+          transitions.push(['computed-executor-start',m.id,input])
+          const {fulfilled,scalar:value}=runOwnedPromiseExecutor(seed,n=>execute(m.id,null,n,'computed-observe'))
+          transitions.push(['computed-executor-settle',m.id,input,fulfilled,value])
+          return [fulfilled,value,chain]
+        })
+        for(const [input,[fulfilled,seed,chain]] of inputs.entries()){
           jobs.push([m,fulfilled,legacy?'computed-all-then':'computed-aggregate-then',undefined,seed,input,chain[0],chain,0])
         }
         return

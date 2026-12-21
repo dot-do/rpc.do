@@ -1561,3 +1561,16 @@ aggregate arrival. A direct throw bypasses those extra turns. Fixtures
 compare native sibling markers across that delay and through an existing
 Promise.any catch. This does not admit arbitrary asynchronous cleanup
 bodies, host thenables, or fail-open time prediction for computed race.
+
+The computed aggregate profile can seed a bounded chain with
+`new Promise((resolve, reject) => { … })`. The translated arrow executor
+runs synchronously during input construction, in source order, before
+the queue registers either input's chain reaction. Executor calls and
+abrupt completion share the same one-shot resolving-function helper as
+owned thenable jobs, but unlike a thenable method the executor is never
+queued. Later resolve/reject/throw attempts do not replace the first
+settlement. The constructor lane admits only immediately settling
+numeric executors with optional owned observations and later admitted
+intrinsic reaction stages. No pending executor, escaping resolver,
+lexical receiver capture, returned host Promise, or authority crosses
+the boundary.

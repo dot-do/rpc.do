@@ -1,4 +1,4 @@
-import { validOwnedThenable, ownedThenableRejection } from './owned-thenable.mjs'
+import { validOwnedThenable, ownedThenableRejection, validOwnedPromiseExecutor, ownedExecutorInitialOutcome } from './owned-thenable.mjs'
 export const boundedPromiseInteger = (n) => Number.isInteger(n) && n >= 0 && n <= 9999
 
 // A transportable recipe, not a callable reference.
@@ -75,14 +75,20 @@ function reduceComputedStage(ok,value,stage){
   }
   return runScalarReaction(ok,value,...stage.map(computedAllHandler))
 }
-export function validComputedAll(inputs, allowFinally=false){
+function computedInitialOutcome([kind,seed]){
+  // Admission checks the first potential settlement without executing observations.
+  return kind==='executor'?ownedExecutorInitialOutcome(seed):[kind,seed]
+}
+export function validComputedAll(inputs, allowFinally=false, allowExecutor=false){
   return Array.isArray(inputs)&&inputs.length===2&&Array.from(inputs).every(input=>{
-    if(!Array.isArray(input)||input.length!==3||typeof input[0]!=='boolean'||!boundedPromiseInteger(input[1]))return false
+    if(!Array.isArray(input)||input.length!==3||
+      !(typeof input[0]==='boolean'&&boundedPromiseInteger(input[1]) ||
+        allowExecutor&&input[0]==='executor'&&validOwnedPromiseExecutor(input[1])))return false
     const stages=input[2]
     if(!Array.isArray(stages)||stages.length<1||stages.length>maxIntrinsicReactionStages||
         !Array.from(stages).every(pair=>Array.isArray(pair)&&pair.length===2&&Array.from(pair).every(validComputedHandler)||
           allowFinally&&isComputedFinallyStage(pair))||stages.filter(isComputedFinallyStage).length>1)return false
-    let [ok,value]=input
+    let [ok,value]=computedInitialOutcome(input)
     for(const handlers of stages){
       [ok,value]=reduceComputedStage(ok,value,handlers)
       if(!boundedPromiseInteger(value))return false
@@ -90,13 +96,14 @@ export function validComputedAll(inputs, allowFinally=false){
     return true
   })
 }
-function computedInputRejected([ok,value,stages]){
-  for(const handlers of stages)[ok,value]=reduceComputedStage(ok,value,handlers)
+function computedInputRejected(input){
+  let [ok,value]=computedInitialOutcome(input)
+  for(const handlers of input[2])[ok,value]=reduceComputedStage(ok,value,handlers)
   return !ok
 }
 
 export function validComputedAggregateProgram(mode, inputs, selector){
-  if(!validComputedAll(inputs,mode!=='race'))return false
+  if(!validComputedAll(inputs,mode!=='race',true))return false
   if(mode==='race')return selector===null
   if(mode==='any'){
     const allRejected=inputs.every(computedInputRejected)

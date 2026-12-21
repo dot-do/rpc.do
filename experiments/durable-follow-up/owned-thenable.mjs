@@ -65,36 +65,57 @@ export function resolveOwnedThenable(plan, observe, propertyVariants=false, nest
   }
 }
 
-export function invokeOwnedThenable(reference, observe, adopt) {
-  // All Resolve / Reject operations for this job share [[AlreadyResolved]].
-  // A throw calls the same Reject resolving function, not a new settlement.
-  let completion, alreadyResolved=false
-  const settle = (fulfilled,scalar) => {
+// Resolve, Reject, and abrupt completion use the same one-shot cell.
+function ownedResolvingFunctions(adopt){
+  let completion,alreadyResolved=false
+  const accept=operation=>{
     if(alreadyResolved)return
     alreadyResolved=true
-    completion={fulfilled,scalar}
+    completion=operation()
   }
-  const resolveNested=plan=>{
-    if(alreadyResolved)return
-    alreadyResolved=true
-    if(!adopt)throw Error('Owned nested resolver not enabled')
-    completion=adopt(plan)
-  }
-  reduceOwnedMemberCall({
-    reference: () => ownedExpressionValue(reference),
-    argument: ownedExpressionValue,
-    isCallable: chosen => chosen === reference.target,
-    invoke: (body,[resolve,reject],receiver) => {
-      for(const [tag,value] of body){
-        const scalar = value === 'this-value' ? receiver.value : value
-        if(tag === 'observe')observe(scalar)
-        else if(tag === 'resolve')resolve(scalar)
-        else if(tag === 'reject')reject(scalar)
-        else if(tag === 'resolve-nested')resolveNested(value)
-        else {reject(scalar);break}
-      }
+  return {
+    resolve:scalar=>accept(()=>({fulfilled:true,scalar})),
+    reject:scalar=>accept(()=>({fulfilled:false,scalar})),
+    resolveNested:plan=>accept(()=>{
+      if(!adopt)throw Error('Owned nested resolver not enabled')
+      return adopt(plan)
+    }),
+    result(){
+      if(!completion)throw Error('Owned resolving function did not settle')
+      return completion
     },
-  },[scalar=>settle(true,scalar),scalar=>settle(false,scalar)])
-  if(!completion)throw Error('Owned thenable did not settle')
-  return completion
+  }
+}
+function runResolvingBody(body,{resolve,reject,resolveNested},observe,receiver){
+  for(const [tag,value] of body){
+    const scalar=value==='this-value'?receiver.value:value
+    if(tag==='observe')observe(scalar)
+    else if(tag==='resolve')resolve(scalar)
+    else if(tag==='reject')reject(scalar)
+    else if(tag==='resolve-nested')resolveNested(value)
+    else {reject(scalar);break}
+  }
+}
+export const validOwnedPromiseExecutor=body=>method(body)&&body.every(([,value])=>integer(value))
+export function ownedExecutorInitialOutcome(body){
+  const [kind,scalar]=body.find(([tag])=>tag!=='observe')
+  return [kind==='resolve',scalar]
+}
+export function runOwnedPromiseExecutor(body,observe){
+  if(!validOwnedPromiseExecutor(body))throw Error('Invalid owned Promise executor')
+  const resolver=ownedResolvingFunctions()
+  runResolvingBody(body,resolver,observe)
+  return resolver.result()
+}
+
+export function invokeOwnedThenable(reference,observe,adopt){
+  const resolver=ownedResolvingFunctions(adopt)
+  reduceOwnedMemberCall({
+    reference:()=>ownedExpressionValue(reference),
+    argument:ownedExpressionValue,
+    isCallable:chosen=>chosen===reference.target,
+    invoke:(body,[resolve,reject],receiver)=>
+      runResolvingBody(body,{resolve,reject,resolveNested:resolver.resolveNested},observe,receiver),
+  },[resolver.resolve,resolver.reject])
+  return resolver.result()
 }

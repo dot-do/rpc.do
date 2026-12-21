@@ -606,3 +606,44 @@ test('computed finally preserves prior results unless cleanup throws or rejects,
     }
   }finally{globalThis.fetch=saved}
 })
+
+test('intrinsic Promise executors run privately and synchronously before the first owned reaction',async()=>{
+  const base=new URL('./lexical-callable-fixtures/computed-executor/',import.meta.url),entry='./entry.mjs'
+  const compile=source=>lowerLinkedModuleEnvelope(compileStaticGraph(source,entry,{asyncDag:'computed-aggregate-dag'}))
+  const port={exportRead:{module:entry,export:'latest',type:'number',cell:entry+':latest'}}
+  class Endpoint extends RpcTarget {run(request,options){return runLinkedModuleDispatch(request,options)}}
+  const saved=globalThis.fetch
+  globalThis.fetch=(url,init)=>{
+    assert.equal(String(url),'https://fixture.invalid/computed-executor')
+    return newHttpBatchRpcResponse(new Request(url,init),new Endpoint())
+  }
+  try{
+    for(const [fixture,value] of [['fulfilled',8],['before',42],['reject',43],['any',21]]){
+      const source=Object.fromEntries(['entry','owner','sibling'].map(id=>['./'+id+'.mjs',readFileSync(new URL(fixture+'/'+id+'.mjs',base),'utf8')]))
+      const envelope=compile(source),descriptor=describeLinkedModuleCapability(envelope)
+      const machine=createLinkedModuleStepper(envelope,port),steps=[]
+      for(let step;(step=machine.step());)steps.push(step)
+      const initial=steps[0]
+      assert.deepEqual(initial.signals.map(s=>s.value.value),
+        fixture==='fulfilled'||fixture==='reject'?[1,3,4,5,2]:[1,3,5,2])
+      assert.deepEqual(initial.transitions.filter(t=>t[0]==='computed-executor-settle').map(t=>t.slice(2)),
+        [[0,fixture==='fulfilled',fixture==='fulfilled'?7:fixture==='reject'?43:42],[1,true,20]])
+      assert.deepEqual(initial.after.queue.map(job=>job.kind),['computed-aggregate-then','computed-aggregate-then','then'])
+      assert.equal(initial.after.cells.find(c=>c.id==='./owner.mjs:result').contents.kind,'uninitialized')
+      const result=machine.result(),native=JSON.parse(execFileSync('node',['--max-old-space-size=32',fileURLToPath(new URL('native.mjs',base)),fixture],
+        {timeout:2000,maxBuffer:8192,env:{PATH:process.env.PATH}}))
+      assert.deepEqual({trace:result.trace.map(([,v])=>v),latest:result.output.value},native)
+      assert.equal(result.output.value,value)
+      const forged=structuredClone(envelope)
+      forged.modules.find(m=>m.url==='./owner.mjs').steps.find(op=>op[0]==='promise-computed-aggregate-bind')[2][0][1]=[['observe',3]]
+      assert.throws(()=>createLinkedModuleStepper(forged),/Invalid linked computed aggregate binding/)
+      assert.deepEqual(await RPC(http('https://fixture.invalid/computed-executor')).run({descriptor,envelope},port),result)
+      assert.deepEqual(replayLinkedModulePrefix(envelope,{format:linkedReplayWitnessFormat,envelope,
+        prefix:JSON.parse(JSON.stringify(steps))},port).result,result)
+      assert.throws(()=>compile({...source,'./owner.mjs':source['./owner.mjs'].replace('observe(3)','observe(resolve)')}),
+        /Expected scalar or owned this.value/)
+      assert.throws(()=>compile({...source,'./owner.mjs':source['./owner.mjs'].replace('observe(3)','observe(this.value)')}),
+        /Expected an immediately settling private Promise executor/)
+    }
+  }finally{globalThis.fetch=saved}
+})
