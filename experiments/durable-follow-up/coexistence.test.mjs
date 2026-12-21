@@ -25407,3 +25407,103 @@ test('computed race and allSettled share arrival order but disagree on settlemen
     assert.deepEqual(ran,[...lanes.keys()])
   }finally{globalThis.fetch=saved}
 })
+
+test('computed Promise.any keeps indexed rejection data private over mixed wire',async()=>{
+  const reader=await load('intrinsic-any44-wire/linked-module-envelope.mjs')
+  const {compileStaticGraph:compile}=await load('intrinsic-any44-wire/static-esm-graph.mjs')
+  const oldReader=await load('intrinsic-aggregate43-wire/linked-module-envelope.mjs')
+  const {compileStaticGraph:compileOld}=await load('intrinsic-aggregate43-wire/static-esm-graph.mjs')
+  const entry='./entry.mjs',target='./entry.mjs',dir='intrinsic-any44-wire/lexical-callable-fixtures/computed-any'
+  const op=id=>({exportRead:{module:id,export:'latest',cell:id+':latest',type:'number'}})
+  const read=(path,names)=>Object.fromEntries(names.map(name=>['./'+name+'.mjs',readFileSync(resolve(root,path,name+'.mjs'),'utf8')]))
+  const options={asyncDag:'computed-aggregate-dag'}
+  const capture=(runtime,compiler,source,entry,options,port)=>{
+    const envelope=runtime.lowerLinkedModuleEnvelope(compiler(source,entry,options))
+    const machine=runtime.createLinkedModuleStepper(envelope,port),prefix=[]
+    for(let step;(step=machine.step());)prefix.push(step)
+    return {plan:{descriptor:runtime.describeLinkedModuleCapability(envelope),envelope},result:machine.result(),port,
+      witness:{format:runtime.linkedReplayWitnessFormat,envelope,prefix:copy(prefix)}}
+  }
+  const priorSource=read('intrinsic-aggregate43-wire/lexical-callable-fixtures/computed-aggregate/racefirst',['entry','owner','sibling'])
+  const priorOptions={asyncDag:'computed-aggregate-dag'}
+  const prior=capture(reader,compile,priorSource,target,priorOptions,op(target))
+  assert.equal(JSON.stringify(prior),JSON.stringify(capture(oldReader,compileOld,priorSource,target,priorOptions,op(target))))
+  const {execFileSync}=await import('node:child_process')
+  const lanes=new Map()
+  const sources=new Map()
+  for(const [fixture,value] of [['recover',13],['orderedleft',43],['orderedright',42],['brand',true]]){
+    const source=read(dir+'/'+fixture,['entry','owner','sibling'])
+    sources.set(fixture,source)
+    const lane=capture(reader,compile,source,entry,options,{exportRead:{...op(entry).exportRead,type:typeof value}})
+    assert.equal(lane.plan.descriptor.capability,'portable-linked-module-computed-aggregate-dag/1')
+    const prefix=lane.witness.prefix
+    const arrivals=prefix.filter(step=>step.job.kind==='computed-aggregate-input')
+    assert.deepEqual(arrivals.map(step=>step.job.inputIndex),[1,0])
+    const states=arrivals.map(step=>step.after.records.find(record=>record.id==='./owner.mjs').computedAggregate)
+    assert.deepEqual(states[0],{mode:'any',slots:[null,{fulfilled:false,payload:42}],arrived:[1],settled:false})
+    assert.equal(arrivals[0].after.cells.find(cell=>cell.id==='./owner.mjs:result').contents.kind,'uninitialized')
+    const catches=prefix.filter(step=>step.job.kind==='computed-any-catch')
+    assert.equal(catches.length,fixture==='recover'?0:1)
+    if(catches.length){
+      assert.equal(prefix.indexOf(catches[0]),prefix.indexOf(arrivals[1])+1)
+      assert.deepEqual(states[1].slots,[{fulfilled:false,payload:43},{fulfilled:false,payload:42}])
+      assert(!Object.hasOwn(catches[0].job,'payload'))
+      assert.equal(catches[0].after.cells.find(cell=>cell.id==='./owner.mjs:result').contents.kind,'uninitialized')
+      assert.equal(catches[0].after.queue[0].scalar,value)
+    }
+    const native=JSON.parse(execFileSync('node',['--max-old-space-size=32',resolve(root,dir,'native.mjs'),fixture],
+      {timeout:2000,maxBuffer:8192,env:{PATH:process.env.PATH}}))
+    assert.deepEqual(native,{trace:[1,2,11,21,12,4,13,value,value],latest:value})
+    assert.deepEqual({trace:lane.result.trace.map(([,v])=>v),latest:lane.result.output.value},native)
+    lanes.set(fixture,lane)
+  }
+  const src=sources.get('brand'),owned=src['./owner.mjs']
+  const twin=capture(reader,compile,{...src,'./owner.mjs':owned.replace('throw 43','throw 99')},entry,options,
+    {exportRead:{...op(entry).exportRead,type:'boolean'}})
+  assert.deepEqual(twin.result,lanes.get('brand').result)
+  assert.notDeepEqual(twin.witness.prefix,lanes.get('brand').witness.prefix)
+  lanes.set('same-brand',twin)
+  const legacyReason=read('intrinsic-aggregate43-wire/lexical-callable-fixtures/computed-aggregate/reason',['entry','owner','sibling'])
+  lanes.set('prior-settled',capture(reader,compile,legacyReason,entry,priorOptions,op(entry)))
+  assert.equal(JSON.stringify(lanes.get('prior-settled')),JSON.stringify(capture(oldReader,compileOld,legacyReason,entry,priorOptions,op(entry))))
+  lanes.set('prior',prior)
+  const success=lanes.get('brand'),right=lanes.get('orderedleft'),failed=lanes.get('orderedright')
+  const wrong=copy(success.plan)
+  wrong.envelope.modules.find(module=>module.url==='./owner.mjs').steps.find(step=>step[0]==='promise-computed-aggregate-bind')[4]='race'
+  assert.throws(()=>reader.createLinkedModuleStepper(wrong.envelope),/Invalid linked computed aggregate binding/)
+  const raw=owned.replace(/error => [^\n]+\)/,'error => error.errors)')
+  assert.throws(()=>compile({...src,'./owner.mjs':raw},entry,options),/Expected owned AggregateError scalar reason or name check/)
+  const changed=copy(success.witness);changed.prefix=copy(twin.witness.prefix)
+  const host={exportRead:{...success.port.exportRead,type:'object'}}
+  const ran=[]
+  function bind(name,plan){
+    const lane=lanes.get(name);assert(lane)
+    assert.deepEqual(plan,lane.plan,'wrong registered computed aggregate artifact');return lane
+  }
+  class Endpoint extends RpcTarget{
+    run(name,plan,port){
+      const lane=bind(name,plan);assert.deepEqual(port,lane.port,'no raw error projection')
+      const value=reader.runLinkedModuleDispatch(plan,port);ran.push(name);return value
+    }
+    inspect(name,plan,witness){
+      const lane=bind(name,plan),accepted=reader.replayLinkedModulePrefix(plan.envelope,witness,lane.port)
+      return accepted.snapshot.queue.length
+    }
+  }
+  const saved=globalThis.fetch,endpoint=new Endpoint();let requests=0
+  globalThis.fetch=(url,init)=>{requests++;return newHttpBatchRpcResponse(new Request(url,init),endpoint)}
+  try{
+    const rpc=RPC(http('https://fixture.invalid/computed-any-mixed'))
+    const [results,remaining]=await Promise.all([
+      Promise.all([...lanes].map(([name,lane])=>rpc.run(name,lane.plan,lane.port))),
+      rpc.inspect('brand',success.plan,success.witness),
+      assert.rejects(async()=>rpc.inspect('brand',success.plan,failed.witness),/envelope mismatch/),
+      assert.rejects(async()=>rpc.inspect('brand',success.plan,changed),/prefix mismatch/),
+      assert.rejects(async()=>rpc.run('brand',wrong,success.port),/wrong registered computed aggregate artifact/),
+      assert.rejects(async()=>rpc.run('orderedleft',right.plan,host),/no raw error projection/),
+    ])
+    assert.equal(requests,1);assert.deepEqual(copy(results),[...lanes.values()].map(lane=>lane.result))
+    assert.equal(remaining,success.witness.prefix.at(-1).after.queue.length)
+    assert.deepEqual(ran,[...lanes.keys()])
+  }finally{globalThis.fetch=saved}
+})
