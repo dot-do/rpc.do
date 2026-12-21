@@ -9,7 +9,7 @@ import { RpcTarget, newHttpBatchRpcResponse } from 'capnweb'
 import { RPC } from '../../src/index.ts'
 import { http } from '../../src/transports.ts'
 import { createLinkedModuleStepper, describeLinkedModuleCapability, lowerLinkedModuleEnvelope, runLinkedModuleDispatch,
-  linkedIntrinsicSiblingsFormat, linkedIntrinsicCompetingSiblingsFormat, linkedReplayWitnessFormat, replayLinkedModulePrefix } from './linked-module-envelope.mjs'
+  linkedIntrinsicSiblingsFormat, linkedIntrinsicCompetingSiblingsFormat, linkedIntrinsicDependencyDagFormat, linkedReplayWitnessFormat, replayLinkedModulePrefix } from './linked-module-envelope.mjs'
 import { transitionIntrinsicPromiseJob } from './promise-reaction.mjs'
 
 test('independently lowered intrinsic chains share the existing FIFO with nested adoption enqueue', () => {
@@ -162,5 +162,72 @@ test('competing intrinsic sibling rejections latch the first propagated error, n
       assert.throws(() => compileStaticGraph(sources, entry, { ...options, asyncDag: 'intrinsic-siblings-dag' }), /sibling DAG topology/)
       assert.throws(() => createLinkedModuleStepper(envelope, { pendingReplies: [] }), /does not admit fixture replies/)
     }
+  } finally { globalThis.fetch = saved }
+})
+
+test('bounded dependency DAG admits a diamond without duplicating the shared async module', async () => {
+  const files = new URL('./lexical-callable-fixtures/intrinsic-diamond/', import.meta.url)
+  const modeOptions = { asyncDag: 'intrinsic-dependency-dag', namespaces: true }
+  const entry = './entry.mjs', shared = './shared.mjs', left = './left.mjs', right = './right.mjs'
+  const load = (mode, filesRoot = files) => Object.fromEntries([entry, left, right, shared].map(filename => [filename,
+    readFileSync(new URL(mode + '/' + filename.slice(2), filesRoot), 'utf8')]))
+  const compile = sources => lowerLinkedModuleEnvelope(compileStaticGraph(sources, entry, modeOptions))
+  const read = { exportRead: { module: entry, export: 'latest', type: 'number', cell: entry + ':latest' } }
+  const saved = globalThis.fetch
+  class Endpoint extends RpcTarget {
+    run(request, options) { return runLinkedModuleDispatch(request, options) }
+  }
+  globalThis.fetch = (url, init) => {
+    assert.equal(String(url), 'https://fixture.invalid/intrinsic-dependency-dag')
+    return newHttpBatchRpcResponse(new Request(url, init), new Endpoint())
+  }
+  try {
+    const rpc = RPC(http('https://fixture.invalid/intrinsic-dependency-dag'))
+    for (const [mode, observed, origin] of [
+      ['success', [1, 11, 2, 3, 22, 99], undefined],
+      ['sharedreject', [1], shared],
+      ['leftreject', [1, 11, 2, 3], left],
+    ]) {
+      const envelope = compile(load(mode)), descriptor = describeLinkedModuleCapability(envelope)
+      assert.equal(descriptor.capability, linkedIntrinsicDependencyDagFormat)
+      assert.deepEqual(descriptor.intrinsicReadiness, { owners: [shared, left], initiallyReady: [shared],
+        terminalRejections: origin ? 1 : 0 })
+      const machine = createLinkedModuleStepper(envelope, read), start = machine.step(), records = [start]
+      assert.deepEqual(start.after.queue.map(j => [j.url, j.kind]), [[shared, 'then']])
+      const initialRecords = new Map(start.after.records.map(r => [r.id, r]))
+      assert.deepEqual(initialRecords.get(shared).parents, [left, right])
+      assert.deepEqual([initialRecords.get(left).pending, initialRecords.get(right).pending], [1, 1])
+      for (let r; (r = machine.step());) records.push(r)
+      const result = machine.result()
+      assert.deepEqual(await rpc.run({ descriptor, envelope }, read), result)
+      const observedIndex = url => records.flatMap(r => r.signals.filter(s => s.kind === 'observe' && s.module === url))
+        .map(s => s.value.value)
+      assert.deepEqual(observedIndex(shared), origin === shared ? [1] : [1, 11])
+      const sharedSettle = records.findIndex(r => r.job.url === shared && r.job.kind === 'settle')
+      const firstLeftJob = records.findIndex(r => r.job.url === left && r.job.kind === 'then')
+      assert(origin === shared ? firstLeftJob === -1 : firstLeftJob > sharedSettle)
+      const native = JSON.parse(execFileSync('node', ['--max-old-space-size=32', fileURLToPath(new URL('native.mjs', files)), mode],
+        { timeout: 2000, maxBuffer: 8192, env: { PATH: process.env.PATH } }))
+      assert.deepEqual({ status: result.status, observed: result.trace.map(([, n]) => n),
+        ...(result.output ? { latest: result.output.value } : { rejection: result.rejection }) }, native)
+      assert.deepEqual(native.observed, observed)
+      assert.equal(result.rejectionOrigin, origin)
+      assert.equal(result.output?.value, origin ? undefined : 100)
+      assert.equal(records.at(-1).after.cells.find(c => c.id === entry + ':latest').contents.kind, origin ? 'uninitialized' : 'number')
+      assert.deepEqual(replayLinkedModulePrefix(envelope, { format: linkedReplayWitnessFormat, envelope,
+        prefix: JSON.parse(JSON.stringify(records)) }, read).result, result)
+      assert.throws(() => runLinkedModuleDispatch({ envelope, descriptor: { ...descriptor,
+        intrinsicReadiness: { ...descriptor.intrinsicReadiness, initiallyReady: [left] } } }), /descriptor mismatch/)
+      assert.throws(() => createLinkedModuleStepper(envelope, { fixtureReplies: [] }), /does not admit fixture replies/)
+    }
+    const old = new URL('./lexical-callable-fixtures/intrinsic-interleave/', import.meta.url)
+    const siblingSources = Object.fromEntries([entry, left, right].map(filename => [filename,
+      readFileSync(new URL(filename, old), 'utf8')]))
+    const sibling = compile(siblingSources), description = describeLinkedModuleCapability(sibling)
+    assert.deepEqual(description.intrinsicReadiness.initiallyReady, [left, right])
+    assert.deepEqual(runLinkedModuleDispatch({ envelope: sibling, descriptor: description }, read).trace.map(([, n]) => n), [1, 2, 22, 11, 99])
+    const diamond = load('success')
+    assert.throws(() => compile({ ...diamond, [shared]: "import './left.mjs';\n" + diamond[shared] }), /dependency DAG topology/)
+    assert.throws(() => compile({ ...diamond, [right]: diamond[right] + '\nawait Promise.resolve(1).then(x => x + 1)' }), /intrinsic chain await|dependency DAG topology/)
   } finally { globalThis.fetch = saved }
 })

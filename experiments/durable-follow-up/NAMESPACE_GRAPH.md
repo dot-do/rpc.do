@@ -654,3 +654,21 @@ retain their own errors, and the parent's rejection stays stable on repeat.
 No host receipts or transport commands are introduced; graphs outside
 this finite topology, including broader SCC competition, stay outside the
 profile.
+
+The bounded intrinsic dependency DAG uses the same split scheduler as the
+sibling readers, but has its own reusable reachability/readiness admission.
+Admit 3–5 reachable acyclic modules, up to eight source-ordered edges, at
+most one intrinsic chain suspension per module, exactly two owners outside
+the entry, and no caller fixture inputs. A dependency's async work can delay
+another chain owner: the descriptor's initial readiness is independently
+derived from the dependency graph, not sent as an authorization. The
+terminal-rejection count describes the recipes if individually run, not
+which owners will actually start after an upstream failure.
+
+The diamond fixture shares one suspended dependency between two importing
+branches. A successful settle releases both branches in scheduler order;
+a shared failure blocks both; a later dependent failure leaves the already
+completed sibling intact and blocks the entry. Source and target are tested
+with the same authored bytes and actual existing Cap’n Web dispatch. The
+same generic profile also admits the earlier independent sibling shape;
+older sibling formats retain their narrower placement and rejection policies.

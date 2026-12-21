@@ -57,29 +57,62 @@ export function transitionIntrinsicPromiseJob({ kind, fulfilled, scalar, handler
     fulfilled: outcome, scalar: value, action }
 }
 
-// Admission for a closed three-module, two-owner DAG. The exact same
-// structural check is applied to source and receiver module records; no
-// sender-supplied queue, owner schedule, or host delivery is accepted.
-export function intrinsicSiblingTopology(entry, modules, competing = false) {
-  if (!Array.isArray(modules) || modules.length !== 3) return false
+// Derive a transport-neutral readiness shape from bounded static
+// dependencies and admitted Promise chain instructions. This does not run
+// the modules, predict job ordering, or accept a sender's ready set.
+export function describeIntrinsicDependencyGraph(entry, modules) {
+  if (!Array.isArray(modules) || modules.length < 3 || modules.length > 5) return null
   const byId = new Map(modules.map(m => [m?.url, m]))
-  const root = byId.get(entry)
-  if (byId.size !== 3 || !root || !Array.isArray(root.requests) || root.requests.length !== 2 ||
-      new Set(root.requests).size !== 2 || root.requests.includes(entry) ||
-      !Array.isArray(root.steps) || root.steps.some(([tag]) => tag === 'promise-chain-await')) return false
-  const owners = root.requests.map(url => byId.get(url))
-  if (!owners.every(m => m && Array.isArray(m.requests) && m.requests.length === 0 && Array.isArray(m.steps))) return false
-  const chains = owners.map(m => m.steps.filter(([tag]) => tag === 'promise-chain-await'))
-  if (!chains.every(ops => ops.length === 1)) return false
-  let rejections = 0
-  for (const [[, fulfilled, seed, stages]] of chains) {
-    if (typeof fulfilled !== 'boolean' || !boundedPromiseInteger(seed) ||
-        !isBoundedScalarChain(stages) && !isAdoptingScalarChain(stages, true)) return false
-    let outcome = fulfilled, value = seed
-    for (const [yes, no] of stages) [outcome, value] = runScalarReaction(outcome, value, yes, no)
-    if (!outcome) rejections++
+  if (byId.size !== modules.length || !byId.has(entry)) return null
+  const owners = [], initiallyReady = [], active = new Set(), waits = new Map()
+  let edges = 0, rejections = 0
+  for (const m of modules) {
+    if (typeof m?.url !== 'string' || !Array.isArray(m.requests) || m.requests.length > 3 ||
+        new Set(m.requests).size !== m.requests.length || m.requests.some(dep => !byId.has(dep)) ||
+        !Array.isArray(m.steps) || m.steps.length > 16 ||
+        Array.from(m.steps).some(op => !Array.isArray(op) || !['observe', 'init', 'write', 'promise-chain-await'].includes(op[0]))) return null
+    edges += m.requests.length
   }
-  // Version 1 retains its ordered single-failure domain. The competing
-  // profile explicitly selects the per-module first-failure state machine.
-  return competing ? rejections === 2 : rejections <= 1
+  if (edges > 8) return null
+  function visit(url) {
+    if (active.has(url)) return null
+    if (waits.has(url)) return waits.get(url)
+    active.add(url)
+    const { requests, steps } = byId.get(url)
+    let dependsOnAsync = false
+    for (const dep of requests) {
+      const pending = visit(dep)
+      if (pending === null) return null
+      dependsOnAsync ||= pending
+    }
+    const chains = steps.filter(op => op[0] === 'promise-chain-await')
+    if (chains.length > 1) return null
+    if (chains.length) {
+      const [op] = chains, [, fulfilled, seed, stages] = op
+      if (op.length !== 4 || typeof fulfilled !== 'boolean' || !boundedPromiseInteger(seed) ||
+          !isBoundedScalarChain(stages) && !isAdoptingScalarChain(stages, true)) return null
+      let outcome = fulfilled, value = seed
+      for (const [yes, no] of stages) [outcome, value] = runScalarReaction(outcome, value, yes, no)
+      if (!outcome) rejections++
+      owners.push(url)
+      if (!dependsOnAsync) initiallyReady.push(url)
+    }
+    active.delete(url)
+    const asynchronous = Boolean(chains.length) || dependsOnAsync
+    waits.set(url, asynchronous)
+    return asynchronous
+  }
+  if (visit(entry) !== true || waits.size !== byId.size || owners.length !== 2 ||
+      owners.includes(entry) || initiallyReady.length === 0) return null
+  return { owners, initiallyReady, terminalRejections: rejections }
+}
+
+// The v1/v2 readers keep their original leaf placement and failure domains.
+export function intrinsicSiblingTopology(entry, modules, competing = false) {
+  const graph = describeIntrinsicDependencyGraph(entry, modules)
+  if (!graph || modules.length !== 3 || graph.initiallyReady.length !== 2) return false
+  const root = modules.find(m => m.url === entry)
+  if (root.requests.length !== 2 || root.requests.some(url => !graph.owners.includes(url)) ||
+      modules.some(m => m.url !== entry && m.requests.length)) return false
+  return competing ? graph.terminalRejections === 2 : graph.terminalRejections <= 1
 }
