@@ -908,17 +908,40 @@ export function compileStaticGraph(sources, entry, { asyncDag = false, reexports
               check(new Set(params).size === 2 && !params.includes(n), 'Expected distinct scalar parameters')
               const [firstDefault, fallback] = initializer.parameters.map(p => p.initializer)
               const named = ts.isFunctionExpression(initializer)
-              const lower = expr => boundedCallTree(expr, params, n, 0, new Set(named ? ['arguments'] : []),
-                defaultTuples, typedResults, named ? 'arguments' : null)
+              const lower = (expr, scoped = []) => boundedCallTree(expr, params, n, 0,
+                new Set(named ? ['arguments', ...scoped] : scoped), defaultTuples, typedResults, named ? 'arguments' : null)
               let tree
               if (ts.isBlock(initializer.body)) {
                 const [first, last] = initializer.body.statements
-                const call = first && ts.isExpressionStatement(first) && first.expression
-                check(initializer.body.statements.length === 2 && call && ts.isCallExpression(call) &&
-                  !call.questionDotToken && !call.typeArguments && ts.isIdentifier(call.expression) &&
-                  call.expression.text === 'observe' && call.arguments.length === 1 &&
-                  ts.isReturnStatement(last) && last.expression, 'Expected a bounded observation and scalar return')
-                tree = ['block', ['observe-value', lower(call.arguments[0])], lower(last.expression)]
+                if (named && first && ts.isIfStatement(first)) {
+                  check(initializer.body.statements.length === 2 && !first.elseStatement &&
+                    ts.isReturnStatement(last) && last.expression, 'Expected bounded if return and fallthrough return')
+                  const arm = first.thenStatement
+                  let selected
+                  if (ts.isBlock(arm) && arm.statements.length === 2) {
+                    const [statement, terminal] = arm.statements
+                    const decl = ts.isVariableStatement(statement) && !statement.modifiers?.length &&
+                      statement.declarationList.flags & ts.NodeFlags.Const && statement.declarationList.declarations.length === 1 &&
+                      statement.declarationList.declarations[0]
+                    check(decl?.initializer && !decl.type && !decl.exclamationToken && ts.isIdentifier(decl.name) &&
+                      closureArgumentName(decl.name.text) && ![n, ...params].includes(decl.name.text) &&
+                      ts.isReturnStatement(terminal) && terminal.expression, 'Expected bounded branch-local const and return')
+                    const local = decl.name.text
+                    selected = ['let', local, lower(decl.initializer, [local]), lower(terminal.expression, [local])]
+                  } else {
+                    const terminal = ts.isBlock(arm) && arm.statements.length === 1 ? arm.statements[0] : arm
+                    check(ts.isReturnStatement(terminal) && terminal.expression, 'Expected bounded early return')
+                    selected = lower(terminal.expression)
+                  }
+                  tree = ['choose', lower(first.expression), selected, lower(last.expression)]
+                } else {
+                  const call = first && ts.isExpressionStatement(first) && first.expression
+                  check(initializer.body.statements.length === 2 && call && ts.isCallExpression(call) &&
+                    !call.questionDotToken && !call.typeArguments && ts.isIdentifier(call.expression) &&
+                    call.expression.text === 'observe' && call.arguments.length === 1 &&
+                    ts.isReturnStatement(last) && last.expression, 'Expected a bounded observation and scalar return')
+                  tree = ['block', ['observe-value', lower(call.arguments[0])], lower(last.expression)]
+                }
               } else tree = lower(initializer.body)
               const hasArguments = node => Array.isArray(node) &&
                 (typeof node[0] === 'string' && node[0].startsWith('arguments-') || node.some(hasArguments))
