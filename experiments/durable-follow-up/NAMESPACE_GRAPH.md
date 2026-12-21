@@ -975,3 +975,21 @@ This admits one base layer, literal owned data-method targets and
 one/two bounded numeric actuals; no generic super property access,
 super writes, dynamic keys, host objects, static/private methods or
 wire command change.
+
+The /15 profile admits one declared instance-private class slot with no
+initializer, one bounded numeric constructor write, and finite prototype
+methods which can read that field only via their lexical receiver. Base
+allocation installs the class's opaque brand independently of public
+own slots and prototype linkage. The shared owned ordinary frame reads
+the private store via the executing method's brand and actual receiver,
+never a caller-supplied field token. Borrowing an extracted method
+preserves that lexical brand. A different class using the same spelling
+and identical public and private scalars, or an unbranded object with
+the original instance in its prototype chain, still fails with
+TypeError. Private journals contain brand/receiver identity and action,
+not slot values or opaque tokens; general snapshots exclude private
+storage. Only explicit scalar method results are returned. Exact
+checked TypeScript 5.9.3 emit preserves native private syntax. No
+private reflection or in-operator, arbitrary field initialization,
+private inheritance/static members/accessors, ambient host private
+objects or new transport command.

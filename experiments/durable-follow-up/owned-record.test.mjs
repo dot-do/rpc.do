@@ -889,3 +889,77 @@ test('super method Reference starts at home prototype and keeps original receive
       /Invalid bounded super method target/)
   } finally { globalThis.fetch = saved }
 })
+
+test('class-private slot is branded by lexical class, not spelling, public fields or borrowed target', async () => {
+  const base = new URL('./lexical-callable-fixtures/owned-record/', import.meta.url), entry = './entry.mjs'
+  const port = { exportRead: { module: entry, export: 'latest', type: 'number', cell: entry + ':latest' } }
+  const compile = sources => lowerLinkedModuleEnvelope(compileStaticGraph(sources, entry, { ownedRecords: 'private-class' }))
+  class Endpoint extends RpcTarget {
+    run(request, options) { return runLinkedModuleDispatch(request, options) }
+  }
+  const saved = globalThis.fetch
+  globalThis.fetch = (url, init) => {
+    assert.equal(String(url), 'https://fixture.invalid/owned-record')
+    return newHttpBatchRpcResponse(new Request(url, init), new Endpoint())
+  }
+  try {
+    for (const [fixture, expected] of [
+      ['success', { trace: [10, 14, 10, 5], latest: 15 }],
+      ['wrong-brand', { trace: [5, 5, 10, 10], error: 'TypeError' }],
+      ['wrong-prototype', { trace: [5, 10], error: 'TypeError' }],
+      ['typed', { trace: [10, 14], latest: 15 }],
+    ]) {
+      const owners = fixture === 'typed' ? [entry, './state.mjs'] : [entry]
+      const sources = Object.fromEntries(owners.map(id => [id, readFileSync(new URL(fixture === 'typed' ?
+        'private-typed/emitted/' + id.slice(2) : 'private/' + fixture + '.mjs', base), 'utf8')]))
+      const envelope = compile(sources), descriptor = describeLinkedModuleCapability(envelope)
+      assert.equal(descriptor.capability, 'portable-linked-module-owned-record/15')
+      const stepper = createLinkedModuleStepper(envelope, port), records = []
+      for (let step; (step = stepper.step());) records.push(step)
+      const actual = stepper.result(), signals = records.flatMap(r => r.signals)
+      const native = JSON.parse(execFileSync('node', ['--max-old-space-size=32',
+        fileURLToPath(new URL('native/private.mjs', base)), fixture],
+        { timeout: 2000, maxBuffer: 8192, env: { PATH: process.env.PATH } }))
+      assert.deepEqual(native, expected)
+      assert.deepEqual({ trace: actual.trace.map(([, v]) => v), ...(actual.output ? { latest: actual.output.value } : {
+        error: signals.find(s => s.kind === 'owned-private-throw')?.error,
+      }) }, native)
+      const events = signals.filter(s => s.kind.startsWith('owned-private-'))
+      const installed = events.filter(s => s.kind === 'owned-private-install')
+      assert.equal(installed.length, fixture === 'success' ? 3 : fixture === 'wrong-prototype' ? 1 : 2)
+      assert.equal(new Set(installed.map(s => s.receiver)).size, installed.length)
+      assert.ok(events.every(s => !Object.hasOwn(s, 'value')))
+      assert.doesNotMatch(JSON.stringify(stepper.snapshot()), /#slot/)
+      const refs = signals.filter(s => s.kind === 'owned-member-reference')
+      if (fixture === 'success') {
+        assert.equal(refs[0].target, refs[1].target)
+        assert.notEqual(refs[0].receiver, refs[1].receiver)
+        assert.equal(installed[0].brand, installed[1].brand)
+        assert.notEqual(installed[0].brand, installed[2].brand)
+      } else if (fixture === 'wrong-brand') {
+        assert.equal(refs[0].target, refs[2].target)
+        assert.equal(refs[1].receiver, refs[2].receiver)
+        assert.notEqual(installed[0].brand, installed[1].brand)
+        assert.equal(events.find(s => s.kind === 'owned-private-reject').receiver, installed[1].receiver)
+        assert.equal(events.find(s => s.kind === 'owned-private-reject').brand, installed[0].brand)
+        assert.equal(actual.output, undefined)
+      } else if (fixture === 'wrong-prototype') {
+        assert.equal(refs[0].target, refs[1].target)
+        assert.notEqual(refs[0].receiver, refs[1].receiver)
+        assert.equal(events.find(s => s.kind === 'owned-private-reject').receiver, refs[1].receiver)
+        assert.equal(events.find(s => s.kind === 'owned-private-reject').brand, installed[0].brand)
+        assert.equal(actual.output, undefined)
+      }
+      assert.deepEqual(replayLinkedModulePrefix(envelope, { format: linkedReplayWitnessFormat, envelope,
+        prefix: JSON.parse(JSON.stringify(records)) }, port).result, actual)
+      assert.deepEqual(await RPC(http('https://fixture.invalid/owned-record')).run({ descriptor, envelope }, port), actual)
+      const forged = structuredClone(envelope), def = forged.modules.find(m => m.url === (owners[1] ?? entry)).steps.find(s => s[0] === 'owned-private-class-def')
+      def[4] = '#stolen'
+      assert.throws(() => createLinkedModuleStepper(forged, port), /Invalid linked owned class descriptor/)
+    }
+    assert.throws(() => compile({ [entry]: 'class A{#slot;constructor(n){this.#slot=n;} read(a){return this.#other+a;}}' }),
+      /Invalid owned private receiver access/)
+    assert.throws(() => compile({ [entry]: 'class A{#slot;constructor(n){this.#slot=n;} read(a){return this.#slot+a;}} const a=new A(1); observe(a["#slot"]);' }),
+      /Invalid owned nested key/)
+  } finally { globalThis.fetch = saved }
+})

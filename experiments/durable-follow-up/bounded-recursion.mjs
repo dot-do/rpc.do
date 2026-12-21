@@ -118,10 +118,10 @@ export function isBoundedExpressionBody(b, ownedCondition = null, ownedAccessor 
         closureArgumentName(a) && Array.isArray(c) && c.length === 2 && Array.from(c).every(closureArgumentName) &&
         new Set([a, ...c]).size === 3 && typeof d === 'string' && typeof e === 'string') return 'number'
     if (op === 'argument' && node.length === 1 && arity === 1 || op === 'number' && node.length === 2 && closureNumber(a)) return 'number'
-    if (['owned-read', 'receiver-read'].includes(op) && node.length === 2 && ownedCondition?.(a, op)) return 'number'
+    if (['owned-read', 'receiver-read', 'private-read'].includes(op) && node.length === 2 && ownedCondition?.(a, op)) return 'number'
     if (op === 'super-call' && node.length === 3 && Array.isArray(c) && ownedSuper?.(a, c.length) &&
         c.length >= 1 && c.length <= 2 && Array.from(c).every(arg => child(arg) === 'number')) return 'number'
-    if (op === 'receiver-set' && ownedAccessor && node.length === 3 && ownedCondition?.(a, op) && child(c) === 'number') return 'number'
+    if (['receiver-set', 'private-set'].includes(op) && ownedAccessor && node.length === 3 && ownedCondition?.(a, op) && child(c) === 'number') return 'number'
     if (op === 'arguments-length' && node.length === 1 && strictArguments) return 'number'
     if (strictArguments && node.length === 2 && [0, 1, 2].includes(a)) {
       if (op === 'arguments-index') return a === 0 ? 'number' : 'rest-scalar'
@@ -543,20 +543,22 @@ export function runBoundedOrdinaryCall(id, body, resolveEarlier, argument, deriv
         case 'super-call':
           if (!owned?.validSuper?.(a, b.length) || !owned.superCall) throw Error('Invalid owned super method call')
           return owned.superCall(a, b.map(operand => () => evaluate(operand)))
+        case 'private-set':
         case 'receiver-set': {
           if (!owned?.validKey(a, op) || !owned.write) throw Error('Invalid ordinary owned write')
           const value = evaluate(b)
           if (!closureNumber(value)) throw new TypeError('Ordinary owned write is not numeric')
-          owned.write(a, value)
-          record(['receiver-set', id, a, value])
+          owned.write(a, value, op)
+          if (op === 'receiver-set') record(['receiver-set', id, a, value])
           return value
         }
+        case 'private-read':
         case 'receiver-read':
         case 'owned-read': {
           if (!owned?.validKey(a, op)) throw Error('Invalid ordinary owned read')
           const value = owned.read(a, op)
           if (!closureNumber(value)) throw new TypeError('Ordinary owned property is not a bounded number')
-          record([op, id, a, value])
+          if (op !== 'private-read') record([op, id, a, value])
           return value
         }
         case 'parameter':
