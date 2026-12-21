@@ -525,3 +525,34 @@ test('spread copies enumerable local and registered Symbol keys without merging 
  assert.throws(()=>lowerSymbolSpread(input.replace('...source','...foreign')),/Outside/)
  assert.throws(()=>runSymbolSpread({...plan,symbols:['a','b',{},'c','d']}),/Outside/)
 })
+
+test('object binding and assignment distinguish nullish source, missing property, and own null',async()=>{
+ const {lowerDestructureSource,runDestructureSource}=await import('./portable-accessor.mjs')
+ const input=`export function run(mode){
+   const source=mode===0?null:mode===1?undefined:mode===2?{}:mode===3?{p:null}:{p:0};
+   let a=9,inner;
+   try{
+     {let {p:a=(observe('declare'),10)}=source;inner=a;}
+     ({p:a=(observe('assign'),11)}=source);
+     return [inner,a,false];
+   }catch(error){return [inner,a,error instanceof TypeError];}
+ }`
+ function native(mode){
+   const trace=[]
+   const source=mode===0?null:mode===1?undefined:mode===2?{}:mode===3?{p:null}:{p:0}
+   let a=9,inner
+   const result=(()=>{
+     try{
+       {let {p:a=(trace.push('declare'),10)}=source;inner=a}
+       ;({p:a=(trace.push('assign'),11)}=source)
+       return [inner,a,false]
+     }catch(error){return [inner,a,error instanceof TypeError]}
+   })()
+   return {trace,result:result.map(v=>v===undefined?{kind:'undefined'}:v)}
+ }
+ const plan=JSON.parse(JSON.stringify(lowerDestructureSource(input)))
+ for(const mode of [0,1,2,3,4])assert.deepEqual(runDestructureSource(plan,mode),native(mode))
+ assert.throws(()=>runDestructureSource(plan,{}),/Outside/)
+ assert.throws(()=>lowerDestructureSource(input.replace("observe('declare')","outside('declare')")),/Outside/)
+ assert.throws(()=>lowerDestructureSource(input.replace('let {p:a=', 'const {p:a=')),/Outside/)
+})

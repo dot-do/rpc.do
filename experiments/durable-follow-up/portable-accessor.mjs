@@ -1063,3 +1063,65 @@ export function runSymbolSpread(artifact){
     target('ownKeys').map(key=>key===local?'local':key===registered?'reg':key===other?'other':'unknown'),
     descriptor.writable,descriptor.enumerable,descriptor.configurable]
 }
+
+const destructureSourceFormat='portable-destructure-source/1'
+const destructureSourceGrammar=parse(`export function run(mode){
+  const source=mode===0?null:mode===1?undefined:mode===2?{}:mode===3?{p:null}:{p:0};
+  let a=9,inner;
+  try{
+    {let {p:a=(observe('declare'),10)}=source;inner=a;}
+    ({p:a=(observe('assign'),11)}=source);
+    return [inner,a,false];
+  }catch(error){return [inner,a,error instanceof TypeError];}
+}`)
+
+export function lowerDestructureSource(source){
+  need(typeof source==='string'&&source.length<=900)
+  const file=parse(source),values=[]
+  function compare(want,got){
+    need(want.kind===got.kind)
+    if(ts.isNumericLiteral(want)){
+      const expected=want.getText(destructureSourceGrammar)
+      if(['9','10','11'].includes(expected)){
+        need(/^(0|[1-9][0-9]{0,2})$/.test(got.getText()))
+        values.push(Number(got.text))
+      }else need(expected===got.getText())
+      return
+    }
+    if(ts.isIdentifier(want)||ts.isStringLiteral(want))need(want.text===got.text)
+    const a=want.getChildren(destructureSourceGrammar),b=got.getChildren(file)
+    need(a.length===b.length)
+    for(let i=0;i<a.length;i++)compare(a[i],b[i])
+  }
+  compare(destructureSourceGrammar,file)
+  const [initial,declared,assigned]=values
+  return Object.freeze({format:destructureSourceFormat,initial,declared,assigned})
+}
+
+export function runDestructureSource(artifact,mode){
+  const p=copy(artifact)
+  need(exact(p,'assigned,declared,format,initial')&&p.format===destructureSourceFormat&&
+    [p.initial,p.declared,p.assigned].every(v=>integer(v)&&v>=0&&v<=999)&&integer(mode)&&mode>=0&&mode<=4)
+  const trace=[]
+  const source=mode===0?null:mode===1?undefined:ownMachine()
+  if(mode===3||mode===4)source('create-data','p',mode===3?null:0)
+  let outer=p.initial,inner
+  function bind(read,phase,fallback){
+    // RequireObjectCoercible precedes all key reads and initializer effects.
+    if(read===null||read===undefined)return strictTypeError
+    const value=read('read','p').value
+    if(value!==undefined)return {kind:'normal',value}
+    trace.push(phase)
+    return {kind:'normal',value:fallback}
+  }
+  const declare=bind(source,'declare',p.declared)
+  if(declare.kind==='throw')return {trace,result:[{kind:'undefined'},outer,caughtTypeError(declare)]}
+  {
+    const local=declare.value
+    inner=local
+  }
+  const assign=bind(source,'assign',p.assigned)
+  if(assign.kind==='throw')return {trace,result:[inner,outer,caughtTypeError(assign)]}
+  outer=assign.value
+  return {trace,result:[inner,outer,false]}
+}
