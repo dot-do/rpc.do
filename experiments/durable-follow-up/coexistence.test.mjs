@@ -18669,3 +18669,72 @@ test('shared SameValue and Map SameValueZero stay distinct beside owned Scalar/3
     await assert.rejects(async()=>rpc.settleScalar(grant),/wrong Scalar\/3 receipt/)
   }finally{globalThis.fetch=saved}
 })
+
+test('retained for-loop callbacks read fresh per-iteration cells over local wire',async()=>{
+  const {compileNamespaceSourceMapping:compile,verifyNamespaceSourceMapping:verify}=await load('iteration-captures-wire/linked-source-manifest.mjs')
+  const reader=await load('iteration-captures-wire/linked-module-envelope.mjs')
+  const entry='./entry.mjs',dir='iteration-captures-wire/lexical-callable-fixtures/iteration-captures'
+  const read=(path,names=[entry,'./side.mjs'])=>Object.fromEntries(names.map(name=>[name,readFileSync(resolve(root,path,name),'utf8')]))
+  const source=read(dir),paired=compile(source,entry)
+  assert.match(verify(source,entry,paired).capability,/\+bounded-iteration-captures\+/)
+  const lanes=new Map()
+  const register=(name,pair,binding)=>lanes.set(name,{...pair,exportRead:{module:entry,export:binding,type:'number',cell:entry+':'+binding}})
+  register('iteration',paired,'latest')
+  for(const [prefix,fixture,binding,files] of [
+    ['factory-wire','factory','answer',[entry,'./maker.mjs','./bridge.mjs']],
+    ['mutable-factory','mutable','answer',[entry,'./maker.mjs','./bridge.mjs']],
+    ['nested-labels-wire','nested-labels','latest',undefined],
+  ]){
+    const {compileNamespaceSourceMapping:previous}=await load(prefix+'/linked-source-manifest.mjs')
+    const input=read(prefix+'/lexical-callable-fixtures/'+fixture,files),prior=previous(input,entry)
+    assert.equal(JSON.stringify(compile(input,entry)),JSON.stringify(prior))
+    register(fixture,prior,binding)
+  }
+  const forged=structuredClone(paired.envelope)
+  const [, , [,tree]]=forged.modules.find(({url})=>url===entry).steps.find(op=>op[1]===entry+':f')
+  tree[2][1]=tree[2][0]
+  assert.throws(()=>reader.createLinkedModuleStepper(forged),/linked defining callable declaration/)
+  assert.throws(()=>compile({...source,[entry]:source[entry].replace('second = () => i','second = () => n')},entry),
+    /owned captured-cell calls/)
+  const published=[]
+  class Endpoint extends RpcTarget {
+    run(name,capability,plan,...extra){
+      assert.equal(extra.length,0,'no caller callable, cell or witness')
+      const lane=lanes.get(name)
+      assert(lane&&reader.requiredLinkedEnvelopeCapability(lane.envelope)===capability,'wrong iteration reader')
+      assert.deepEqual(plan,lane.envelope,'wrong iteration artifact')
+      const options={exportRead:lane.exportRead},machine=reader.createLinkedModuleStepper(lane.envelope,options),records=[]
+      for(let step;(step=machine.step());)records.push(step)
+      const result=machine.result()
+      if(name==='iteration'){
+        const calls=records.flatMap(step=>step.signals.filter(signal=>signal.kind==='bounded-ordinary-call'))
+        assert.deepEqual(calls.map(call=>call.events.filter(([op])=>op.endsWith('iteration-cell')).map(([op,,name,value])=>[op,name,value])),
+          Array.from({length:2},()=>[['capture-iteration-cell','first',0],['capture-iteration-cell','second',1],
+            ['read-iteration-cell','first',0],['read-iteration-cell','second',1]]))
+        assert.deepEqual(reader.replayLinkedModulePrefix(lane.envelope,{format:reader.linkedReplayWitnessFormat,
+          envelope:lane.envelope,prefix:copy(records)},options).result,result)
+      }
+      published.push(name)
+      return {trace:result.trace.map(([,v])=>v),latest:result.output.value}
+    }
+  }
+  const {execFileSync}=await import('node:child_process')
+  const expected=JSON.parse(execFileSync('node',['--max-old-space-size=32',resolve(root,dir,'native.mjs'),'entry'],
+    {timeout:2000,maxBuffer:8192,env:{PATH:process.env.PATH}}))
+  assert.deepEqual(expected,{trace:[9,0,1,11,0,1],latest:11})
+  const saved=globalThis.fetch,endpoint=new Endpoint();let requests=0
+  globalThis.fetch=(url,init)=>{requests++;return newHttpBatchRpcResponse(new Request(url,init),endpoint)}
+  try{
+    const rpc=RPC(http('https://fixture.invalid/iteration-captures'))
+    const jobs=[...lanes].map(([owner,lane])=>rpc.run(owner,lane.manifest.capability,lane.envelope))
+    const rejected=[
+      assert.rejects(async()=>rpc.run('iteration',paired.manifest.capability,forged),/wrong iteration artifact/),
+      assert.rejects(async()=>rpc.run('factory',paired.manifest.capability,paired.envelope),/wrong iteration reader/),
+      assert.rejects(async()=>rpc.run('iteration',paired.manifest.capability,paired.envelope,{}),/no caller callable/)]
+    const [results]=await Promise.all([Promise.all(jobs),Promise.all(rejected)])
+    assert.equal(requests,1)
+    assert.deepEqual(results[0],expected)
+    assert.equal(results.at(-1).latest,20)
+    assert.deepEqual(published,[...lanes.keys()])
+  }finally{globalThis.fetch=saved}
+})

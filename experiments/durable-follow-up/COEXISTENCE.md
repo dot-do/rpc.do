@@ -2250,3 +2250,7 @@ The exact `e1c868ec9e8910260adabba56d6e3aba83712101` reader keeps an inner conti
 ### Shared scalar identity rules
 
 The exact values `04c64e93244bb33a4d6447cabfd273bfaee80e53` and typed fixture revision `d3b4dd4852e09f64c5ca45389b1091409b89c2ac` preserve three different rules in one local Cap’n Web batch. Strict equality makes NaN unequal to itself and equates signed zeros. SameValue (`Object.is`) does the opposite in those two cases. Map SameValueZero groups both NaN and signed zeros, but does not conflate numeric and string zero; the pinned old Map artifact is byte-identical. The prior owned Scalar/3 continuation still returns the negative-zero tag. Wrong readers or valid-but-different registered artifacts are refused. These are bounded scalar comparisons, not generic Object semantics.
+
+### Per-iteration lexical captures
+
+The exact `ae2b7a00e8cb93f98cb1cf8c50c04caaa90c4ecc` reader captures a fresh private counter cell for each of two bounded `let` iterations. Calls made after the loop still read 0 and 1, respectively. The local wire returns only scalar observations and output; neither cell nor callable escapes. Native trace, internal capture/read events, and replay agree. A merged capture, out-of-profile capture, incorrect reader, and caller-supplied extras are refused. Existing parameter/mutable factory and nested label artifacts remain exact in the same batch.
