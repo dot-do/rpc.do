@@ -15,7 +15,8 @@ import { createImportMetaRegistry } from './import-meta.mjs'
 import { moduleScalarType, describeModuleScalar } from './module-scalar.mjs'
 import { bindingProjectionType, bindingProjectionMode, pendingAggregateSpec, pendingGroupSites, reducePendingAggregate } from './settled-aggregate.mjs'
 import { isScalarReaction, isTwoStageScalarChain, isBoundedScalarChain, isAdoptingScalarChain, isScalarFinalizer, isTwoSettledScalarInputs, intrinsicSiblingTopology, describeIntrinsicDependencyGraph } from './promise-reaction.mjs'
-import { createIntrinsicDependencyStepper, createSccTransitionStepper } from './reference-scc.mjs'
+import { createSccTransitionStepper } from './reference-scc.mjs'
+import { createIntrinsicModuleEvaluation } from './intrinsic-module-evaluation.mjs'
 import { intrinsicCondensationGraphFormat, intrinsicDependencyDagGraphFormat, intrinsicSiblingsGraphFormat, intrinsicCompetingSiblingsGraphFormat, namespaceGraphFormatV2, namespaceAsyncGraphFormat, namespaceCallableGraphFormat, unicodeExportName, unicodeNamespaceExportsGraphFormat, quotedExportName, quotedNamespaceExportsGraphFormat, namespaceExportsGraphFormat, defaultCallableGraphFormat, importMetaGraphFormat, dynamicBlockedGraphFormat, dynamicBranchGraphFormat, dynamicIntrinsicBranchesGraphFormat, dynamicIntrinsicDagGraphFormat, dynamicSharedIntrinsicDagGraphFormat, dynamicJoinGraphFormat, dynamicCatchGraphFormat, asyncOpenDependentSccGraphFormat, asyncOpenDagSccGraphFormat, asyncOpenSiblingSccGraphFormat, asyncOpenTwoSccGraphFormat, asyncOpenSccGraphFormat, namespaceGraphFormat, chordGraphFormat, parallelChordGraphFormat, twoChordGraphFormat, figureEightGraphFormat, structuralSccGraphFormat, intrinsicPromiseGraphFormat, intrinsicBindGraphFormat, intrinsicBindNullGraphFormat, intrinsicBindChainGraphFormat, intrinsicBindAdoptionGraphFormat, intrinsicBindProjectionGraphFormat, intrinsicBindStatusGraphFormat, intrinsicThenGraphFormat, intrinsicBranchGraphFormat, intrinsicChainGraphFormat, boundedChainGraphFormat, adoptingChainGraphFormat, adoptingOutcomeGraphFormat, intrinsicFinallyGraphFormat, intrinsicAllGraphFormat, intrinsicRaceGraphFormat, intrinsicAllSettledGraphFormat, intrinsicAnyGraphFormat, pendingRaceGraphFormat, pendingAnyGraphFormat, pendingAllGraphFormat, pendingAllSettledGraphFormat, pendingBoundedGraphFormat, pendingSequenceGraphFormat, pendingGroupsGraphFormat, pendingOverlapRejectionGraphFormat, describeLinkedModuleOverlap } from './static-esm-graph.mjs'
 
 export const linkedPendingOverlapRejectionFormat = 'portable-linked-module-fixture-pending-groups-scc/2'
@@ -2388,11 +2389,7 @@ export function createLinkedModuleStepper(envelope, options = undefined) {
       assert(starting,'No owned intrinsic subtree job')
       primaryIntrinsicRoot=target
       intrinsicDfsBase=dfs
-      const records=deferredIntrinsicDag.members.map(id=>{
-        const {m}=modules.get(id)
-        return {id,requests:m.requests,body:m.steps.map((op,index)=>op[0]==='promise-chain-await'?op:['step',index])}
-      })
-      intrinsicSubtree=createIntrinsicDependencyStepper(target,records,(id,index)=>
+      intrinsicSubtree=createIntrinsicModuleEvaluation(target,deferredIntrinsicDag.members.map(id=>modules.get(id).m),(id,index)=>
         executeLinkedScalarStep(modules.get(id).m.steps[index],id,cells,trace,signals,scalar),
         sharedDeferred?deferredIntrinsicDag.targets.filter(id=>id!==target):[])
     }
@@ -2984,7 +2981,8 @@ function createChordStepper(envelope, options) {
   }
   const trace = [], effects = []
   const scalar = describeModuleScalar
-  const records = [...modules].map(([id, { m }]) => ({
+  const intrinsic=[linkedIntrinsicCompetingSiblingsFormat,linkedIntrinsicDependencyDagFormat,linkedIntrinsicCondensationFormat].includes(envelope.format)
+  const records = intrinsic ? null : [...modules].map(([id, { m }]) => ({
     id, requests: m.requests, body: m.steps.map(([tag, v, operand, increment, onRejected, chain], i) => tag === 'pause' ? ['await', v === 1] :
       tag === 'promise-bind-projection-await' ? [tag, increment, i, Array.isArray(onRejected) ? 'allSettled' : 'all'] :
       tag === 'promise-bind-chain-await' ? [tag, increment, onRejected, chain, i] :
@@ -3031,8 +3029,8 @@ function createChordStepper(envelope, options) {
     }
     return executeLinkedScalarStep(modules.get(id).m.steps[index],id,cells,trace,effects,scalar)
   }
-  const scheduler=[linkedIntrinsicCompetingSiblingsFormat,linkedIntrinsicDependencyDagFormat,linkedIntrinsicCondensationFormat].includes(envelope.format)?
-    createIntrinsicDependencyStepper(entry,records,execute):
+  const scheduler=intrinsic?
+    createIntrinsicModuleEvaluation(entry,Array.from(modules.values(),({m})=>m),execute):
     createSccTransitionStepper(entry,records,execute,chordModes[envelope.format].reactions==='split',Boolean(fixtureReplies),
       envelope.format===linkedAsyncOpenDagFormat||envelope.format===linkedAsyncOpenDependentFormat?3:2)
   let replyIndex = 0

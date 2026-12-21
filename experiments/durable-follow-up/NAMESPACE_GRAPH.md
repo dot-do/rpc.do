@@ -1419,3 +1419,12 @@ namespace for its requested target. A shared rejection retains the same source
 owner and value through both target records and publishes no target namespace.
 Caches/continuations remain scoped to the run. No new Cap’n Web commands,
 external deliveries, early independent target publication, or host loading.
+
+Static DAG/condensation and single-/dual-root deferred adapters share
+`createIntrinsicModuleEvaluation`: ordered linked requests and stable
+body instruction indexes lower to one scheduler record format. Both
+consume the same per-module cursor, pending-parent, DFS and queue model.
+The adapters intentionally retain distinct outward records. Static exports
+belong to the linked graph; the deferred adapter maps internal completion
+into importer reactions and a per-run namespace/error cache. Neither
+transport options nor a serialized readiness view supplies scheduler inputs.

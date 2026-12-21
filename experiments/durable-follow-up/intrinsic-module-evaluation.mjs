@@ -1,0 +1,14 @@
+import { createIntrinsicDependencyStepper } from './reference-scc.mjs'
+
+// Normalization of already-linked ordered requests and indexed evaluation
+// operations. A caller supplies only the selected records and the local scalar
+// evaluator. Import policy, wire shapes, namespace cache and effect grants
+// live outside this module.
+export function createIntrinsicModuleEvaluation(entry, linkedModules, execute, additionalRoots = []) {
+  const records = Array.from(linkedModules, ({ url, requests, steps }) => ({
+    id: url,
+    requests: [...requests],
+    body: steps.map((op, index) => op[0] === 'promise-chain-await' ? structuredClone(op) : ['step', index]),
+  }))
+  return createIntrinsicDependencyStepper(entry, records, execute, [...additionalRoots])
+}

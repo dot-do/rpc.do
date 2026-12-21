@@ -382,8 +382,14 @@ test('one dynamic target runs the same intrinsic dependency DAG as a static grap
       const subtreeSource=Object.fromEntries(Object.entries(source).filter(([k])=>descriptor.deferredIntrinsicDag.members.includes(k)))
       const staticEnvelope=lowerLinkedModuleEnvelope(compileStaticGraph(subtreeSource,'./target.mjs',{asyncDag:'intrinsic-dependency-dag'}))
       const staticWork=createLinkedModuleStepper(staticEnvelope), staticJobs=[]
-      for(let step;(step=staticWork.step());)staticJobs.push(step.job)
-      assert.deepEqual(signals.filter(s=>s.kind==='intrinsic-import-dag-step').map(s=>s.job),staticJobs)
+      for(let step;(step=staticWork.step());){
+        const {signals,transitions,job}=step
+        staticJobs.push({job,transitions,signals})
+      }
+      const deferredJobs=records.flatMap(row=>row.signals.filter(signal=>signal.kind==='intrinsic-import-dag-step').map(
+        ({job,transitions})=>({job,transitions,signals:row.signals.filter(s=>
+          ['observe','init','write'].includes(s.kind)&&descriptor.deferredIntrinsicDag.members.includes(s.module))})))
+      assert.deepEqual(deferredJobs,staticJobs)
       const staticResult=staticWork.result()
       assert.deepEqual(actual.trace.filter(([url])=>descriptor.deferredIntrinsicDag.members.includes(url)),staticResult.trace)
       assert.equal(work.snapshot().namespaces.length,fixture==='success'?3:0)
