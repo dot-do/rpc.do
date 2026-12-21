@@ -1,3 +1,4 @@
+import { reduceOwnedMemberCall, ownedExpressionValue, ownedMemberError } from './owned-member-call.mjs'
 import { ownedRecordGraphFormat, ownedRecordAliasGraphFormat, ownedRecordNestedGraphFormat, ownedRecordCallableGraphFormat, ownedRecordOrdinaryGraphFormat, ownedRecordMethodGraphFormat, ownedRecordArgumentGraphFormat, validOwnedArgumentTree, executeOwnedArgumentTree,  createOwnedMethodBindings, validOwnedOrdinary, validOwnedActuals, ownedArity, ownedRecordPath, ownedRecordName, ownedRecordKey, validOwnedProgram, validOwnedScalarLiteral, createOwnedRecordHeap } from './owned-record.mjs'
 import { isBoundedRecursiveBody, boundedRecursiveArgument, runBoundedRecursiveCall, isBoundedOrdinaryLeaf, isBoundedOrdinaryCaller, boundedNumericCallable, runBoundedOrdinaryCall, ordinaryCallDepth, isBoundedOrdinaryPair, isBoundedOrdinaryChoice, isBoundedExpressionBody, isBoundedOrdinaryBody, ordinaryCallBudget, ordinaryCallees, usesOrdinaryLocalBinding, usesOrdinaryLocalWrite, usesOrdinaryShadow, usesOrdinaryTdzCatch, usesOrdinaryConstCatch, usesOrdinaryNumberCatch, usesOrdinaryFrameUnwind, usesOrdinaryFinally, usesOrdinaryNormalFinally, usesOrdinaryRethrow, ordinaryArity, ordinaryCallSites, usesOrdinaryTuple, ordinaryHasDefault, ordinaryHasFirstDefault, ordinaryNullable, ordinaryResultType, ordinarySiteMatches, usesParameterReferenceCatch, usesTypedOrdinaryConsumer, usesUnshadowedUndefined, ordinaryRest, usesOrdinaryRest, usesOrdinaryRestIndex, usesStrictArguments, usesOrdinaryRestSpread, ordinaryStrictTuple, usesOrdinaryFor, usesOrdinaryLoopControl, usesOrdinaryWhile, usesOrdinaryDoWhile, usesOrdinarySwitch, usesOrdinarySwitchTests, usesOrdinarySwitchScope, usesOrdinarySwitchShadow, usesOrdinarySwitchLabel, usesOrdinaryForLabel, usesOrdinaryLoopTargets, usesOrdinaryNestedLabels, usesOrdinaryIterationCaptures, usesOrdinaryDeclarationObservation, usesOrdinaryLocalFunctionHoist, usesOrdinaryLocalFunctionLive, usesOrdinaryLocalCaptureTdz, usesOrdinaryLocalCaptureRecovery } from './bounded-recursion.mjs'
 import { isClosureDelta, closureNumber, stepClosureAddition, normalizeClosureDelta, initializeClosureLocal, closureStageBindings, closureHandlerStack, loopClosureHandlerStack, closureContinuationGraph, stepClosureContinuation } from './closure-transition.mjs'
@@ -1135,6 +1136,7 @@ export function createLinkedModuleStepper(envelope, options = undefined) {
     exportRead = { module: spec.module, export: spec.export, cell: spec.cell, type: spec.type }
   }
   const synchronousThrows = new WeakSet()
+  const ownedMemberThrows = new WeakSet()
   const callableBodies = new WeakMap(), activationInspections = namespaceMutableFactoryUsed && pauses ? new Map() : null
   // Mode comes from the admitted instruction, never caller arguments.
   function resolveCallable(callable, mode) {
@@ -1294,27 +1296,51 @@ export function createLinkedModuleStepper(envelope, options = undefined) {
   const evalOperand = (url, [kind, value, property, args]) => {
     if (kind === 'owned-string') return value
     if (kind === 'owned-member-call') {
-      const receiver = read(value), richArguments = envelope.format === linkedOwnedRecordArgumentFormat
-      const target = richArguments ? ownedHeap.memberValue(receiver, property) : ownedHeap.methodRef(receiver, property)
-      signals.push({ kind: 'owned-member-reference', module: url, cell: value, key: String(property),
-        receiver: ownedHeap.idOf(receiver), target: ownedHeap.idOf(target) ?? null })
-      const actuals = richArguments ? args.map(tree => executeOwnedArgumentTree(tree, {
-        read: (ref, key) => {
-          const result = ownedHeap.read(read(ref), key)
-          signals.push({ kind: 'owned-argument-read', module: url, cell: ref, key: String(key), value: scalar(result) })
-          return result
+      const richArguments = envelope.format === linkedOwnedRecordArgumentFormat
+      const outcome = reduceOwnedMemberCall({
+        reference: () => {
+          const receiver = read(value)
+          const target = ownedHeap.memberValue(receiver, property)
+          // /6 only has inert literal actuals. Keep its legacy journal for
+          // non-callable references, without changing the common reduction.
+          if (richArguments || ownedHeap.isCallable(target)) signals.push({
+            kind: 'owned-member-reference', module: url, cell: value, key: String(property),
+            receiver: ownedHeap.idOf(receiver), target: ownedHeap.idOf(target) ?? null,
+          })
+          return ownedExpressionValue({ receiver, target })
         },
-        assign: (ref, key, fn) => {
-          const object = read(ref), replacement = read(fn)
-          ownedHeap.installMethod(object, key, replacement)
-          signals.push({ kind: 'owned-argument-install', module: url, cell: ref, key: String(key),
-            receiver: ownedHeap.idOf(object), target: ownedHeap.idOf(replacement) })
-          return replacement
-        },
-      })) : args
-      if (!ownedHeap.isCallable(target)) throw new TypeError('Owned member is not callable')
-      return ownedHeap.call(target, actuals, event => signals.push({ kind: 'owned-ordinary-frame', module: url, event }),
-        receiver, true)
+        argument: tree => richArguments ? executeOwnedArgumentTree(tree, {
+          read: (ref, key) => {
+            let object = read(ref)
+            const keys = Array.isArray(key) ? key : [key]
+            for (const segment of keys.slice(0, -1)) {
+              object = ownedHeap.memberValue(object, segment)
+              if (object === undefined) return ownedMemberError('Cannot read properties of undefined', 'argument-GetValue')
+              if (!ownedHeap.isHandle(object)) throw Error('Primitive intermediate outside owned argument profile')
+            }
+            const result = ownedHeap.read(object, keys.at(-1))
+            signals.push({ kind: 'owned-argument-read', module: url, cell: ref, key: String(keys.at(-1)),
+              ...(keys.length > 1 ? { path: keys.map(String) } : {}), value: scalar(result) })
+            return ownedExpressionValue(result)
+          },
+          assign: (ref, key, fn) => {
+            const object = read(ref), replacement = read(fn)
+            ownedHeap.installMethod(object, key, replacement)
+            signals.push({ kind: 'owned-argument-install', module: url, cell: ref, key: String(key),
+              receiver: ownedHeap.idOf(object), target: ownedHeap.idOf(replacement) })
+            return ownedExpressionValue(replacement)
+          },
+        }) : ownedExpressionValue(tree),
+        isCallable: ownedHeap.isCallable,
+        invoke: (target, actuals, receiver) => ownedHeap.call(target, actuals,
+          event => signals.push({ kind: 'owned-ordinary-frame', module: url, event }), receiver, true),
+      }, args)
+      if (outcome.kind === 'throw') {
+        const token = Object.freeze(outcome)
+        ownedMemberThrows.add(token)
+        throw token
+      }
+      return outcome.value
     }
     if (kind === 'owned-call') {
       const result = ownedHeap.call(read(value), property,
@@ -1488,6 +1514,12 @@ export function createLinkedModuleStepper(envelope, options = undefined) {
       }
       phase(url, 'ok')
     } catch (error) {
+      if (error && typeof error === 'object' && ownedMemberThrows.has(error)) {
+        signals.push({ kind: 'owned-method-throw', module: url, error: error.error, reason: error.reason,
+          ...(error.origin === 'argument-GetValue' ? { completion: error } : {}) })
+        phase(url, 'SourceThrow')
+        return
+      }
       if (error && typeof error === 'object' && synchronousThrows.has(error)) {
         signals.push({ kind: 'uncaught-synchronous-throw', module: url, completion: error })
         phase(url, error.reason === 'reference' ? 'ReferenceError' : 'SourceThrow')

@@ -837,3 +837,19 @@ followed by a successful argument-side method assignment and TypeError.
 Both source and linked receivers check scope/arity and reject the use
 of an assigned private callable value as a numeric argument. No generic
 assignment/effect authority, computed member keys, or external calls.
+
+The /6 and /7 readers now use the same MemberCall reduction. Explicit
+stage order is Reference/GetValue, ordered ArgumentListEvaluation,
+IsCallable and fresh ordinary frame. The first abrupt completion
+returns immediately without rolling back earlier language effects.
+The /7 reader also admits bounded literal property paths in an
+argument: an undefined intermediate produces a normal language
+TypeError throw completion (not a new throw instruction or a policy
+rejection); private non-record intermediates remain outside the
+profile. The native failure fixture replaces the member in its first
+argument and fails in the second; the prior observation and replacement
+survive, no body or later operand executes, and no export is published.
+Both existing formats and already admitted artifacts retain their
+original bytes. Older /7 validators reject the newly admitted path
+operand before execution; this is an implementation extension, not a
+claim of bidirectional reading or general completion coverage.

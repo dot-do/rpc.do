@@ -391,3 +391,46 @@ test('member GetValue precedes ordered owned argument effects; even a noncallabl
     }
   } finally { globalThis.fetch = saved }
 })
+
+test('abrupt later argument preserves earlier installation and never reaches IsCallable or a fresh frame', async () => {
+  const base = new URL('./lexical-callable-fixtures/owned-record/', import.meta.url), entry = './entry.mjs'
+  const source = readFileSync(new URL('reference-arguments/abrupt.mjs', base), 'utf8')
+  const port = { exportRead: { module: entry, export: 'latest', type: 'number', cell: entry + ':latest' } }
+  const envelope = lowerLinkedModuleEnvelope(compileStaticGraph({ [entry]: source }, entry, { ownedRecords: 'reference-arguments' }))
+  assert.equal(envelope.format, 'portable-linked-module-owned-record/7')
+  const descriptor = describeLinkedModuleCapability(envelope)
+  const stepper = createLinkedModuleStepper(envelope, port), records = []
+  for (let step; (step = stepper.step());) records.push(step)
+  const actual = stepper.result(), signals = records.flatMap(r => r.signals)
+  const native = JSON.parse(execFileSync('node', ['--max-old-space-size=32',
+    fileURLToPath(new URL('native/member-abrupt.mjs', base))],
+    { timeout: 2000, maxBuffer: 8192, env: { PATH: process.env.PATH } }))
+  const phases = signals.filter(s => ['owned-member-reference', 'owned-argument-install', 'owned-method-throw',
+    'owned-ordinary-frame', 'owned-argument-read'].includes(s.kind))
+  assert.deepEqual(phases.map(s => s.kind), ['owned-member-reference', 'owned-argument-install', 'owned-method-throw'])
+  assert.notEqual(phases[0].target, phases[1].target)
+  assert.equal(phases[0].receiver, phases[1].receiver)
+  assert.deepEqual(phases[2].completion, {
+    kind: 'throw', error: 'TypeError', reason: 'Cannot read properties of undefined', origin: 'argument-GetValue',
+  })
+  assert.deepEqual({ trace: actual.trace.map(([, v]) => v), error: phases[2].error }, native)
+  assert.deepEqual(native, { trace: [7], error: 'TypeError' })
+  assert.equal(actual.status, 'SourceThrow')
+  assert.equal(actual.output, undefined)
+  assert.deepEqual(replayLinkedModulePrefix(envelope, { format: linkedReplayWitnessFormat, envelope,
+    prefix: JSON.parse(JSON.stringify(records)) }, port).result, actual)
+  class Endpoint extends RpcTarget {
+    run(request, options) { return runLinkedModuleDispatch(request, options) }
+  }
+  const saved = globalThis.fetch
+  try {
+    globalThis.fetch = (url, init) => {
+      assert.equal(String(url), 'https://fixture.invalid/owned-record')
+      return newHttpBatchRpcResponse(new Request(url, init), new Endpoint())
+    }
+    assert.deepEqual(await RPC(http('https://fixture.invalid/owned-record')).run({ descriptor, envelope }, port), actual)
+  } finally { globalThis.fetch = saved }
+  const malformed = structuredClone(envelope)
+  malformed.modules[0].steps.filter(s => s[0] === 'observe')[1][1][3][1][1][2][0] = '__proto__'
+  assert.throws(() => createLinkedModuleStepper(malformed, port), /Invalid linked owned member call operand/)
+})

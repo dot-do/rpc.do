@@ -1,4 +1,5 @@
 import ts from 'typescript'
+import { ownedExpressionValue } from './owned-member-call.mjs'
 import { isBoundedExpressionBody, runBoundedOrdinaryCall } from './bounded-recursion.mjs'
 
 export const ownedRecordGraphFormat = 'portable-esm-owned-record/1'
@@ -50,6 +51,7 @@ export function validOwnedArgumentTree(root, scope) {
     const [tag, a, b, c] = node
     if (tag === 'number') return tuple(node, 2) && validNumber(a)
     if (tag === 'argument-read') return tuple(node, 3) && ownedRecordKey(b) && scope.read(a)
+    if (tag === 'argument-read-path') return tuple(node, 3) && ownedRecordPath(b) && scope.read(a)
     if (tag === 'argument-assign-method') return discard && tuple(node, 4) && ownedRecordKey(b) && scope.assign(a, b, c)
     if (tag === 'argument-sequence') return tuple(node, 3) && check(a, depth + 1, true) && check(b, depth + 1, discard)
     return false
@@ -58,17 +60,18 @@ export function validOwnedArgumentTree(root, scope) {
 }
 export function mapOwnedArgumentTree(node, resolve) {
   const [tag, a, b, c] = node
-  if (tag === 'argument-read') return [tag, resolve(a), b]
+  if (tag === 'argument-read' || tag === 'argument-read-path') return [tag, resolve(a), Array.isArray(b) ? [...b] : b]
   if (tag === 'argument-assign-method') return [tag, resolve(a), b, resolve(c)]
   if (tag === 'argument-sequence') return [tag, mapOwnedArgumentTree(a, resolve), mapOwnedArgumentTree(b, resolve)]
   return [...node]
 }
 export function executeOwnedArgumentTree([tag, a, b, c], scope) {
-  if (tag === 'number') return a
-  if (tag === 'argument-read') return scope.read(a, b)
+  if (tag === 'number') return ownedExpressionValue(a)
+  if (tag === 'argument-read' || tag === 'argument-read-path') return scope.read(a, b)
   if (tag === 'argument-assign-method') return scope.assign(a, b, c)
-  executeOwnedArgumentTree(a, scope)
-  return executeOwnedArgumentTree(b, scope)
+  if (tag !== 'argument-sequence') throw Error('Unknown admitted argument operation')
+  const left = executeOwnedArgumentTree(a, scope)
+  return left.kind === 'throw' ? left : executeOwnedArgumentTree(b, scope)
 }
 export const ownedArity = body => body?.[2] === 2 ? 2 : 1
 const check = (ok, reason = 'Unsupported owned record syntax') => { if (!ok) throw Error(reason) }
@@ -225,6 +228,16 @@ function ownedArgument(node, depth = 0) {
       return ['argument-assign-method', ...ref, identifier(node.right)]
     }
   }
+  let cursor = node
+  const keys = []
+  while (ts.isPropertyAccessExpression(cursor) || ts.isElementAccessExpression(cursor)) {
+    check(keys.length < 3 && !cursor.questionDotToken, 'Invalid bounded owned argument path')
+    const key = ts.isPropertyAccessExpression(cursor) ? cursor.name.text : literal(cursor.argumentExpression)?.[1]
+    check(ownedRecordKey(key), 'Invalid bounded owned argument key')
+    keys.unshift(key)
+    cursor = cursor.expression
+  }
+  if (keys.length > 1) return ['argument-read-path', identifier(cursor), keys]
   const ref = literalMember(node)
   check(ref, 'Expected bounded owned argument expression')
   return ['argument-read', ...ref]
