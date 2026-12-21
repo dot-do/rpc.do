@@ -2871,16 +2871,19 @@ test('Promise.all wire profiles own input jobs and preserve first rejection', as
 test('pending race preserves arrival ownership across distinct Module and Function lifetimes',async()=>{
   const {execFileSync}=await import('node:child_process')
   const {compileStaticGraph:compile}=await load('two-chord/static-esm-graph.mjs')
-  const {linkedPendingRaceFormat:cap,describeLinkedModuleCapability:describe,lowerLinkedModuleEnvelope:lower,
+  const {linkedPendingRaceFormat:cap,linkedPendingAnyFormat:anyCap,describeLinkedModuleCapability:describe,lowerLinkedModuleEnvelope:lower,
     createLinkedModuleStepper:stepper}=await load('two-chord/linked-module-envelope.mjs')
   const {lowerPause}=await load('stepped-function/portable-pause.mjs')
   const {startSteppedPauseFunction:start,resumeSteppedPauseFunction:resume,stepExplicitState:step,startExplicitState,startDetachedRaceDrain}=
     await load('stepped-function/portable-step-state.mjs')
-  const mp=lower(compile(Object.fromEntries(
+  const modulePlan=(mode)=>lower(compile(Object.fromEntries(
     ['c','watch','sibling','m0','m1','m2','m3'].map((m)=>['./'+m+'.js',
-      readFileSync(resolve(root,'two-chord/ring-esm-fixtures/pending-race',m+'.js'),'utf8')])),
-    './c.js',{asyncDag:'fixture-pending-race-scc',namespaces:true}))
+      readFileSync(resolve(root,'two-chord/ring-esm-fixtures/pending-'+mode,m+'.js'),'utf8')])),
+    './c.js',{asyncDag:'fixture-pending-'+mode+'-scc',namespaces:true}))
+  const mp=modulePlan('race'), anyMp=modulePlan('any')
   const fp=lowerPause("export async function run(cell){try{return await Promise.race([pause('a'),pause('b')]);}finally{observe(await pause('cleanup'));}}",
+    {functionPort:true,settledAwait:true})
+  const anyFp=lowerPause("export async function run(cell){try{return await Promise.any([pause('a'),pause('b')]);}finally{observe(await pause('cleanup'));}}",
     {functionPort:true,settledAwait:true})
   const published=[]
   let drain, ownerTerminal
@@ -2895,14 +2898,32 @@ test('pending race preserves arrival ownership across distinct Module and Functi
   }
   const spec=(inputIndex,fulfilled=true)=>({owner:'./m1.js',occurrence:1,inputIndex,fulfilled,value:inputIndex?7:42})
   class Endpoint extends RpcTarget{
-    capabilities(){return [cap,'fixture-function-pending-race/1','fixture-terminal-race-audit/1']}
-    module(plan,pendingReplies){
-      assert.equal(describe(plan).capability,cap)
+    capabilities(){return [cap,anyCap,'fixture-function-pending-race/1','fixture-function-pending-any/1','fixture-terminal-race-audit/1']}
+    module(plan,pendingReplies,version=cap){
+      assert.equal(describe(plan).capability,version)
       const m=stepper(plan,{pendingReplies}),jobs=[]
       for(let job=m.step();job;job=m.step())jobs.push(job)
       const result=m.result()
       published.push(result)
       return {jobs,result}
+    }
+    any(plan,lastKind,invalid){
+      const first=start(plan,0)
+      const rejected={kind:'reject',value:'slot-1',step:first.requests[1].step}
+      const next=resume(plan,copy(first.checkpoint),rejected)
+      const second={kind:lastKind,value:lastKind==='resolve'?9:'slot-0',step:next.requests[0].step}
+      const unchanged=copy(next.checkpoint)
+      assert.throws(()=>resume(plan,next.checkpoint,rejected),/Outside/)
+      assert.deepEqual(next.checkpoint,unchanged)
+      if(invalid) {
+        const forged=copy(unchanged)
+        forged.requestRace.received[0].step=second.step
+        return resume(plan,forged,second)
+      }
+      const cleanup=resume(plan,copy(next.checkpoint),second)
+      const result=resume(plan,copy(cleanup.checkpoint),{kind:'resolve',value:8,step:cleanup.step})
+      published.push(result)
+      return {first:first.requests,remaining:next.requests,result}
     }
     startAudit() {
       assert(!drain)
@@ -2942,7 +2963,7 @@ test('pending race preserves arrival ownership across distinct Module and Functi
   globalThis.fetch=(url,init)=>newHttpBatchRpcResponse(new Request(url,init),endpoint)
   try{
     const rpc=RPC(http('https://fixture.invalid/pending-race'))
-    assert.deepEqual(await rpc.capabilities(),[cap,'fixture-function-pending-race/1','fixture-terminal-race-audit/1'])
+    assert.deepEqual(await rpc.capabilities(),[cap,anyCap,'fixture-function-pending-race/1','fixture-function-pending-any/1','fixture-terminal-race-audit/1'])
     for(const wrong of [{occurrence:2},{owner:'./watch.js'},{inputIndex:1}])
       await assert.rejects(async()=>rpc.module(mp,[spec(1),{...spec(0),...wrong}]),/Invalid pending input reply sequence/)
     for(const invalid of ['owner','internal','loser'])
@@ -2988,5 +3009,34 @@ test('pending race preserves arrival ownership across distinct Module and Functi
       {kind:'detached-race-delivery',owner,step:opened.loser,settled:{kind:'reject',value:'late'}})
     await assert.rejects(async()=>rpc.audit(delivery),/Outside/)
     assert.equal(published.length,5)
+    await assert.rejects(async()=>rpc.any(anyFp,'resolve',true),/Outside/)
+    await assert.rejects(async()=>rpc.module(anyMp,[spec(1,false),spec(1)],anyCap),/Invalid pending input reply sequence/)
+    assert.equal(published.length,5)
+    const mixed=await Promise.all([rpc.module(anyMp,[spec(1,false),spec(0)],anyCap),
+      rpc.module(anyMp,[spec(1,false),spec(0,false)],anyCap),rpc.any(anyFp,'resolve',false),rpc.any(anyFp,'reject',false)])
+    for(const [i,{jobs,result}] of mixed.slice(0,2).entries()){
+      assert.deepEqual(jobs.map(({job})=>job.kind),['start','fixture-input','pending-input-reaction','fixture-input','pending-input-reaction','resume','settle'])
+      assert.deepEqual(jobs[2].after.queue,[])
+      assert.equal(jobs[2].after.records.find(({id})=>id==='./m1.js').pendingRace.aggregate.settled,false)
+      const native=JSON.parse(execFileSync('node',['--max-old-space-size=32',
+        resolve(root,'two-chord/ring-esm-fixtures/native-pending-any.mjs'),i===0?'recover':'reject'],
+        {timeout:2000,maxBuffer:8192,env:{PATH:process.env.PATH}}))
+      const {trace,...completion}=result
+      const beforeLast=jobs.slice(0,3).flatMap(({signals})=>signals.filter(({kind})=>kind==='observe').map(({value})=>value.value))
+      assert.deepEqual({...completion,beforeLast,observed:trace.map(([,n])=>n)},native)
+      assert.deepEqual(jobs[5].job.scalar,native.rejection??42)
+    }
+    for(const [i,{first,remaining,result}] of mixed.slice(2).entries()){
+      assert.deepEqual(remaining,[first[0]])
+      let settleA,rejectA,rejectB
+      const a=new Promise((r,j)=>{settleA=r;rejectA=j}),b=new Promise((_,j)=>{rejectB=j})
+      const native=Promise.any([a,b]).then(value=>({kind:'return',value}),
+        error=>({kind:'throw',value:null,error:error.name,errors:error.errors}))
+      rejectB('slot-1')
+      await Promise.resolve()
+      if(i===0)settleA(9);else rejectA('slot-0')
+      assert.deepEqual(result,{result:await native,observations:[8]})
+    }
+    assert.equal(published.length,9)
   }finally{globalThis.fetch=saved}
 })

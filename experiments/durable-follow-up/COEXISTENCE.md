@@ -473,3 +473,8 @@ after terminal completion, producing only an audit record. It cannot repeat
 Function publication, accept caller snapshots, or resume the Function.
 Wrong owner, winner, and duplicate deliveries are rejected. This is not
 portable custody or process-durable audit state.
+
+Pending any accepts the earlier reversed-slot rejection without settling,
+then matches native recovery or slot-ordered aggregate rejection. Duplicate
+delivery, stale first replies and forged occurrence history are rejected;
+the existing optional terminal race audit lane remains separate.
