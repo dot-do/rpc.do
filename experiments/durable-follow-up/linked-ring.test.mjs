@@ -1677,3 +1677,57 @@ test('versioned null binding distinguishes TDZ, fulfillment, and rejected null',
     if (!rejected) assert.throws(() => runLinkedModuleEnvelope(plan, { exportRead: { ...port, type: 'number' } }), /scalar type mismatch/)
   }
 })
+
+test('one-await open SCC waits for its DFS-tail body before releasing the cyclic importer', async () => {
+  const evidence = []
+  for (const fixture of ['async-open-ok', 'async-open-reject']) {
+    const sources = Object.fromEntries(['c', 'root', 'tail', 'leaf', 'sibling'].map((m) => [
+      './' + m + '.js', readFileSync(new URL('./ring-esm-fixtures/' + fixture + '/' + m + '.js', import.meta.url), 'utf8'),
+    ]))
+    const plan = lowerLinkedModuleEnvelope(compileStaticGraph(sources, './c.js',
+      { namespaces: true, asyncDag: 'async-open-scc' }))
+    const port = { module: './c.js', export: 'latest', cell: './tail.js:val', type: 'number' }
+    const options = { exportRead: port }, prefix = [], machine = createLinkedModuleStepper(plan, options)
+    assert.equal(requiredLinkedEnvelopeCapability(plan), 'portable-linked-module-one-await-open-scc/1')
+    const initial = machine.step()
+    const paused = initial.signals.filter(({ kind }) => kind === 'observe').map(({ value }) => value.value)
+    assert.deepEqual(paused, [2, 2, 3])
+    assert.equal(initial.after.records.find(({ id }) => id === './root.js').pending, 1)
+    assert.equal(initial.after.cells.find(({ id }) => id === './root.js:val').contents.kind, 'uninitialized')
+    prefix.push(initial)
+    for (let next; (next = machine.step()); prefix.push(next)) {
+      assert.deepEqual(replayLinkedModulePrefix(plan, { format: linkedReplayWitnessFormat, envelope: plan, prefix }, options).next, next)
+    }
+    const native = JSON.parse(execFileSync('node', ['--max-old-space-size=32',
+      fileURLToPath(new URL('./ring-esm-fixtures/native-async-open.mjs', import.meta.url)), fixture],
+    { timeout: 2000, maxBuffer: 8192, env: { PATH: process.env.PATH } }))
+    const { output, status, trace } = machine.result()
+    assert.deepEqual({ paused, trace: trace.map(([, value]) => value),
+      ...(status === 'ok' ? { latest: output.value } : { reason: status === 'FixtureRejection' ? 'fixture' : status }) }, native)
+    assert.deepEqual(machine.result(), runLinkedModuleEnvelope(plan, options))
+    const wrongOwner = structuredClone(plan)
+    const body = wrongOwner.modules.find(({ url }) => url === './tail.js').steps
+    const [pause] = body.splice(body.findIndex(([tag]) => tag === 'pause'), 1)
+    wrongOwner.modules.find(({ url }) => url === './root.js').steps.push(pause)
+    assert.throws(() => createLinkedModuleStepper(wrongOwner), /owned by the final DFS member/)
+    evidence.push({ plan, options, wrongOwner, expected: machine.result() })
+    assert.throws(() => createLinkedModuleStepper({ ...plan, format: linkedStructuralSccFormat }), /must be closed/)
+  }
+  class Endpoint extends RpcTarget {
+    capabilities() { return ['portable-linked-module-one-await-open-scc/1'] }
+    run(plan, opts) { return runLinkedModuleEnvelope(plan, opts) }
+  }
+  const saved = globalThis.fetch, endpoint = new Endpoint()
+  globalThis.fetch = (url, init) => {
+    assert.equal(String(url), 'https://fixture.invalid/async-open-scc')
+    return newHttpBatchRpcResponse(new Request(url, init), endpoint)
+  }
+  try {
+    const rpc = RPC(http('https://fixture.invalid/async-open-scc'))
+    assert.deepEqual(await rpc.capabilities(), ['portable-linked-module-one-await-open-scc/1'])
+    for (const { plan, options, wrongOwner, expected } of evidence) {
+      await assert.rejects(async () => rpc.run(wrongOwner, options), /owned by the final DFS member/)
+      assert.deepEqual(await rpc.run(plan, options), expected)
+    }
+  } finally { globalThis.fetch = saved }
+})
