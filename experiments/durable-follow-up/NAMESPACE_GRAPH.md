@@ -691,3 +691,26 @@ resume after its internal dependency and that the parent waits for the
 whole component. The external promise owner still runs independently.
 No open pair, three-node cycle, arbitrary cyclic topology, or host receipt
 is admitted by this profile.
+
+### Bounded owned module records
+
+The owned-record module adds a transport-neutral profile for synchronous
+module initialization. It admits an initially undefined module-level var,
+or a lexical const initialized with an empty record. A lexical IIFE receives
+only an existing owned record or a defining-cell get-or-create fallback. Its
+data-only body supports sequential puts, bounded scalar observations and
+reads, and a nested assignment whose result is the outer computed key. It
+admits neither imported record mutation nor raw record export reads, unsafe
+property keys, implicit key coercion or serialized handles. Field inspection
+is a journal, not JS own-key sorting.
+
+The same grammar handles the handwritten rack fixture and byte-exact
+ordinary Tier numeric-enum emission in
+lexical-callable-fixtures/owned-record/{typed,emitted}. The emitted files were
+generated with TypeScript 5.9.3 program emit using the frontend at
+f0eec2223fef24ecba4c4e7d729d17e9a365402b and its explicit
+ts-5.9.3-program-emit/1 profile. The native comparator is hand-authored and
+does not evaluate emitted code as the portable runner. Both fixtures use the
+same linked Program runner over the existing Cap’n Web dispatch. Namespace
+merging, arbitrary var, ordinary object/array semantics and general IIFEs
+remain outside this subset.

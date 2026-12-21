@@ -1,3 +1,4 @@
+import { ownedRecordGraphFormat, ownedRecordName, ownedRecordKey, validOwnedProgram, validOwnedScalarLiteral, createOwnedRecordHeap } from './owned-record.mjs'
 import { isBoundedRecursiveBody, boundedRecursiveArgument, runBoundedRecursiveCall, isBoundedOrdinaryLeaf, isBoundedOrdinaryCaller, boundedNumericCallable, runBoundedOrdinaryCall, ordinaryCallDepth, isBoundedOrdinaryPair, isBoundedOrdinaryChoice, isBoundedExpressionBody, isBoundedOrdinaryBody, ordinaryCallBudget, ordinaryCallees, usesOrdinaryLocalBinding, usesOrdinaryLocalWrite, usesOrdinaryShadow, usesOrdinaryTdzCatch, usesOrdinaryConstCatch, usesOrdinaryNumberCatch, usesOrdinaryFrameUnwind, usesOrdinaryFinally, usesOrdinaryNormalFinally, usesOrdinaryRethrow, ordinaryArity, ordinaryCallSites, usesOrdinaryTuple, ordinaryHasDefault, ordinaryHasFirstDefault, ordinaryNullable, ordinaryResultType, ordinarySiteMatches, usesParameterReferenceCatch, usesTypedOrdinaryConsumer, usesUnshadowedUndefined, ordinaryRest, usesOrdinaryRest, usesOrdinaryRestIndex, usesStrictArguments, usesOrdinaryRestSpread, ordinaryStrictTuple, usesOrdinaryFor, usesOrdinaryLoopControl, usesOrdinaryWhile, usesOrdinaryDoWhile, usesOrdinarySwitch, usesOrdinarySwitchTests, usesOrdinarySwitchScope, usesOrdinarySwitchShadow, usesOrdinarySwitchLabel, usesOrdinaryForLabel, usesOrdinaryLoopTargets, usesOrdinaryNestedLabels, usesOrdinaryIterationCaptures, usesOrdinaryDeclarationObservation, usesOrdinaryLocalFunctionHoist, usesOrdinaryLocalFunctionLive, usesOrdinaryLocalCaptureTdz, usesOrdinaryLocalCaptureRecovery } from './bounded-recursion.mjs'
 import { isClosureDelta, closureNumber, stepClosureAddition, normalizeClosureDelta, initializeClosureLocal, closureStageBindings, closureHandlerStack, loopClosureHandlerStack, closureContinuationGraph, stepClosureContinuation } from './closure-transition.mjs'
 import { jsonImportFormat, prepareJsonImportHost, linkedJsonNamespacePolicy, prepareNamespaceJsonHost } from './json-import.mjs'
@@ -26,6 +27,7 @@ export const linkedAdoptingChainFormat = 'portable-linked-module-intrinsic-adopt
 export const linkedBoundedChainFormat = 'portable-linked-module-intrinsic-bounded-chain-scc/1'
 export const linkedIntrinsicChainFormat = 'portable-linked-module-intrinsic-chain-scc/1'
 export const linkedIntrinsicBranchFormat = 'portable-linked-module-intrinsic-branch-scc/1'
+export const linkedOwnedRecordFormat = 'portable-linked-module-owned-record/1'
 export const linkedIntrinsicCondensationFormat = 'portable-linked-module-intrinsic-condensation/1'
 export const linkedIntrinsicDependencyDagFormat = 'portable-linked-module-intrinsic-dependency-dag/1'
 export const linkedIntrinsicCompetingSiblingsFormat = 'portable-linked-module-intrinsic-sibling-dag/2'
@@ -103,7 +105,7 @@ export function lowerLinkedModuleEnvelope(plan, { syncOpen = false } = {}) {
   }
   const modules = describeLinkedModuleOverlap(plan, { syncOpen })
   const awaits = modules.reduce((n, m) => n + m.steps.filter(([tag]) => tag === 'pause').length, 0)
-  const format = plan.format === intrinsicCondensationGraphFormat ? linkedIntrinsicCondensationFormat : plan.format === intrinsicDependencyDagGraphFormat ? linkedIntrinsicDependencyDagFormat : plan.format === intrinsicCompetingSiblingsGraphFormat ? linkedIntrinsicCompetingSiblingsFormat : plan.format === intrinsicSiblingsGraphFormat ? linkedIntrinsicSiblingsFormat : plan.format === namespaceGraphFormatV2 ? linkedNamespaceGraphFormat : plan.format === namespaceAsyncGraphFormat ? linkedNamespaceAsyncFormat : plan.format === namespaceCallableGraphFormat ? linkedNamespaceCallableFormat : plan.format === unicodeNamespaceExportsGraphFormat ? linkedUnicodeNamespaceExportsFormat : plan.format === quotedNamespaceExportsGraphFormat ? linkedQuotedNamespaceExportsFormat : plan.format === namespaceExportsGraphFormat ? linkedNamespaceExportsFormat : plan.format === defaultCallableGraphFormat ? linkedDefaultCallableFormat : plan.format === dynamicBlockedGraphFormat ? linkedDynamicBlockedFormat : plan.format === importMetaGraphFormat ? linkedImportMetaFormat : plan.format === dynamicBranchGraphFormat ? linkedDynamicBranchFormat : plan.format === dynamicJoinGraphFormat ? linkedDynamicJoinFormat : plan.format === dynamicCatchGraphFormat ? linkedDynamicCatchFormat : plan.format === asyncOpenDependentSccGraphFormat ? linkedAsyncOpenDependentFormat : plan.format === asyncOpenDagSccGraphFormat ? linkedAsyncOpenDagFormat : plan.format === asyncOpenSiblingSccGraphFormat ? linkedAsyncOpenSiblingFormat : plan.format === asyncOpenTwoSccGraphFormat ? linkedAsyncOpenTwoFormat : plan.format === asyncOpenSccGraphFormat ? linkedAsyncOpenFormat : plan.format === namespaceGraphFormat ? linkedSyncOpenFormat : plan.format === intrinsicBindStatusGraphFormat ? linkedIntrinsicBindStatusFormat : plan.format === intrinsicBindProjectionGraphFormat ? linkedIntrinsicBindProjectionFormat : plan.format === intrinsicBindAdoptionGraphFormat ? linkedIntrinsicBindAdoptionFormat : plan.format === intrinsicBindChainGraphFormat ? linkedIntrinsicBindChainFormat : plan.format === intrinsicBindNullGraphFormat ? linkedIntrinsicBindNullFormat : plan.format === intrinsicBindGraphFormat ? linkedIntrinsicBindFormat : plan.format === pendingOverlapRejectionGraphFormat ? linkedPendingOverlapRejectionFormat : plan.format === pendingGroupsGraphFormat ? linkedPendingGroupsFormat : plan.format === pendingSequenceGraphFormat ? linkedPendingSequenceFormat : plan.format === pendingBoundedGraphFormat ? linkedPendingBoundedFormat : plan.format === pendingAllSettledGraphFormat ? linkedPendingAllSettledFormat : plan.format === pendingAllGraphFormat ? linkedPendingAllFormat : plan.format === pendingAnyGraphFormat ? linkedPendingAnyFormat : plan.format === pendingRaceGraphFormat ? linkedPendingRaceFormat : plan.format === intrinsicAnyGraphFormat ? linkedIntrinsicAnyFormat : plan.format === intrinsicAllSettledGraphFormat ? linkedIntrinsicAllSettledFormat : plan.format === intrinsicRaceGraphFormat ? linkedIntrinsicRaceFormat : plan.format === intrinsicAllGraphFormat ? linkedIntrinsicAllFormat : plan.format === intrinsicFinallyGraphFormat ? linkedIntrinsicFinallyFormat : plan.format === adoptingOutcomeGraphFormat ? linkedAdoptingOutcomeFormat : plan.format === adoptingChainGraphFormat ? linkedAdoptingChainFormat : plan.format === boundedChainGraphFormat ? linkedBoundedChainFormat : plan.format === intrinsicChainGraphFormat ? linkedIntrinsicChainFormat : plan.format === intrinsicBranchGraphFormat ? linkedIntrinsicBranchFormat : plan.format === intrinsicThenGraphFormat ? linkedIntrinsicThenFormat : plan.format === intrinsicPromiseGraphFormat ? linkedIntrinsicPromiseFormat : plan.format === structuralSccGraphFormat
+  const format = plan.format === ownedRecordGraphFormat ? linkedOwnedRecordFormat : plan.format === intrinsicCondensationGraphFormat ? linkedIntrinsicCondensationFormat : plan.format === intrinsicDependencyDagGraphFormat ? linkedIntrinsicDependencyDagFormat : plan.format === intrinsicCompetingSiblingsGraphFormat ? linkedIntrinsicCompetingSiblingsFormat : plan.format === intrinsicSiblingsGraphFormat ? linkedIntrinsicSiblingsFormat : plan.format === namespaceGraphFormatV2 ? linkedNamespaceGraphFormat : plan.format === namespaceAsyncGraphFormat ? linkedNamespaceAsyncFormat : plan.format === namespaceCallableGraphFormat ? linkedNamespaceCallableFormat : plan.format === unicodeNamespaceExportsGraphFormat ? linkedUnicodeNamespaceExportsFormat : plan.format === quotedNamespaceExportsGraphFormat ? linkedQuotedNamespaceExportsFormat : plan.format === namespaceExportsGraphFormat ? linkedNamespaceExportsFormat : plan.format === defaultCallableGraphFormat ? linkedDefaultCallableFormat : plan.format === dynamicBlockedGraphFormat ? linkedDynamicBlockedFormat : plan.format === importMetaGraphFormat ? linkedImportMetaFormat : plan.format === dynamicBranchGraphFormat ? linkedDynamicBranchFormat : plan.format === dynamicJoinGraphFormat ? linkedDynamicJoinFormat : plan.format === dynamicCatchGraphFormat ? linkedDynamicCatchFormat : plan.format === asyncOpenDependentSccGraphFormat ? linkedAsyncOpenDependentFormat : plan.format === asyncOpenDagSccGraphFormat ? linkedAsyncOpenDagFormat : plan.format === asyncOpenSiblingSccGraphFormat ? linkedAsyncOpenSiblingFormat : plan.format === asyncOpenTwoSccGraphFormat ? linkedAsyncOpenTwoFormat : plan.format === asyncOpenSccGraphFormat ? linkedAsyncOpenFormat : plan.format === namespaceGraphFormat ? linkedSyncOpenFormat : plan.format === intrinsicBindStatusGraphFormat ? linkedIntrinsicBindStatusFormat : plan.format === intrinsicBindProjectionGraphFormat ? linkedIntrinsicBindProjectionFormat : plan.format === intrinsicBindAdoptionGraphFormat ? linkedIntrinsicBindAdoptionFormat : plan.format === intrinsicBindChainGraphFormat ? linkedIntrinsicBindChainFormat : plan.format === intrinsicBindNullGraphFormat ? linkedIntrinsicBindNullFormat : plan.format === intrinsicBindGraphFormat ? linkedIntrinsicBindFormat : plan.format === pendingOverlapRejectionGraphFormat ? linkedPendingOverlapRejectionFormat : plan.format === pendingGroupsGraphFormat ? linkedPendingGroupsFormat : plan.format === pendingSequenceGraphFormat ? linkedPendingSequenceFormat : plan.format === pendingBoundedGraphFormat ? linkedPendingBoundedFormat : plan.format === pendingAllSettledGraphFormat ? linkedPendingAllSettledFormat : plan.format === pendingAllGraphFormat ? linkedPendingAllFormat : plan.format === pendingAnyGraphFormat ? linkedPendingAnyFormat : plan.format === pendingRaceGraphFormat ? linkedPendingRaceFormat : plan.format === intrinsicAnyGraphFormat ? linkedIntrinsicAnyFormat : plan.format === intrinsicAllSettledGraphFormat ? linkedIntrinsicAllSettledFormat : plan.format === intrinsicRaceGraphFormat ? linkedIntrinsicRaceFormat : plan.format === intrinsicAllGraphFormat ? linkedIntrinsicAllFormat : plan.format === intrinsicFinallyGraphFormat ? linkedIntrinsicFinallyFormat : plan.format === adoptingOutcomeGraphFormat ? linkedAdoptingOutcomeFormat : plan.format === adoptingChainGraphFormat ? linkedAdoptingChainFormat : plan.format === boundedChainGraphFormat ? linkedBoundedChainFormat : plan.format === intrinsicChainGraphFormat ? linkedIntrinsicChainFormat : plan.format === intrinsicBranchGraphFormat ? linkedIntrinsicBranchFormat : plan.format === intrinsicThenGraphFormat ? linkedIntrinsicThenFormat : plan.format === intrinsicPromiseGraphFormat ? linkedIntrinsicPromiseFormat : plan.format === structuralSccGraphFormat
     ? (awaits === 2 ? linkedStructuralTwoAwaitUnifiedFormat : linkedStructuralSccFormat) : plan.format === figureEightGraphFormat ? linkedFigureEightFormat : plan.format === twoChordGraphFormat ? linkedTwoChordFormat : plan.format === parallelChordGraphFormat ? linkedChordParallelFormat : plan.format !== chordGraphFormat ? linkedEnvelopeFormat :
     awaits === 2
       ? linkedChordTwoAwaitFormat : linkedChordFormat
@@ -113,6 +115,8 @@ export function lowerLinkedModuleEnvelope(plan, { syncOpen = false } = {}) {
 }
 
 function admit(envelope) {
+  const ownedRecords = envelope?.format === linkedOwnedRecordFormat
+  const bindingName = ownedRecords ? ownedRecordName : name
   const namespaceGraph = envelope?.format === linkedNamespaceGraphFormat
   const usesNamespaceJson = namespaceGraph && Object.hasOwn(envelope, 'host')
   const unicode = namespaceGraph || envelope?.format === linkedUnicodeNamespaceExportsFormat
@@ -176,7 +180,7 @@ function admit(envelope) {
   const structural = intrinsicBindProjection || intrinsicBindAdoption || intrinsicBindChain || intrinsicBind || pendingGroups || pendingSequence || pendingBounded || pendingAllSettled || pendingAll || pendingAny || pendingRace || intrinsicAny || intrinsicAllSettled || intrinsicRace || intrinsicAll || intrinsicFinally || adopting || boundedChain || intrinsicChain || intrinsicBranch || intrinsicThen || intrinsicPromise || unifiedTwo || sequential || structuralTwo || envelope?.format === linkedStructuralSccFormat
   const chord = asyncOpen || structural || figureEight || twoChords || two || envelope?.format === linkedChordFormat
   assert(shape(envelope, jsonHostProfile || usesNamespaceJson ? 'entry,format,host,modules' : 'entry,format,modules') &&
-    (jsonHostProfile || envelope.format === linkedEnvelopeFormat || intrinsicSiblings || chord || syncOpen || caughtImport || joinedImport || branchImports || logicalMeta || dynamicBlocked || defaultCallable || namespaceExports) &&
+    (jsonHostProfile || envelope.format === linkedEnvelopeFormat || ownedRecords || intrinsicSiblings || chord || syncOpen || caughtImport || joinedImport || branchImports || logicalMeta || dynamicBlocked || defaultCallable || namespaceExports) &&
     moduleId(envelope.entry) && bounded(envelope.modules, 16) && envelope.modules.length, 'Invalid linked envelope')
   let jsonHost
   if (jsonHostProfile) {
@@ -202,7 +206,7 @@ function admit(envelope) {
     modules.set(m.url, { m, own })
     for (const pair of m.cells) {
       assert(tuple(pair, 2) && typeof pair[0] === 'string' && pair[0].startsWith(m.url + ':') &&
-        (name(pair[0].slice(m.url.length + 1)) || pair[0] === m.url + ':default') &&
+        (bindingName(pair[0].slice(m.url.length + 1)) || pair[0] === m.url + ':default') &&
         typeof pair[1] === 'boolean' && !cells.has(pair[0]), 'Invalid cell identity')
       const [id, mutable] = pair
       own.add(id)
@@ -250,6 +254,13 @@ function admit(envelope) {
       cell.parameterizedClosure = Boolean(asyncFactory && Array.isArray(asyncFactory[2][2]))
       cell.stagedClosure = Boolean(asyncFactory && ['retained-reply-call', 'iteration-retained-call', 'iteration-pair-call', 'iteration-batch-call', 'iteration-shared-call', 'staged-local-program', 'branch-local-program', 'join-branch-local-program', 'loop-local-program', 'loop-finally-program', 'cleanup-local-program', 'return-cleanup-program', 'catch-return-program', 'catch-finally-program', 'nested-handler-program', 'nested-finally-program'].includes(asyncFactory[2][2]?.[0]))
       cell.replyClosure = Boolean(asyncFactory && ['nested-reply-call', 'retained-reply-call', 'iteration-retained-call', 'iteration-pair-call', 'iteration-batch-call', 'iteration-shared-call', 'argument-reply', 'numeric-expression', 'local-program', 'suspended-local-program', 'staged-local-program', 'branch-local-program', 'join-branch-local-program', 'loop-local-program', 'loop-finally-program', 'cleanup-local-program', 'return-cleanup-program', 'catch-return-program', 'catch-finally-program', 'nested-handler-program', 'nested-finally-program'].includes(asyncFactory[2][2]?.[0]))
+    }
+    if (ownedRecords) for (const op of m.steps) {
+      if (op?.[0] !== 'owned-record-def') continue
+      const cell = own.has(op[1]) && cells.get(op[1])
+      assert(tuple(op, 3) && cell && !cell.ownedRecord && ['empty', 'var'].includes(op[2]) &&
+        cell.mutable === (op[2] === 'var'), 'Invalid linked owned record declaration')
+      cell.ownedRecord = op[2]
     }
     assert(ordered(m.cells, ([id]) => id), 'Noncanonical cells')
   }
@@ -396,7 +407,7 @@ function admit(envelope) {
   let pauses = 0, imports = 0, namespaceCalls = 0
   const namespaceReads = [], callableRoutes = []
   let namespaceKeysUsed = false
-  const exported = (s) => unicode ? unicodeExportName(s) : quoted ? quotedExportName(s) : s === 'default' || name(s)
+  const exported = (s) => ownedRecords ? ownedRecordName(s) : unicode ? unicodeExportName(s) : quoted ? quotedExportName(s) : s === 'default' || name(s)
   const namespaceRef = (value) => tuple(value, 2) && value[0] === 'namespace' && moduleId(value[1])
   // Re-resolve a bounded source route against the admitted namespace tables.
   // An object is a reference to one module record, never a serialized object.
@@ -431,7 +442,7 @@ function admit(envelope) {
       }
     }
     pairs(m.exports, exported, false)
-    pairs(m.aliases, name, true)
+    pairs(m.aliases, bindingName, true)
     assert(ordered(m.namespaces, ([n]) => n), 'Noncanonical namespace table')
     for (const ns of m.namespaces) {
       assert(tuple(ns, 2) && name(ns[0]) && moduleId(ns[1]) && graph.has(ns[1]), 'Invalid linked namespace')
@@ -469,6 +480,12 @@ function admit(envelope) {
     if (namespaceJson) assert(namespaceJson.aliases(url).every((alias) => !declared.has(alias)),
       'JSON binding collides with linked source text')
     const validateValue = (v, instruction) => {
+      if (ownedRecords && v?.[0] === 'owned-property') {
+        assert(tuple(v, 3) && visible.has(v[1]) && cells.get(v[1]).ownedRecord && ownedRecordKey(v[2]),
+          'Invalid linked owned scalar projection')
+        return
+      }
+      if (ownedRecords && validOwnedScalarLiteral(v)) return
       if (namespaceGraph && v?.[0] === 'closure-identical') {
         assert(tuple(v, 3) && v.slice(1).every((id) => visible.has(id) && cells.get(id)?.factory === 'factory-call'),
           'Expected two visible linked closures for identity comparison')
@@ -524,7 +541,7 @@ function admit(envelope) {
         assert(deferred.has(v[1]) && deferred.has(v[2]), 'Invalid deferred namespace identity')
         return
       }
-      assert(tuple(v, 2) && ((v[0] === 'cell' && visible.has(v[1]) && !cells.get(v[1]).callable) ||
+      assert(tuple(v, 2) && ((v[0] === 'cell' && visible.has(v[1]) && !cells.get(v[1]).callable && !cells.get(v[1]).ownedRecord) ||
         (v[0] === 'boolean' && typeof v[1] === 'boolean') ||
         (v[0] === 'number' && Number.isInteger(v[1]) && v[1] >= 0 && v[1] <= 9999)), 'Invalid linked operand')
     }
@@ -534,10 +551,23 @@ function admit(envelope) {
         label !== 'observe'), 'Invalid linked pending group bindings')
       pendingSites.push(...groups.map((group) => ({ ...group, owner: url })))
     }
-    const initialization = new Set()
+    const initialization = new Set(), readyOwned = new Set()
     for (const [instruction, op] of m.steps.entries()) {
       assert(Array.isArray(op), 'Unsupported linked instruction')
       const [tag, dest, src] = op
+      if (ownedRecords && tag === 'owned-record-def') {
+        assert(!initialization.has(dest), 'Duplicate linked owned record declaration')
+        initialization.add(dest)
+        if (src === 'empty') readyOwned.add(dest)
+        continue
+      }
+      if (ownedRecords && tag === 'owned-record-iife') {
+        assert(tuple(op, 4) && own.has(dest) && cells.get(dest).ownedRecord && initialization.has(dest) &&
+          (src === 'existing' && readyOwned.has(dest) || src === 'ensure' && cells.get(dest).ownedRecord === 'var') && validOwnedProgram(op[3]),
+        'Invalid linked owned lexical record call')
+        readyOwned.add(dest)
+        continue
+      }
       if (tag === 'deferred-import' || tag === 'deferred-import-catch' || tag === 'deferred-import-join') continue // Validated in full before evaluation.
       if (tag === 'hoist-default-callable' || tag === 'eval-default-callable') {
         assert(defaultCallable && own.has(dest) && cells.get(dest).callable === tag && !initialization.has(dest),
@@ -653,7 +683,7 @@ function admit(envelope) {
           assert(logicalMeta && tuple(dest, 1), 'Invalid linked import.meta observation')
         } else validateValue(dest, instruction)
       } else {
-        assert(tuple(op, 3) && own.has(dest) && !cells.get(dest).callable, 'Write outside defining module')
+        assert(tuple(op, 3) && own.has(dest) && !cells.get(dest).callable && !cells.get(dest).ownedRecord, 'Write outside defining module')
         if (tag === 'init') {
           assert(!initialization.has(dest), 'Duplicate linked initialization')
           initialization.add(dest)
@@ -844,6 +874,9 @@ function admit(envelope) {
         !owners.some((other) => other !== owner && lineage(owner).has(other))),
     'Expected two independent reachable importers of one pending target')
   }
+  if (ownedRecords) assert(!root && !imports && !pauses && [...modules.values()].every(({ m }) =>
+    m.namespaces.length === 0 && m.steps.every(([op]) => ['owned-record-def', 'owned-record-iife', 'init', 'write', 'observe'].includes(op))),
+    'Owned record module profile is synchronous and private')
   if (logicalMeta) assert(!root && !imports && !pauses, 'Logical import.meta requires a synchronous DAG')
   if (joinedImport) assert(joinTarget && imports === 2 && pauses === 1 && pausedModules.has(joinTarget),
     'Joined imports require one owned modeled await in the bundle target')
@@ -939,7 +972,7 @@ function capabilityFor(format, { imports, pauses, sccSize, namespaceJson, namesp
   if (format === linkedNamespaceGraphFormat && (namespaceJson || namespaceCallableUsed)) {
     return format + (namespaceOrdinaryLocalCaptureRecoveryUsed ? '+bounded-local-capture-recovery' : '') + (namespaceOrdinaryLocalCaptureTdzUsed ? '+bounded-local-capture-tdz' : '') + (namespaceOrdinaryLocalFunctionLiveUsed ? '+bounded-local-function-live' : '') + (namespaceOrdinaryLocalFunctionHoistUsed ? '+bounded-local-function-hoist' : '') + (namespaceOrdinaryDeclarationObservationUsed ? '+bounded-declaration-observation' : '') + (namespaceOrdinaryIterationCapturesUsed ? '+bounded-iteration-captures' : '') + (namespaceOrdinaryNestedLabelsUsed ? '+bounded-nested-labels' : '') + (namespaceOrdinaryLoopTargetsUsed ? '+bounded-loop-targets' : '') + (namespaceOrdinaryForLabelUsed ? '+bounded-for-label' : '') + (namespaceOrdinarySwitchLabelUsed ? '+bounded-switch-label' : '') + (namespaceOrdinarySwitchShadowUsed ? '+bounded-switch-case-shadow' : '') + (namespaceOrdinarySwitchScopeUsed ? '+bounded-switch-case-scope' : '') + (namespaceOrdinarySwitchTestsUsed ? '+bounded-switch-tests' : '') + (namespaceOrdinarySwitchUsed ? '+bounded-ordinary-switch' : '') + (namespaceOrdinaryDoWhileUsed ? '+bounded-ordinary-do-while' : '') + (namespaceOrdinaryWhileUsed ? '+bounded-ordinary-while' : '') + (namespaceOrdinaryLoopControlUsed ? '+bounded-ordinary-loop-control' : '') + (namespaceOrdinaryForUsed ? '+bounded-ordinary-for' : '') + (namespaceOrdinaryStrictTupleUsed ? '+bounded-strict-default-arguments' : '') + (namespaceOrdinaryRestSpreadUsed ? '+bounded-rest-spread' : '') + (namespaceOrdinaryStrictArgumentsUsed ? '+bounded-strict-arguments' : '') + (namespaceOrdinaryRestIndexUsed ? '+bounded-rest-index' : '') + (namespaceOrdinaryRestUsed ? '+bounded-rest-count' : '') + (namespaceOrdinaryBigIntUsed ? '+bounded-bigint-result' : '') + (namespaceOrdinaryUndefinedUsed ? '+bounded-undefined-result' : '') + (namespaceOrdinaryStringResultUsed ? '+bounded-string-result' : '') + (namespaceOrdinaryTypedCallerUsed ? '+bounded-typed-call' : '') + (namespaceOrdinaryScalarResultUsed ? '+bounded-typed-result' : '') + (namespaceOrdinaryNullableUsed ? '+bounded-nullable-default' : '') + (namespaceOrdinaryParameterTdzUsed ? '+bounded-parameter-tdz' : '') + (namespaceOrdinaryDefaultUsed ? '+bounded-parameter-default' : '') + (namespaceOrdinaryTupleUsed ? '+bounded-tuple-call' : '') + (namespaceOrdinaryRethrowUsed ? '+bounded-source-rethrow' : '') + (namespaceOrdinaryNormalFinallyUsed ? '+bounded-normal-finally' : '') + (namespaceOrdinaryFinallyUsed ? '+bounded-sync-finally' : '') + (namespaceOrdinaryUnwindUsed ? '+bounded-call-unwind' : '') + (namespaceOrdinaryNumberCatchUsed ? '+bounded-caught-number' : '') + (namespaceOrdinaryConstCatchUsed ? '+bounded-caught-const-write' : '') + (namespaceOrdinaryTdzCatchUsed ? '+bounded-caught-tdz' : '') + (namespaceOrdinaryShadowUsed ? '+bounded-lexical-shadow' : '') + (namespaceOrdinaryLocalWriteUsed ? '+bounded-local-write' : '') + (namespaceOrdinaryLocalUsed ? '+bounded-lexical-binding' : '') + (namespaceOrdinaryExpressionUsed ? '+bounded-expression-tree' : '') + (namespaceOrdinaryChoiceUsed ? '+bounded-call-choice' : '') + (namespaceOrdinaryPairUsed ? '+bounded-paired-calls' : '') + (namespaceOrdinaryDagUsed ? '+bounded-ordinary-dag' : '') + (namespaceCallObservationsUsed ? '+call-observations' : '') + (namespaceOrdinaryUsed ? '+bounded-ordinary-call' : '') + (namespaceRecursionUsed ? '+bounded-recursion' : '') + (namespaceNestedReplyUsed ? '+nested-reply-call' : '') + (namespaceClosureChoiceUsed ? '+owned-closure-choice' : '') + (namespaceJson ? '+closed-json' : '') + (namespaceMutableFactoryUsed ? '+mutable-parameter-factory' + (pauses ? '+capture-checkpoint' : '') + (namespaceAsyncClosureUsed ? '+async-closure' + (parallelAsyncClosures ? '+parallel-owned' : '') + (namespaceClosureArgumentUsed ? '+scalar-call-frame' : '') + (scalarReplyOwners.size ? '+scalar-fixture-reply' : '') + (namespaceExpressionUsed ? '+numeric-expression' : '') + (namespaceConditionalUsed ? '+conditional-expression' : '') + (namespaceLocalProgramUsed ? '+scoped-local-program' : '') + (namespaceSuspendedLocalUsed ? '+retained-local' : '') + (stagedClosure ? '+sequential-closure' + (stagedClosure.catcher ? '+owned-catch' + (stagedClosure.nestedHandlers ? '+nested-handlers' + (stagedClosure.nestedFinally ? '+outer-finally' : '') : stagedClosure.handledFinally ? '+owned-finally-join' : '') : stagedClosure.cleanup ? '+owned-finally' + (stagedClosure.cleanupReturn ? '+pending-return' : '') + (stagedClosure.sourceThrows ? '+source-throw' : '') : stagedClosure.loop ? '+bounded-loop' + (stagedClosure.loopFinally ? '+loop-finally' + (stagedClosure.continuation.loopTarget !== undefined ? '+owned-loop-label' + (stagedClosure.continuation.outerLoop ? '+outer-loop-target' : '') : '') : stagedClosure.controlled ? '+loop-control' : '') : stagedClosure.retainedCallable ? stagedClosure.iterationPair ? stagedClosure.continuation.family === 'iteration-shared-call' ? '+owned-shared-iteration-cell' : stagedClosure.continuation.family === 'iteration-batch-call' ? '+owned-iteration-batch' : '+owned-iteration-pair' : stagedClosure.iterationCallable ? '+owned-iteration-callable' : '+retained-reply-call' : stagedClosure.joins ? '+site-join' : stagedClosure.stages > 2 ? '+three-stages' : '') + (stagedClosure.branch ? '+guarded-await' : '') : '') : '') : namespaceFactoryUsed ? '+parameter-factory' : namespaceCaptureUsed ? '+lexical-callable' : namespaceCallableUsed ? '+literal-callable' : '')
   }
-  if (format === linkedNamespaceGraphFormat || format === linkedNamespaceAsyncFormat || format === linkedNamespaceCallableFormat || format === linkedUnicodeNamespaceExportsFormat || format === linkedQuotedNamespaceExportsFormat || format === linkedNamespaceExportsFormat || format === linkedDefaultCallableFormat || format === linkedDynamicBlockedFormat || format === linkedJsonHostFormat || format === linkedImportMetaFormat || format === linkedDynamicBranchFormat || format === linkedDynamicJoinFormat || format === linkedDynamicCatchFormat || format === linkedSyncOpenFormat || Object.hasOwn(chordModes, format)) return format
+  if (format === linkedOwnedRecordFormat || format === linkedNamespaceGraphFormat || format === linkedNamespaceAsyncFormat || format === linkedNamespaceCallableFormat || format === linkedUnicodeNamespaceExportsFormat || format === linkedQuotedNamespaceExportsFormat || format === linkedNamespaceExportsFormat || format === linkedDefaultCallableFormat || format === linkedDynamicBlockedFormat || format === linkedJsonHostFormat || format === linkedImportMetaFormat || format === linkedDynamicBranchFormat || format === linkedDynamicJoinFormat || format === linkedDynamicCatchFormat || format === linkedSyncOpenFormat || Object.hasOwn(chordModes, format)) return format
   if (sccSize >= 4) return linkedEnvelopeBoundedRingCapability
   if (sccSize === 3) return linkedEnvelopeRingCapability
   if (sccSize === 2) return linkedEnvelopePairedCapability
@@ -1012,13 +1045,13 @@ export function createLinkedModuleStepper(envelope, options = undefined) {
     assert(shape(options, namespaceAwaitOwners ? 'exportRead,' + replyKey : 'exportRead') &&
       shape(options.exportRead, 'cell,export,module,type'), 'Invalid export read descriptor')
     const spec = options.exportRead
-    assert(moduleId(spec.module) && ([linkedUnicodeNamespaceExportsFormat, linkedNamespaceGraphFormat].includes(envelope.format) ? unicodeExportName(spec.export) : [linkedQuotedNamespaceExportsFormat, linkedNamespaceAsyncFormat].includes(envelope.format) ? quotedExportName(spec.export) : spec.export === 'default' || name(spec.export)) &&
+    assert(moduleId(spec.module) && (envelope.format === linkedOwnedRecordFormat ? ownedRecordName(spec.export) : [linkedUnicodeNamespaceExportsFormat, linkedNamespaceGraphFormat].includes(envelope.format) ? unicodeExportName(spec.export) : [linkedQuotedNamespaceExportsFormat, linkedNamespaceAsyncFormat].includes(envelope.format) ? quotedExportName(spec.export) : spec.export === 'default' || name(spec.export)) &&
       typeof spec.cell === 'string' && (spec.type === 'number' || spec.type === 'boolean' || ['null', 'string', 'undefined', 'bigint'].includes(spec.type) &&
         [...cells.values()].some(cell => cell.ordinaryResult === spec.type)), 'Invalid export read descriptor')
     assert(scope.has(spec.module), 'Export read module outside entry scope')
     const binding = modules.get(spec.module).m.exports.find(([n]) => n === spec.export)
     assert(binding, 'Export missing or unresolved')
-    assert(binding[1] === spec.cell && !cells.get(spec.cell).callable, 'Export read cell provenance mismatch')
+    assert(binding[1] === spec.cell && !cells.get(spec.cell).callable && !cells.get(spec.cell).ownedRecord, 'Export read cell provenance mismatch')
     exportRead = { module: spec.module, export: spec.export, cell: spec.cell, type: spec.type }
   }
   const synchronousThrows = new WeakSet()
@@ -1123,6 +1156,10 @@ export function createLinkedModuleStepper(envelope, options = undefined) {
       }
     }
   }
+  const ownedHeap = createOwnedRecordHeap()
+  if (envelope.format === linkedOwnedRecordFormat) for (const [id, cell] of cells) {
+    if (cell.ownedRecord === 'var' && scope.has(id.split(':')[0])) cell.ready = true
+  }
   const asyncFrames = new Map()
   const trace = [], signals = [], namespaces = new Map(), namespaceTargets = new Map(),
     states = new Map(), pending = [{ kind: 'start', url: entry }], waits = new Map()
@@ -1173,6 +1210,8 @@ export function createLinkedModuleStepper(envelope, options = undefined) {
     return value
   }
   const evalOperand = (url, [kind, value, property]) => {
+    if (kind === 'owned-string') return value
+    if (kind === 'owned-property') return ownedHeap.read(read(value), property)
     if (kind === 'namespace-keys') {
       const [, target] = namespaceRoute(url, [value])
       const object = namespaceObject(target)
@@ -1294,9 +1333,20 @@ export function createLinkedModuleStepper(envelope, options = undefined) {
             else start(src)
           }
           return
+        } else if (tag === 'owned-record-def') {
+          const cell = cells.get(dest)
+          if (src === 'empty') { cell.ready = true; cell.value = ownedHeap.make() }
+        } else if (tag === 'owned-record-iife') {
+          const cell = cells.get(dest)
+          if (src === 'ensure' && cell.value === undefined) cell.value = ownedHeap.make()
+          const body = m.steps[state.pc - 1][3]
+          ownedHeap.execute(read(dest), body, value => {
+            trace.push([url, value === undefined ? scalar(value) : value])
+            signals.push({ kind: 'observe', module: url, value: scalar(value) })
+          }, (key, value) => signals.push({ kind: 'owned-record-write', module: url, cell: dest, key, value: scalar(value) }))
         } else if (tag === 'observe') {
           const value = evalOperand(url, dest)
-          trace.push([url, value === undefined && namespaceOrdinaryUndefinedUsed || typeof value === 'bigint' && namespaceOrdinaryBigIntUsed ? scalar(value) : value])
+          trace.push([url, value === undefined && (namespaceOrdinaryUndefinedUsed || envelope.format === linkedOwnedRecordFormat) || typeof value === 'bigint' && namespaceOrdinaryBigIntUsed ? scalar(value) : value])
           signals.push({ kind: 'observe', module: url, value: scalar(value) })
         }
         else {
@@ -1314,6 +1364,7 @@ export function createLinkedModuleStepper(envelope, options = undefined) {
         phase(url, error.reason === 'reference' ? 'ReferenceError' : 'SourceThrow')
         return
       }
+      if (envelope.format === linkedOwnedRecordFormat && error instanceof TypeError && ['Invalid owned record reference', 'Invalid owned record key'].includes(error.message)) { phase(url, 'SourceThrow'); return }
       if (!(error instanceof ReferenceError) || error.message !== 'TDZ') throw error
       phase(url, 'ReferenceError')
     }
@@ -1393,7 +1444,7 @@ export function createLinkedModuleStepper(envelope, options = undefined) {
           !['ok', 'ReferenceError', 'FixtureRejection', 'SourceThrow', 'ModuleNotFound'].includes(states.get(dep).phase)).length,
       })),
       cells: [...cells].map(([id, cell]) => ({ id, mutable: cell.mutable,
-        contents: cell.ready ? (cell.callable ? { kind: 'default-callable' } : scalar(cell.value)) : { kind: 'uninitialized' } })),
+        contents: cell.ready ? (cell.callable ? { kind: 'default-callable' } : ownedHeap.isHandle(cell.value) ? { kind: 'owned-record', fields: ownedHeap.inspect(cell.value) } : scalar(cell.value)) : { kind: 'uninitialized' } })),
       namespaces: [...namespaceTargets].map(([alias, module]) => ({ alias, module })),
       ...(envelope.format === linkedDynamicCatchFormat ? {
         caughtImports: [...caughtTargets].map(([alias, record]) => ({ alias, ...record })),
