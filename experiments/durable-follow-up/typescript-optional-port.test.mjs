@@ -1038,3 +1038,68 @@ test('typed exact scalar reply v3 preserves special Number truthiness, equality 
     }), /Outside/)
   }, ['portable-array-cursor.mjs', 'portable-special-number.mjs'])
 })
+
+test('one typed scalar v4 function per operator preserves BigInt tags without numeric coercion', async () => {
+  await withBackend('324450020e28edb5301299fc172b866da2635e2e', async ({
+    lowerPause, exactValueReplyFormat, startSteppedPauseFunction, resumeSteppedPauseFunction,
+  }) => {
+    const options = { functionPort: true, settledAwait: true }
+    const emit = body => {
+      const { entry, javascript } = clone(emitTypeScriptModuleArtifact({
+        ...fixture, './types.ts': 'export type Value = bigint | number | boolean | null;',
+        './entry.ts': `
+          import type { Value } from "./types.js";
+          declare function observe(value: Value): void;
+          declare function pause(label: "tail"): Promise<number>;
+          declare function pauseBigIntValue(label: "a" | "b"): Promise<Value>;
+          declare function pauseExactValue(label: "a"): Promise<Value>;
+          export async function run(cell: Value): Promise<Value> { ${body} }`,
+      }).moduleArtifact)
+      assert.deepEqual(Object.keys(javascript), ['./entry.js'])
+      assert.doesNotMatch(javascript[entry], /import|declare|: Value|Promise</)
+      return javascript[entry]
+    }
+    const format = 'portable-scalar-reply/4'
+    const tag = value => ({ kind: 'bigint', value })
+    const encode = value => typeof value === 'bigint' ? tag(String(value)) : value
+    const cases = [0n, 9007199254740992n, 9007199254740993n, -9007199254740993n, 0, false, null]
+    for (const op of ['||', '&&', '??', '===']) {
+      const expr = `(await pauseBigIntValue("a")) ${op} (await pauseBigIntValue("b"))`
+      const js = emit(`try { cell = ${expr}; await pause("tail"); return cell; } finally { observe(cell); }`)
+      assert.ok(js.includes(expr))
+      const plan = clone(lowerPause(js, options))
+      for (const lhs of cases) for (const rhs of cases) {
+        const native = [], actual = []
+        const pause = async label => { native.push(label); return label === 'a' ? lhs : rhs }
+        const expected = op === '||' ? (await pause('a')) || (await pause('b'))
+          : op === '&&' ? (await pause('a')) && (await pause('b'))
+            : op === '??' ? (await pause('a')) ?? (await pause('b')) : (await pause('a')) === (await pause('b'))
+        const send = (edge, value) => {
+          assert.equal(edge.replyFormat, format)
+          actual.push(edge.label)
+          return resumeSteppedPauseFunction(plan, clone(edge.checkpoint), {
+            format, kind: 'resolve', step: edge.step, type: value === null ? 'null' : typeof value, value: encode(value),
+          })
+        }
+        let edge = send(startSteppedPauseFunction(plan, 0), lhs)
+        if (edge.label === 'b') edge = send(edge, rhs)
+        assert.equal(edge.label, 'tail')
+        assert.deepEqual(actual, native)
+        const end = resumeSteppedPauseFunction(plan, clone(edge.checkpoint), { kind: 'resolve', step: edge.step, value: 0 })
+        assert.deepEqual(end, { result: { kind: 'return', value: encode(expected) }, observations: [encode(expected)] })
+      }
+    }
+    const legacy = lowerPause(emit('return await pauseExactValue("a");'), options)
+    const old = startSteppedPauseFunction(legacy, 0)
+    assert.throws(() => resumeSteppedPauseFunction(legacy, clone(old.checkpoint), {
+      format: exactValueReplyFormat, kind: 'resolve', step: old.step, type: 'bigint', value: tag('0'),
+    }), /Outside/)
+    const identity = lowerPause(emit('return await pauseBigIntValue("a");'), options)
+    const first = startSteppedPauseFunction(identity, 0)
+    for (const value of [0n, 0, tag('-0'), tag('01'), tag('1e2')]) {
+      assert.throws(() => resumeSteppedPauseFunction(identity, clone(first.checkpoint), {
+        format, kind: 'resolve', step: first.step, type: 'bigint', value,
+      }), /Outside/)
+    }
+  }, ['portable-array-cursor.mjs', 'portable-special-number.mjs', 'portable-scalar-identity.mjs'])
+})
