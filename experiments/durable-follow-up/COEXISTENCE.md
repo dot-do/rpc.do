@@ -2366,3 +2366,7 @@ Exact `0f981dd1bd4a702f03c32451ab4bd2e071a4f2bb` preserves the member's owned re
 ### Saved member before same-slot argument side effects
 
 Exact `9c74e56e9f826f9a79c3667f61e0d1aa4eea8bec` preserves the original member value and owned receiver before evaluating ordered arguments. The first call uses the old target despite same-slot installation in an argument; the next call selects the new target. A scalar-equal fixture still distinguishes target identity in the internal journal. The native noncallable control confirms the argument installation happens before TypeError, while the actual wire publishes no failed export. Forged receiver/argument operands, caller overrides, stale target evidence and foreign replay are refused. The previous /6 artifact stays byte-identical in the mixed Cap’n Web batch.
+
+### Abrupt argument in the shared MemberCall reducer
+
+Exact `442cd493d4e5fcb41965a17fc0fd73a8bb13192b` preserves the first argument's same-slot installation after a later argument throws during property read. Native and actual wire observe [7] and TypeError; no callable frame is entered and no export initializes, even though the saved target was callable. A separate direct reducer probe asserts that an operand after the abrupt one is never visited and that IsCallable/invoke are skipped. Earlier /6 and /7 successful artifacts, terminal values and serialized replay evidence remain byte-identical in the same local Cap’n Web batch. Changed completion origin or foreign replay and caller argument-stage injection are refused. No transport command is added.

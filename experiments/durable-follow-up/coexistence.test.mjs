@@ -21765,3 +21765,104 @@ test('owned /7 captures member value before same-slot argument effects over mixe
     assert.deepEqual(inspect,[])
   }finally{globalThis.fetch=savedFetch}
 })
+
+test('shared MemberCall aborts before invocation after a later owned argument throws on wire',async()=>{
+  const {compileStaticGraph:compile}=await load('member-abrupt-wire/static-esm-graph.mjs')
+  const reader=await load('member-abrupt-wire/linked-module-envelope.mjs')
+  const {reduceOwnedMemberCall,ownedExpressionValue,ownedMemberError}=await load('member-abrupt-wire/owned-member-call.mjs')
+  const entry='./entry.mjs',dir='member-abrupt-wire/lexical-callable-fixtures/owned-record'
+  const port={exportRead:{module:entry,export:'latest',cell:entry+':latest',type:'number'}}
+  const make=(text,ownedRecords)=>reader.lowerLinkedModuleEnvelope(compile({[entry]:text},entry,{ownedRecords}))
+  const collect=(runtime,envelope)=>{
+    const machine=runtime.createLinkedModuleStepper(envelope,port),prefix=[]
+    for(let step;(step=machine.step());)prefix.push(step)
+    return {outcome:machine.result(),witness:{format:runtime.linkedReplayWitnessFormat,envelope,prefix:copy(prefix)}}
+  }
+  const source=readFileSync(resolve(root,dir,'reference-arguments/abrupt.mjs'),'utf8')
+  const plan=make(source,'reference-arguments'),diagnostic=collect(reader,plan)
+  const signals=diagnostic.witness.prefix.flatMap(record=>record.signals)
+  const phases=signals.filter(signal=>['owned-member-reference','owned-argument-install','owned-method-throw',
+    'owned-ordinary-frame','owned-argument-read'].includes(signal.kind))
+  assert.deepEqual(phases.map(signal=>signal.kind),['owned-member-reference','owned-argument-install','owned-method-throw'])
+  assert.notEqual(phases[0].target,phases[1].target)
+  assert.notEqual(phases[0].target,null)
+  assert.equal(phases[0].receiver,phases[1].receiver)
+  assert.deepEqual(phases[2].completion,{kind:'throw',error:'TypeError',reason:'Cannot read properties of undefined',origin:'argument-GetValue'})
+  assert.equal(diagnostic.outcome.output,undefined)
+  assert.equal(diagnostic.witness.prefix.at(-1).after.cells.find(cell=>cell.id===port.exportRead.cell).contents.kind,'uninitialized')
+  // The bounded wire fixture has two arguments; this separate unit probe
+  // demonstrates the shared reduction skips any later argument transition.
+  const steps=[]
+  const failed=reduceOwnedMemberCall({
+    reference(){steps.push('GetValue');return ownedExpressionValue({receiver:{},target:{}})},
+    argument(index){steps.push(index);if(index===0)return ownedExpressionValue(1);return ownedMemberError('missing','argument-GetValue')},
+    isCallable(){assert.fail('abrupt operand reached IsCallable')},invoke(){assert.fail('abrupt operand entered callable')},
+  },[0,1,2])
+  assert.deepEqual(steps,['GetValue',0,1])
+  assert.deepEqual(failed,ownedMemberError('missing','argument-GetValue'))
+  const lanes=new Map([['abrupt',{plan,diagnostic}]])
+  for(const [name,path,file,profile] of [
+    ['prior6','owned-method-wire','method/success.mjs','method'],
+    ['prior7','owned-reference-args-wire','reference-arguments/distinct.mjs','reference-arguments'],
+    ['prior7-equal','owned-reference-args-wire','reference-arguments/equal.mjs','reference-arguments'],
+  ]){
+    const {compileStaticGraph:previous}=await load(path+'/static-esm-graph.mjs')
+    const prior=await load(path+'/linked-module-envelope.mjs')
+    const source=readFileSync(resolve(root,path,'lexical-callable-fixtures/owned-record',file),'utf8')
+    const newPlan=make(source,profile),old=prior.lowerLinkedModuleEnvelope(previous({[entry]:source},entry,{ownedRecords:profile}))
+    const current=collect(reader,newPlan),before=collect(prior,old)
+    assert.equal(JSON.stringify(newPlan),JSON.stringify(old))
+    assert.deepEqual(current.outcome,before.outcome)
+    assert.equal(JSON.stringify(current.witness),JSON.stringify(before.witness))
+    lanes.set(name,{plan:newPlan,diagnostic:current})
+  }
+  const {execFileSync}=await import('node:child_process')
+  const expected=JSON.parse(execFileSync('node',['--max-old-space-size=32',resolve(root,dir,'native/member-abrupt.mjs')],
+    {timeout:2000,maxBuffer:8192,env:{PATH:process.env.PATH}}))
+  assert.deepEqual(expected,{trace:[7],error:'TypeError'})
+  assert.deepEqual({trace:diagnostic.outcome.trace.map(([,value])=>value),error:phases[2].error},expected)
+  assert.deepEqual(reader.replayLinkedModulePrefix(plan,diagnostic.witness,port).result,diagnostic.outcome)
+  const changed=copy(diagnostic.witness)
+  changed.prefix.flatMap(record=>record.signals).find(signal=>signal.kind==='owned-method-throw').completion.origin='IsCallable'
+  const asRequest=envelope=>({envelope,descriptor:reader.describeLinkedModuleCapability(envelope)})
+  const ran=[],published=[],verified=[]
+  function bind(owner,request){
+    const lane=lanes.get(owner)
+    assert(lane,'unknown member call owner')
+    assert.deepEqual(request,asRequest(lane.plan),'wrong registered member call artifact')
+    return lane
+  }
+  class Endpoint extends RpcTarget{
+    run(owner,request,options,...extra){
+      bind(owner,request)
+      assert.equal(extra.length,0,'no caller member stage or arguments')
+      assert.deepEqual(options,port,'no caller member stage or arguments')
+      const result=reader.runLinkedModuleDispatch(request,options)
+      ran.push(owner)
+      if(result.output)published.push(owner)
+      return result
+    }
+    review(owner,request,witness){
+      bind(owner,request)
+      const outcome=reader.replayLinkedModulePrefix(request.envelope,witness,port).result
+      verified.push(owner)
+      return outcome.status
+    }
+  }
+  const saved=globalThis.fetch,endpoint=new Endpoint();let requests=0
+  globalThis.fetch=(url,init)=>{requests++;return newHttpBatchRpcResponse(new Request(url,init),endpoint)}
+  try{
+    const rpc=RPC(http('https://fixture.invalid/member-abrupt-shared'))
+    const jobs=[...lanes].map(([name,lane])=>rpc.run(name,asRequest(lane.plan),port))
+    const rejects=[
+      assert.rejects(async()=>rpc.run('abrupt',asRequest(plan),port,{kind:'normal',value:3}),/no caller member stage/),
+      assert.rejects(async()=>rpc.review('abrupt',asRequest(plan),changed),/prefix mismatch/),
+      assert.rejects(async()=>rpc.review('prior7',asRequest(lanes.get('prior7').plan),diagnostic.witness),/envelope mismatch/)]
+    const [outcomes]=await Promise.all([Promise.all(jobs),Promise.all(rejects)])
+    assert.equal(requests,1)
+    assert.deepEqual(copy(outcomes),[...lanes.values()].map(lane=>lane.diagnostic.outcome))
+    assert.deepEqual(ran,[...lanes.keys()])
+    assert.deepEqual(published,['prior6','prior7','prior7-equal'])
+    assert.deepEqual(verified,[])
+  }finally{globalThis.fetch=saved}
+})
