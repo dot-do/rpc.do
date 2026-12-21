@@ -2896,7 +2896,9 @@ test('pending race preserves arrival ownership across distinct Module and Functi
     const chain="await Promise."+mode+"([pause('a'),pause('b'),pause('c')])"
     return lowerPause("export async function run(cell){return "+(mode==='all'?'('+chain+')[2]':chain)+";}",{functionPort:true,settledAwait:true})
   })
+  const sequencePlan=lowerPause("export async function run(cell){try {cell = await Promise.race([pause('a'),pause('b')]); observe(cell); return cell + (await Promise.all([pause('a'),pause('b')]))[1];}finally{observe(await pause('cleanup'));}}",{functionPort:true,settledAwait:true})
   const published=[]
+  let sequence
   let drain, ownerTerminal
   const owner='fixture-audit-invocation'
   const runToEdge=(state)=>{
@@ -2910,6 +2912,19 @@ test('pending race preserves arrival ownership across distinct Module and Functi
   const spec=(inputIndex,fulfilled=true)=>({owner:'./m1.js',occurrence:1,inputIndex,fulfilled,value:inputIndex?7:42})
   class Endpoint extends RpcTarget{
     capabilities(){return [cap,anyCap,allCap,settledCap,boundedCap,'fixture-function-pending-race/1','fixture-function-pending-any/1','fixture-function-pending-all/1','fixture-function-pending-all-settled/1','fixture-terminal-race-audit/1']}
+    startSequence() {
+      assert(!sequence)
+      sequence=start(sequencePlan,0,{raceOwner:'two-groups'})
+      return copy(sequence)
+    }
+    resumeSequence(reply,witness) {
+      assert.equal(sequence?.kind,'pause')
+      const next=resume(sequencePlan,copy(witness??sequence.checkpoint),reply)
+      if(witness)assert.fail('unowned checkpoint accepted')
+      sequence=next
+      if(next.kind!=='pause')published.push(next)
+      return copy(next)
+    }
     prefix(mode, journal) {
       const original=copy(journal)
       const m=moduleReduce(mode,journal)
@@ -3225,5 +3240,38 @@ test('pending race preserves arrival ownership across distinct Module and Functi
       assert.deepEqual(edge,{result:await native,observations:[]})
     }
     assert.equal(published.length,24)
+    const first=await rpc.startSequence()
+    const firstReply={kind:'resolve',step:first.requests[1].step,value:5}
+    const second=await rpc.resumeSequence(firstReply)
+    assert.deepEqual(second.requests.map(({label})=>label),first.requests.map(({label})=>label))
+    assert.equal(new Set([...first.requests,...second.requests].map(({step})=>step)).size,4)
+    for(const req of first.requests)
+      await assert.rejects(async()=>rpc.resumeSequence({...firstReply,step:req.step}),/Outside/)
+    const remaining=await rpc.resumeSequence({kind:'resolve',step:second.requests[1].step,value:7})
+    assert.equal(remaining.checkpoint.requestRaceHistory[0].winner,firstReply.step)
+    const late={kind:'resolve',step:remaining.requests[0].step,value:4}
+    const forged=copy(remaining.checkpoint)
+    forged.requestRaceHistory[0].winner=late.step
+    await assert.rejects(async()=>rpc.resumeSequence(late,forged),/Outside/)
+    assert.equal(published.length,24)
+    const cleanup=await rpc.resumeSequence(late)
+    assert.equal(cleanup.label,'cleanup')
+    const result=await rpc.resumeSequence({kind:'resolve',step:cleanup.step,value:9})
+    const tape=[], requests=[]
+    const pause=(label)=>new Promise(resolve=>requests.push({label,resolve}))
+    const native=async()=>{
+      try { const cell=await Promise.race([pause('a'),pause('b')]);tape.push(cell)
+        return cell+(await Promise.all([pause('a'),pause('b')]))[1]
+      }finally{tape.push(await pause('cleanup'))}
+    }
+    const completion=native()
+    requests[1].resolve(5)
+    for(let n=0;requests.length<4&&n<8;n++) await Promise.resolve()
+    requests[3].resolve(7);requests[2].resolve(4)
+    for(let n=0;requests.length<5&&n<8;n++) await Promise.resolve()
+    requests[4].resolve(9)
+    assert.deepEqual(result,{result:{kind:'return',value:await completion},observations:tape})
+    assert.deepEqual(result,{result:{kind:'return',value:12},observations:[5,9]})
+    assert.equal(published.length,25)
   }finally{globalThis.fetch=saved}
 })

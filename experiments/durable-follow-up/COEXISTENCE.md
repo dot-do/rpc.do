@@ -500,3 +500,8 @@ reader were exercised with three inputs delivered [2, 0, 1]. Both preserve
 operand ordering and match native all/any outcomes. Invalid count, mode,
 index and stale replies do not publish. Older pair readers still run; the
 optional terminal race audit test remains explicitly pair-only.
+
+Two sequential Values fixture groups reuse labels but allocate distinct
+child IDs. The first result feeds the final computation (12), and stale
+child replies or a rewritten historical winner cannot publish or advance
+the owner. Module remains on the prior bounded-count pin for this test.
