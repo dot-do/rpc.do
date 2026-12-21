@@ -537,3 +537,10 @@ reference to an outer lexical cell. It calls through the existing ordinary
 dispatch once before and once after an actual write, reconstructing both
 observations by replay. The AST restricts the capture and write to that cell;
 the descriptor does not carry a callable handle. Bounds charge both calls.
+
+The capture-TDZ variant keeps the function binding and its captured lexical
+cell separate. A hoisted helper may enter before the outer cell initializes;
+its first read throws in the helper before observing a value or returning.
+That differs from a lexical function expression in TDZ, where the helper
+does not enter. The same internal dispatcher checks captured reads in both
+the initialized and uninitialized fixtures.

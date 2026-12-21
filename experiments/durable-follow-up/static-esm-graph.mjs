@@ -585,7 +585,7 @@ function lowerOrdinaryTree([op, a, b, c, d, e], map) {
   if (op === 'switch-number' || op === 'switch-number-tests') return [op, a, lowerOrdinaryTree(b, map),
     c.map(([label, rhs, breaks]) => [op === 'switch-number-tests' && label !== null ? lowerOrdinaryTree(label, map) : label,
       lowerOrdinaryTree(rhs, map), breaks])]
-  if (op === 'local-function-live') return [op, a, b, c, d, e]
+  if (op === 'local-function-live' || op === 'local-function-capture-tdz') return [op, a, b, c, d, e]
   if (op === 'local-function-hoist') return [op, a, b, c, d]
   if (op === 'declaration-observation') return [op, a, b, lowerOrdinaryTree(c, map), lowerOrdinaryTree(d, map)]
   if (op === 'iteration-captures') return [op, a, b, map(c), map(d)]
@@ -1126,11 +1126,13 @@ export function compileStaticGraph(sources, entry, { asyncDag = false, reexports
               }
               if (first && ts.isVariableStatement(first) && initializer.body.statements.length === 5 &&
                   ts.isFunctionDeclaration(initializer.body.statements[3])) {
-                const [setup, probe, update, fn, finish] = initializer.body.statements
+                const [head, next, update, fn, finish] = initializer.body.statements
                 const decl = (stmt, flag) => ts.isVariableStatement(stmt) && !stmt.modifiers?.length &&
                   stmt.declarationList.flags & flag && stmt.declarationList.declarations.length === 1 &&
                   stmt.declarationList.declarations[0]
-                const cell = decl(setup, ts.NodeFlags.Let), before = decl(probe, ts.NodeFlags.Const)
+                const captureBeforeDeclaration = Boolean(decl(head, ts.NodeFlags.Const))
+                const cell = decl(captureBeforeDeclaration ? next : head, ts.NodeFlags.Let)
+                const before = decl(captureBeforeDeclaration ? head : next, ts.NodeFlags.Const)
                 const name = cell && ts.isIdentifier(cell.name) && cell.name.text
                 const firstResult = before && ts.isIdentifier(before.name) && before.name.text
                 const helper = fn.name && ts.isIdentifier(fn.name) && fn.name.text
@@ -1160,7 +1162,7 @@ export function compileStaticGraph(sources, entry, { asyncDag = false, reexports
                   plus(valueExpr) && named(valueExpr.left, name) && ts.isNumericLiteral(valueExpr.right) &&
                   plus(returned) && named(returned.left, firstResult) && call(returned.right),
                 'Expected bounded live local function capture')
-                const descriptor = ['bounded-ordinary-expression', ['local-function-live', helper, name, value(rhs.right)[1],
+                const descriptor = ['bounded-ordinary-expression', [captureBeforeDeclaration ? 'local-function-capture-tdz' : 'local-function-live', helper, name, value(rhs.right)[1],
                   value(valueExpr.right)[1], body.length === 2]]
                 check(isBoundedExpressionBody(descriptor), 'Expected typed live local function capture')
                 bindings.push([n, false, modifiers.length !== 0])

@@ -3081,3 +3081,33 @@ test('a hoisted nested function reads the same live outer cell on either side of
   assert.throws(() => compileNamespaceSourceMapping({ ...sources, [entry]: sources[entry].replace('observe(value)', 'observe(n)') }, entry),
     /bounded live local function capture/)
 })
+
+test('a ready hoisted function enters before its captured lexical binding throws TDZ', () => {
+  const entry = './entry.mjs', files = new URL('./lexical-callable-fixtures/function-capture-tdz/', import.meta.url)
+  const sources = Object.fromEntries([entry, './side.mjs'].map(name => [name, readFileSync(new URL(name, files), 'utf8')]))
+  const paired = compileNamespaceSourceMapping(sources, entry), { envelope } = paired
+  assert.match(verifyNamespaceSourceMapping(sources, entry, paired).capability, /\+bounded-local-capture-tdz\+/)
+  const options = { exportRead: { module: entry, export: 'latest', type: 'number', cell: entry + ':latest' } }
+  const machine = createLinkedModuleStepper(envelope, options), records = []
+  for (let r; (r = machine.step());) records.push(r)
+  const result = machine.result()
+  const native = JSON.parse(execFileSync('node', ['--max-old-space-size=32',
+    fileURLToPath(new URL('native.mjs', files)), 'entry'], { timeout: 2000, maxBuffer: 8192, env: { PATH: process.env.PATH } }))
+  assert.deepEqual({ trace: result.trace.map(([, v]) => v), error: result.status }, native)
+  assert.deepEqual(native, { trace: [9], error: 'ReferenceError' })
+  assert.equal(result.output, undefined)
+  const signals = records.flatMap(r => r.signals)
+  const call = signals.find(s => s.kind === 'bounded-ordinary-call')
+  assert.deepEqual(call.events.filter(([kind, id]) => ['observe', 'initialize-local', 'set-local', 'throw-captured-reference-error'].includes(kind) ||
+      kind === 'enter' && id.endsWith('#helper')), [
+    ['enter', entry + ':f#helper', { kind: 'uninitialized-capture', binding: 'value' }],
+    ['throw-captured-reference-error', entry + ':f#helper', 'value'],
+  ])
+  assert.deepEqual(signals.find(s => s.kind === 'uncaught-synchronous-throw').completion,
+    { kind: 'throw', reason: 'reference', origin: { kind: 'captured-lexical-binding', binding: 'value' } })
+  assert.deepEqual(replayLinkedModulePrefix(envelope, { format: linkedReplayWitnessFormat, envelope,
+    prefix: JSON.parse(JSON.stringify(records)) }, options).result, result)
+  const post = { ...sources, [entry]: sources[entry].replace('  const first = helper()\n  let value = n', '  let value = n\n  const first = helper()') }
+  assert.match(requiredLinkedEnvelopeCapability(compileNamespaceSourceMapping(post, entry).envelope), /\+bounded-local-function-live\+/)
+  assert.throws(() => verifyNamespaceSourceMapping(post, entry, paired), /mismatch/i)
+})

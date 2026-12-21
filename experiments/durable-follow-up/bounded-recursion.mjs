@@ -107,7 +107,7 @@ export function isBoundedExpressionBody(b) {
     if (!Array.isArray(node) || depth > (loop ? 10 : 6) || ++count > maximum) return null
     const [op, a, c, d, e] = node
     const child = n => check(n, depth + 1, locals, tdz, caught, loop, caseScope)
-    if (op === 'local-function-live' && depth === 0 && arity === 1 && node.length === 6 &&
+    if (['local-function-live', 'local-function-capture-tdz'].includes(op) && depth === 0 && arity === 1 && node.length === 6 &&
         closureArgumentName(a) && closureArgumentName(c) && a !== c && closureNumber(d) &&
         closureNumber(e) && typeof node[5] === 'boolean') return 'number'
     if (op === 'local-function-hoist' && depth === 0 && arity === 1 && node.length === 5 &&
@@ -324,6 +324,7 @@ export const usesOrdinaryConstCatch = body => isBoundedExpressionBody(body) && h
 export const usesOrdinaryTdzCatch = body => isBoundedExpressionBody(body) && hasLocalOp(body[1], 'catch-tdz')
 export const usesOrdinaryShadow = body => isBoundedExpressionBody(body) && hasLocalOp(body[1], 'let-shadow')
 export const usesOrdinarySwitchScope = body => isBoundedExpressionBody(body) && (hasLocalOp(body[1], 'switch-case-scope') || hasLocalOp(body[1], 'switch-case-shadow'))
+export const usesOrdinaryLocalCaptureTdz = body => isBoundedExpressionBody(body) && hasLocalOp(body[1], 'local-function-capture-tdz')
 export const usesOrdinaryLocalFunctionLive = body => isBoundedExpressionBody(body) && hasLocalOp(body[1], 'local-function-live')
 export const usesOrdinaryLocalFunctionHoist = body => isBoundedExpressionBody(body) && hasLocalOp(body[1], 'local-function-hoist')
 export const usesOrdinaryDeclarationObservation = body => isBoundedExpressionBody(body) && hasLocalOp(body[1], 'declaration-observation')
@@ -404,14 +405,14 @@ export const ordinaryCallees = body => ordinaryCallSites(body).map(([id]) => id)
 export const ordinaryCallDepth = (body, earlierDepths = []) => {
   if (!isBoundedOrdinaryBody(body) || earlierDepths.length !== ordinaryCallees(body).length ||
       !earlierDepths.every(d => Number.isInteger(d) && d > 0 && d < 4)) return null
-  return 1 + Math.max((usesOrdinaryLocalFunctionLive(body) || usesOrdinaryLocalFunctionHoist(body) && body[1][1] === 'function') ? 1 : 0, ...earlierDepths)
+  return 1 + Math.max((usesOrdinaryLocalCaptureTdz(body) || usesOrdinaryLocalFunctionLive(body) || usesOrdinaryLocalFunctionHoist(body) && body[1][1] === 'function') ? 1 : 0, ...earlierDepths)
 }
 
 export function ordinaryCallBudget(body, earlierBudgets = []) {
   if (!isBoundedOrdinaryBody(body) || earlierBudgets.length !== ordinaryCallees(body).length ||
       !earlierBudgets.every(n => Number.isInteger(n) && n > 0 && n < 15)) return null
   let index = 0
-  const budget = (usesOrdinaryLocalFunctionLive(body) ? 3 : usesOrdinaryLocalFunctionHoist(body) && body[1][1] === 'function' ? 2 : 1) + ordinarySummary(normalizeOrdinaryBody(body), () => earlierBudgets[index++], Math.max)
+  const budget = (usesOrdinaryLocalFunctionLive(body) ? 3 : usesOrdinaryLocalCaptureTdz(body) || usesOrdinaryLocalFunctionHoist(body) && body[1][1] === 'function' ? 2 : 1) + ordinarySummary(normalizeOrdinaryBody(body), () => earlierBudgets[index++], Math.max)
   return budget <= 15 ? budget : null
 }
 
@@ -437,7 +438,7 @@ export function runBoundedOrdinaryCall(id, body, resolveEarlier, argument, deriv
   const matches = (value, reason) => value !== null && typeof value === 'object' &&
     completions.has(value) && value.kind === 'throw' && value.reason === reason
   let fuel = derivedBudget
-  function invoke(id, body, argument) {
+  function invoke(id, body, argument, capture) {
     const tree = normalizeOrdinaryBody(body)
     const { arity, nullable, rawRest, strictTuple, firstDefault, secondDefault } = ordinaryParameterProfile(body)
     const validArgs = rawRest ? Array.isArray(argument) && argument.length >= 1 && argument.length <= 3 &&
@@ -449,7 +450,7 @@ export function runBoundedOrdinaryCall(id, body, resolveEarlier, argument, deriv
       (Number.isSafeInteger(argument[0]) || (argument.length === 0 || argument[0] === omittedActual) && firstDefault)
     if (!fuel-- || active.has(id) || frames.length >= 4 || !tree || !validArgs) throw Error('Invalid bounded ordinary call graph')
     active.add(id)
-    events.push(['enter', id, publicActual(argument)])
+    events.push(['enter', id, capture?.cell.uninitialized ? { kind: 'uninitialized-capture', binding: capture.name } : publicActual(argument)])
     const raw = Array.isArray(argument) ? argument : Object.freeze([argument])
     const frame = { id, raw, formals: arity === 2 ? [...raw] : [raw[0]],
       actualCount: raw.length, locals: new Map(), initializingParameters: firstDefault }
@@ -503,7 +504,13 @@ export function runBoundedOrdinaryCall(id, body, resolveEarlier, argument, deriv
     }
     function evaluate([op, a, b, c, d, e]) {
       switch (op) {
-        case 'argument': return frame.formals[0]
+        case 'argument':
+          if (!capture) return frame.formals[0]
+          if (capture.cell.uninitialized) {
+            events.push(['throw-captured-reference-error', id, capture.name])
+            throw abrupt('reference', undefined, { kind: 'captured-lexical-binding', binding: capture.name })
+          }
+          return capture.cell.value
         case 'arguments-length': return frame.actualCount
         case 'arguments-has': return a < frame.actualCount
         case 'arguments-index': {
@@ -688,6 +695,7 @@ export function runBoundedOrdinaryCall(id, body, resolveEarlier, argument, deriv
           return value
         }
         case 'loop-control': return controlCompletion(a)
+        case 'local-function-capture-tdz':
         case 'local-function-live': {
           const cell = { mutable: true, uninitialized: true }
           const callable = { capture: cell, body: ['bounded-ordinary-leaf', d, ...(e ? [true] : [])] }
@@ -695,13 +703,14 @@ export function runBoundedOrdinaryCall(id, body, resolveEarlier, argument, deriv
           locals.set(b, cell)
           try {
             events.push(['instantiate-local-function', id, a])
+            const run = () => {
+              const closure = locals.get(a).callable
+              return invoke(id + '#' + a, closure.body, closure.capture.value ?? 0, { name: b, cell: closure.capture })
+            }
+            if (op === 'local-function-capture-tdz') return run()
             cell.value = frame.formals[0]
             cell.uninitialized = false
             events.push(['initialize-local', id, b, cell.value])
-            const run = () => {
-              const closure = locals.get(a).callable
-              return invoke(id + '#' + a, closure.body, closure.capture.value)
-            }
             const first = run()
             writeLocal(b, ['add', ['argument'], ['number', c]])
             const sum = first + run()
