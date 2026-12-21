@@ -2415,3 +2415,58 @@ test('typed sparse array spread densifies holes while preserving shallow aliases
     assert.throws(() => lowerArraySpread(emit(typed.replace('[...source]', '[...source.values()]'))), /Outside/)
   }, 'portable-array-spread.mjs', ['portable-array-cursor.mjs'])
 })
+
+test('typed object spread copies enumerable symbol identities without exposing raw keys', async () => {
+  await withGenerator('04ce3e812d4765a1c42b46dbf9e3522131419d3b', ({
+    lowerSymbolSpread, runSymbolSpread,
+  }) => {
+    const typed = key => `
+      import type { SymbolData } from "./types.js";
+      export function run(): unknown[] {
+        const local: symbol = Symbol("same"), other: symbol = Symbol("same"),
+          reg: symbol = Symbol.for("shared"), alias: symbol = Symbol.for("${key}"), hidden: symbol = Symbol("same");
+        const source: SymbolData = {};
+        Object.defineProperty(source, local, { value: 2, enumerable: true });
+        Object.defineProperty(source, reg, { value: 3, enumerable: true });
+        Object.defineProperty(source, other, { value: 4, enumerable: true });
+        Object.defineProperty(source, hidden, { value: 5 });
+        const copy: SymbolData = { ...source };
+        const d = Object.getOwnPropertyDescriptor(copy, local)!;
+        return [copy[local], copy[other], copy[alias], Object.hasOwn(copy, hidden), Object.keys(copy).length,
+          Reflect.ownKeys(copy).map(k => k === local ? "local" : k === reg ? "reg" : k === other ? "other" : "unknown"),
+          d.writable, d.enumerable, d.configurable];
+      }`
+    const emit = (source, shape = 'export type SymbolData = Record<symbol, number | undefined>;') => {
+      const { entry, javascript } = clone(emitTypeScriptModuleArtifact({
+        './state.ts': 'export {};', './types.ts': shape, './entry.ts': source,
+      }).moduleArtifact)
+      assert.deepEqual(Object.keys(javascript), ['./entry.js'])
+      assert.match(javascript[entry], /const copy = \{ \.\.\.source \};/)
+      assert.doesNotMatch(javascript[entry], /import|SymbolData|: symbol|!/)
+      return javascript[entry]
+    }
+    for (const key of ['shared', 'different']) {
+      const local = Symbol('same'), other = Symbol('same'), reg = Symbol.for('shared')
+      const alias = Symbol.for(key), hidden = Symbol('same'), source = {}
+      Object.defineProperty(source, local, { value: 2, enumerable: true })
+      Object.defineProperty(source, reg, { value: 3, enumerable: true })
+      Object.defineProperty(source, other, { value: 4, enumerable: true })
+      Object.defineProperty(source, hidden, { value: 5 })
+      const copy = { ...source }
+      const d = Object.getOwnPropertyDescriptor(copy, local)
+      const expected = [copy[local], copy[other], copy[alias] ?? { kind: 'undefined' },
+        Object.hasOwn(copy, hidden), Object.keys(copy).length,
+        Reflect.ownKeys(copy).map(k => k === local ? 'local' : k === reg ? 'reg' : k === other ? 'other' : 'unknown'),
+        d.writable, d.enumerable, d.configurable]
+      const plan = clone(lowerSymbolSpread(emit(typed(key))))
+      assert.deepEqual(runSymbolSpread(plan), expected)
+      assert.deepEqual(expected, [2, 4, key === 'shared' ? 3 : { kind: 'undefined' },
+        false, 0, ['local', 'reg', 'other'], true, true, true])
+      assert.throws(() => runSymbolSpread({ ...plan, symbols: ['a', 'b', {}, 'c', 'd'] }), /Outside/)
+    }
+    assert.throws(() => emit(typed('shared'), 'export type SymbolData = Record<string, number>;'),
+      error => error.phase === 'typecheck' && error.codes.includes(2538))
+    const raw = emit(typed('shared').replace(/\.map\(k => [^\n]+\),/, ','))
+    assert.throws(() => lowerSymbolSpread(raw), /Outside/)
+  }, 'portable-accessor.mjs')
+})
