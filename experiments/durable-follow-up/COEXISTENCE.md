@@ -515,3 +515,9 @@ The Values overlap fixture stores a future-group settlement without
 advancing the awaited PC, capture, or observation tape. The current reply
 then consumes both in source order and matches native completion. Duplicate
 or swapped group state cannot publish. Module overlap is not yet exercised.
+
+The Module overlap reader now runs beside Values overlap in one batch.
+B settles while A stays blocked and no resume is queued. A then resumes,
+followed by a distinct B await reaction and one final Module settlement.
+Swapped waiting state and rejection deliveries are refused by this scoped
+fulfillment-only Module profile.
