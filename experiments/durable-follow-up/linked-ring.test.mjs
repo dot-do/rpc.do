@@ -7,7 +7,7 @@ import { RpcTarget, newHttpBatchRpcResponse } from 'capnweb'
 import { RPC } from '../../src/index.ts'
 import { http } from '../../src/transports.ts'
 import { compileStaticGraph, runAsyncGraph } from './static-esm-graph.mjs'
-import { linkedEnvelopeFormat, linkedEnvelopeRingCapability, linkedEnvelopeBoundedRingCapability, linkedChordFormat, linkedChordTwoAwaitFormat, linkedChordParallelFormat, linkedTwoChordFormat, linkedFigureEightFormat, linkedStructuralSccFormat, linkedStructuralTwoAwaitFormat, linkedStructuralSequentialAwaitFormat, linkedStructuralTwoAwaitUnifiedFormat, linkedIntrinsicPromiseFormat, linkedIntrinsicThenFormat, linkedIntrinsicBranchFormat, linkedIntrinsicChainFormat, linkedBoundedChainFormat, linkedAdoptingChainFormat, linkedAdoptingOutcomeFormat, linkedIntrinsicFinallyFormat, linkedIntrinsicAllFormat, linkedIntrinsicRaceFormat, describeLinkedModuleCapability, runLinkedModuleDispatch, lowerLinkedModuleEnvelope,
+import { linkedEnvelopeFormat, linkedEnvelopeRingCapability, linkedEnvelopeBoundedRingCapability, linkedChordFormat, linkedChordTwoAwaitFormat, linkedChordParallelFormat, linkedTwoChordFormat, linkedFigureEightFormat, linkedStructuralSccFormat, linkedStructuralTwoAwaitFormat, linkedStructuralSequentialAwaitFormat, linkedStructuralTwoAwaitUnifiedFormat, linkedIntrinsicPromiseFormat, linkedIntrinsicThenFormat, linkedIntrinsicBranchFormat, linkedIntrinsicChainFormat, linkedBoundedChainFormat, linkedAdoptingChainFormat, linkedAdoptingOutcomeFormat, linkedIntrinsicFinallyFormat, linkedIntrinsicAllFormat, linkedIntrinsicRaceFormat, linkedIntrinsicAllSettledFormat, describeLinkedModuleCapability, runLinkedModuleDispatch, lowerLinkedModuleEnvelope,
   requiredLinkedEnvelopeCapability, runLinkedModuleEnvelope, createLinkedModuleStepper,
   replayLinkedModulePrefix, linkedReplayWitnessFormat } from './linked-module-envelope.mjs'
 
@@ -1027,5 +1027,42 @@ test('intrinsic Promise.race settles on the first reaction even when it fulfills
     assert.deepEqual(machine.result(), runLinkedModuleEnvelope(plan))
     assert.throws(() => createLinkedModuleStepper({ ...plan, format: linkedIntrinsicAllFormat }), /Invalid linked intrinsic all await/)
     assert.throws(() => compile({ ...sources, './m1.js': sources['./m1.js'].replace('Promise.race([', 'Promise.race([...') }))
+  }
+})
+
+test('intrinsic allSettled waits on both owned inputs and returns ordered scalar outcome records', () => {
+  for (const fixture of ['settled-mixed', 'settled-both']) {
+    const sources = Object.fromEntries(['c', 'watch', 'sibling', 'm0', 'm1', 'm2', 'm3'].map((m) => [
+      './' + m + '.js', readFileSync(new URL('./ring-esm-fixtures/' + fixture + '/' + m + '.js', import.meta.url), 'utf8'),
+    ]))
+    const compile = (source) => lowerLinkedModuleEnvelope(compileStaticGraph(source, './c.js',
+      { asyncDag: 'intrinsic-all-settled-scc', namespaces: true }))
+    const plan = compile(sources)
+    assert.equal(requiredLinkedEnvelopeCapability(plan), linkedIntrinsicAllSettledFormat)
+    const prefix = [], machine = createLinkedModuleStepper(plan)
+    for (const kind of ['start', 'aggregate-input', 'aggregate-input', 'resume', 'settle']) {
+      const step = machine.step()
+      assert.equal(step.job.kind, kind)
+      assert.deepEqual(replayLinkedModulePrefix(plan, { format: linkedReplayWitnessFormat, envelope: plan, prefix }).next, step)
+      prefix.push(step)
+      if (prefix.length === 3) {
+        const inspection = machine.snapshot()
+        inspection.queue[0].payload[0].reason = 999
+        assert.equal(machine.snapshot().queue[0].payload[0].reason, 42)
+      }
+    }
+    assert.deepEqual(prefix[1].after.queue.map(({ kind }) => kind), ['aggregate-input'])
+    assert.deepEqual(prefix[1].after.records.find(({ id }) => id === './m1.js').aggregate.slots,
+      [{ status: 'rejected', reason: 42 }, null])
+    assert.equal(prefix[3].job.outcome, true)
+    for (const step of prefix.slice(0,4)) assert.equal(step.after.records.find(({ id }) => id === './m0.js').pending, 1)
+    const native = JSON.parse(execFileSync('node', ['--max-old-space-size=32',
+      fileURLToPath(new URL('./ring-esm-fixtures/native-intrinsic-all-settled.mjs', import.meta.url)), fixture],
+    { timeout: 2000, maxBuffer: 8192, env: { PATH: process.env.PATH } }))
+    const { trace, ...result } = machine.result()
+    assert.deepEqual({ ...result, observed: trace.map(([, n]) => n), payload: prefix[3].job.payload }, native)
+    assert.deepEqual(machine.result(), runLinkedModuleEnvelope(plan))
+    assert.throws(() => createLinkedModuleStepper({ ...plan, format: linkedIntrinsicAllFormat }), /Invalid linked intrinsic all await/)
+    assert.throws(() => compile({ ...sources, './m1.js': sources['./m1.js'].replace('Promise.allSettled([', 'Promise.allSettled([...') }))
   }
 })

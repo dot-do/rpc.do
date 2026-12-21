@@ -509,3 +509,12 @@ up front. The losing reaction remains queued before the await resume and
 cannot replace the queued outcome or release module parents. Native
 fulfill-first/late-reject and reject-first/late-fulfill controls match the
 replay. The prior Promise.all reader and array-payload contract are unchanged.
+
+`portable-linked-module-intrinsic-all-settled-scc/1` shares the two indexed
+input reactions but awaits both before fulfilling. The queued payload is
+a detached ordered pair of scalar outcome records, either
+`{status:'fulfilled',value:integer}` or `{status:'rejected',reason:integer}`.
+Even both rejected inputs yield normal continuation; no branch can release
+parents before the module's own settlement. The expression statement
+discards the records; this does not enable array/object construction or
+inspection in module source, generic iterables, thenables, or host Promises.

@@ -1,7 +1,8 @@
 import { isScalarReaction, isTwoStageScalarChain, isBoundedScalarChain, isAdoptingScalarChain, isScalarFinalizer, isTwoSettledScalarInputs } from './promise-reaction.mjs'
 import { createSccTransitionStepper } from './reference-scc.mjs'
-import { chordGraphFormat, parallelChordGraphFormat, twoChordGraphFormat, figureEightGraphFormat, structuralSccGraphFormat, intrinsicPromiseGraphFormat, intrinsicThenGraphFormat, intrinsicBranchGraphFormat, intrinsicChainGraphFormat, boundedChainGraphFormat, adoptingChainGraphFormat, adoptingOutcomeGraphFormat, intrinsicFinallyGraphFormat, intrinsicAllGraphFormat, intrinsicRaceGraphFormat, describeLinkedModuleOverlap } from './static-esm-graph.mjs'
+import { chordGraphFormat, parallelChordGraphFormat, twoChordGraphFormat, figureEightGraphFormat, structuralSccGraphFormat, intrinsicPromiseGraphFormat, intrinsicThenGraphFormat, intrinsicBranchGraphFormat, intrinsicChainGraphFormat, boundedChainGraphFormat, adoptingChainGraphFormat, adoptingOutcomeGraphFormat, intrinsicFinallyGraphFormat, intrinsicAllGraphFormat, intrinsicRaceGraphFormat, intrinsicAllSettledGraphFormat, describeLinkedModuleOverlap } from './static-esm-graph.mjs'
 
+export const linkedIntrinsicAllSettledFormat = 'portable-linked-module-intrinsic-all-settled-scc/1'
 export const linkedIntrinsicRaceFormat = 'portable-linked-module-intrinsic-race-scc/1'
 export const linkedIntrinsicAllFormat = 'portable-linked-module-intrinsic-all-scc/1'
 export const linkedIntrinsicFinallyFormat = 'portable-linked-module-intrinsic-finally-scc/1'
@@ -42,7 +43,7 @@ const ordered = (list, key) => list.every((item, i) => i === 0 || key(list[i - 1
 export function lowerLinkedModuleEnvelope(plan) {
   const modules = describeLinkedModuleOverlap(plan)
   const awaits = modules.reduce((n, m) => n + m.steps.filter(([tag]) => tag === 'pause').length, 0)
-  const format = plan.format === intrinsicRaceGraphFormat ? linkedIntrinsicRaceFormat : plan.format === intrinsicAllGraphFormat ? linkedIntrinsicAllFormat : plan.format === intrinsicFinallyGraphFormat ? linkedIntrinsicFinallyFormat : plan.format === adoptingOutcomeGraphFormat ? linkedAdoptingOutcomeFormat : plan.format === adoptingChainGraphFormat ? linkedAdoptingChainFormat : plan.format === boundedChainGraphFormat ? linkedBoundedChainFormat : plan.format === intrinsicChainGraphFormat ? linkedIntrinsicChainFormat : plan.format === intrinsicBranchGraphFormat ? linkedIntrinsicBranchFormat : plan.format === intrinsicThenGraphFormat ? linkedIntrinsicThenFormat : plan.format === intrinsicPromiseGraphFormat ? linkedIntrinsicPromiseFormat : plan.format === structuralSccGraphFormat
+  const format = plan.format === intrinsicAllSettledGraphFormat ? linkedIntrinsicAllSettledFormat : plan.format === intrinsicRaceGraphFormat ? linkedIntrinsicRaceFormat : plan.format === intrinsicAllGraphFormat ? linkedIntrinsicAllFormat : plan.format === intrinsicFinallyGraphFormat ? linkedIntrinsicFinallyFormat : plan.format === adoptingOutcomeGraphFormat ? linkedAdoptingOutcomeFormat : plan.format === adoptingChainGraphFormat ? linkedAdoptingChainFormat : plan.format === boundedChainGraphFormat ? linkedBoundedChainFormat : plan.format === intrinsicChainGraphFormat ? linkedIntrinsicChainFormat : plan.format === intrinsicBranchGraphFormat ? linkedIntrinsicBranchFormat : plan.format === intrinsicThenGraphFormat ? linkedIntrinsicThenFormat : plan.format === intrinsicPromiseGraphFormat ? linkedIntrinsicPromiseFormat : plan.format === structuralSccGraphFormat
     ? (awaits === 2 ? linkedStructuralTwoAwaitUnifiedFormat : linkedStructuralSccFormat) : plan.format === figureEightGraphFormat ? linkedFigureEightFormat : plan.format === twoChordGraphFormat ? linkedTwoChordFormat : plan.format === parallelChordGraphFormat ? linkedChordParallelFormat : plan.format !== chordGraphFormat ? linkedEnvelopeFormat :
     awaits === 2
       ? linkedChordTwoAwaitFormat : linkedChordFormat
@@ -69,7 +70,8 @@ function admit(envelope) {
   const intrinsicFinally = envelope?.format === linkedIntrinsicFinallyFormat
   const intrinsicAll = envelope?.format === linkedIntrinsicAllFormat
   const intrinsicRace = envelope?.format === linkedIntrinsicRaceFormat
-  const structural = intrinsicRace || intrinsicAll || intrinsicFinally || adopting || boundedChain || intrinsicChain || intrinsicBranch || intrinsicThen || intrinsicPromise || unifiedTwo || sequential || structuralTwo || envelope?.format === linkedStructuralSccFormat
+  const intrinsicAllSettled = envelope?.format === linkedIntrinsicAllSettledFormat
+  const structural = intrinsicAllSettled || intrinsicRace || intrinsicAll || intrinsicFinally || adopting || boundedChain || intrinsicChain || intrinsicBranch || intrinsicThen || intrinsicPromise || unifiedTwo || sequential || structuralTwo || envelope?.format === linkedStructuralSccFormat
   const chord = structural || figureEight || twoChords || two || envelope?.format === linkedChordFormat
   assert(shape(envelope, 'entry,format,modules') && (envelope.format === linkedEnvelopeFormat || chord) &&
     moduleId(envelope.entry) && bounded(envelope.modules, 16) && envelope.modules.length, 'Invalid linked envelope')
@@ -235,8 +237,8 @@ function admit(envelope) {
       assert(Array.isArray(op), 'Unsupported linked instruction')
       const [tag, dest, src] = op
       if (tag === 'deferred-import') continue // Validated in full before evaluation.
-      if (tag === 'promise-all-await' || tag === 'promise-race-await') {
-        assert((tag === 'promise-race-await' ? intrinsicRace : intrinsicAll) && tuple(op, 2) && isTwoSettledScalarInputs(dest) && ++pauses === 1, 'Invalid linked intrinsic all await')
+      if (tag === 'promise-all-await' || tag === 'promise-race-await' || tag === 'promise-all-settled-await') {
+        assert((tag === 'promise-all-settled-await' ? intrinsicAllSettled : tag === 'promise-race-await' ? intrinsicRace : intrinsicAll) && tuple(op, 2) && isTwoSettledScalarInputs(dest, tag === 'promise-all-settled-await') && ++pauses === 1, 'Invalid linked intrinsic all await')
         pausedModules.add(url)
       } else if (tag === 'promise-finally-await') {
         assert(intrinsicFinally && tuple(op, 4) && typeof dest === 'boolean' &&
@@ -263,7 +265,7 @@ function admit(envelope) {
           Number.isInteger(src) && src >= 0 && src <= 9999 && ++pauses === 1, 'Invalid linked intrinsic promise await')
         pausedModules.add(url)
       } else if (tag === 'pause') {
-        assert(!intrinsicPromise && !intrinsicThen && !intrinsicBranch && !intrinsicChain && !boundedChain && !adopting && !intrinsicFinally && !intrinsicAll && !intrinsicRace && tuple(op, 2) && (dest === 0 || dest === 1) && ++pauses <= 8, 'Linked v1 supports at most eight fixture awaits')
+        assert(!intrinsicPromise && !intrinsicThen && !intrinsicBranch && !intrinsicChain && !boundedChain && !adopting && !intrinsicFinally && !intrinsicAll && !intrinsicRace && !intrinsicAllSettled && tuple(op, 2) && (dest === 0 || dest === 1) && ++pauses <= 8, 'Linked v1 supports at most eight fixture awaits')
         pausedModules.add(url)
       }
       else if (tag === 'observe') {
@@ -281,7 +283,7 @@ function admit(envelope) {
     assert(initialization.size === own.size, 'Missing linked initialization')
   }
   let awaitPlan = null
-  let chordTopology = sequential ? 'bounded-closed-scc-single-await-owner' : intrinsicRace ? 'bounded-closed-scc-intrinsic-race' : intrinsicAll ? 'bounded-closed-scc-intrinsic-all' : intrinsicFinally ? 'bounded-closed-scc-intrinsic-finally' : adopting ? 'bounded-closed-scc-intrinsic-adoption' : boundedChain ? 'bounded-closed-scc-intrinsic-bounded-chain' : intrinsicChain ? 'bounded-closed-scc-intrinsic-chain' : intrinsicBranch ? 'bounded-closed-scc-intrinsic-branch' : intrinsicThen ? 'bounded-closed-scc-intrinsic-then' : intrinsicPromise ? 'bounded-closed-scc-intrinsic-promise' : structural ? 'bounded-closed-scc' : figureEight ? 'figure-eight' : twoChords ? 'spanning-cycle-two-chords' : chord ? 'single-tla' : null
+  let chordTopology = sequential ? 'bounded-closed-scc-single-await-owner' : intrinsicAllSettled ? 'bounded-closed-scc-intrinsic-all-settled' : intrinsicRace ? 'bounded-closed-scc-intrinsic-race' : intrinsicAll ? 'bounded-closed-scc-intrinsic-all' : intrinsicFinally ? 'bounded-closed-scc-intrinsic-finally' : adopting ? 'bounded-closed-scc-intrinsic-adoption' : boundedChain ? 'bounded-closed-scc-intrinsic-bounded-chain' : intrinsicChain ? 'bounded-closed-scc-intrinsic-chain' : intrinsicBranch ? 'bounded-closed-scc-intrinsic-branch' : intrinsicThen ? 'bounded-closed-scc-intrinsic-then' : intrinsicPromise ? 'bounded-closed-scc-intrinsic-promise' : structural ? 'bounded-closed-scc' : figureEight ? 'figure-eight' : twoChords ? 'spanning-cycle-two-chords' : chord ? 'single-tla' : null
   if (chord) assert(root && [...modules.values()].every(({ m }) => m.steps.length <= 16), 'Expected reachable bounded chord SCC')
   if (root) {
     const required = two || structuralTwo || sequential || unifiedTwo ? 2 : 1
@@ -616,7 +618,7 @@ function createChordStepper(envelope, options) {
     id, requests: m.requests, body: m.steps.map(([tag, v, operand, increment, onRejected], i) => tag === 'pause' ? ['await', v === 1] :
       tag === 'promise-await' ? ['promise-await', v, operand] :
       tag === 'promise-then-await' ? ['promise-then-await', v, operand, increment] :
-      (tag === 'promise-all-await' || tag === 'promise-race-await') ? [tag, v] :
+      (tag === 'promise-all-await' || tag === 'promise-race-await' || tag === 'promise-all-settled-await') ? [tag, v] :
       tag === 'promise-finally-await' ? ['promise-finally-await', v, operand, increment] :
       tag === 'promise-chain-await' ? ['promise-chain-await', v, operand, increment] :
       tag === 'promise-branch-await' ? ['promise-branch-await', v, operand, increment, onRejected] : ['step', i]),
@@ -673,6 +675,7 @@ function createChordStepper(envelope, options) {
 // and capability identifiers; the wrapper is opt-in and has no authority.
 export const linkedChordDispatchFormat = 'portable-linked-module-chord-dispatch/1'
 const chordModes = Object.freeze({
+  [linkedIntrinsicAllSettledFormat]: Object.freeze({ family: 'closed-scc', awaits: 1, topology: 'bounded-closed-scc-intrinsic-all-settled', reactions: 'split' }),
   [linkedIntrinsicRaceFormat]: Object.freeze({ family: 'closed-scc', awaits: 1, topology: 'bounded-closed-scc-intrinsic-race', reactions: 'split' }),
   [linkedIntrinsicAllFormat]: Object.freeze({ family: 'closed-scc', awaits: 1, topology: 'bounded-closed-scc-intrinsic-all', reactions: 'split' }),
   [linkedIntrinsicFinallyFormat]: Object.freeze({ family: 'closed-scc', awaits: 1, topology: 'bounded-closed-scc-intrinsic-finally', reactions: 'split' }),
