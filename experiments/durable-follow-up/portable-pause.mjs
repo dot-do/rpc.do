@@ -86,6 +86,8 @@ export function lowerPause(source, { functionPort = false, sync = false, settled
   let heapNames = []
   let heapField
   let lexicalActive = false
+  let restDeclared = false
+  let restReady = false
   let heapMethod
   let heapExtracted
   let heapLink
@@ -342,6 +344,9 @@ export function lowerPause(source, { functionPort = false, sync = false, settled
       }
       need(ref !== null)
       instructions.push(['heapDelete',ref])
+    } else if (restReady && ts.isPropertyAccessExpression(n) && named(n.expression,'r')) {
+      need(!n.questionDotToken && n.name.text === heapField)
+      instructions.push(['heapRestRead',heapField])
     } else if (nestedOptional(n)) {
       instructions.push(['optionalNested',nestedOptional(n)])
     } else if (settledAwait && ts.isElementAccessExpression(n) && n.questionDotToken) {
@@ -435,6 +440,21 @@ export function lowerPause(source, { functionPort = false, sync = false, settled
 
       const lhsClosure = closureBinding(n.left)
       const rhsClosure = closureBinding(n.right)
+      if (op === 'in' && restReady && named(n.right,'r')) {
+        need(ts.isStringLiteral(n.left) && isOwnHeapField(n.left.text))
+        instructions.push(['heapRestHas',n.left.text])
+        return
+      }
+      if (op === '===' && restReady && heapLink) {
+        const restRef=(node)=>ts.isPropertyAccessExpression(node) && !node.questionDotToken &&
+          named(node.expression,'r') && node.name.text === heapLink
+        if (restRef(n.left) || restRef(n.right)) {
+          const ref=restRef(n.left)?rhsObject:lhsObject
+          need(ref !== null)
+          instructions.push(['heapRestRefSame',ref])
+          return
+        }
+      }
       if (op === '===' && lhsClosure >= 0 && rhsClosure >= 0) {
         instructions.push(['closureSame',[lhsClosure,rhsClosure]])
         return
@@ -703,9 +723,12 @@ export function lowerPause(source, { functionPort = false, sync = false, settled
       if (heapField && pattern && ts.isBinaryExpression(pattern) &&
           pattern.operatorToken.kind === ts.SyntaxKind.EqualsToken && ts.isObjectLiteralExpression(pattern.left)) {
         const binding=heapBinding(pattern.right)
-        need(binding >= 0 && pattern.left.properties.length === 2)
         const fields=new Set()
-        for (const property of pattern.left.properties) {
+        const properties=Array.from(pattern.left.properties)
+        const rest=properties.length>0 && ts.isSpreadAssignment(properties.at(-1)) ? properties.pop() : null
+        need(binding >= 0 && (rest ? restDeclared && !restReady && !heapMethod && named(rest.expression,'r') &&
+          properties.length >= 1 && properties.length <= 2 : properties.length === 2))
+        for (const property of properties) {
           need(ts.isPropertyAssignment(property) && ts.isIdentifier(property.name) &&
             isOwnHeapField(property.name.text) && property.name.text !== heapLink && property.name.text !== heapMethod &&
             !fields.has(property.name.text))
@@ -720,6 +743,7 @@ export function lowerPause(source, { functionPort = false, sync = false, settled
           branch[1]=code.length
           code.push(['setCell'],['drop'])
         }
+        if(rest){code.push(['heapRestCopy',[binding,[...fields]]]);restReady=true}
         return
       }
       if (heapLink && ts.isBinaryExpression(call) && call.operatorToken.kind === ts.SyntaxKind.EqualsToken &&
@@ -831,7 +855,13 @@ export function lowerPause(source, { functionPort = false, sync = false, settled
       for (const jump of breaks) jump[1] = exit[1]
     }
     for (const [i, stmt] of items.entries()) {
-      if (settledAwait && !isCleanup && !loweringHelper && ts.isBlock(stmt)) {
+      if (heapField && !isCleanup && ts.isVariableStatement(stmt)) {
+        const list=stmt.declarationList
+        const [decl]=list.declarations
+        need(!restDeclared && !stmt.modifiers?.length && (list.flags & ts.NodeFlags.BlockScoped) === ts.NodeFlags.Let &&
+          list.declarations.length === 1 && named(decl.name,'r') && !decl.initializer && !decl.type && !decl.exclamationToken)
+        restDeclared=true
+      } else       if (settledAwait && !isCleanup && !loweringHelper && ts.isBlock(stmt)) {
         need(!lexicalActive && stmt.statements.length >= 2 && stmt.statements.length <= 5)
         const declarations=stmt.statements.filter(ts.isVariableStatement)
         need(declarations.length === 1)
@@ -1006,6 +1036,8 @@ export function lowerPause(source, { functionPort = false, sync = false, settled
     iterationClosures = false
     heapNames = []
     heapField = undefined
+    restDeclared = false
+    restReady = false
     heapMethod = undefined
     heapExtracted = undefined
     heapLink = undefined
@@ -1124,6 +1156,9 @@ function validatePlan(plan, functionPort = false, settledAwait = false) {
       } else if (op === 'setCell') {
         need(row.length === 1 && (functionPort || plan.initial !== null) && depth >= 1)
         next(depth)
+      } else if (['heapRestCopy','heapRestRead','heapRestHas','heapRestRefSame'].includes(op)) {
+        need(functionPort && settledAwait && row.length === 2)
+        next(depth+(op === 'heapRestCopy' ? 0 : 1))
       } else if (op === 'heapDestructureRead') {
         need(functionPort && settledAwait && row.length === 2)
         next(depth+1)

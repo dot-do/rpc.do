@@ -759,6 +759,12 @@ distinct static own names into the entry cell, each with a default.
 The property reads and assignments occur left to right. A missing
 field's internal undefined marker evaluates its default (which may
 pause), while an own null value skips it. A default can change the
-object before the next read. Object rest, computed property keys,
-accessors, inherited fields, and an escaping assignment expression
-are not admitted.
+object before the next read. Computed property keys, accessors, inherited fields, and an escaping
+assignment expression are not admitted.
+
+The bounded rest target `let r; ({ name: cell = fallback, ...r } = a)`
+copies remaining enumerable own fields after explicit reads/defaults.
+A copied scalar is independent of later source writes; a copied internal
+reference keeps its target ID. Literal presence, scalar read, and
+reference-identity checks are supported on the rest record. No symbols,
+prototype lookups, generic mutability, or object escape are modeled.

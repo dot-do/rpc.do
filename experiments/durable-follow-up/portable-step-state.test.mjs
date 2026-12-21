@@ -2810,3 +2810,38 @@ test('bounded object destructuring reads in order and defaults only on missing o
       assert.throws(()=>lowerPause(excluded,options),/Outside/)
   }
 })
+
+test('object rest copies after paused defaults and preserves only shallow reference identity', async () => {
+  const {startSteppedPauseFunction,resumeSteppedPauseFunction}=await import('./portable-step-state.mjs')
+  const options={functionPort:true,settledAwait:true}
+  for(const excludeScore of [false,true]){
+    const source="export async function run(cell){try{const a={score:cell},b={score:cell,link:a},c=b; let r; ({missing:cell=(b.score=await pause('default')),"+
+      (excludeScore?"score:cell=await pause('skip'),":"")+"...r}=b); observe('score' in r); observe(r.link===a); b.score=99; await pause('after'); return "+
+      (excludeScore?"cell":"r.score")+";}finally{observe(cell);}}"
+    const plan=clone(lowerPause(source,options))
+    const tape=[],labels=[]
+    const observe=v=>tape.push(v)
+    const pause=async label=>{labels.push(label);return label==='default'?7:8}
+    const native=async(cell)=>{
+      try{const a={score:cell},b={score:cell,link:a};let r
+        if(excludeScore)({missing:cell=(b.score=await pause('default')),score:cell=await pause('skip'),...r}=b)
+        else ({missing:cell=(b.score=await pause('default')),...r}=b)
+        observe('score' in r);observe(r.link===a);b.score=99;await pause('after')
+        return excludeScore?cell:r.score
+      }finally{observe(cell)}
+    }
+    const expected={result:{kind:'return',value:await native(4)},observations:tape}
+    const first=startSteppedPauseFunction(plan,4)
+    assert.equal(first.label,labels[0])
+    assert.equal(first.checkpoint.heap.rest,undefined)
+    const after=resumeSteppedPauseFunction(plan,clone(first.checkpoint),{step:first.step,kind:'resolve',value:7})
+    assert.equal(after.label,labels[1])
+    assert.deepEqual(after.checkpoint.heap.rest.properties,excludeScore?[{key:'link',reference:0}]:
+      [{key:'score',value:7},{key:'link',reference:0}])
+    const reply={step:after.step,kind:'resolve',value:8}
+    const forged=clone(after.checkpoint)
+    forged.heap.rest.properties.at(-1).reference=1
+    assert.throws(()=>resumeSteppedPauseFunction(plan,forged,reply),/Outside/)
+    assert.deepEqual(resumeSteppedPauseFunction(plan,clone(after.checkpoint),reply),expected)
+  }
+})

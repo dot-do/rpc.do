@@ -44,6 +44,7 @@ function admit(plan) {
   let heapDeletes = 0
   let lexicalScope = 0
   let heapMethod = false
+  let restObject = false
   let methodOpen = false
   let arrayLength = 0
   let optionalOps = false
@@ -72,6 +73,19 @@ function admit(plan) {
       if (op === 'push' || op === 'await' || op === 'awaitBoolean' || op === 'awaitScalar') {
         need(row.length === 2 && (op === 'push' ? integer(arg) || typeof arg === 'boolean' : validLabel(arg)))
         depth++
+        continue
+      }
+      if (['heapRestCopy','heapRestRead','heapRestHas','heapRestRefSame'].includes(op)) {
+        need(rows === plan.instructions && heap && heap !== 3 && !heapMethod && row.length === 2)
+        if (op === 'heapRestCopy') {
+          need(!restObject && Array.isArray(arg) && arg.length === 2 && [0,1,2].includes(arg[0]) &&
+            binding(arg[0]) && Array.isArray(arg[1]) && arg[1].length >= 1 && arg[1].length <= 2 &&
+            Array.from(arg[1]).every(field) && new Set(arg[1]).size === arg[1].length && depth === 0)
+          restObject=true
+        } else {
+          need(restObject && (op === 'heapRestRefSame' ? binding(arg) : field(arg)))
+          depth++
+        }
         continue
       }
       if (op === 'heapDestructureRead') {
@@ -608,7 +622,22 @@ function advance(plan, state, reply) {
       for(let i=0;i<depth;i++) id = state.heap.objects[id].reference.target
       return id
     }
-    if (op === 'heapDestructureRead') {
+    if (op === 'heapRestCopy') {
+      const [source,excluded]=arg
+      const object=state.heap.objects[objectId(source)]
+      const properties=[]
+      if (object.present !== false && !excluded.includes(object.field)) properties.push({key:object.field,value:object.value})
+      if (object.reference && !excluded.includes(object.reference.field))
+        properties.push({key:object.reference.field,reference:object.reference.target})
+      state.heap.rest={id:state.heap.objects.length,properties}
+    } else if (op === 'heapRestRead' || op === 'heapRestHas') {
+      const entry=state.heap.rest.properties.find(({key})=>key===arg)
+      if(op==='heapRestHas') operands.push(entry !== undefined)
+      else {need(entry && Object.hasOwn(entry,'value'));operands.push(entry.value)}
+    } else if (op === 'heapRestRefSame') {
+      const edge=state.heap.rest.properties.find((entry)=>Object.hasOwn(entry,'reference'))
+      operands.push(edge?.reference === objectId(arg))
+    } else if (op === 'heapDestructureRead') {
       const object=state.heap.objects[objectId(arg[0])]
       need(object.reference?.field !== arg[1] && object.method?.field !== arg[1])
       operands.push(object.field === arg[1] && object.present !== false ? object.value : undefinedScalar)
