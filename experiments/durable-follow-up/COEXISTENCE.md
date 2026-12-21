@@ -2382,3 +2382,7 @@ Exact `c6b136d317eb8abdc14cc414a1c2ee24d468f155` preserves one getter holder and
 ### Bounded setters and the assignment result
 
 Exact `f583bd5eec2c94712c87ea21bf9f7c17fbc84651` matches native through mixed Cap’n Web. The RHS getter is evaluated once before the setter. One inherited holder supplies the setter to separate receivers with independent writes; assignment returns its RHS, not the setter's 99. A setter-only read produces undefined. A throwing setter writes raw=9 first, then throws numeric 42 and leaves the export uninitialized. A missing setter throws without reading a getter. Non-lexical writes, wrong receiver/foreign replay, and caller accessor inputs are refused. Existing /9 getter success and getter-only rejection retain exact artifacts, results, and serialized replay bytes.
+
+### One saved reference per bounded numeric compound update
+
+Exact `07dbf0c9d5b3bb8f6c6dc0b8bcd09a4057ee3cfd` uses one saved reference across Get, RHS, numeric addition, and Set on the original receiver. Native and local Cap’n Web produce [7,90,8,18,11,5,11] and export 13; returned sums 8 and 13 differ from setter stores 18 and 23. Separate Get, RHS, and Set throws propagate 41, 42, and 43, run no later stage, and publish no export. A throw after Set preserves its write. A separate reducer check verifies early termination at each modeled stage. Wrong-receiver and foreign replay or caller transition inputs are refused. Prior /10 successful and abrupt artifacts, results, and complete replay bytes remain exact in the batch.
