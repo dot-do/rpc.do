@@ -2964,3 +2964,39 @@ test('typed Number and String calls keep exact coercion semantics through ordina
     assert.throws(() => runNumeric({ format: 'portable-numeric/2', code: ['Number', ['literal', null]] }), /Outside/)
   }, 'portable-numeric.mjs')
 })
+
+test('typed Boolean, logical not and typeof preserve native primitive semantics', async () => {
+  await withGenerator('1cf3a0796f6df02a3ee78e99cbe998b775f23bdc', ({ lowerNumeric, runNumeric }) => {
+    const emit = (expression, output = 'Reading') => {
+      const { entry, javascript } = clone(emitTypeScriptModuleArtifact({
+        './state.ts': 'export {};', './types.ts': 'export type Reading = boolean | string;',
+        './entry.ts': `import type { Reading } from "./types.js";
+          export function run(): ${output} { return ${expression}; }`,
+      }).moduleArtifact)
+      assert.deepEqual(Object.keys(javascript), ['./entry.js'])
+      assert.match(javascript[entry], /return (?:Boolean\(|!|typeof )/)
+      assert.doesNotMatch(javascript[entry], /import|Reading|: string|: boolean/)
+      return javascript[entry]
+    }
+    for (const [expression, native, expected] of [
+      ['Boolean(undefined)', Boolean(undefined), false], ['Boolean(null)', Boolean(null), false],
+      ['Boolean(-0)', Boolean(-0), false], ['Boolean(0 / 0)', Boolean(0 / 0), false],
+      ['Boolean("")', Boolean(''), false], ['Boolean("0")', Boolean('0'), true],
+      ['Boolean(0n)', Boolean(0n), false], ['Boolean(-1n)', Boolean(-1n), true],
+      ['!-0', !-0, true], ['!0', !0, true],
+      ['typeof null', typeof null, 'object'], ['typeof undefined', typeof undefined, 'undefined'],
+      ['typeof 0n', typeof 0n, 'bigint'], ['typeof (0 / 0)', typeof (0 / 0), 'number'],
+    ]) {
+      const portable = runNumeric(clone(lowerNumeric(emit(expression))))
+      assert.equal(native, expected)
+      assert.deepEqual(portable, { kind: 'normal', value: { type: typeof native, value: native } })
+    }
+    assert.throws(() => emit('!undefined'), error => error.phase === 'typecheck' && error.codes.includes(2873))
+    assert.throws(() => emit('typeof null', 'boolean'),
+      error => error.phase === 'typecheck' && error.codes.includes(2322))
+    for (const expression of ['Boolean({})', 'typeof {}']) {
+      assert.throws(() => lowerNumeric(emit(expression)), /Outside/)
+    }
+    assert.throws(() => runNumeric({ format: 'portable-numeric/3', code: ['Boolean', ['literal', null]] }), /Outside/)
+  }, 'portable-numeric.mjs')
+})
