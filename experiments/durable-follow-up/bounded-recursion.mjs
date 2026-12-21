@@ -1,4 +1,4 @@
-import { normalCompletion, returnCompletion, throwCompletion, completeFinally, selectCatchValue, loopCompletion } from './language-completion.mjs'
+import { normalCompletion, returnCompletion, throwCompletion, completeFinally, selectCatchValue, controlCompletion } from './language-completion.mjs'
 import { closureNumber, closureArgumentName } from './closure-transition.mjs'
 
 export const boundedRecursiveArgument = n => closureNumber(n) && n < 4
@@ -158,6 +158,15 @@ export function isBoundedExpressionBody(b) {
         check(c, depth + 1, locals, null, 'finally') === 'number') return 'number'
     if (op === 'catch-parameter-reference' && node.length === 3 && !caught && Array.isArray(a) && a[0] === 'call-tuple' &&
         child(a) === 'number' && child(c) === 'number') return 'number'
+    if (op === 'switch-number' && node.length === 4 && !loop && !caught && ++writes === 1 &&
+        locals.get(a) === true && child(c) === 'number' && Array.isArray(d) && d.length === 3) {
+      const [first, second, fallback] = d
+      maximum = Math.max(maximum, 30)
+      if (Array.from(d).every(arm => Array.isArray(arm) && arm.length === 3) &&
+          closureNumber(first[0]) && closureNumber(second[0]) && first[0] !== second[0] &&
+          first[2] === false && second[2] === true && fallback[0] === null && fallback[2] === false &&
+          d.every(arm => child(arm[1]) === 'number')) return 'number'
+    }
     if (op === 'for-count' && node.length === 5 && !loop && !caught && closureArgumentName(a) && !locals.has(a) &&
         Array.isArray(c) && (c.length === 1 && c[0] === 'argument' || isNumericLiteral(c)) &&
         child(c) === 'number' && Number.isInteger(d) && d >= 1 && d <= 3 &&
@@ -256,11 +265,12 @@ export const usesOrdinaryNumberCatch = body => isBoundedExpressionBody(body) && 
 export const usesOrdinaryConstCatch = body => isBoundedExpressionBody(body) && hasLocalOp(body[1], 'catch-const-write')
 export const usesOrdinaryTdzCatch = body => isBoundedExpressionBody(body) && hasLocalOp(body[1], 'catch-tdz')
 export const usesOrdinaryShadow = body => isBoundedExpressionBody(body) && hasLocalOp(body[1], 'let-shadow')
+export const usesOrdinarySwitch = body => isBoundedExpressionBody(body) && hasLocalOp(body[1], 'switch-number')
 export const usesOrdinaryLoopControl = body => isBoundedExpressionBody(body) && hasLocalOp(body[1], 'loop-control')
 export const usesOrdinaryDoWhile = body => isBoundedExpressionBody(body) && hasLocalOp(body[1], 'do-while-count')
 export const usesOrdinaryWhile = body => isBoundedExpressionBody(body) && hasLocalOp(body[1], 'while-count')
 export const usesOrdinaryFor = body => isBoundedExpressionBody(body) && hasLocalOp(body[1], 'for-count')
-export const usesOrdinaryLocalWrite = body => isBoundedExpressionBody(body) && hasLocalOp(body[1], 'set')
+export const usesOrdinaryLocalWrite = body => isBoundedExpressionBody(body) && (hasLocalOp(body[1], 'set') || hasLocalOp(body[1], 'switch-number'))
 export const usesOrdinaryLocalBinding = body => isBoundedExpressionBody(body) && (hasLocalOp(body[1], 'let') || hasLocalOp(body[1], 'let-mutable'))
 function hasLocalOp(node, tag) {
   return Array.isArray(node) && (node[0] === tag || node.slice(1).some(child => hasLocalOp(child, tag)))
@@ -292,6 +302,8 @@ function ordinarySummary(tree, callWeight, choice) {
   if (['let', 'let-mutable', 'let-shadow', 'set', 'catch-number'].includes(op)) return ordinarySummary(b, callWeight, choice) + ordinarySummary(c, callWeight, choice)
   if (op === 'choose') return ordinarySummary(a, callWeight, choice) +
     choice(ordinarySummary(b, callWeight, choice), ordinarySummary(c, callWeight, choice))
+  if (op === 'switch-number') return ordinarySummary(b, callWeight, choice) +
+    c.reduce((sum, arm) => sum + ordinarySummary(arm[1], callWeight, choice), 0)
   if (op === 'while-count' || op === 'do-while-count') return b * ordinarySummary(c, callWeight, choice)
   if (op === 'for-count') return ordinarySummary(b, callWeight, choice) + c * ordinarySummary(tree[4], callWeight, choice)
   if (op === 'default-parameter') return ordinarySummary(a, callWeight, choice) + ordinarySummary(b, callWeight, choice)
@@ -363,6 +375,14 @@ export function runBoundedOrdinaryCall(id, body, resolveEarlier, argument, deriv
 
     const { locals } = frame
     frames.push(frame)
+    function writeLocal(name, rhs) {
+      const cell = locals.get(name)
+      if (!cell?.mutable) throw Error('Invalid bounded local assignment')
+      const before = cell.value
+      const after = evaluate(rhs)
+      cell.value = after
+      events.push(['set-local', id, name, before, after])
+    }
     function runCountedLoop({ mode, counter, limit, cap, body }) {
       const ascending = mode === 'for', postTest = mode === 'do-while'
       const cell = locals.get(counter)
@@ -436,14 +456,27 @@ export function runBoundedOrdinaryCall(id, body, resolveEarlier, argument, deriv
         case 'local':
           if (!locals.has(a) || locals.get(a).uninitialized) throw Error('Uninitialized bounded local')
           return locals.get(a).value
-        case 'set': {
-          const cell = locals.get(a)
-          if (!cell?.mutable) throw Error('Invalid bounded local assignment')
-          const before = cell.value
-          const after = evaluate(b)
-          cell.value = after
-          events.push(['set-local', id, a, before, after])
+        case 'set':
+          writeLocal(a, b)
           return evaluate(c)
+        case 'switch-number': {
+          // The discriminant is evaluated once. A matching case opens the
+          // normal fall-through path; only the validated break consumes it.
+          const value = evaluate(b)
+          let index = c.findIndex(([label]) => label !== null && label === value)
+          if (index < 0) index = c.length - 1
+          events.push(['switch-select', id, value, c[index][0]])
+          for (; index < c.length; index++) {
+            const [label, rhs, breaks] = c[index]
+            events.push(['switch-case', id, label])
+            writeLocal(a, rhs)
+            const completion = breaks ? controlCompletion('break') : normalCompletion()
+            if (completion.kind === 'break') {
+              events.push(['switch-break', id, label])
+              break
+            }
+          }
+          return 0
         }
         case 'tdz-local':
           if (locals.get(a)?.uninitialized !== true) throw Error('Invalid bounded TDZ cell')
@@ -512,7 +545,7 @@ export function runBoundedOrdinaryCall(id, body, resolveEarlier, argument, deriv
           events.push(['observe', id, value])
           return value
         }
-        case 'loop-control': return loopCompletion(a)
+        case 'loop-control': return controlCompletion(a)
         case 'for-count': return runCountedLoop({ mode: 'for', counter: a, limit: evaluate(b), cap: c, body: d })
         case 'do-while-count':
         case 'while-count': return runCountedLoop({ mode: op === 'while-count' ? 'while' : 'do-while', counter: a, cap: b, body: c })

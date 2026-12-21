@@ -485,6 +485,8 @@ function boundedCallTree(node, parameter, enclosing, depth = 0, localNames = new
 }
 function lowerOrdinaryTree([op, a, b, c, d], map) {
   if (op === 'while-count' || op === 'do-while-count') return [op, a, b, lowerOrdinaryTree(c, map)]
+  if (op === 'switch-number') return [op, a, lowerOrdinaryTree(b, map),
+    c.map(([label, rhs, breaks]) => [label, lowerOrdinaryTree(rhs, map), breaks])]
   if (op === 'for-count') return [op, a, lowerOrdinaryTree(b, map), c, lowerOrdinaryTree(d, map)]
   if (op === 'call') return [op, map(a), lowerOrdinaryTree(b, map)]
   if (op === 'call-spread-rest') return [op, map(a), lowerOrdinaryTree(b, map), ...(c ? [c] : [])]
@@ -996,6 +998,27 @@ export function compileStaticGraph(sources, entry, { asyncDag = false, reexports
                     steps.push(['catch-tdz', null, stmt])
                     continue
                   }
+                  if (ts.isSwitchStatement(stmt)) {
+                    const clauses = stmt.caseBlock.clauses
+                    check(clauses.length === 3 && ts.isCaseClause(clauses[0]) && ts.isCaseClause(clauses[1]) &&
+                      ts.isDefaultClause(clauses[2]), 'Expected two bounded numeric cases and final default')
+                    let target
+                    const arms = clauses.map((clause, index) => {
+                      const [head, tail] = clause.statements
+                      const assignment = localAssignment(head)
+                      check(assignment && (target === undefined || target === assignment.left.text),
+                        'Expected one shared switch local')
+                      target = assignment.left.text
+                      const breaks = tail && ts.isBreakStatement(tail) && !tail.label
+                      check((clause.statements.length === 1 || clause.statements.length === 2 && breaks) &&
+                        (index === 1 ? breaks : !breaks),
+                      'Expected bounded fall-through and one default-isolating break')
+                      if (index < 2) check(ts.isNumericLiteral(clause.expression), 'Expected bounded numeric case literal')
+                      return [index === 2 ? null : value(clause.expression)[1], assignment.right, Boolean(breaks)]
+                    })
+                    steps.push(['switch-set', target, stmt.expression, arms])
+                    continue
+                  }
                   if (ts.isWhileStatement(stmt) || ts.isDoStatement(stmt)) {
                     const guard = stmt.expression, block = stmt.statement
                     const statements = ts.isBlock(block) ? block.statements : []
@@ -1083,9 +1106,9 @@ export function compileStaticGraph(sources, entry, { asyncDag = false, reexports
                   steps.push(['let', decl.name.text, decl.initializer])
                 }
                 const live = new Set(), lowered = [], mutable = new Set()
-                check(steps.filter(([op]) => op === 'set' || op === 'if-set' || op === 'for-set' || op === 'while-set').length <= 1, 'Expected at most one bounded local assignment')
+                check(steps.filter(([op]) => op === 'set' || op === 'if-set' || op === 'for-set' || op === 'while-set' || op === 'switch-set').length <= 1, 'Expected at most one bounded local assignment')
                 for (const [op, name, , detail] of steps) {
-                  if (op === 'set' || op === 'if-set' || op === 'for-set' || op === 'while-set') {
+                  if (op === 'set' || op === 'if-set' || op === 'for-set' || op === 'while-set' || op === 'switch-set') {
                     check(names.get(name) === true, 'Expected an assignable let binding, not const')
                     mutable.add(name)
                     if (op === 'while-set') {
@@ -1112,6 +1135,12 @@ export function compileStaticGraph(sources, entry, { asyncDag = false, reexports
                   return validate(tree)
                 }
                 for (const [op, name, expr, condition] of steps) {
+                  if (op === 'switch-set') {
+                    check(live.has(name), 'Expected initialized switch accumulator')
+                    lowered.push(['block', null, ['switch-number', name, lower(expr),
+                      condition.map(([label, rhs, breaks]) => [label, lower(rhs), breaks])]])
+                    continue
+                  }
                   if (op === 'while-set') {
                     const { counter, cap, postTest } = condition
                     check(live.has(counter) && live.has(name), 'Expected initialized while counter and accumulator')

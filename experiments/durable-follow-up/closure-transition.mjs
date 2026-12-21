@@ -1,4 +1,4 @@
-import { normalCompletion, returnCompletion, throwCompletion, completeFinally, selectCatchValue, loopCompletion } from './language-completion.mjs'
+import { normalCompletion, returnCompletion, throwCompletion, completeFinally, selectCatchValue, controlCompletion } from './language-completion.mjs'
 // Scalar expression IR used inside linked closure frames. Admission and
 // evaluation are data-only; the runner alone can commit a capture write.
 export const closureArgumentName = (value) => typeof value === 'string' &&
@@ -297,7 +297,7 @@ export function stepLoopClosureFinally(delta, input) {
     if (handler || caught || stack.length !== 1) throw Error('Invalid loop body handler')
     const selected = fulfillment && evaluate(model.control[1])
     const completion = !fulfillment ? { kind: 'fixture-rejection', site } : selected ?
-      loopCompletion(model.control[0]) : normalCompletion()
+      controlCompletion(model.control[0]) : normalCompletion()
     const next = unwindClosureStack(stack, completion)
     return { local: fulfillment && !selected ? evaluate(model.local[1][1]) : retained,
       completion, next: next.handler.site, stack: next.remaining, handler: next.handler, iteration }
