@@ -1090,3 +1090,15 @@ scalar output cannot substitute for the registered artifact. The prior constant,
 argument-only, and argument-plus-reply runners remain independently selectable
 in the same batch. This is not arbitrary arithmetic, coercion, or a grant for
 caller-supplied reply schedules or state.
+
+### Composed own descriptor and integrity
+
+Exact accessor `8b50af4` and emitter `bdb7ebe` test the composed reader beside
+the independently pinned standalone descriptor and integrity readers. The
+same nonenumerable own property starts at 3 in both cases: sealing allows the
+write to 8, freezing raises strict TypeError and retains 3. Neither permits
+deletion or addition, and neither exposes the property through Object.keys.
+Native Node and local wire agree exactly. A valid plan from the other mode,
+a malformed descriptor flag, a legacy format in the composed lane, and
+caller-proposed state all refuse without observations; only data summaries
+cross the wire.

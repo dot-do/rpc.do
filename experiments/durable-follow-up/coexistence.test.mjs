@@ -7849,3 +7849,104 @@ test('registered grouped closure expression trees use the same owned transport w
     }
   }finally{globalThis.fetch=saved}
 })
+
+test('composed descriptor and integrity preserve property identity while context controls write on wire',async()=>{
+  const {lowerIntegrity:lower,runIntegrity:run}=await load('integrity-composed-wire/portable-accessor.mjs')
+  const {emitTypeScriptModuleArtifact}=await load('integrity-composed-wire/portable-ts.mjs')
+  const legacy=await load('integrity-wire/portable-accessor.mjs')
+  const descriptor=await load('descriptor-wire/portable-accessor.mjs')
+    const typed = (mode, composed=true) => `
+      import type { Shape } from "./types.js";
+      export function run(): unknown[] {
+        const o = ${composed ? '{}' : '{ p: 3 }'} as Shape;
+        ${composed ? 'Object.defineProperty(o, "p", { value: 3, writable: true, configurable: true, enumerable: false });' : ''}
+        Object.${mode}(o);
+        let write: boolean = false, add: boolean = false, drop: boolean = false;
+        try { o.p = 8; } catch (error) { write = error instanceof TypeError; }
+        try { o.q = 5; } catch (error) { add = error instanceof TypeError; }
+        const status = [Object.isExtensible(o), Object.isSealed(o), Object.isFrozen(o)];
+        const value = o.p;
+        try { delete o.p; } catch (error) { drop = error instanceof TypeError; }
+        return [write, add, drop, status, value, Object.keys(o), Object.hasOwn(o, "q")];
+      }`
+    const emit = (source, shape = 'export interface Shape { p?: number; q?: number }') => {
+      const { entry, javascript } = copy(emitTypeScriptModuleArtifact({
+        './state.ts': 'export {};', './types.ts': shape, './entry.ts': source,
+      }).moduleArtifact)
+      assert.deepEqual(Object.keys(javascript), ['./entry.js'])
+      assert.match(javascript[entry], /try \{\s*delete o\.p;/)
+      assert.doesNotMatch(javascript[entry], /import|declare|Shape| as /)
+      return javascript[entry]
+    }
+    const native = mode => {
+      const o = {}
+      Object.defineProperty(o,'p',{value:3,writable:true,configurable:true,enumerable:false})
+      Object[mode](o)
+      let write = false, add = false, drop = false
+      try { o.p = 8 } catch (e) { write = e instanceof TypeError }
+      try { o.q = 5 } catch (e) { add = e instanceof TypeError }
+      const status = [Object.isExtensible(o), Object.isSealed(o), Object.isFrozen(o)]
+      const value = o.p
+      try { delete o.p } catch (e) { drop = e instanceof TypeError }
+      return [write, add, drop, status, value, Object.keys(o), Object.hasOwn(o, 'q')]
+    }
+
+  const {execFileSync}=await import('node:child_process')
+  const cases=['seal','freeze'].map(mode=>({owner:mode,artifact:lower(emit(typed(mode)))}))
+  const [previous]=cases
+  const oldIntegrity=legacy.lowerIntegrity(emit(typed('seal',false)))
+  assert.notEqual(previous.artifact.format,oldIntegrity.format)
+  const source=emit(typed('seal')).replace('Object.seal(o);','Object.setPrototypeOf(o);')
+  assert.throws(()=>lower(source),/Outside/)
+  const old=descriptor.lowerDescriptor(`export function run(){
+    const o = { get q() { observe('called'); return 0; } };
+    Object.defineProperty(o,'p',{value:4,writable:true,configurable:false,enumerable:true});
+    let write=false,drop=false;
+    try{o.p = 9;}catch(error){write=error instanceof TypeError;}
+    const d=Object.getOwnPropertyDescriptor(o,'p'),q=Object.getOwnPropertyDescriptor(o,'q');
+    const count=Object.keys(o).length;
+    try{delete o.p;}catch(error){drop=error instanceof TypeError;}
+    return [write,drop,count,d.value,d.writable,d.configurable,d.enumerable,typeof q.get,Object.hasOwn(o,'p')];
+  }`)
+  const observed=[]
+  const registered=createRegisteredArtifacts([...cases.map(({owner,artifact})=>({
+    owner,profile:artifact.format,artifact,run(a){const out=run(a);observed.push(owner);return out},
+  })),{owner:'descriptor',profile:old.format,artifact:old,run:descriptor.runDescriptor},
+    {owner:'legacy-integrity',profile:oldIntegrity.format,artifact:oldIntegrity,run:legacy.runIntegrity}])
+  let requests=0
+  class Endpoint extends RpcTarget {
+    open(owner,profile,artifact,...state){
+      assert.equal(state.length,0,'caller integrity state refused')
+      return registered.run(owner,profile,artifact)
+    }
+  }
+  const saved=globalThis.fetch,endpoint=new Endpoint()
+  globalThis.fetch=(url,init)=>{requests++;return newHttpBatchRpcResponse(new Request(url,init),endpoint)}
+  try{
+    const rpc=RPC(http('https://fixture.invalid/strict-object-integrity'))
+    const profile=previous.artifact.format
+    await assert.rejects(async()=>rpc.open(previous.owner,profile,cases[1].artifact),/artifact differs/)
+    const forged={...previous.artifact,enumerable:0}
+    assert.throws(()=>run(forged),/Outside/)
+    await assert.rejects(async()=>rpc.open(previous.owner,profile,forged),/artifact differs/)
+    await assert.rejects(async()=>rpc.open(previous.owner,oldIntegrity.format,oldIntegrity),/unregistered artifact owner or profile/)
+    await assert.rejects(async()=>rpc.open(previous.owner,profile,previous.artifact,{extensible:true}),/caller integrity state refused/)
+    await assert.rejects(async()=>rpc.open(previous.owner,old.format,previous.artifact),/unregistered artifact owner or profile/)
+    assert.deepEqual(observed,[])
+    const before=requests
+    const results=await Promise.all(cases.map(({owner,artifact})=>rpc.open(owner,profile,artifact))
+      .concat(rpc.open('descriptor',old.format,old),rpc.open('legacy-integrity',oldIntegrity.format,oldIntegrity)))
+    assert.equal(requests-before,1)
+    assert.deepEqual(copy(results.pop()),[false,true,true,[false,true,false],8,['p'],false])
+    assert.deepEqual(copy(results.pop()),{result:[false,true,2,9,true,false,true,'function',true],trace:[]})
+    const expected=JSON.parse(execFileSync('node',['--max-old-space-size=32','--input-type=module','-e',
+      'console.log(JSON.stringify(["seal","freeze"].map('+native.toString()+')))'],
+      {timeout:2000,maxBuffer:8192,encoding:'utf8',env:{PATH:process.env.PATH}}))
+    assert.deepEqual(copy(results),expected)
+    assert.deepEqual(copy(results),[
+      [false,true,true,[false,true,false],8,[],false],
+      [true,true,true,[false,true,true],3,[],false],
+    ])
+    assert.deepEqual(observed,cases.map(({owner})=>owner))
+  }finally{globalThis.fetch=saved}
+})

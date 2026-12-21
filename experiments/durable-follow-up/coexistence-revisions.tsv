@@ -1147,3 +1147,6 @@ rpc	5ad5df27028d7a5d1f3f7e9c3067faa89d89a132	experiments/durable-follow-up/lexic
 rpc	5ad5df27028d7a5d1f3f7e9c3067faa89d89a132	experiments/durable-follow-up/lexical-callable-fixtures/expression/left.mjs	expression-wire/lexical-callable-fixtures/expression/left.mjs
 rpc	5ad5df27028d7a5d1f3f7e9c3067faa89d89a132	experiments/durable-follow-up/lexical-callable-fixtures/expression/native.mjs	expression-wire/lexical-callable-fixtures/expression/native.mjs
 rpc	5ad5df27028d7a5d1f3f7e9c3067faa89d89a132	experiments/durable-follow-up/lexical-callable-fixtures/expression/right.mjs	expression-wire/lexical-callable-fixtures/expression/right.mjs
+rpc	8b50af42ebdaf579e96b6edb21e680f5109860f0	experiments/durable-follow-up/portable-accessor.mjs	integrity-composed-wire/portable-accessor.mjs
+rpc	bdb7ebe040236311e4a2b9fd19db2c10e673cca0	experiments/durable-follow-up/portable-ts.mjs	integrity-composed-wire/portable-ts.mjs
+rpc	bdb7ebe040236311e4a2b9fd19db2c10e673cca0	experiments/durable-follow-up/portable-esm.mjs	integrity-composed-wire/portable-esm.mjs
