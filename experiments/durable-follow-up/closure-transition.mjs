@@ -16,6 +16,10 @@ export function normalizeClosureDelta(value) {
   if (value.length === 3 && value[0] === 'argument-reply') {
     return { tree: ['add', ['read', 'argument'], ['read', 'reply']], argument: true, reply: true }
   }
+  if (value[0] === 'nested-reply-call') {
+    if (value.length !== 4 || !closureArgumentName(value[3]) || [value[1], value[2]].includes(value[3])) return null
+    return { tree: ['read', 'reply'], argument: true, reply: true, allocateReplyCallable: value[3] }
+  }
   const staged = value[0] === 'staged-local-program'
   const outerFinally = value[0] === 'nested-finally-program'
   const nested = outerFinally || value[0] === 'nested-handler-program'

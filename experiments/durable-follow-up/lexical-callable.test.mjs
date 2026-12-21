@@ -1318,3 +1318,36 @@ test('a source wrapper chooses one of two owned mutable closure cells without to
     assert.throws(() => createLinkedModuleStepper(forged, options), /owned initialized scalar/)
   }
 })
+
+test('an owned resume allocates and calls a new lexical closure over that invocation reply', () => {
+  const files = new URL('./lexical-callable-fixtures/nested-reply/', import.meta.url)
+  const entry = './entry.mjs'
+  const sources = Object.fromEntries(['entry', 'left', 'right'].map(name => ['./' + name + '.mjs',
+    readFileSync(new URL(name + '.mjs', files), 'utf8')]))
+  const paired = compileNamespaceSourceMapping(sources, entry), { envelope } = paired
+  assert.match(requiredLinkedEnvelopeCapability(envelope), /\+nested-reply-call\+/)
+  const sites = verifyNamespaceSourceMapping(sources, entry, paired).sites.filter(({ kind }) => kind === 'factory-create')
+  assert.deepEqual(sites.map(({ captureWrite }) => [captureWrite.nested, captureWrite.captures]), [['read', 'incoming'], ['read', 'incoming']])
+  for (const reject of [false, true]) {
+    const options = { exportRead: { module: entry, export: 'latest', type: 'number', cell: entry + ':latest' },
+      fixtureReplyBatch: [{ owner: './right.mjs', occurrence: 1, fulfilled: !reject, ...(!reject ? { value: 9 } : {}) },
+        { owner: './left.mjs', occurrence: 1, fulfilled: true, value: 4 }] }
+    const machine = createLinkedModuleStepper(envelope, options), records = []
+    for (let rec; (rec = machine.step());) records.push(rec)
+    const allocations = records.flatMap(({ job, signals }, i) => signals.filter(({ kind }) => kind === 'allocate-nested-callable').map(s => {
+      assert.equal(job.kind, 'resume-async-closure')
+      assert.equal(job.url, s.module)
+      assert.equal(records[i].after.cells.find(({ id }) => id === entry + ':latest').contents.kind, 'uninitialized')
+      return s.module
+    }))
+    assert.deepEqual(allocations, reject ? ['./left.mjs'] : ['./right.mjs', './left.mjs'])
+    const result = machine.result()
+    const native = JSON.parse(execFileSync('node', ['--max-old-space-size=32',
+      fileURLToPath(new URL('native.mjs', files)), reject ? 'reject-right' : 'reverse', 'same-turn'],
+    { timeout: 2000, maxBuffer: 8192, env: { PATH: process.env.PATH } }))
+    assert.deepEqual({ trace: result.trace.map(([, value]) => value),
+      ...(result.output ? { latest: result.output.value } : { reason: 'fixture' }) },
+    { trace: native.trace, ...(native.latest !== undefined ? { latest: native.latest } : { reason: native.reason }) })
+    assert.deepEqual(records[4].after.capturedParameters.map(({ value }) => value), reject ? [11, 11] : [11, 20])
+  }
+})
