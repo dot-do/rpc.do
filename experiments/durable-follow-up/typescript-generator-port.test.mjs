@@ -3087,3 +3087,43 @@ test('typed Object.is, strict equality and Map key equality keep their distinct 
     assert.throws(() => lowerMap(outside), /Outside/)
   }, 'portable-map.mjs', deps)
 })
+
+test('typed Object.fromEntries emits unchanged and creates ordered own data properties', async () => {
+  await withGenerator('ce79d9ea04ca7328f5cc6959e5b76adb3388583c', ({ lowerFromEntries, runFromEntries }) => {
+    const typed = last => `
+      import type { Pair, Data } from "./types.js";
+      export function run(): unknown[] {
+        const local: symbol = Symbol("key");
+        const pairs: Pair[] = [["z", 1], [local, 2], ["a", 3], [2, 4], ["__proto__", 5], [${last}, 6]];
+        const o = Object.fromEntries(pairs) as Data;
+        const d = Object.getOwnPropertyDescriptor(o, local)!;
+        return [Object.keys(o), Reflect.ownKeys(o).map(k => k === local ? "local" : k), o.z, o[local],
+          Object.hasOwn(o, "__proto__"), o["__proto__"], d.writable, d.enumerable, d.configurable,
+          Object.getPrototypeOf(o) === Object.prototype];
+      }`
+    const emit = source => {
+      const { entry, javascript } = clone(emitTypeScriptModuleArtifact({
+        './state.ts': 'export {};',
+        './types.ts': 'export type Pair = [PropertyKey, number]; export type Data = Record<PropertyKey, number>;',
+        './entry.ts': source,
+      }).moduleArtifact)
+      assert.deepEqual(Object.keys(javascript), ['./entry.js'])
+      assert.match(javascript[entry], /const o = Object\.fromEntries\(pairs\);/)
+      assert.doesNotMatch(javascript[entry], /import|Pair|: symbol| as |!/)
+      return javascript[entry]
+    }
+    for (const symbolLast of [false, true]) {
+      const local = Symbol('key')
+      const o = Object.fromEntries([['z', 1], [local, 2], ['a', 3], [2, 4], ['__proto__', 5], [symbolLast ? local : 'z', 6]])
+      const d = Object.getOwnPropertyDescriptor(o, local)
+      const native = [Object.keys(o), Reflect.ownKeys(o).map(k => k === local ? 'local' : k), o.z, o[local],
+        Object.hasOwn(o, '__proto__'), o['__proto__'], d.writable, d.enumerable, d.configurable,
+        Object.getPrototypeOf(o) === Object.prototype]
+      const plan = clone(lowerFromEntries(emit(typed(symbolLast ? 'local' : '"z"'))))
+      assert.deepEqual(runFromEntries(plan), native)
+      assert.deepEqual(native, [['2', 'z', 'a', '__proto__'], ['2', 'z', 'a', '__proto__', 'local'],
+        symbolLast ? 1 : 6, symbolLast ? 6 : 2, true, 5, true, true, true, true])
+    }
+    assert.throws(() => emit(typed('{}')), error => error.phase === 'typecheck' && error.codes.includes(2322))
+  }, 'portable-accessor.mjs', ['portable-scalar-identity.mjs', 'portable-array-cursor.mjs'])
+})
