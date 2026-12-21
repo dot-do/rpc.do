@@ -551,3 +551,10 @@ handles are bounded and must be consumed before the run is reported
 complete. Unknown, busy, stale and duplicate addresses do not advance the
 machine. Nothing here enables arbitrary pending promises, resumable
 durability, source-selected host capabilities, or host effects.
+
+The separate fixture pending-any profile replaces only the validated
+aggregate policy; it uses the same owner/occurrence/index delivery and
+reaction boundary. A reverse-arriving rejection cannot queue resume until
+another input fulfills or both reject. AggregateError reasons are collected
+in source input index order, independently of arrival order. The old
+pending-race wrapper and reader retain first-settlement behavior.

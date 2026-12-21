@@ -52,16 +52,22 @@ export function reduceSettledAggregate(descriptor, completed) {
 
 // Pending inputs are a separate profile: arrival order can differ from
 // input order. Preserve both explicitly, and consume at most two reactions.
-export function reducePendingRace(reactions) {
-  if (!Array.isArray(reactions) || reactions.length > 2 ||
+export const reducePendingRace = (reactions) => reducePendingAggregate('race', reactions)
+export function reducePendingAggregate(mode, reactions) {
+  if (!['race', 'any'].includes(mode) || !Array.isArray(reactions) || reactions.length > 2 ||
       !Array.from(reactions).every((record) => Array.isArray(record) && record.length === 3 &&
         [0, 1].includes(record[0]) && typeof record[1] === 'boolean' &&
         Number.isInteger(record[2]) && record[2] >= 0 && record[2] <= 9999) ||
       new Set(reactions.map(([index]) => index)).size !== reactions.length) throw Error('Invalid pending race reaction prefix')
   const slots = [null, null]
   for (const [index, fulfilled, payload] of reactions) slots[index] = { fulfilled, payload }
+  const winningIndex = reactions.findIndex(([, fulfilled]) => mode === 'race' || fulfilled)
+  const last = reactions.length - 1
+  const allRejected = winningIndex < 0 && reactions.length === 2
+  const completion = winningIndex >= 0 && winningIndex === last ? { ...slots[reactions[last][0]] } :
+    allRejected ? { fulfilled: false, payload: { name: 'AggregateError', errors: slots.map(({ payload }) => payload) } } : null
   return {
-    state: { slots, arrived: reactions.map(([index]) => index), settled: reactions.length > 0 },
-    completion: reactions.length === 1 ? { ...slots[reactions[0][0]] } : null,
+    state: { slots, arrived: reactions.map(([index]) => index), settled: winningIndex >= 0 || allRejected },
+    completion,
   }
 }

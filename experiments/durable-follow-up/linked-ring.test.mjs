@@ -7,7 +7,7 @@ import { RpcTarget, newHttpBatchRpcResponse } from 'capnweb'
 import { RPC } from '../../src/index.ts'
 import { http } from '../../src/transports.ts'
 import { compileStaticGraph, runAsyncGraph } from './static-esm-graph.mjs'
-import { linkedEnvelopeFormat, linkedEnvelopeRingCapability, linkedEnvelopeBoundedRingCapability, linkedChordFormat, linkedChordTwoAwaitFormat, linkedChordParallelFormat, linkedTwoChordFormat, linkedFigureEightFormat, linkedStructuralSccFormat, linkedStructuralTwoAwaitFormat, linkedStructuralSequentialAwaitFormat, linkedStructuralTwoAwaitUnifiedFormat, linkedIntrinsicPromiseFormat, linkedIntrinsicThenFormat, linkedIntrinsicBranchFormat, linkedIntrinsicChainFormat, linkedBoundedChainFormat, linkedAdoptingChainFormat, linkedAdoptingOutcomeFormat, linkedIntrinsicFinallyFormat, linkedIntrinsicAllFormat, linkedIntrinsicRaceFormat, linkedIntrinsicAllSettledFormat, linkedIntrinsicAnyFormat, linkedPendingRaceFormat, describeLinkedModuleCapability, runLinkedModuleDispatch, lowerLinkedModuleEnvelope,
+import { linkedEnvelopeFormat, linkedEnvelopeRingCapability, linkedEnvelopeBoundedRingCapability, linkedChordFormat, linkedChordTwoAwaitFormat, linkedChordParallelFormat, linkedTwoChordFormat, linkedFigureEightFormat, linkedStructuralSccFormat, linkedStructuralTwoAwaitFormat, linkedStructuralSequentialAwaitFormat, linkedStructuralTwoAwaitUnifiedFormat, linkedIntrinsicPromiseFormat, linkedIntrinsicThenFormat, linkedIntrinsicBranchFormat, linkedIntrinsicChainFormat, linkedBoundedChainFormat, linkedAdoptingChainFormat, linkedAdoptingOutcomeFormat, linkedIntrinsicFinallyFormat, linkedIntrinsicAllFormat, linkedIntrinsicRaceFormat, linkedIntrinsicAllSettledFormat, linkedIntrinsicAnyFormat, linkedPendingRaceFormat, linkedPendingAnyFormat, describeLinkedModuleCapability, runLinkedModuleDispatch, lowerLinkedModuleEnvelope,
   requiredLinkedEnvelopeCapability, runLinkedModuleEnvelope, createLinkedModuleStepper,
   replayLinkedModulePrefix, linkedReplayWitnessFormat } from './linked-module-envelope.mjs'
 
@@ -1148,4 +1148,46 @@ test('pending race delivers by owner and input identity without advancing the re
     assert.throws(() => createLinkedModuleStepper(plan, { pendingReplies: bad }), /Invalid pending input reply sequence/)
   }
   assert.throws(() => compile({ ...sources, './m1.js': sources['./m1.js'].replace('pending(1)', 'pending(0)') }))
+})
+
+test('pending any ignores first reverse-arrival rejection and orders both reasons by index', () => {
+  const sources = Object.fromEntries(['c', 'watch', 'sibling', 'm0', 'm1', 'm2', 'm3'].map((m) => [
+    './' + m + '.js', readFileSync(new URL('./ring-esm-fixtures/pending-any/' + m + '.js', import.meta.url), 'utf8'),
+  ]))
+  const plan = lowerLinkedModuleEnvelope(compileStaticGraph(sources, './c.js',
+    { asyncDag: 'fixture-pending-any-scc', namespaces: true }))
+  assert.equal(requiredLinkedEnvelopeCapability(plan), linkedPendingAnyFormat)
+  const reply = (inputIndex, fulfilled) => ({ owner: './m1.js', occurrence: 1, inputIndex, fulfilled, value: inputIndex ? 7 : 42 })
+  for (const mode of ['recover', 'reject']) {
+    const options = { pendingReplies: [reply(1, false), reply(0, mode === 'recover')] }
+    const prefix = [], machine = createLinkedModuleStepper(plan, options)
+    for (const kind of ['start', 'fixture-input', 'pending-input-reaction', 'fixture-input', 'pending-input-reaction', 'resume', 'settle']) {
+      const step = machine.step()
+      assert.equal(step.job.kind, kind)
+      assert.deepEqual(replayLinkedModulePrefix(plan, { format: linkedReplayWitnessFormat, envelope: plan, prefix }, options).next, step)
+      prefix.push(step)
+    }
+    const pending = (step) => step.after.records.find(({ id }) => id === './m1.js').pendingRace.aggregate
+    assert.deepEqual(prefix[2].after.queue, [])
+    assert.deepEqual(pending(prefix[2]).arrived, [1])
+    assert.equal(pending(prefix[2]).settled, false)
+    assert.deepEqual(pending(prefix[4]).arrived, [1, 0])
+    assert.equal(pending(prefix[4]).settled, true)
+    assert.ok(prefix[5].after.records.find(({ id }) => id === './m0.js').pending > 0)
+    const { trace, ...result } = machine.result()
+    const native = JSON.parse(execFileSync('node', ['--max-old-space-size=32',
+      fileURLToPath(new URL('./ring-esm-fixtures/native-pending-any.mjs', import.meta.url)), mode],
+    { timeout: 2000, maxBuffer: 8192, env: { PATH: process.env.PATH } }))
+    assert.deepEqual({
+      ...result,
+      beforeLast: prefix.slice(0, 3).flatMap(({ signals }) => signals.filter(({ kind }) => kind === 'observe').map(({ value }) => value.value)),
+      observed: trace.map(([, n]) => n),
+    }, native)
+    assert.deepEqual(prefix[5].job.scalar, native.rejection ?? 42)
+    assert.deepEqual(machine.result(), runLinkedModuleEnvelope(plan, options))
+    assert.throws(() => createLinkedModuleStepper(plan, {
+      pendingReplies: [reply(1, false), { ...reply(0, true), owner: './watch.js' }],
+    }), /Invalid pending input reply sequence/)
+    assert.throws(() => createLinkedModuleStepper({ ...plan, format: linkedPendingRaceFormat }, options), /Invalid linked pending race await/)
+  }
 })
