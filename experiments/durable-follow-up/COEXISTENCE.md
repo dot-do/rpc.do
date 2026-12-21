@@ -1413,3 +1413,16 @@ corresponding underlying byte exists; its read returns a tagged
 undefined and the fourth byte stays 0. Wire output is only copied
 bytes/scalars; wrong reader, artifact, bounds and caller buffer/view
 reject. The older tagged numeric reader shares the batch unchanged.
+
+### Nested owned handler stack
+
+Exact `ba0622d2` checks body→inner-finally→outer-catch rather than
+assuming the flat catch/finally order. The runtime has two handlers
+initially and one while suspended in inner cleanup; a genuine outer
+permit is not issued until the inner completion is settled. Replay of
+the receiver's own prefix projects the same next inner delivery but
+cannot be used as a permit. Final return and cleanup return override
+skip outer catch, while outer catch binds the exact surviving source
+or fixture cause. Six strict Node traces match. No early publication,
+no stale/foreign permit, and no caller replay witness authority;
+the earlier flat reader remains in the opening batch.
