@@ -2023,3 +2023,14 @@ slot and stop at length 2. A requested lock still takes effect; if
 not locked, later expansion to 3 does not resurrect deleted data.
 The old array-length reader coexists unchanged. Only scalar/flag
 projections cross the wire; modes remain receiver-owned.
+
+### Strict named arguments retain original actuals
+
+Pin `7b5ee0c79642b3e38ce3b58cbc489e7503707453`. Receiver audit
+checks that mutating a formal does not update the original arguments
+slot. Length and own presence distinguish omission, explicit undefined
+and numeric zero. Ground wire values agree with the authored native
+control; no arguments object, executable handler or caller actuals pass
+the boundary. Prior rest length and indexed rest readers stay
+byte-identical. The arrow substitution and forged descriptor are outside
+this named-function profile.
