@@ -1949,3 +1949,13 @@ feeding strict comparisons, yielding false on the first call and
 true on the second. Native scalar projections match and old typed
 output and numeric tree readers retain exact plans and source maps.
 An incompatible comparison type and forged callee fail admission.
+
+### Well-formed string ordinary returns
+
+Pin `9c4af1e6e509817b958da8fa51788e45889e7613`. The typed result
+retains distinct composed and decomposed strings and their exact
+UTF-16 code units, as verified by native trace and receiver assertions.
+Existing Boolean/null and numeric profiles remain byte-identical in
+the same batch. The narrower string-return profile rejects lone
+surrogates and oversize strings; broader JavaScript permits lone
+surrogates, and the separate numeric code-unit profile is unchanged.
