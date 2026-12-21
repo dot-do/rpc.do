@@ -2618,3 +2618,16 @@ Pin primitives `ec9a1d32a5d93b807b88617d8c2befbac5fb1274` and RPC adapter `04c21
 ### Owned receiver and sparse argument state through intrinsic suspension
 
 Pin primitives `40c96b470c5357c9e52fbc3967d46906da1c99c8` and RPC adapter `02d9df40dce729cae3aaffae4961df13daea73a4`. Actual strict TS 5.9.3 byte-exact emitted sources lower to unchanged v5 Linked bytes. Independent primitives and linked inspection agree on all three steps, the same original private receiver, retained sparse/empty arrays, outcome gating and new cursor on each later spread (not a persisted cursor). Native results are 4/5 for omission and explicit spread undefined; rejecting keeps observation 10 only and publishes no export. One socketless registered Cap’n Web batch coexists with old pure, abrupt and intrinsic vectors; altered or other admitted vectors and injected receipts do not authorize an invocation. Wire returns no private receiver/array/queue state.
+
+### Two intrinsic suspensions over one owned Program frame
+
+Pin primitives `638334c3331408bcab613a46ed0f915c5da5adf6` and RPC adapter
+`f90e067b3979d99e6bfde7bf9108c325d1542d9d`. Three strictly checked TypeScript
+5.9.3 fixtures emit the exact archived JavaScript. The independent and linked
+interpreters consume the same unmodified Program bytes and compare the same
+receiver and sparse array at sites 5 and 8. First rejection skips the second
+site; second rejection preserves the interim write and effects without an
+export. The actual socketless registered batch includes the unchanged v5
+byte vector, rejects cross-owner vectors and external receipts, and exposes
+only public effects and outcome. Neither checkpoint restoration nor live
+cursor persistence is tested here.
