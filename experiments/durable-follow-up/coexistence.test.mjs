@@ -7438,3 +7438,85 @@ test('held scalar closure arguments keep their call scope through shared same-tu
     assert(!Object.hasOwn(results[1],'output'))
   }finally{globalThis.fetch=saved}
 })
+
+test('registered own descriptor combinations report strict failures without invoking getter over wire',async()=>{
+  const {lowerDescriptor:lower,runDescriptor:run}=await load('descriptor-wire/portable-accessor.mjs')
+  const {emitTypeScriptModuleArtifact}=await load('descriptor-wire/portable-ts.mjs')
+  const older=await load('accessor-wire/portable-accessor.mjs')
+  const prior=older.lowerAccessor("export async function run(fail){const target={v:4,get p(){if(fail)throw 12;return this.v;},set p(n){this.v=n;}};try{target.p+=await pause('rhs');return target.v;}catch(error){return error;}}")
+  const typed=(w,c,e)=>`
+    import type { Result, Shape } from "./types.js";
+    declare function observe(label: "called"): void;
+    export function run(): Result {
+      const o = { get q(): number { observe("called"); return 0; } } as Shape;
+      Object.defineProperty(o, "p", { value: 4, writable: ${w}, configurable: ${c}, enumerable: ${e} });
+      let write: boolean = false, drop: boolean = false;
+      try { o.p = 9; } catch (error) { write = error instanceof TypeError; }
+      const d = Object.getOwnPropertyDescriptor(o, "p")!, q = Object.getOwnPropertyDescriptor(o, "q")!;
+      const count = Object.keys(o).length;
+      try { delete o.p; } catch (error) { drop = error instanceof TypeError; }
+      return [write, drop, count, d.value, d.writable, d.configurable, d.enumerable, typeof q.get, Object.hasOwn(o, "p")];
+    }`
+  const build=(source)=>{
+    const {entry,javascript}=emitTypeScriptModuleArtifact({'./state.ts':'export {};',
+      './types.ts':'export type Result = (number | boolean | string | undefined)[]; export interface Shape { q: number; p?: number }',
+      './entry.ts':source}).moduleArtifact
+    return lower(javascript[entry])
+  }
+  const fixtures=[]
+  for(const w of [false,true])for(const c of [false,true])for(const e of [false,true]){
+    const artifact=build(typed(w,c,e))
+    fixtures.push({owner:'descriptor-'+fixtures.length,profile:artifact.format,artifact,flags:[w,c,e]})
+  }
+  const [first,alternate]=fixtures,observed=[]
+  const registry=createRegisteredArtifacts(fixtures.map((item)=>({...item,run:(artifact)=>{
+    const out=run(artifact)
+    assert(out.result.every((v)=>['number','string','boolean'].includes(typeof v)))
+    observed.push(item.owner)
+    return out
+  }})))
+  function native(w,c,e){
+    const trace=[]
+    const o={get q(){trace.push('called');return 0}}
+    Object.defineProperty(o,'p',{value:4,writable:w,configurable:c,enumerable:e})
+    let write=false,drop=false
+    try{o.p=9}catch(error){write=error instanceof TypeError}
+    const d=Object.getOwnPropertyDescriptor(o,'p'),q=Object.getOwnPropertyDescriptor(o,'q')
+    const count=Object.keys(o).length
+    try{delete o.p}catch(error){drop=error instanceof TypeError}
+    return {result:[write,drop,count,d.value,d.writable,d.configurable,d.enumerable,typeof q.get,Object.hasOwn(o,'p')],trace}
+  }
+  let requests=0
+  class Endpoint extends RpcTarget{
+    inspect(owner,reader,data,...extra){
+      assert.equal(extra.length,0,'no caller descriptor or getter authority')
+      return registry.run(owner,reader,data)
+    }
+    prior(){
+      const {result,trace}=older.finishAccessor(prior,older.beginAccessor(prior,false),{id:0,value:5})
+      return {result,trace}
+    }
+  }
+  const saved=globalThis.fetch,endpoint=new Endpoint()
+  globalThis.fetch=(url,init)=>{requests++;return newHttpBatchRpcResponse(new Request(url,init),endpoint)}
+  try{
+    const rpc=RPC(http('https://fixture.invalid/bounded-own-descriptor'))
+    assert.throws(()=>build(typed(true,true,true).replace('typeof q.get','q.get!()')),/Outside/)
+    const malformed={...first.artifact,writable:1}
+    assert.throws(()=>run(malformed),/Outside/)
+    assert.equal(requests,0)
+    await assert.rejects(async()=>rpc.inspect(first.owner,first.profile,malformed),/artifact differs/)
+    await assert.rejects(async()=>rpc.inspect(first.owner,first.profile,alternate.artifact),/artifact differs/)
+    await assert.rejects(async()=>rpc.inspect(first.owner,prior.format,first.artifact),/unregistered artifact owner or profile/)
+    await assert.rejects(async()=>rpc.inspect(first.owner,first.profile,first.artifact,{get:'call'}),/no caller descriptor or getter authority/)
+    assert.deepEqual(observed,[])
+    const before=requests
+    const outputs=await Promise.all(fixtures.map(({owner,profile,artifact})=>rpc.inspect(owner,profile,artifact)).concat(rpc.prior()))
+    assert.equal(requests-before,1)
+    assert.deepEqual(copy(outputs.pop()),{result:9,trace:['get','rhs','set']})
+    assert.deepEqual(outputs.map(copy),fixtures.map(({flags})=>native(...flags)))
+    assert.deepEqual(outputs.map(({trace})=>trace),Array.from({length:8},()=>[]))
+    assert.deepEqual(outputs.map(({result})=>result),fixtures.map(({flags:[w,c,e]})=>[!w,!c,e?2:1,w?9:4,w,c,e,'function',!c]))
+    assert.deepEqual(observed,fixtures.map(({owner})=>owner))
+  }finally{globalThis.fetch=saved}
+})

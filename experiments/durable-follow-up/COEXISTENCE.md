@@ -1049,3 +1049,12 @@ earlier constant-closure reader coexists unchanged. Changing an external
 argument receipt or supplying a separate frame cannot change the owned
 arguments; a different valid source plan is also refused. The wire
 returns scalar observations only, not resumable frame state.
+
+Exact descriptor reader `39f655d` consumes unchanged typed output from
+`2796c53`. All eight writable/configurable/enumerable masks match
+native strict write and delete outcomes, scalar values, and key counts;
+inspecting the getter descriptor never invokes it. The older compound
+accessor shares the batch. The registered wire route returns only
+projected flags, scalar values, caught-error indicators, and empty trace.
+Different flags, an invalid flag value, an external getter instruction
+or the wrong reader fail before execution, not as a language catch.
