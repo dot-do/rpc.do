@@ -1540,3 +1540,28 @@ test('a typed call conditional validates both arms and evaluates only the select
   assert.throws(() => compileNamespaceSourceMapping({ ...sources,
     [entry]: sources[entry].replace('both(n + 1)', 'ambient(n + 1)') }, entry), /ordinary callee within depth 4/)
 })
+
+test('one typed expression evaluator composes paired calls and a call-valued argument inside lazy branches', () => {
+  const files = new URL('./lexical-callable-fixtures/expression-call/', import.meta.url), entry = './entry.mjs'
+  const sources = Object.fromEntries(['entry', 'side'].map(name => ['./' + name + '.mjs',
+    readFileSync(new URL(name + '.mjs', files), 'utf8')]))
+  const paired = compileNamespaceSourceMapping(sources, entry), { envelope } = paired
+  assert.match(verifyNamespaceSourceMapping(sources, entry, paired).capability, /\+bounded-expression-tree\+/)
+  const options = { exportRead: { module: entry, export: 'latest', type: 'number', cell: entry + ':latest' } }
+  const machine = createLinkedModuleStepper(envelope, options), records = []
+  for (let r; (r = machine.step());) records.push(r)
+  const result = machine.result(), native = JSON.parse(execFileSync('node', ['--max-old-space-size=32',
+    fileURLToPath(new URL('native.mjs', files))],
+  { timeout: 2000, maxBuffer: 8192, env: { PATH: process.env.PATH } }))
+  assert.deepEqual({ latest: result.output.value, trace: result.trace.map(([, value]) => value) }, native)
+  assert.deepEqual(native.trace, [9, 3, 2, 19, 4, 13, 18, 2, 1])
+  const [pairedCalls, nested] = records.flatMap(r => r.signals.filter(s => s.kind === 'bounded-ordinary-call'))
+  assert.deepEqual(pairedCalls.events.filter(([kind]) => kind === 'argument').map(([, id, value]) => [id, value]),
+    [[entry + ':g', 3], [entry + ':h', 2]])
+  assert.deepEqual(nested.events.filter(([kind]) => kind === 'argument').map(([, id, value]) => [id, value]),
+    [[entry + ':h', 4], [entry + ':g', 13]])
+  const forged = structuredClone(envelope)
+  const body = forged.modules.find(({ url }) => url === entry).steps.find(op => op[1] === entry + ':f')[2][1]
+  body[3][2] = ['less', ['argument'], ['number', 4]]
+  assert.throws(() => createLinkedModuleStepper(forged, options), /linked defining callable declaration/)
+})

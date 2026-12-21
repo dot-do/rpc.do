@@ -46,78 +46,122 @@ export const isBoundedOrdinaryPair = b => Array.isArray(b) && b.length === 5 && 
   typeof b[1] === 'string' && typeof b[3] === 'string' && closureNumber(b[2]) && closureNumber(b[4])
 export const isBoundedOrdinaryChoice = b => Array.isArray(b) && b.length === 6 && b[0] === 'bounded-ordinary-choice' &&
   closureNumber(b[1]) && typeof b[2] === 'string' && closureNumber(b[3]) && typeof b[4] === 'string' && closureNumber(b[5])
-export const isBoundedOrdinaryBody = b => isBoundedOrdinaryLeaf(b) || isBoundedOrdinaryCaller(b) || isBoundedOrdinaryPair(b) || isBoundedOrdinaryChoice(b)
-export const boundedNumericCallable = kind => ['bounded-recursion', 'bounded-ordinary-leaf', 'bounded-ordinary-caller', 'bounded-ordinary-pair', 'bounded-ordinary-choice'].includes(kind)
-export const ordinaryCallees = body => isBoundedOrdinaryPair(body) ? [body[1], body[3]] :
-  isBoundedOrdinaryChoice(body) ? [body[2], body[4]] : isBoundedOrdinaryCaller(body) ? [body[1]] : []
+export const isBoundedOrdinaryBody = b => isBoundedOrdinaryLeaf(b) || isBoundedOrdinaryCaller(b) || isBoundedOrdinaryPair(b) || isBoundedOrdinaryChoice(b) || isBoundedExpressionBody(b)
+export const boundedNumericCallable = kind => ['bounded-recursion', 'bounded-ordinary-leaf', 'bounded-ordinary-caller', 'bounded-ordinary-pair', 'bounded-ordinary-choice', 'bounded-ordinary-expression'].includes(kind)
+const numeric = value => ['number', value]
+const arg = ['argument']
+const add = (left, right) => ['add', left, right]
+const observed = (value, next) => ['sequence', value, next]
+const call = (target, adjustment) => ['call', target, add(arg, numeric(adjustment))]
+const choose = (threshold, yes, no) => ['choose', ['less', arg, numeric(threshold)], yes, no]
 
-export const ordinaryCallDepth = (body, earlierDepths = []) => isBoundedOrdinaryLeaf(body) ? 1 :
-  isBoundedOrdinaryBody(body) && earlierDepths.length === ordinaryCallees(body).length &&
-  earlierDepths.every(d => Number.isInteger(d) && d > 0 && d < 4) ? 1 + Math.max(...earlierDepths) : null
+// The old records remain wire encodings. This typed AST is the only thing
+// evaluated; even the new record is recursively checked before normalization.
+export function normalizeOrdinaryBody(b) {
+  if (isBoundedOrdinaryLeaf(b)) {
+    const result = add(arg, numeric(b[1]))
+    return b[2] === true ? observed(arg, result) : result
+  }
+  if (isBoundedOrdinaryCaller(b)) {
+    const [, target, adjustment, literal, order, opEffect, argEffect] = b
+    let term = ['literal', literal], input = add(arg, numeric(adjustment))
+    if (opEffect !== undefined) term = observed(numeric(opEffect), term)
+    if (argEffect !== undefined) input = observed(numeric(argEffect), input)
+    const invoke = ['call', target, input]
+    return order === 'before' ? add(term, invoke) : add(invoke, term)
+  }
+  if (isBoundedOrdinaryPair(b)) return add(call(b[1], b[2]), call(b[3], b[4]))
+  if (isBoundedOrdinaryChoice(b)) return choose(b[1], call(b[2], b[3]), call(b[4], b[5]))
+  if (isBoundedExpressionBody(b)) return b[1]
+  return null
+}
+
+export function isBoundedExpressionBody(b) {
+  if (!Array.isArray(b) || b.length !== 2 || b[0] !== 'bounded-ordinary-expression') return false
+  let count = 0
+  const check = (node, depth) => {
+    if (!Array.isArray(node) || depth > 6 || ++count > 24) return null
+    const [op, a, c, d] = node
+    if (op === 'argument' && node.length === 1 || op === 'number' && node.length === 2 && closureNumber(a)) return 'number'
+    if (node.length === 3 && op === 'call' && typeof a === 'string' && a.length > 0 && a.length <= 64 && check(c, depth + 1) === 'number') return 'number'
+    if (node.length === 3 && ['add', 'less'].includes(op) && check(a, depth + 1) === 'number' && check(c, depth + 1) === 'number') return op === 'less' ? 'boolean' : 'number'
+    if (node.length === 4 && op === 'choose' && check(a, depth + 1) === 'boolean' && check(c, depth + 1) === 'number' && check(d, depth + 1) === 'number') return 'number'
+    return null
+  }
+  return check(b[1], 0) === 'number'
+}
+
+function ordinarySummary(tree, callWeight, choice) {
+  if (!tree) return null
+  const [op, a, b, c] = tree
+  if (op === 'call') {
+    const weight = callWeight(a)
+    return ordinarySummary(b, callWeight, choice) + weight
+  }
+  if (op === 'choose') return ordinarySummary(a, callWeight, choice) +
+    choice(ordinarySummary(b, callWeight, choice), ordinarySummary(c, callWeight, choice))
+  if (['add', 'less', 'sequence'].includes(op)) return ordinarySummary(a, callWeight, choice) + ordinarySummary(b, callWeight, choice)
+  return 0
+}
+export function ordinaryCallees(body) {
+  const targets = []
+  ordinarySummary(normalizeOrdinaryBody(body), id => { targets.push(id); return 0 }, Math.max)
+  return targets
+}
+
+export const ordinaryCallDepth = (body, earlierDepths = []) => {
+  if (!isBoundedOrdinaryBody(body) || earlierDepths.length !== ordinaryCallees(body).length ||
+      !earlierDepths.every(d => Number.isInteger(d) && d > 0 && d < 4)) return null
+  return 1 + Math.max(0, ...earlierDepths)
+}
 
 export function ordinaryCallBudget(body, earlierBudgets = []) {
   if (!isBoundedOrdinaryBody(body) || earlierBudgets.length !== ordinaryCallees(body).length ||
       !earlierBudgets.every(n => Number.isInteger(n) && n > 0 && n < 15)) return null
-  const budget = 1 + (isBoundedOrdinaryChoice(body) ? Math.max(...earlierBudgets) : earlierBudgets.reduce((a, b) => a + b, 0))
+  let index = 0
+  const budget = 1 + ordinarySummary(normalizeOrdinaryBody(body), () => earlierBudgets[index++], Math.max)
   return budget <= 15 ? budget : null
 }
 
 export function runBoundedOrdinaryCall(id, body, resolveEarlier, argument, derivedBudget) {
   if (!boundedRecursiveArgument(argument) || !Number.isInteger(derivedBudget) || derivedBudget < 1 || derivedBudget > 15)
     throw Error('Invalid bounded ordinary call')
-  const stack = callStack(), events = [], active = new Set()
-  const evaluateLiteral = ({ id, literal, operandEffect }) => {
-    if (operandEffect !== undefined) events.push(['observe', id, operandEffect])
-    events.push(['literal', id, literal])
-    return literal
-  }
-  let work = { id, body, argument }, result, fuel = derivedBudget
-  function enterChild(id, argument) {
-    events.push(['argument', id, argument])
-    return { id, argument, body: resolveEarlier(id) }
-  }
-  while (true) {
-    if (work) {
-      const { id, body, argument } = work
-      if (!fuel-- || active.has(id) || !isBoundedOrdinaryBody(body)) throw Error('Invalid bounded ordinary call graph')
-      active.add(id)
-      events.push(['enter', id, argument])
-      if (isBoundedOrdinaryLeaf(body)) {
-        if (body[2] === true) events.push(['observe', id, argument])
-        result = argument + body[1]
-        events.push(['return', id, result])
-        active.delete(id)
-        work = null
-      } else if (isBoundedOrdinaryChoice(body)) {
-        const [, threshold, whenTrue, yesAdjustment, whenFalse, noAdjustment] = body
-        const select = argument < threshold
-        const target = select ? whenTrue : whenFalse
-        events.push(['branch', id, select])
-        stack.push({ id, pass: true })
-        work = enterChild(target, argument + (select ? yesAdjustment : noAdjustment))
-      } else if (isBoundedOrdinaryPair(body)) {
-        const [, left, leftAdjustment, right, rightAdjustment] = body
-        stack.push({ id, right, argument, rightAdjustment })
-        work = enterChild(left, argument + leftAdjustment)
-      } else {
-        const [, callee, adjustment, literal, order, operandEffect, argumentEffect] = body
-        const frame = { id, literal, operandEffect }
-        if (order === 'before') frame.left = evaluateLiteral(frame)
-        if (argumentEffect !== undefined) events.push(['observe', id, argumentEffect])
-        stack.push(frame)
-        work = enterChild(callee, argument + adjustment)
+  const events = [], active = new Set()
+  let fuel = derivedBudget
+  function invoke(id, body, argument) {
+    const tree = normalizeOrdinaryBody(body)
+    if (!fuel-- || active.has(id) || active.size >= 4 || !tree) throw Error('Invalid bounded ordinary call graph')
+    active.add(id)
+    events.push(['enter', id, argument])
+    function evaluate([op, a, b, c]) {
+      switch (op) {
+        case 'argument': return argument
+        case 'number': return a
+        case 'literal': events.push(['literal', id, a]); return a
+        case 'sequence': events.push(['observe', id, evaluate(a)]); return evaluate(b)
+        case 'add': {
+          const sum = evaluate(a) + evaluate(b)
+          if (!Number.isSafeInteger(sum)) throw Error('Bounded numeric expression overflow')
+          return sum
+        }
+        case 'less': return evaluate(a) < evaluate(b)
+        case 'choose': {
+          const selected = evaluate(a)
+          events.push(['branch', id, selected])
+          return evaluate(selected ? b : c)
+        }
+        case 'call': {
+          const actual = evaluate(b)
+          events.push(['argument', a, actual])
+          return invoke(a, resolveEarlier(a), actual)
+        }
+        default: throw Error('Invalid bounded expression instruction')
       }
-    } else {
-      if (!stack.length) return { result, events }
-      const frame = stack.pop()
-      if (frame.right !== undefined && frame.left === undefined) {
-        stack.push({ ...frame, left: result })
-        work = enterChild(frame.right, frame.argument + frame.rightAdjustment)
-        continue
-      }
-      if (!frame.pass) result = frame.left === undefined ? result + evaluateLiteral(frame) : frame.left + result
-      events.push(['return', frame.id, result])
-      active.delete(frame.id)
     }
+    const result = evaluate(tree)
+    events.push(['return', id, result])
+    active.delete(id)
+    return result
   }
+  return { result: invoke(id, body, argument), events }
 }

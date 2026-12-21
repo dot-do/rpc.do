@@ -400,3 +400,13 @@ integer and admits both arms statically but invokes exactly one. Derive
 maximum depth over all edges (at most four frames); derive call fuel as
 one plus the sum for paired operands and one plus the maximum for a
 conditional. Unused conditional fuel conveys no authority.
+
+Ordinary wire descriptors normalize to one expression tree. Its interpretation
+uses immutable numeric activation arguments; addition evaluates its left child
+before its right child, and a call evaluates its actual argument before entering
+the already admitted target. Conditional tests evaluate first and only the chosen
+numeric branch reduces. Legacy observations normalize to sequence nodes. New
+trees are checked for type, node/depth bounds and fully resolved call targets;
+the verifier computes depth/fuel over that same tree (callee weight plus argument
+weight, sums for ordered siblings, maximum for alternatives). The reference
+evaluator consumes that finite budget, not raw source.
