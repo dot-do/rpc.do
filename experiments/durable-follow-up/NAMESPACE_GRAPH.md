@@ -1052,3 +1052,21 @@ noncanonical '01', same-description Symbols and delete/reinsert.
 No key array, raw identity, arbitrary host reflection, accessor
 descriptors, object-valued own slots, prototype mutation, or new
 wire command.
+
+The /19 profile takes a locally authored literal data descriptor in
+`Object.defineProperty(owned, key, {...})` and lowers it to canonical
+closed data fields, not an executable host object. The owned heap uses
+one data-only ValidateAndApplyPropertyDescriptor transition. For new
+slots, omitted values/flags default to undefined/false; on existing
+slots omitted fields are preserved. A nonconfigurable slot cannot
+regain configurability or change enumerability, and a nonwritable
+nonconfigurable slot accepts a value only if SameValue succeeds. A
+nonconfigurable writable slot can update and relinquish writability.
+Strict Set rejects nonwritable slots (even the same value); strict
+delete rejects nonconfigurable own slots. DefineOwnProperty on a child
+addresses its own slot, not an inherited descriptor. Boolean queries
+of the three own flags and Reflect.ownKeys compare with native controls.
+Inspection carries inert explicit attributes so replay reconstruction
+can check them. No accessor descriptor definitions, external Object
+implementation or hooks, generic descriptor inspection, host authority
+or new wire command.

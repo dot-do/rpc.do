@@ -1128,3 +1128,55 @@ test('ordinary own data keys sort canonical indices then preserve string and Sym
   assert.throws(() => compile('const o={}; observe(Reflect.ownKeys(o));'), /Invalid owned identifier|Expected bounded/)
   assert.throws(() => compile('const o={}; const Reflect=7; observe(Reflect.ownKeys(o)[0] === "x");'), /Invalid or duplicate binding/)
 })
+
+test('bounded DefineOwnProperty preserves exact data flags and strict write/delete refusals', async () => {
+  const base = new URL('./lexical-callable-fixtures/owned-record/', import.meta.url), entry = './entry.mjs'
+  const port = { exportRead: { module: entry, export: 'latest', type: 'number', cell: entry + ':latest' } }
+  const compile = text => lowerLinkedModuleEnvelope(compileStaticGraph({ [entry]: text }, entry, { ownedRecords: 'descriptor' }))
+  class Endpoint extends RpcTarget {
+    run(request, options) { return runLinkedModuleDispatch(request, options) }
+  }
+  const saved = globalThis.fetch
+  globalThis.fetch = (url, init) => {
+    assert.equal(String(url), 'https://fixture.invalid/owned-record')
+    return newHttpBatchRpcResponse(new Request(url, init), new Endpoint())
+  }
+  try {
+    for (const [fixture, reason] of [
+      ['success', null], ['redefine', 'Owned data descriptor redefinition rejected'],
+      ['write', 'Owned data property is not writable'], ['delete', 'Owned data property is not configurable'],
+      ['enumerable', 'Owned data descriptor redefinition rejected'],
+    ]) {
+      const source = readFileSync(new URL('descriptor/' + fixture + '.mjs', base), 'utf8')
+      const envelope = compile(source), descriptor = describeLinkedModuleCapability(envelope)
+      assert.equal(descriptor.capability, 'portable-linked-module-owned-record/19')
+      const stepper = createLinkedModuleStepper(envelope, port), records = []
+      for (let step; (step = stepper.step());) records.push(step)
+      const actual = stepper.result(), signals = records.flatMap(r => r.signals)
+      const native = JSON.parse(execFileSync('node', ['--max-old-space-size=32',
+        fileURLToPath(new URL('native/descriptor.mjs', base)), fixture],
+        { timeout: 2000, maxBuffer: 8192, env: { PATH: process.env.PATH } }))
+      assert.deepEqual(native, reason ? { trace: [7], error: 'TypeError' } : {
+        trace: [false, false, false, true, 2, true, false, 8, true, { kind: 'undefined' }, 10, 7], latest: 3,
+      })
+      const failure = signals.find(s => s.kind === 'owned-data-descriptor-error')
+      assert.deepEqual({ trace: actual.trace.map(([, v]) => v), ...(actual.output ? { latest: actual.output.value } : { error: failure?.error }) }, native)
+      if (reason) {
+        assert.equal(failure.reason, reason)
+        assert.equal(actual.status, 'SourceThrow')
+        assert.equal(actual.output, undefined)
+        assert.deepEqual(stepper.snapshot().cells.find(c => c.id === entry + ':o').contents.fields,
+          [['locked', { kind: 'number', value: 7, attributes: { writable: false, enumerable: false, configurable: false } }]])
+      }
+      assert.deepEqual(replayLinkedModulePrefix(envelope, { format: linkedReplayWitnessFormat, envelope,
+        prefix: JSON.parse(JSON.stringify(records)) }, port).result, actual)
+      assert.deepEqual(await RPC(http('https://fixture.invalid/owned-record')).run({ descriptor, envelope }, port), actual)
+      const forged = structuredClone(envelope)
+      forged.modules[0].steps.find(s => s[0] === 'owned-define-data')[3].push(['get', ['number', 1]])
+      assert.throws(() => createLinkedModuleStepper(forged, port), /Invalid linked owned data descriptor definition/)
+    }
+    assert.throws(() => compile('const o={};Object.defineProperty(o,"x",{get:7});'), /Unsupported owned descriptor attribute/)
+    assert.throws(() => compile('const o={};Object.defineProperty(o,"x",{value:7,writable:1});'), /Expected Boolean descriptor attribute/)
+    assert.throws(() => compile('const o={};const Object=7;Object.defineProperty(o,"x",{value:7});'), /Invalid or duplicate binding/)
+  } finally { globalThis.fetch = saved }
+})
