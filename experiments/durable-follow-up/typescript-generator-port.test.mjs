@@ -1475,3 +1475,57 @@ test('typed descriptor inspection preserves strict writes, deletion and enumerab
     assert.throws(() => lowerDescriptor(invocation), /Outside/)
   }, 'portable-accessor.mjs')
 })
+
+test('typed strict ESM distinguishes object integrity from static mutability', async () => {
+  await withGenerator('ad56b94afd3972f508577ba57a82aa12c2cc7616', ({ lowerIntegrity, runIntegrity }) => {
+    const typed = mode => `
+      import type { Shape } from "./types.js";
+      export function run(): unknown[] {
+        const o = { p: 3 } as Shape;
+        Object.${mode}(o);
+        let write: boolean = false, add: boolean = false, drop: boolean = false;
+        try { o.p = 8; } catch (error) { write = error instanceof TypeError; }
+        try { o.q = 5; } catch (error) { add = error instanceof TypeError; }
+        const status = [Object.isExtensible(o), Object.isSealed(o), Object.isFrozen(o)];
+        const value = o.p;
+        try { delete o.p; } catch (error) { drop = error instanceof TypeError; }
+        return [write, add, drop, status, value, Object.keys(o), Object.hasOwn(o, "q")];
+      }`
+    const emit = (source, shape = 'export interface Shape { p?: number; q?: number }') => {
+      const { entry, javascript } = clone(emitTypeScriptModuleArtifact({
+        './state.ts': 'export {};', './types.ts': shape, './entry.ts': source,
+      }).moduleArtifact)
+      assert.deepEqual(Object.keys(javascript), ['./entry.js'])
+      assert.match(javascript[entry], /try \{\s*delete o\.p;/)
+      assert.doesNotMatch(javascript[entry], /import|declare|Shape| as /)
+      return javascript[entry]
+    }
+    const native = mode => {
+      const o = { p: 3 }
+      Object[mode](o)
+      let write = false, add = false, drop = false
+      try { o.p = 8 } catch (e) { write = e instanceof TypeError }
+      try { o.q = 5 } catch (e) { add = e instanceof TypeError }
+      const status = [Object.isExtensible(o), Object.isSealed(o), Object.isFrozen(o)]
+      const value = o.p
+      try { delete o.p } catch (e) { drop = e instanceof TypeError }
+      return [write, add, drop, status, value, Object.keys(o), Object.hasOwn(o, 'q')]
+    }
+    for (const [mode, expected] of [
+      ['preventExtensions', [false, true, false, [false, false, false], 8, [], false]],
+      ['seal', [false, true, true, [false, true, false], 8, ['p'], false]],
+      ['freeze', [true, true, true, [false, true, true], 3, ['p'], false]],
+    ]) {
+      const js = emit(typed(mode))
+      assert.ok(js.includes(`Object.${mode}(o);`))
+      const plan = clone(lowerIntegrity(js))
+      assert.deepEqual(runIntegrity(plan), native(mode))
+      assert.deepEqual(runIntegrity(plan), expected)
+    }
+    assert.throws(() => emit(typed('seal'), 'export interface Shape { readonly p?: number; q?: number }'),
+      error => error.phase === 'typecheck' && error.codes.includes(2540))
+    assert.throws(() => emit(typed('seal'), 'export interface Shape { p: number; q?: number }'),
+      error => error.phase === 'typecheck' && error.codes.includes(2790))
+    assert.throws(() => lowerIntegrity(emit(typed('isExtensible'))), /Outside/)
+  }, 'portable-accessor.mjs')
+})
