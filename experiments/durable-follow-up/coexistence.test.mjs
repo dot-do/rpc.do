@@ -4853,3 +4853,60 @@ test('owned wire generator runs typed yield, caught throw and active return with
     assert.deepEqual(observed,[['b',10],['a',9]])
   }finally{globalThis.fetch=saved}
 })
+
+test('canonical namespace re-export routes share only the actual defining namespace in a mixed batch',async()=>{
+  const {execFileSync}=await import('node:child_process')
+  const {compileStaticGraph:compile,runStaticGraph:run,namespaceExportsGraphFormat:standalone,namespaceGraphFormat:prior}
+    =await load('linked-ns-export/static-esm-graph.mjs')
+  const {lowerLinkedModuleEnvelope:lower,linkedNamespaceExportsFormat:canonical,requiredLinkedEnvelopeCapability:required,
+    createLinkedModuleStepper:stepper}=await load('linked-ns-export/linked-module-envelope.mjs')
+  const dir=resolve(root,'linked-ns-export/exported-namespace-fixtures')
+  const source=Object.fromEntries(['core','barrel','forward','entry','mirror'].map((n)=>['./'+n+'.js',
+    readFileSync(resolve(dir,n+'.js'),'utf8')]))
+  const original=compile(source,'./entry.js',{namespaceExports:true}),linked=lower(original)
+  const old=compile({'./entry.js':"import * as n from './src.js'; observe(n.v);",
+    './src.js':'export const v = 13;'},'./entry.js',{namespaces:true})
+  const runners=new Map([[standalone,run],[prior,run],[canonical,(data)=>{
+    assert.equal(required(data),canonical)
+    const machine=stepper(data)
+    while(machine.step()){}
+    return machine.result()
+  }]])
+  let requests=0
+  const published=[]
+  class Endpoint extends RpcTarget{
+    check(reader,plan){
+      assert(runners.has(reader)&&reader===plan.format,'wrong namespace export reader')
+      const result=runners.get(reader)(plan)
+      published.push(reader)
+      return result
+    }
+  }
+  const saved=globalThis.fetch,endpoint=new Endpoint()
+  globalThis.fetch=(url,init)=>{requests++;return newHttpBatchRpcResponse(new Request(url,init),endpoint)}
+  try{
+    const rpc=RPC(http('https://fixture.invalid/exported-namespace'))
+    assert.equal(required(linked),canonical)
+    const barrel=linked.modules.find(({url})=>url==='./barrel.js')
+    assert.deepEqual(barrel.exports,[['default',['namespace','./core.js']],['ns',['namespace','./core.js']]])
+    const badTarget=copy(linked)
+    badTarget.modules.find(({url})=>url==='./barrel.js').exports[0][1][1]='./absent.js'
+    const badRoute=copy(linked)
+    badRoute.modules.find(({url})=>url==='./entry.js').steps.push(['observe',['namespace-path',['outer','ns','unknown']]])
+    await assert.rejects(async()=>rpc.check(canonical,badTarget))
+    await assert.rejects(async()=>rpc.check(canonical,badRoute),/Absent linked namespace export/)
+    await assert.rejects(async()=>rpc.check(prior,linked),/wrong namespace export reader/)
+    assert.deepEqual(published,[])
+    const before=requests
+    const [out,s,p]=await Promise.all([rpc.check(canonical,linked),rpc.check(standalone,original),rpc.check(prior,old)])
+    assert.equal(requests-before,1)
+    const expected={status:'ok',trace:[['./core.js',8],...[8,1,true,true,true,8,false,8].map((v)=>['./entry.js',v])]}
+    assert.deepEqual(out,expected)
+    assert.deepEqual(s,out)
+    assert.deepEqual(p,{status:'ok',trace:[['./entry.js',13]]})
+    const native=JSON.parse(execFileSync('node',['--max-old-space-size=32',resolve(dir,'native.mjs')],
+      {timeout:2000,maxBuffer:8192,env:{PATH:process.env.PATH}}))
+    assert.deepEqual(native,out.trace.map(([,value])=>value))
+    assert.deepEqual(published.sort(),[canonical,standalone,prior].sort())
+  }finally{globalThis.fetch=saved}
+})

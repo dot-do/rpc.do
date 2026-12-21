@@ -820,3 +820,17 @@ rpc	a737f92d29c361c71b29c8096d80dcbea974e4f1	experiments/durable-follow-up/porta
 rpc	a737f92d29c361c71b29c8096d80dcbea974e4f1	experiments/durable-follow-up/portable-operators.mjs	generator-wire/portable-operators.mjs
 rpc	37d145f7cc1950d5463ee5b17189fd8eccf70480	experiments/durable-follow-up/portable-ts.mjs	generator-wire/portable-ts.mjs
 rpc	37d145f7cc1950d5463ee5b17189fd8eccf70480	experiments/durable-follow-up/portable-esm.mjs	generator-wire/portable-esm.mjs
+rpc	161f7422e3274a80456ee9148ddcf6535b1aa588	experiments/durable-follow-up/import-meta.mjs	linked-ns-export/import-meta.mjs
+rpc	161f7422e3274a80456ee9148ddcf6535b1aa588	experiments/durable-follow-up/json-import.mjs	linked-ns-export/json-import.mjs
+rpc	161f7422e3274a80456ee9148ddcf6535b1aa588	experiments/durable-follow-up/static-esm-graph.mjs	linked-ns-export/static-esm-graph.mjs
+rpc	161f7422e3274a80456ee9148ddcf6535b1aa588	experiments/durable-follow-up/linked-module-envelope.mjs	linked-ns-export/linked-module-envelope.mjs
+rpc	161f7422e3274a80456ee9148ddcf6535b1aa588	experiments/durable-follow-up/module-scalar.mjs	linked-ns-export/module-scalar.mjs
+rpc	161f7422e3274a80456ee9148ddcf6535b1aa588	experiments/durable-follow-up/promise-reaction.mjs	linked-ns-export/promise-reaction.mjs
+rpc	161f7422e3274a80456ee9148ddcf6535b1aa588	experiments/durable-follow-up/settled-aggregate.mjs	linked-ns-export/settled-aggregate.mjs
+rpc	161f7422e3274a80456ee9148ddcf6535b1aa588	experiments/durable-follow-up/reference-scc.mjs	linked-ns-export/reference-scc.mjs
+rpc	161f7422e3274a80456ee9148ddcf6535b1aa588	experiments/durable-follow-up/exported-namespace-fixtures/barrel.js	linked-ns-export/exported-namespace-fixtures/barrel.js
+rpc	161f7422e3274a80456ee9148ddcf6535b1aa588	experiments/durable-follow-up/exported-namespace-fixtures/core.js	linked-ns-export/exported-namespace-fixtures/core.js
+rpc	161f7422e3274a80456ee9148ddcf6535b1aa588	experiments/durable-follow-up/exported-namespace-fixtures/entry.js	linked-ns-export/exported-namespace-fixtures/entry.js
+rpc	161f7422e3274a80456ee9148ddcf6535b1aa588	experiments/durable-follow-up/exported-namespace-fixtures/forward.js	linked-ns-export/exported-namespace-fixtures/forward.js
+rpc	161f7422e3274a80456ee9148ddcf6535b1aa588	experiments/durable-follow-up/exported-namespace-fixtures/mirror.js	linked-ns-export/exported-namespace-fixtures/mirror.js
+rpc	161f7422e3274a80456ee9148ddcf6535b1aa588	experiments/durable-follow-up/exported-namespace-fixtures/native.mjs	linked-ns-export/exported-namespace-fixtures/native.mjs

@@ -734,3 +734,10 @@ next; cleanup deltas remain invocation scoped. Only scalar results and
 receiver-owned operation cursors cross the wire. A stale cursor, another
 invocation's cursor, and even an authentic replay state are not execution
 authority. This does not claim durable state or production authentication.
+
+Exact `161f7422` canonical namespace re-exports share an actual defining
+namespace across default and named routes. A mirror namespace reads the
+same live value but is not the same namespace. The wire returns only the
+native-matched scalar observations. Standalone re-exports and the prior
+namespace reader coexist with canonical in one batch; invalid target,
+absent path, and incompatible reader fail without publication.
