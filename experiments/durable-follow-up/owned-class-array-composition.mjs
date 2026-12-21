@@ -90,7 +90,7 @@ export function describeOwnedClassArrayComposition(entry,modules,linked=false){
 // the same private heap admits independently typed lifetimes. A numeric
 // class slot can be an ordered argument of an array-spread/default call,
 // without adding any inter-module route for the receiver or callable.
-export function describeOwnedLocalClassArrayComposition(entry,modules,linked=false,provider=null,constructorImport=false){
+export function describeOwnedLocalClassArrayComposition(entry,modules,linked=false,provider=null,constructorImport=false,resumable=false){
   if(!Array.isArray(modules)||modules.length!==1)return null
   const m=modules[0],{steps,exports}=m??{}
   const empty=value=>Array.isArray(value)&&value.length===0
@@ -111,18 +111,51 @@ export function describeOwnedLocalClassArrayComposition(entry,modules,linked=fal
     return true
   }
   const typed=(cell,kind)=>cells.get(cell)?.kind===kind
-  let scalarJoins=0,constructorScalarReads=0
+  let scalarJoins=0,constructorScalarReads=0,awaitSite=-1,postAwaitWrites=0,postAwaitReads=0
+  const earlyInstances=new Set()
+  const classShapes=new Map(), instanceShapes=new Map()
+  // The scheduler's current body callback models scalar values or TDZ, not
+  // arbitrary abrupt owned operations. This slice admits only initialized
+  // numeric own fields and bounded arithmetic methods.
+  const methodTree=(node,key,arity,depth=0)=>depth<=8&&Array.isArray(node)&&(
+    numeric(node)||node.length===2&&(
+      node[0]==='receiver-read'&&node[1]===key||
+      node[0]==='parameter'&&Number.isInteger(node[1])&&node[1]>=0&&node[1]<arity)||
+    node[0]==='add'&&node.length===3&&methodTree(node[1],key,arity,depth+1)&&methodTree(node[2],key,arity,depth+1))
+
+  if(resumable&&(m.bindings??[]).some(b=>b?.[0]==='Promise'))return null
   if(provider)record(routes[0][linked?1:2],'imported-scalar')
-  for(const op of steps){
+  for(const [index,op] of steps.entries()){
     if(!Array.isArray(op)||typeof op[0]!=='string')return null
     const [tag,cell,value]=op
     if(tag==='owned-class-def'){
       if(!record(cell,'class')||++counts.classes>2)return null
+      if(resumable){
+        const body=value?.[1],write=body?.[1],methods=op[3],key=write?.[1]
+        if(body?.[0]!=='block'||body.length!==3||write?.[0]!=='receiver-set'||write.length!==3||
+          typeof key!=='string'||write[2]?.[0]!=='argument'||write[2].length!==1||
+          !numeric(body[2])||!Array.isArray(methods)||!methods.length||methods.length>4)return null
+        const arities=new Map()
+        for(const [name,fn] of methods){
+          const arity=fn?.[2]??1
+          if(name===key||arities.has(name)||![1,2].includes(arity)||!methodTree(fn?.[1],key,arity))return null
+          arities.set(name,arity)
+        }
+        classShapes.set(cell,{key,arities})
+      }
     }else if(tag==='owned-class-construct'){
       const arg=op[3]
       const fromImport=constructorImport&&Array.isArray(arg)&&arg.length===2&&arg[0]===(linked?'cell':'binding')&&typed(arg[1],'imported-scalar')
       if(!typed(value,'class')||(!integer(arg)&&!fromImport)||!record(cell,'instance')||++counts.instances>4)return null
       if(fromImport){constructorScalarReads++;scalarJoins++}
+      if(awaitSite<0)earlyInstances.add(cell)
+      if(resumable)instanceShapes.set(cell,classShapes.get(value))
+    }else if(resumable&&tag==='promise-await'){
+      if(awaitSite>=0||op.length!==3||typeof cell!=='boolean'||!integer(value)||!earlyInstances.size)return null
+      awaitSite=index
+    }else if(resumable&&tag==='owned-set-effect'){
+      if(awaitSite<0||op.length!==2||!Array.isArray(cell)||cell.length!==4||cell[0]!=='owned-set'||
+        !earlyInstances.has(cell[1])||instanceShapes.get(cell[1])?.key!==cell[2]||!numeric(cell[3])||++postAwaitWrites>4)return null
     }else if(tag==='owned-record-def'){
       const body=op[3]
       if(value!=='ordinary'||!Array.isArray(body)||body.length!==5||body[0]!=='bounded-ordinary-expression'||
@@ -148,7 +181,7 @@ export function describeOwnedLocalClassArrayComposition(entry,modules,linked=fal
           // A scalar result may be observed or copied after initialization.
         }else if(kind==='owned-member-call'&&operand.length===4&&typed(owner,'instance')&&Array.isArray(args)&&
           args.length<=2&&Array.from(args).every(numeric)){
-          if(++counts.classCalls>8)return null
+          if(++counts.classCalls>8||resumable&&instanceShapes.get(owner)?.arities.get(member)!==args.length)return null
         }else if(kind==='owned-spread-call'&&operand.length===3&&typed(owner,'default-callable')&&
           Array.isArray(member)&&member.length>=1&&member.length<=2&&member.some(a=>a?.[0]==='owned-array-spread')){
           if(++counts.spreadCalls>8)return null
@@ -157,7 +190,9 @@ export function describeOwnedLocalClassArrayComposition(entry,modules,linked=fal
             if(numeric(arg))width++
             else if(Array.isArray(arg)&&arg.length===2&&arg[0]==='owned-array-spread'&&typed(arg[1],'array'))width+=cells.get(arg[1]).length
             else if(Array.isArray(arg)&&arg.length===3&&arg[0]==='owned-property'&&typed(arg[1],'instance')){
+              if(resumable&&instanceShapes.get(arg[1])?.key!==arg[2])return null
               counts.classArgumentReads++;width++
+              if(awaitSite>=0&&earlyInstances.has(arg[1]))postAwaitReads++
             }else return null
           }
           if(width>2)return null
@@ -170,7 +205,8 @@ export function describeOwnedLocalClassArrayComposition(entry,modules,linked=fal
   if(!Array.isArray(exported)||!exported.length||exported.some(id=>!typed(id,'scalar'))||
      !counts.classCalls||!counts.classArgumentReads||!counts.instances||!counts.arrays)return null
   if(provider&&!scalarJoins||constructorImport&&!constructorScalarReads)return null
-  return {module:entry,...counts,...(provider?{scalarJoins}: {}),...(constructorImport?{constructorScalarReads}:{})}
+  if(resumable&&(awaitSite<0||!postAwaitWrites||!postAwaitReads))return null
+  return {module:entry,...counts,...(resumable?{awaitSite,postAwaitWrites,postAwaitReads}:{}),...(provider?{scalarJoins}: {}),...(constructorImport?{constructorScalarReads}:{})}
 }
 
 export function describeOwnedIntrinsicClassArrayComposition(entry,modules,linked=false,constructorImport=false){

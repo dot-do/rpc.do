@@ -1685,3 +1685,23 @@ input in this profile; its allowed effect is to select the ordinary
 parameter default when it arrives through the array cursor. Rejected
 provider evaluation starts no constructor or caller effect. V3's literal
 constructors retain their exact envelope and history.
+
+### Resumable owned module body (class/array composition /5)
+
+The linked body may allocate a private ordinary instance before its own
+single bounded intrinsic scalar TLA. The canonical intrinsic dependency
+scheduler owns the module PC and resume/settle jobs. It invokes the existing
+owned instruction evaluator by index, not by re-running the module prefix.
+The checked owner/site/occurrence projection describes the queued internal
+reaction; it is not a resume credential. The data-only inspection exposes no
+receiver handle. On rejection, pre-await observations survive and no
+post-await operation or output is published.
+
+Admission rederives one closed module, one intrinsic await, typed instance
+lifetime, an initialized numeric own field and bounded arithmetic method,
+post-await write and actual field read into default/spread calls, plus all
+combined operation and array bounds. The native fixture distinguishes zero
+from hole/undefined and witnesses a microtask between body phases. This is
+not a generic interleaving of arbitrary owned statements and TLA: additional
+awaits, imports, arbitrary abrupt owned methods, and external receipts are
+not admitted. Previous /1–/4 readers are unchanged.
