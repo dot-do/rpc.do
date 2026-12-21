@@ -85,6 +85,8 @@ export function lowerPause(source, { functionPort = false, sync = false, settled
   let iterationClosures = false
   let heapNames = []
   let heapField
+  let heapMethod
+  let heapExtracted
   let heapLink
   let heapForwarded = false
   let heapArrayLength = 0
@@ -526,6 +528,20 @@ export function lowerPause(source, { functionPort = false, sync = false, settled
     } else if (ts.isAwaitExpression(n)) {
       need(!sync)
       const call = n.expression
+      if (heapMethod && ts.isCallExpression(call)) {
+        const extracted=named(call.expression,heapExtracted)
+        const member=ts.isPropertyAccessExpression(call.expression) ? heapBinding(call.expression.expression) : -1
+        if (extracted || member >= 0 && call.expression.name.text === heapMethod) {
+          need(!call.questionDotToken && !call.typeArguments && (extracted || !call.expression.questionDotToken) &&
+            call.arguments.length === 1 && !optionalComputing)
+          instructions.push(['heapMethodTarget',extracted ? null : member])
+          optionalComputing=true
+          emit(instructions,call.arguments[0],depth+1)
+          optionalComputing=false
+          instructions.push(['heapMethodCall'])
+          return
+        }
+      }
       const binding = ts.isCallExpression(call) ? closureBinding(call.expression) : -1
       if (settledAwait && ts.isCallExpression(call) && call.questionDotToken) {
         const receiver=binding >= 0 ? ['closure',binding] : call.expression.kind === ts.SyntaxKind.NullKeyword ?
@@ -822,6 +838,35 @@ export function lowerPause(source, { functionPort = false, sync = false, settled
           continue
         }
         const [first, second, alias] = list.declarations
+        if (alias && first.initializer && ts.isObjectLiteralExpression(first.initializer) &&
+            first.initializer.properties.length === 2) {
+          need(named(first.name,'a') && named(second.name,'b') && named(alias.name,'c') &&
+            named(second.initializer,'a') && alias.initializer && ts.isPropertyAccessExpression(alias.initializer) &&
+            !alias.initializer.questionDotToken && named(alias.initializer.expression,'a'))
+          for (const decl of [first,second,alias]) need(!decl.type && !decl.exclamationToken)
+          const [scalar,method]=first.initializer.properties
+          need(ts.isPropertyAssignment(scalar) && ts.isIdentifier(scalar.name) && isOwnHeapField(scalar.name.text) &&
+            ts.isPropertyAssignment(method) && ts.isIdentifier(method.name) && isOwnHeapField(method.name.text) &&
+            method.name.text !== scalar.name.text && alias.initializer.name.text === method.name.text &&
+            ts.isFunctionExpression(method.initializer))
+          const fn=method.initializer
+          need(!fn.name && !fn.asteriskToken && closureParameter(fn,'v') &&
+            fn.modifiers?.length === 1 && fn.modifiers[0].kind === ts.SyntaxKind.AsyncKeyword &&
+            fn.body.statements.length === 1 && ts.isReturnStatement(fn.body.statements[0]))
+          const term=fn.body.statements[0].expression
+          need(term && ts.isBinaryExpression(term) && term.operatorToken.kind === ts.SyntaxKind.PlusToken &&
+            ts.isPropertyAccessExpression(term.left) && !term.left.questionDotToken &&
+            term.left.expression.kind === ts.SyntaxKind.ThisKeyword && term.left.name.text === scalar.name.text &&
+            named(term.right,'v'))
+          emit(code,scalar.initializer,0)
+          need(code.length === 1 && ['push','pushNull','getCell'].includes(code[0][0]))
+          heapNames=['a','b']
+          heapField=scalar.name.text
+          heapMethod=method.name.text
+          heapExtracted='c'
+          code.push(['heapMethodAlloc',[heapField,heapMethod]])
+          continue
+        }
         if (alias) {
           for (const decl of [first,second,alias]) need(ts.isIdentifier(decl.name) && /^[abc]$/.test(decl.name.text) &&
             !decl.type && !decl.exclamationToken)
@@ -919,6 +964,8 @@ export function lowerPause(source, { functionPort = false, sync = false, settled
     iterationClosures = false
     heapNames = []
     heapField = undefined
+    heapMethod = undefined
+    heapExtracted = undefined
     heapLink = undefined
     heapForwarded = false
     heapArrayLength = 0
@@ -1035,6 +1082,10 @@ function validatePlan(plan, functionPort = false, settledAwait = false) {
       } else if (op === 'setCell') {
         need(row.length === 1 && (functionPort || plan.initial !== null) && depth >= 1)
         next(depth)
+      } else if (['heapMethodAlloc','heapMethodTarget','heapMethodCall'].includes(op)) {
+        need(functionPort && settledAwait && row.length === (op === 'heapMethodCall' ? 1 : 2) &&
+          (op === 'heapMethodTarget' || depth >= 1))
+        next(depth - (op === 'heapMethodAlloc' ? 1 : 0))
       } else if (op === 'closureIterationInit' || op === 'closureIterationAllocate') {
         need(functionPort && settledAwait && row.length === (op === 'closureIterationInit' ? 2 : 1) && depth === 0)
         next(0)

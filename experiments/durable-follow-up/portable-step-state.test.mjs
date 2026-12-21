@@ -2700,3 +2700,35 @@ test('optional direct call captures callee before awaited argument or skips it o
     assert.deepEqual(edge,{result:{kind:'return',value},observations:tape})
   }
 })
+
+test('own member call retains this across a paused argument unlike extraction', async () => {
+  const {startSteppedPauseFunction,resumeSteppedPauseFunction}=await import('./portable-step-state.mjs')
+  const options={functionPort:true,settledAwait:true}
+  for(const extracted of [false,true]){
+    const source="export async function run(cell){try{const a={score:cell,run:async function(v){return this.score+v;}},b=a,c=a.run; return await "+
+      (extracted?'c':'b.run')+"(a.score=await pause('arg'));}finally{observe(cell);}}"
+    const plan=clone(lowerPause(source,options))
+    const tape=[]
+    const observe=v=>tape.push(v)
+    const pause=async()=>7
+    const native=async(cell)=>{
+      try {const a={score:cell,run:async function(v){return this.score+v}},b=a,c=a.run
+        return extracted?await c(a.score=await pause()):await b.run(a.score=await pause())}
+      finally{observe(cell)}
+    }
+    const expected=await native(4).then(value=>({kind:'return',value}),error=>({kind:'throw',value:null,error:error.name}))
+    const edge=startSteppedPauseFunction(plan,4)
+    assert.deepEqual(edge.checkpoint.frame.methodTarget,{id:0,receiver:extracted?null:0})
+    assert.equal(edge.checkpoint.heap.objects[0].value,4)
+    const reply={step:edge.step,kind:'resolve',value:7}
+    const bad=clone(edge.checkpoint);bad.frame.methodTarget.receiver=extracted?0:null
+    assert.throws(()=>resumeSteppedPauseFunction(plan,bad,reply),/Outside/)
+    assert.deepEqual(resumeSteppedPauseFunction(plan,clone(edge.checkpoint),reply),{result:expected,observations:tape})
+    if(extracted){
+      const guarded=lowerPause(source.replace('}finally','}catch{return 77;}finally'),options)
+      const first=startSteppedPauseFunction(guarded,4)
+      assert.deepEqual(resumeSteppedPauseFunction(guarded,first.checkpoint,{...reply,step:first.step}),
+        {result:{kind:'return',value:77},observations:[4]})
+    }
+  }
+})

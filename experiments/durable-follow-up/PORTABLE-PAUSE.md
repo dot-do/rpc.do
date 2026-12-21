@@ -733,3 +733,13 @@ entirely, then the enclosing await resumes internally with undefined.
 A known noncallable scalar still evaluates the argument before
 raising a catchable TypeError. Methods, `this`, spread, and arbitrary
 callable expressions remain unsupported.
+
+One bounded own method form is a data field initialized to
+`async function(v) { return this.scalar + v; }` on an internal object.
+The direct member call captures the method and receiver ID before
+evaluating its argument. A separately extracted lexical alias keeps
+the method identity but not the receiver; its strict-mode call
+produces a tagged TypeError after argument evaluation. The method
+reads the receiver field after the argument finishes, and await
+resumes via an owned reaction. General method bodies, computed
+members, prototype lookup, and callable escapes are outside scope.

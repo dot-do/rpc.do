@@ -41,6 +41,8 @@ function admit(plan) {
   let heapComputed = false
   let heapPending = 0
   let heapDeletes = 0
+  let heapMethod = false
+  let methodOpen = false
   let arrayLength = 0
   let optionalOps = false
   let closures = false
@@ -68,6 +70,23 @@ function admit(plan) {
       if (op === 'push' || op === 'await' || op === 'awaitBoolean' || op === 'awaitScalar') {
         need(row.length === 2 && (op === 'push' ? integer(arg) || typeof arg === 'boolean' : validLabel(arg)))
         depth++
+        continue
+      }
+      if (['heapMethodAlloc','heapMethodTarget','heapMethodCall'].includes(op)) {
+        need(rows === plan.instructions)
+        if (op === 'heapMethodAlloc') {
+          need(!heap && index === 1 && depth === 1 && row.length === 2 && Array.isArray(arg) &&
+            arg.length === 2 && arg[0] !== arg[1] && Array.from(arg).every(field))
+          heap = 1
+          heapMethod = true
+          depth--
+        } else if (op === 'heapMethodTarget') {
+          need(heapMethod && !methodOpen && row.length === 2 && (arg === null || arg === 0 || arg === 1))
+          methodOpen = true
+        } else {
+          need(heapMethod && methodOpen && row.length === 1 && depth >= 1)
+          methodOpen = false
+        }
         continue
       }
       if (op === 'closureIterationInit' || op === 'closureIterationAllocate') {
@@ -300,6 +319,7 @@ function admit(plan) {
   if (closures) need(closureCalls > 0 && !loops && !overlap && !requestRaces && !heap && plan.helper === null)
   if (optionalOps) need(!loops)
   if (heapComputed) need(heapPending === 0)
+  if (heapMethod) need(!methodOpen && !optionalOps && plan.instructions.every(([op]) => !shortCircuit.has(op)))
   if (heapForwarded || heapComputed) need(plan.instructions.every(([op]) => !shortCircuit.has(op)))
   if (heap) need(!loops && !overlap && !requestRaces && plan.helper === null)
   if (overlap) need(overlapAwaits === 2 && !loops && !requestRaces && plan.helper === null &&
@@ -390,7 +410,7 @@ function advance(plan, state, reply) {
         if (reaction.settled.error === 'AggregateError') {
           result.error = 'AggregateError'
           result.errors = [...reaction.settled.errors]
-        }
+        } else if (reaction.settled.error === 'TypeError') result.error = 'TypeError'
         leave(plan, state, result)
       }
       else { operands.push(reaction.settled.value); state.frame.pc++ }
@@ -552,7 +572,32 @@ function advance(plan, state, reply) {
       for(let i=0;i<depth;i++) id = state.heap.objects[id].reference.target
       return id
     }
-    if (op === 'closureIterationInit') {
+    if (op === 'heapMethodAlloc') {
+      const value=operands.pop()
+      need(value === null || typeof value === 'boolean' || integer(value))
+      state.heap={bindings:[0,0],objects:[{id:0,field:arg[0],value,method:{field:arg[1],id:0}}]}
+    } else if (op === 'heapMethodTarget') {
+      const id=arg === null ? null : objectId(arg)
+      state.frame.methodTarget={id:0,receiver:id}
+    } else if (op === 'heapMethodCall') {
+      const target=state.frame.methodTarget
+      const value=operands.pop()
+      need(integer(value))
+      delete state.frame.methodTarget
+      let settled
+      if (target.receiver === null) {
+        settled={kind:'reject',value:null,error:'TypeError'}
+      } else {
+        const object=state.heap.objects[target.receiver]
+        need(object.present !== false && object.method.id === target.id)
+        const result=applyEagerOperator('+',object.value,value,need)
+        need(integer(result))
+        settled={kind:'resolve',value:result}
+      }
+      state.frame.reaction={kind:'resume-await',pc,settled}
+      state.steps++
+      return null
+    } else if (op === 'closureIterationInit') {
       state.closures={label:arg,iteration:0,bindings:[],records:[],cells:[]}
     } else if (op === 'closureIterationAllocate') {
       const table=state.closures
