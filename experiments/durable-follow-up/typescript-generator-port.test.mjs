@@ -1118,3 +1118,46 @@ test('typed symbol widening preserves actual local and registered identity acros
     assert.throws(() => lowerSymbol(emit(typed('typed-fixture').replace('a === b', 'a == b'))), /Outside/)
   }, 'portable-symbol.mjs')
 })
+
+test('normal typed RegExp emit keeps alias state, fresh literals and sticky reset', async () => {
+  await withGenerator('bf2c094dbd585cfb317a0f5f4be5079c7cac5245', ({ lowerRegExp, runRegExp }) => {
+    const typed = (pattern, input) => `
+      import type { Result } from "./types.js";
+      export function run(): Result {
+        const a: RegExp = ${pattern}, alias: RegExp = a, fresh: RegExp = ${pattern};
+        return [a.test("${input}"), alias.lastIndex, alias.test("${input}"), a.lastIndex,
+          fresh.lastIndex, fresh.test("no"), alias.test("${input}"), a.lastIndex];
+      }`
+    const emit = source => {
+      const { entry, javascript } = clone(emitTypeScriptModuleArtifact({
+        './state.ts': 'export {};',
+        './types.ts': 'export type Result = [boolean, number, boolean, number, number, boolean, boolean, number];',
+        './entry.ts': source,
+      }).moduleArtifact)
+      assert.deepEqual(Object.keys(javascript), ['./entry.js'])
+      assert.match(javascript[entry], /alias = a, fresh = \//)
+      assert.doesNotMatch(javascript[entry], /import|Result|: RegExp/)
+      return javascript[entry]
+    }
+    const reference = (a, fresh, input) => {
+      const alias = a
+      return [a.test(input), alias.lastIndex, alias.test(input), a.lastIndex, fresh.lastIndex,
+        fresh.test('no'), alias.test(input), a.lastIndex]
+    }
+    for (const [pattern, input, native, expected] of [
+      ['/ab/g', 'zabab', reference(/ab/g, /ab/g, 'zabab'), [true, 3, true, 5, 0, false, false, 0]],
+      ['/ab/y', 'abab', reference(/ab/y, /ab/y, 'abab'), [true, 2, true, 4, 0, false, false, 0]],
+      ['/ab/y', 'zabab', reference(/ab/y, /ab/y, 'zabab'), [false, 0, false, 0, 0, false, false, 0]],
+    ]) {
+      const plan = clone(lowerRegExp(emit(typed(pattern, input))))
+      assert.deepEqual(native, expected)
+      assert.deepEqual(runRegExp(plan), native)
+      assert.deepEqual(runRegExp(plan), native)
+    }
+    const excluded = emit(typed('/a[b]/y', 'ab'))
+    assert.ok(excluded.includes('/a[b]/y'))
+    assert.throws(() => lowerRegExp(excluded), /Outside/)
+    assert.throws(() => emit(typed('/ab/g', 'abab').replace('a.test("abab")', 'a.test(3)')),
+      error => error.phase === 'typecheck' && error.codes.includes(2345))
+  }, 'portable-regexp.mjs')
+})
