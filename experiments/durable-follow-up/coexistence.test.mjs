@@ -30714,3 +30714,189 @@ test('registered computed Promise combinations preserve ordered scalar projectio
     assert.deepEqual(results[cases.indexOf(brand)].result,['boolean',true])
   }finally{globalThis.fetch=saved}
 })
+
+test('registered Promise finally neutrality and executor latch preserve exact public and private boundaries', async () => {
+  const entry='./entry.mjs',owner='./owner.mjs',urls=[entry,owner,'./sibling.mjs'],cases=[]
+  const {fileURLToPath}=await import('node:url')
+  const {execFileSync}=await import('node:child_process')
+  const {default:ts}=await import('typescript')
+  function checkedSource(base, mode, adjust=x=>x){
+  const path=url=>fileURLToPath(new URL(mode+'/'+url,base))
+  const options={strict:true,checkJs:true,allowJs:true,noEmit:true,types:[],lib:['lib.es2022.d.ts'],
+    libReplacement:false,target:ts.ScriptTarget.ES2022,module:ts.ModuleKind.ESNext,
+    moduleResolution:ts.ModuleResolutionKind.Bundler,moduleDetection:ts.ModuleDetectionKind.Force,verbatimModuleSyntax:true}
+  const host=ts.createCompilerHost(options),get=host.getSourceFile.bind(host)
+  const ambient=path('./ambient.d.ts')
+  const contents=new Map(urls.map(url=>[path(url),adjust(readFileSync(path(url),'utf8'),url)]))
+  host.getSourceFile=(file,...args)=>file===ambient?ts.createSourceFile(file,'export {}; declare global { function observe(value: number | boolean): void; }',ts.ScriptTarget.ES2022):
+    contents.has(file)?ts.createSourceFile(file,contents.get(file),args[0]):get(file,...args)
+  const program=ts.createProgram([ambient,...urls.map(path)],options,host)
+  assert.equal(ts.version,'5.9.3')
+  assert.deepEqual(ts.getPreEmitDiagnostics(program).map(d=>ts.flattenDiagnosticMessageText(d.messageText,' ')),[])
+  return Object.fromEntries(urls.map(url=>{
+    const code=contents.get(path(url))
+    assert.equal(program.getSourceFile(path(url)).text,code)
+    return [url,code]
+  }))
+}
+  async function computed(pin){
+    const {compileStaticGraph}=await load(pin+'/static-esm-graph.mjs')
+    const {lowerLinkedModuleEnvelope}=await load(pin+'/linked-module-envelope.mjs')
+    const {readComputedAggregateCut:read,encodeComputedAggregateCut:encode,runComputedAggregateReference:ref}
+      =await load(pin+'/computed-aggregate-program-cut.mjs')
+    const {inspectComputedAggregateCutAdapter:inspect}=await load(pin+'/computed-aggregate-program-cut-adapter.mjs')
+    return {pin,read,ref,compile:(source,asyncDag)=>encode(lowerLinkedModuleEnvelope(compileStaticGraph(source,entry,{asyncDag}))),
+      lower:(source,opts)=>lowerLinkedModuleEnvelope(compileStaticGraph(source,entry,opts)),
+      run:raw=>inspect(raw,{readComputedAggregateCut:read})}
+  }
+
+  const finalized=await computed('mixed-computed-finally'),executor=await computed('mixed-computed-executor')
+  const alternates=new Map()
+  const append=(owner,bytes,outcome,lane)=>cases.push({owner,bytes,outcome,format:lane.read(bytes).format,run:raw=>lane.run(raw).outcome})
+  for(const [folder,mode,value,type,failed,early] of [
+    ['computed-finally','fulfilled',13,'number',false,false],
+    ['computed-finally','retained',43,'number',false,false],
+    ['computed-finally','rejected',42,'number',false,false],
+    ['computed-finally','thrown',44,'number',false,false],
+    ['computed-finally','anyreject',42,'number',false,false],
+    ['computed-executor','fulfilled',8,'number',false,false],
+    ['computed-executor','before',42,'number',false,false],
+    ['computed-executor','reject',43,'number',false,false],
+    ['computed-executor','any',21,'number',false,false],
+  ]){
+    const lane=folder==='computed-finally'?finalized:executor
+    const base=pathToFileURL(resolve(root,lane.pin,'fixtures',folder)+'/')
+    const isFinally=folder==='computed-finally', isExecutor=folder==='computed-executor'
+    const annotate=(code,url)=>{
+      if(url!==owner)return code
+      if(isExecutor) code=code.replaceAll('return v + 1','return /** @type {number} */ (v) + 1')
+      if(!(isFinally||isExecutor)||mode==='anyreject'||mode==='any')return code
+      const field=mode==='fulfilled'?'value':'reason'
+      const type=field==='value'?'PromiseFulfilledResult<number>':'PromiseRejectedResult'
+      // The bounded IR checks the outcome arm. TS's general allSettled type cannot infer it.
+      return code.replace('export const result = ','export const result = /** @type {'+type+'} */ (')
+        .replace('[0].'+field,'[0]).'+field)
+    }
+    const options={asyncDag:folder==='computed-all'?'computed-all-dag':'computed-aggregate-dag'}
+    const checked=checkedSource(base,mode,annotate)
+    const nativeSources=Object.fromEntries(urls.map(url=>[url,readFileSync(new URL(mode+'/'+url,base),'utf8')]))
+    for(const url of urls){
+      const stripped=checked[url].replace(/ = \/\*\* @type \{Promise(?:FulfilledResult<number>|RejectedResult)\} \*\/ \(/,' = ')
+        .replace('[0]).value','[0].value').replace('[0]).reason','[0].reason')
+        .replaceAll('return /** @type {number} */ (v) + 1','return v + 1')
+      assert.equal(stripped,nativeSources[url])
+    }
+    const bytes=lane.compile(nativeSources,options.asyncDag)
+    const {steps,outcome}=lane.run(bytes)
+    assert.deepEqual({steps,outcome},lane.ref(bytes),mode)
+    const native=JSON.parse(execFileSync('node',['--max-old-space-size=32',fileURLToPath(new URL('native.mjs',base)),mode],
+      {timeout:2000,maxBuffer:8192,env:{PATH:process.env.PATH}}))
+    assert.deepEqual(outcome.effects.map(([,v])=>v),native.trace)
+    assert.deepEqual(failed?outcome.rejection:outcome.result,[type,value])
+    assert.equal(failed?native.reason:native.latest,value)
+    const arrivals=steps.filter(s=>s.job[0]==='arrival')
+    const order=isExecutor||isFinally&&mode==='thrown'?[0,1]:[1,0]
+    assert.deepEqual(arrivals.map(s=>s.job[2]),order)
+    assert.deepEqual(arrivals[0].group.arrived,order.slice(0,1))
+    assert.equal(arrivals[0].group.settled,early)
+    assert.equal(arrivals[0].result,null)
+    assert.equal(steps.filter(s=>s.job[0]==='resume'&&s.job[1]===owner).length,1)
+    assert.equal(steps.findIndex(s=>s.job[0]==='resume'&&s.job[1]===owner)<steps.indexOf(arrivals[1]),early)
+    if(isFinally){
+      const phases=steps.filter(s=>s.job[0].startsWith('computed-finally-'))
+      assert.deepEqual(phases.map(s=>s.job[0]),mode==='thrown'?[]:
+        ['computed-finally-thunk','computed-finally-adopt','computed-finally-forward'])
+      assert.ok(phases.every(s=>s.result===null&&s.latest===null))
+      if(phases.length){
+        assert.equal(phases[0].job.at(-1),mode==='fulfilled'?13:43)
+        assert.equal(phases[2].job.at(-1),value)
+      }
+      const selected=arrivals.find(s=>s.job[2]===0)
+      assert.deepEqual(selected.group.slots[0],{fulfilled:mode==='fulfilled',payload:value})
+      assert.equal(steps.filter(s=>s.job[0]==='computed-any-catch').length,mode==='anyreject'?1:0)
+      const wrongCleanup=JSON.parse(new TextDecoder().decode(bytes))
+      wrongCleanup.program.modules[1].steps[1][2][0][2][1][2]='external'
+      assert.throws(()=>lane.ref(new TextEncoder().encode(JSON.stringify(wrongCleanup))),/Invalid computed aggregate Program/)
+    }
+    if(isExecutor){
+      const success=mode==='fulfilled', observedAfterChoice=success||mode==='reject'
+      const reason=success?7:mode==='reject'?43:42
+      const startup=steps[0]
+      assert.deepEqual(startup.effects.map(([,v])=>v),observedAfterChoice?[1,3,4,5,2]:[1,3,5,2])
+      assert.deepEqual(startup.executors,[['start',0],['settle',0,success,reason],['start',1],['settle',1,true,20]])
+      assert.deepEqual(startup.queue.slice(0,2),[['reaction',owner,0,1,success,reason],['reaction',owner,1,1,true,20]])
+      assert.equal(startup.result,null)
+      assert.equal(startup.latest,null)
+      assert.ok(steps.slice(1).every(s=>!Object.hasOwn(s,'executors')))
+      const unsettled=JSON.parse(new TextDecoder().decode(bytes))
+      unsettled.program.modules[1].steps[1][2][0][1]=[['observe',3]]
+      assert.throws(()=>lane.ref(new TextEncoder().encode(JSON.stringify(unsettled))),/Invalid computed aggregate Program/)
+    }
+    if(failed){
+      assert.equal(outcome.origin,owner)
+      assert.deepEqual(arrivals[1].group.slots,[{fulfilled:false,payload:43},{fulfilled:false,payload:42}])
+      assert.equal(steps.at(-1).latest,null)
+    }
+    const forged=JSON.parse(new TextDecoder().decode(bytes))
+    forged.program.modules[1].steps[1][2][0][2][0][0][2][0]='unknown'
+    assert.throws(()=>lane.ref(new TextEncoder().encode(JSON.stringify(forged))),/Invalid computed aggregate Program/)
+    const id=folder+'-'+mode
+    if(mode==='rejected'||isExecutor&&mode==='fulfilled'){
+      const change=isExecutor?['reject(43)','reject(45)']:['throw 43','throw 45']
+      const alternate=lane.compile({...nativeSources,[owner]:nativeSources[owner].replace(...change)},options.asyncDag)
+      assert.notDeepEqual(alternate,bytes)
+      const alt=lane.run(alternate)
+      assert.deepEqual(alt,lane.ref(alternate))
+      assert.deepEqual(alt.outcome,outcome)
+      if(isFinally)assert.notDeepEqual(alt.steps,steps)
+      else assert.deepEqual(alt.steps,steps)
+      alternates.set(id,alternate)
+    }
+    append(id,bytes,outcome,lane)
+  }
+  for(const [pin,folder,mode,graph] of [
+    ['mixed-computed-prior','computed-all','left','computed-all-dag'],
+    ['mixed-computed-prior','computed-aggregate','settled','computed-aggregate-dag'],
+    ['mixed-computed-prior','computed-aggregate','racefail','computed-aggregate-dag'],
+    ['mixed-computed-any','computed-any','brand','computed-aggregate-dag'],
+  ]){
+    const old=await computed(pin),base=pathToFileURL(resolve(root,pin,'fixtures',folder)+'/')
+    const source=checkedSource(base,mode),bytes=old.compile(source,graph),actual=old.run(bytes)
+    for(const newer of [finalized,executor]){
+      assert.deepEqual(newer.compile(source,graph),bytes)
+      assert.deepEqual(newer.run(bytes),actual)
+      assert.deepEqual(newer.ref(bytes),actual)
+    }
+    append('prior-'+folder+'-'+mode,bytes,actual.outcome,old)
+  }
+  const ran=[],seen=[],pack=(format,bytes)=>({format,bytes})
+  const registry=createRegisteredArtifacts(cases.map(({owner,format,bytes,run})=>({
+    owner,profile:format,artifact:pack(format,bytes),run(artifact){
+      assert.deepEqual(artifact.bytes,bytes);ran.push(owner);return run(artifact.bytes)
+    },
+  })))
+  class Endpoint extends RpcTarget {
+    run(owner,format,bytes,...extra){
+      assert.equal(extra.length,0,'no external executor or finally state')
+      assert(bytes instanceof Uint8Array);seen.push([owner,bytes])
+      return registry.run(owner,format,pack(format,bytes))
+    }
+  }
+  const saved=globalThis.fetch,endpoint=new Endpoint();let requests=0
+  globalThis.fetch=(url,init)=>{requests++;return newHttpBatchRpcResponse(new Request(url,init),endpoint)}
+  try{
+    const rpc=RPC(http('https://fixture.invalid/registered-finally-executor'))
+    const wrong=Array.from(alternates,([owner,bytes])=>[cases.find(record=>record.owner===owner),bytes])
+    assert.equal(wrong.length,2)
+    const first=cases[0]
+    const [results]=await Promise.all([
+      Promise.all(cases.map(({owner,format,bytes})=>rpc.run(owner,format,bytes))),
+      ...wrong.map(([{owner,format},bytes])=>assert.rejects(async()=>rpc.run(owner,format,bytes),/artifact differs from receiver registration/)),
+      assert.rejects(async()=>rpc.run(first.owner,first.format,first.bytes,{executor:'settled'}),/no external executor or finally state/),
+    ])
+    assert.equal(requests,1);assert.deepEqual(copy(results),cases.map(record=>record.outcome))
+    assert.deepEqual(ran,cases.map(record=>record.owner))
+    assert.deepEqual(seen,cases.map(({owner,bytes})=>[owner,bytes]).concat(wrong.map(([record,bytes])=>[record.owner,bytes])))
+    assert(results.every(outcome=>['steps','executors','queue','group','slots','arrived','pending','job'].every(k=>!Object.hasOwn(outcome,k))))
+  }finally{globalThis.fetch=saved}
+})
