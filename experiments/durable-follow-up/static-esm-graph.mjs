@@ -984,7 +984,7 @@ export function compileStaticGraph(sources, entry, { asyncDag = false, reexports
                 const names = new Map(), steps = [], statements = initializer.body.statements
                 check(statements.length >= 2 && statements.length <= 4, 'Expected bounded local body')
                 function localAssignment(stmt) {
-                  const assignment = ts.isExpressionStatement(stmt) && stmt.expression
+                  const assignment = stmt && ts.isExpressionStatement(stmt) && stmt.expression
                   return assignment && ts.isBinaryExpression(assignment) &&
                     assignment.operatorToken.kind === ts.SyntaxKind.EqualsToken && ts.isIdentifier(assignment.left)
                     ? assignment : null
@@ -1014,10 +1014,18 @@ export function compileStaticGraph(sources, entry, { asyncDag = false, reexports
                     })
                     check((ts.isNumericLiteral(limit) || ts.isIdentifier(limit) && limit.text === parameter.name.text) &&
                       ts.isNumericLiteral(cap) && [1, 2, 3].includes(Number(cap.text)), 'Expected a numeric limit and at most three loop iterations')
-                    const body = ts.isBlock(stmt.statement) && stmt.statement.statements.length === 1 ? stmt.statement.statements[0] : stmt.statement
-                    const assignment = localAssignment(body)
-                    check(assignment && assignment.left.text !== idx, 'Expected one owned loop accumulator assignment')
-                    steps.push(['for-set', assignment.left.text, assignment.right, { idx, limit, cap: Number(cap.text) }])
+                    const body = ts.isBlock(stmt.statement) ? [...stmt.statement.statements] : [stmt.statement]
+                    const assignment = localAssignment(body.at(-1))
+                    check(body.length <= 3 && assignment && assignment.left.text !== idx, 'Expected one owned loop accumulator assignment')
+                    const guards = body.slice(0, -1).map(guard => {
+                      check(ts.isIfStatement(guard) && !guard.elseStatement, 'Expected bounded loop control guard')
+                      const arm = ts.isBlock(guard.thenStatement) && guard.thenStatement.statements.length === 1 ?
+                        guard.thenStatement.statements[0] : guard.thenStatement
+                      check((ts.isContinueStatement(arm) || ts.isBreakStatement(arm)) && !arm.label,
+                        'Expected unlabeled break or continue')
+                      return [guard.expression, ts.isBreakStatement(arm) ? 'break' : 'continue']
+                    })
+                    steps.push(['for-set', assignment.left.text, assignment.right, { idx, limit, cap: Number(cap.text), guards }])
                     continue
                   }
                   if (ts.isIfStatement(stmt)) {
@@ -1075,10 +1083,12 @@ export function compileStaticGraph(sources, entry, { asyncDag = false, reexports
                 }
                 for (const [op, name, expr, condition] of steps) {
                   if (op === 'for-set') {
-                    const { idx, limit, cap } = condition
+                    const { idx, limit, cap, guards } = condition
                     check(!names.has(idx) && live.has(name), 'Expected fresh counter and initialized accumulator')
-                    lowered.push(['block', null, ['for-count', idx, lower(limit), cap,
-                      ['set', name, lower(expr, null, 'assignment', idx), ['number', 0]]]])
+                    const body = guards.reduceRight((next, [guard, kind]) =>
+                      ['choose', lower(guard, null, 'assignment', idx), ['loop-control', kind], next],
+                    ['set', name, lower(expr, null, 'assignment', idx), ['number', 0]])
+                    lowered.push(['block', null, ['for-count', idx, lower(limit), cap, body]])
                     continue
                   }
                   if (op === 'if-set') {

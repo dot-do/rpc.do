@@ -14,3 +14,5 @@ export function selectCatchValue(completion, accepts) {
   return completion && accepts(completion) && Number.isSafeInteger(completion.value)
     ? { value: completion.value } : undefined
 }
+
+export const loopCompletion = kind => ({ kind })

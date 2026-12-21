@@ -1,4 +1,4 @@
-import { normalCompletion, returnCompletion, throwCompletion, completeFinally, selectCatchValue } from './language-completion.mjs'
+import { normalCompletion, returnCompletion, throwCompletion, completeFinally, selectCatchValue, loopCompletion } from './language-completion.mjs'
 import { closureNumber, closureArgumentName } from './closure-transition.mjs'
 
 export const boundedRecursiveArgument = n => closureNumber(n) && n < 4
@@ -89,6 +89,10 @@ export function boundedScalarString(value) {
   }
   return true
 }
+function isCountedLoopBody(node, guards = 0) {
+  return Array.isArray(node) && (node[0] === 'set' || guards < 2 && node[0] === 'choose' &&
+    Array.isArray(node[2]) && node[2][0] === 'loop-control' && isCountedLoopBody(node[3], guards + 1))
+}
 export function isBoundedExpressionBody(b) {
   if (!Array.isArray(b) || b[0] !== 'bounded-ordinary-expression') return false
   const strictTuple = b[2] === 'strict-arguments-tuple', strictArguments = b[2] === 'strict-arguments-number' || strictTuple, rest = restResultHeader(b)
@@ -98,9 +102,9 @@ export function isBoundedExpressionBody(b) {
     (b.length !== 2 && !([3, 4, 5].includes(b.length) && b[2] === 2)) ||
     b.length >= 4 && !isPriorParameterDefault(b[3]) || b.length === 5 && !isLaterParameterRead(b[4])) return false
   const arity = nullable || strictTuple || b[2] === 2 ? 2 : 1
-  let count = 0, writes = 0
+  let count = 0, writes = 0, maximum = 24
   const check = (node, depth, locals = new Map(), tdz = null, caught = false, loop = false) => {
-    if (!Array.isArray(node) || depth > (loop ? 8 : 6) || ++count > 24) return null
+    if (!Array.isArray(node) || depth > (loop ? 10 : 6) || ++count > maximum) return null
     const [op, a, c, d] = node
     const child = n => check(n, depth + 1, locals, tdz, caught, loop)
     if (op === 'argument' && node.length === 1 && arity === 1 || op === 'number' && node.length === 2 && closureNumber(a)) return 'number'
@@ -157,8 +161,12 @@ export function isBoundedExpressionBody(b) {
     if (op === 'for-count' && node.length === 5 && !loop && !caught && closureArgumentName(a) && !locals.has(a) &&
         Array.isArray(c) && (c.length === 1 && c[0] === 'argument' || isNumericLiteral(c)) &&
         child(c) === 'number' && Number.isInteger(d) && d >= 1 && d <= 3 &&
-        Array.isArray(node[4]) && node[4][0] === 'set' &&
-        check(node[4], depth + 1, new Map([...locals, [a, false]]), tdz, caught, true) === 'number') return 'number'
+        isCountedLoopBody(node[4])) {
+      if (node[4][0] === 'choose') maximum = 36
+      if (['number', 'iteration-completion'].includes(
+        check(node[4], depth + 1, new Map([...locals, [a, false]]), tdz, caught, true))) return 'number'
+    }
+    if (op === 'loop-control' && node.length === 2 && loop && (a === 'break' || a === 'continue')) return 'iteration-completion'
     if (op === 'block' && node.length === 3 && child(a) === 'number') return child(c)
     if (op === 'set' && node.length === 4 && ++writes === 1 && a !== tdz && locals.get(a) === true &&
         child(c) === 'number' && (loop || !containsLocalRead(c, a))) return child(d)
@@ -185,6 +193,7 @@ export function isBoundedExpressionBody(b) {
     if (node.length === 3 && ['add', 'less'].includes(op) && child(a) === 'number' && child(c) === 'number') return op === 'less' ? 'boolean' : 'number'
     if (node.length === 4 && op === 'choose' && child(a) === 'boolean') {
       const yes = child(c), no = child(d)
+      if (loop && yes === 'iteration-completion' && ['number', 'iteration-completion'].includes(no)) return yes
       return yes === no && ['number', 'boolean', 'null', 'string', 'undefined', 'bigint'].includes(yes) ? yes : null
     }
     return null
@@ -242,6 +251,7 @@ export const usesOrdinaryNumberCatch = body => isBoundedExpressionBody(body) && 
 export const usesOrdinaryConstCatch = body => isBoundedExpressionBody(body) && hasLocalOp(body[1], 'catch-const-write')
 export const usesOrdinaryTdzCatch = body => isBoundedExpressionBody(body) && hasLocalOp(body[1], 'catch-tdz')
 export const usesOrdinaryShadow = body => isBoundedExpressionBody(body) && hasLocalOp(body[1], 'let-shadow')
+export const usesOrdinaryLoopControl = body => isBoundedExpressionBody(body) && hasLocalOp(body[1], 'loop-control')
 export const usesOrdinaryFor = body => isBoundedExpressionBody(body) && hasLocalOp(body[1], 'for-count')
 export const usesOrdinaryLocalWrite = body => isBoundedExpressionBody(body) && hasLocalOp(body[1], 'set')
 export const usesOrdinaryLocalBinding = body => isBoundedExpressionBody(body) && (hasLocalOp(body[1], 'let') || hasLocalOp(body[1], 'let-mutable'))
@@ -467,6 +477,7 @@ export function runBoundedOrdinaryCall(id, body, resolveEarlier, argument, deriv
           events.push(['observe', id, value])
           return value
         }
+        case 'loop-control': return loopCompletion(a)
         case 'for-count': {
           const limit = evaluate(b), cap = c
           if (!Number.isSafeInteger(limit) || !Number.isInteger(cap) || cap < 1 || cap > 3 || locals.has(a))
@@ -476,7 +487,12 @@ export function runBoundedOrdinaryCall(id, body, resolveEarlier, argument, deriv
             if (budget-- <= 0) throw Error('Ordinary loop budget exhausted')
             locals.set(a, { mutable: false, value: index })
             events.push(['for-iteration', id, a, index, budget])
-            try { evaluate(d) } finally { locals.delete(a) }
+            let completion
+            try { completion = evaluate(d) } finally { locals.delete(a) }
+            if (completion?.kind === 'break' || completion?.kind === 'continue') {
+              events.push(['for-loop-control', id, a, index, completion.kind])
+              if (completion.kind === 'break') break
+            }
           }
           return 0
         }
