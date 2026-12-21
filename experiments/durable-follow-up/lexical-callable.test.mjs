@@ -1621,3 +1621,29 @@ test('a bounded let assignment evaluates its effectful RHS before the write and 
   tree[0] = 'let'
   assert.throws(() => createLinkedModuleStepper(forged, options), /linked defining callable declaration/)
 })
+
+test('lexical shadow uses a distinct block cell and restores the outer cell after the block', () => {
+  const files = new URL('./lexical-callable-fixtures/local-shadow/', import.meta.url), entry = './entry.mjs'
+  const sources = Object.fromEntries(['entry', 'side'].map(name => ['./' + name + '.mjs',
+    readFileSync(new URL(name + '.mjs', files), 'utf8')]))
+  const paired = compileNamespaceSourceMapping(sources, entry), { envelope } = paired
+  assert.match(verifyNamespaceSourceMapping(sources, entry, paired).capability, /\+bounded-lexical-shadow\+bounded-lexical-binding\+/)
+  const options = { exportRead: { module: entry, export: 'latest', type: 'number', cell: entry + ':latest' } }
+  const machine = createLinkedModuleStepper(envelope, options), records = []
+  for (let r; (r = machine.step());) records.push(r)
+  const native = (mode) => JSON.parse(execFileSync('node', ['--max-old-space-size=32',
+    fileURLToPath(new URL('native.mjs', files)), mode], { timeout: 2000, maxBuffer: 8192, env: { PATH: process.env.PATH } }))
+  const result = machine.result()
+  assert.deepEqual({ latest: result.output.value, trace: result.trace.map(([, value]) => value) }, native('ok'))
+  assert.deepEqual(native('ok').trace, [9, 2, 3, 13, 7, 16, 3, 4, 14, 8, 17, 1, 2, 12, 6])
+  const [call] = records.flatMap(r => r.signals.filter(s => s.kind === 'bounded-ordinary-call'))
+  assert.deepEqual(call.events.filter(([kind]) => kind === 'initialize-local').map(([,,name, value]) => [name, value]),
+    [['value', 7], ['value', 12]])
+  assert.deepEqual(native('tdz'), { error: 'ReferenceError', trace: [9, 2] })
+  assert.throws(() => compileNamespaceSourceMapping({ ...sources, [entry]: readFileSync(new URL('tdz.mjs', files), 'utf8') }, entry),
+    /Shadowed local used before initialization/)
+  const forged = structuredClone(envelope)
+  const tree = forged.modules.find(({ url }) => url === entry).steps.find(op => op[1] === entry + ':f')[2][1]
+  tree[3][1][2] = ['local', 'value']
+  assert.throws(() => createLinkedModuleStepper(forged, options), /linked defining callable declaration/)
+})

@@ -87,6 +87,9 @@ export function isBoundedExpressionBody(b) {
     if (op === 'local' && node.length === 2 && typeof a === 'string' && locals.has(a)) return 'number'
     if (['let', 'let-mutable'].includes(op) && node.length === 4 && closureArgumentName(a) && !locals.has(a) && child(c) === 'number')
       return check(d, depth + 1, new Map([...locals, [a, op === 'let-mutable']]))
+    if (op === 'let-shadow' && node.length === 4 && locals.has(a) && child(c) === 'number' && !containsLocalRead(c, a))
+      return check(d, depth + 1, new Map([...locals, [a, false]]))
+    if (op === 'block' && node.length === 3 && child(a) === 'number') return child(c)
     if (op === 'set' && node.length === 4 && ++writes === 1 && locals.get(a) === true &&
         child(c) === 'number' && !containsLocalRead(c, a)) return child(d)
     if (node.length === 3 && op === 'call' && typeof a === 'string' && a.length > 0 && a.length <= 64 && child(c) === 'number') return 'number'
@@ -100,6 +103,7 @@ export function isBoundedExpressionBody(b) {
 function containsLocalRead(node, name) {
   return Array.isArray(node) && (node[0] === 'local' && node[1] === name || node.slice(1).some(n => containsLocalRead(n, name)))
 }
+export const usesOrdinaryShadow = body => isBoundedExpressionBody(body) && hasLocalOp(body[1], 'let-shadow')
 export const usesOrdinaryLocalWrite = body => isBoundedExpressionBody(body) && hasLocalOp(body[1], 'set')
 export const usesOrdinaryLocalBinding = body => isBoundedExpressionBody(body) && (hasLocalOp(body[1], 'let') || hasLocalOp(body[1], 'let-mutable'))
 function hasLocalOp(node, tag) {
@@ -113,10 +117,10 @@ function ordinarySummary(tree, callWeight, choice) {
     const weight = callWeight(a)
     return ordinarySummary(b, callWeight, choice) + weight
   }
-  if (['let', 'let-mutable', 'set'].includes(op)) return ordinarySummary(b, callWeight, choice) + ordinarySummary(c, callWeight, choice)
+  if (['let', 'let-mutable', 'let-shadow', 'set'].includes(op)) return ordinarySummary(b, callWeight, choice) + ordinarySummary(c, callWeight, choice)
   if (op === 'choose') return ordinarySummary(a, callWeight, choice) +
     choice(ordinarySummary(b, callWeight, choice), ordinarySummary(c, callWeight, choice))
-  if (['add', 'less', 'sequence'].includes(op)) return ordinarySummary(a, callWeight, choice) + ordinarySummary(b, callWeight, choice)
+  if (['add', 'less', 'sequence', 'block'].includes(op)) return ordinarySummary(a, callWeight, choice) + ordinarySummary(b, callWeight, choice)
   return 0
 }
 export function ordinaryCallees(body) {
@@ -165,13 +169,20 @@ export function runBoundedOrdinaryCall(id, body, resolveEarlier, argument, deriv
           events.push(['set-local', id, a, before, after])
           return evaluate(c)
         }
+        case 'block': evaluate(a); return evaluate(b)
         case 'let':
-        case 'let-mutable': {
-          if (locals.has(a)) throw Error('Duplicate bounded local')
+        case 'let-mutable':
+        case 'let-shadow': {
+          const previous = locals.get(a)
+          if (Boolean(previous) !== (op === 'let-shadow')) throw Error('Invalid scoped bounded local')
+
           const value = evaluate(b)
           locals.set(a, { mutable: op === 'let-mutable', value })
           events.push(['initialize-local', id, a, value])
-          try { return evaluate(c) } finally { locals.delete(a) }
+          try { return evaluate(c) } finally {
+            if (previous) locals.set(a, previous)
+            else locals.delete(a)
+          }
         }
         case 'number': return a
         case 'literal': events.push(['literal', id, a]); return a
