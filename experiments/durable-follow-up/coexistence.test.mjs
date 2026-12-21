@@ -30900,3 +30900,169 @@ test('registered Promise finally neutrality and executor latch preserve exact pu
     assert(results.every(outcome=>['steps','executors','queue','group','slots','arrived','pending','job'].every(k=>!Object.hasOwn(outcome,k))))
   }finally{globalThis.fetch=saved}
 })
+
+test('registered owned then method, accessor and nested adoption preserve exact resolver authority', async () => {
+  const entry='./entry.mjs',owner='./owner.mjs',urls=[entry,owner,'./sibling.mjs'],cases=[]
+  const {fileURLToPath}=await import('node:url')
+  const {execFileSync}=await import('node:child_process')
+  const {default:ts}=await import('typescript')
+  const callbackTypes='/** @this {{value:number}} @param {(value:number)=>void} resolve @param {(value:number)=>void} reject */ '
+  const nestedCallbackTypes='/** @this {{value:number}} @param {(value:number|{value:number,then:(resolve:(value:number)=>void,reject:(value:number)=>void)=>void})=>void} resolve @param {(value:number)=>void} reject */ '
+  const innerCallbackTypes='/** @this {{value:number}} @param {(value:number)=>void} innerResolve @param {(value:number)=>void} innerReject */ '
+  const getterType='/** @returns {(resolve:(value:number)=>void,reject:(value:number)=>void)=>void} */ '
+  function checkedFiles(base,mode){
+    const path=url=>fileURLToPath(new URL(mode+'/'+url,base))
+    const original=new Map(urls.map(url=>[path(url),readFileSync(path(url),'utf8')]))
+    const annotated=new Map([...original].map(([file,src])=>[file,
+      src.replace(/(?:then|return function)\(resolve, reject\)/,match=>match.startsWith('return')?
+        'return '+callbackTypes+'function(resolve, reject)':(base.pathname.includes('owned-nested-thenable')?nestedCallbackTypes:callbackTypes)+match)
+        .replace('return function(innerResolve, innerReject)','return '+innerCallbackTypes+'function(innerResolve, innerReject)')
+        .replace('get then()',getterType+'get then()')]))
+    const options={strict:true,checkJs:true,allowJs:true,noEmit:true,types:[],lib:['lib.es2022.d.ts'],libReplacement:false,
+      target:ts.ScriptTarget.ES2022,module:ts.ModuleKind.ESNext,moduleResolution:ts.ModuleResolutionKind.Bundler,verbatimModuleSyntax:true}
+    const host=ts.createCompilerHost(options),get=host.getSourceFile.bind(host),ambient=path('ambient.d.ts')
+    host.getSourceFile=(file,...args)=> file===ambient?ts.createSourceFile(file,'declare function observe(value:number):void;',args[0]):
+      annotated.has(file)?ts.createSourceFile(file,annotated.get(file),args[0]):get(file,...args)
+    const program=ts.createProgram([ambient,...urls.map(path)],options,host)
+    assert.equal(ts.version,'5.9.3')
+    assert.deepEqual(ts.getPreEmitDiagnostics(program).map(d=>ts.flattenDiagnosticMessageText(d.messageText,' ')),[])
+    return Object.fromEntries(urls.map(url=>{
+      const checked=program.getSourceFile(path(url)).text
+      assert.equal(checked.replace(callbackTypes,'').replace(getterType,'').replace(nestedCallbackTypes,'').replace(innerCallbackTypes,''),original.get(path(url)))
+      return [url,original.get(path(url))]
+    }))
+  }
+
+  async function adoption(pin){
+    const {compileStaticGraph}=await load(pin+'/static-esm-graph.mjs')
+    const {lowerLinkedModuleEnvelope}=await load(pin+'/linked-module-envelope.mjs')
+    const {readOwnedThenableCut:read,encodeOwnedThenableCut:encode,runOwnedThenableReference:ref}
+      =await load(pin+'/owned-thenable-program-cut.mjs')
+    const {inspectOwnedThenableCutAdapter:inspect}=await load(pin+'/owned-thenable-program-cut-adapter.mjs')
+    return {pin,read,ref,compile:(sources,asyncDag)=>encode(lowerLinkedModuleEnvelope(compileStaticGraph(sources,entry,{asyncDag}))),
+      lower:(sources,asyncDag)=>lowerLinkedModuleEnvelope(compileStaticGraph(sources,entry,{asyncDag})),
+      run:raw=>inspect(raw,{readOwnedThenableCut:read})}
+  }
+  const prior=await adoption('mixed-adoption-thenable'),newer=await adoption('mixed-adoption-nested')
+  const alternates=new Map()
+  const append=(owner,bytes,outcome,read,run)=>cases.push({owner,bytes,outcome,format:read(bytes).format,run})
+  for(const [family,mode,value,failed,invoked] of [
+    ['owned-thenable','resolved',7,false,true],['owned-thenable','before',42,true,true],
+    ['owned-thenable','rejected',22,true,true],['owned-then-property','resolved',7,false,true],
+    ['owned-then-property','before',42,true,false],['owned-then-property','noncallable',9,false,false],
+    ['owned-nested-thenable','resolved',7,false,true],['owned-nested-thenable','innerreject',33,true,true],
+    ['owned-nested-thenable','getterthrow',34,true,true],
+  ]){
+    const lane=family==='owned-nested-thenable'?newer:prior
+    const base=pathToFileURL(resolve(root,lane.pin,'fixtures',family)+'/'), graph=family+'-dag'
+    const sources=checkedFiles(base,mode),bytes=lane.compile(sources,graph)
+    const {steps,outcome}=lane.run(bytes)
+    if(lane===prior){
+      assert.deepEqual(newer.compile(sources,graph),bytes)
+      assert.deepEqual(newer.run(bytes),{steps,outcome})
+      assert.deepEqual(newer.ref(bytes),{steps,outcome})
+    }
+    assert.deepEqual({steps,outcome},lane.ref(bytes),family+'/'+mode)
+    const native=JSON.parse(execFileSync('node',['--max-old-space-size=32',fileURLToPath(new URL('native.mjs',base)),mode],
+      {timeout:2000,maxBuffer:8192,env:{PATH:process.env.PATH}}))
+    assert.deepEqual(outcome.effects.map(([,v])=>v),native.trace)
+    assert.deepEqual(failed?outcome.rejection:outcome.result,['number',value])
+    assert.equal(failed?native.reason:native.latest,value)
+    assert.deepEqual(steps[0].transitions[0],['get-owned-then',owner,1])
+    assert.equal(steps[0].result,null)
+    assert.equal(steps[0].latest,null)
+    assert.deepEqual(steps[0].queue.map(j=>j[0]),[invoked?'resolve-owned-thenable':'resume','then'])
+    const [adopt,inner]=steps.filter(s=>s.job[0]==='resolve-owned-thenable')
+    const nested=family==='owned-nested-thenable'
+    if(nested){
+      assert.equal(steps[1],adopt)
+      assert.equal(adopt.result,null)
+      assert.deepEqual(adopt.effects.map(([,v])=>v),[5,10,9])
+      assert.deepEqual(adopt.transitions,mode==='getterthrow'?
+        [['get-owned-nested-then',owner],['settle-owned-thenable',owner,false,34]]:[['get-owned-nested-then',owner]])
+      if(mode==='getterthrow')assert.equal(inner,undefined)
+      else{
+        assert.deepEqual(adopt.queue.map(j=>j[0]),['then','resolve-owned-thenable'])
+        assert.deepEqual(inner.job,['resolve-owned-thenable',owner,true,2])
+        assert.equal(steps[3],inner)
+        assert.deepEqual(inner.effects,[[owner,7]])
+        assert.deepEqual(inner.transitions,[['settle-owned-thenable',owner,!failed,value]])
+        assert.equal(inner.result,null)
+      }
+      const tooDeep=JSON.parse(new TextDecoder().decode(bytes))
+      const body=tooDeep.program.modules[1].steps[1][2][1]
+      body.push(structuredClone(body.find(op=>op[0]==='resolve-nested')))
+      assert.throws(()=>lane.ref(new TextEncoder().encode(JSON.stringify(tooDeep))),/Invalid owned thenable Program/)
+    } else if(invoked){
+      assert.equal(steps[1],adopt)
+      assert.equal(adopt.result,null)
+      assert.deepEqual(adopt.transitions,[['settle-owned-thenable',owner,!failed,value]])
+    } else {
+      assert.equal(adopt,undefined)
+      assert.deepEqual(steps[0].transitions[1],failed?['reject-owned-then-get',owner,value]:['fulfill-owned-noncallable-then',owner])
+      if(!failed)assert.deepEqual(steps[0].queue[0],['resume',owner,true])
+    }
+    const forged=JSON.parse(new TextDecoder().decode(bytes))
+    forged.program.modules[1].steps[1][2][1]=['foreign',{}]
+    assert.throws(()=>lane.ref(new TextEncoder().encode(JSON.stringify(forged))),/Invalid owned thenable Program/)
+    const id=family+'-'+mode
+    if(mode==='resolved'&&family!=='owned-then-property'){
+      const changed=lane.compile({...sources,[owner]:sources[owner].replace('reject(22)','reject(23)')},graph)
+      assert.notDeepEqual(changed,bytes)
+      assert.deepEqual(lane.run(changed),{steps,outcome})
+      assert.deepEqual(lane.ref(changed),{steps,outcome})
+      alternates.set(id,changed)
+    }
+    append(id,bytes,outcome,lane.read,raw=>lane.run(raw).outcome)
+  }
+  for(const [kind,mode] of [['finally','rejected'],['executor','fulfilled']]){
+    const pin='mixed-computed-'+kind,folder='computed-'+kind
+    const source=Object.fromEntries(urls.map(url=>[url,readFileSync(resolve(root,pin,'fixtures',folder,mode,url),'utf8')]))
+    const {compileStaticGraph}=await load(pin+'/static-esm-graph.mjs')
+    const {lowerLinkedModuleEnvelope}=await load(pin+'/linked-module-envelope.mjs')
+    const {readComputedAggregateCut:read,encodeComputedAggregateCut:encode,runComputedAggregateReference:reference}
+      =await load(pin+'/computed-aggregate-program-cut.mjs')
+    const {inspectComputedAggregateCutAdapter:inspect}=await load(pin+'/computed-aggregate-program-cut-adapter.mjs')
+    const graph='computed-aggregate-dag', bytes=encode(lowerLinkedModuleEnvelope(compileStaticGraph(source,entry,{asyncDag:graph})))
+    const run=raw=>inspect(raw,{readComputedAggregateCut:read})
+    assert.deepEqual(run(bytes),reference(bytes))
+    for(const lane of [prior,newer]){
+      const same=encode(lane.lower(source,graph))
+      assert.deepEqual(same,bytes)
+      assert.deepEqual(run(same),run(bytes))
+    }
+    append('prior-'+kind,bytes,run(bytes).outcome,read,raw=>run(raw).outcome)
+  }
+  const ran=[],seen=[],pack=(format,bytes)=>({format,bytes})
+  const registry=createRegisteredArtifacts(cases.map(({owner,format,bytes,run})=>({
+    owner,profile:format,artifact:pack(format,bytes),run(artifact){
+      assert.deepEqual(artifact.bytes,bytes);ran.push(owner);return run(artifact.bytes)
+    },
+  })))
+  class Endpoint extends RpcTarget {
+    run(owner,format,bytes,...extra){
+      assert.equal(extra.length,0,'no external thenable resolver')
+      assert(bytes instanceof Uint8Array);seen.push([owner,bytes])
+      return registry.run(owner,format,pack(format,bytes))
+    }
+  }
+  const saved=globalThis.fetch,endpoint=new Endpoint();let requests=0
+  globalThis.fetch=(url,init)=>{requests++;return newHttpBatchRpcResponse(new Request(url,init),endpoint)}
+  try{
+    const rpc=RPC(http('https://fixture.invalid/registered-owned-adoption'))
+    const wrong=Array.from(alternates,([owner,bytes])=>[cases.find(record=>record.owner===owner),bytes])
+    const first=cases[0],last=cases.at(-1)
+    assert.equal(wrong.length,2)
+    const [results]=await Promise.all([
+      Promise.all(cases.map(({owner,format,bytes})=>rpc.run(owner,format,bytes))),
+      ...wrong.map(([{owner,format},bytes])=>assert.rejects(async()=>rpc.run(owner,format,bytes),/artifact differs from receiver registration/)),
+      assert.rejects(async()=>rpc.run(last.owner,last.format,first.bytes),/artifact differs from receiver registration/),
+      assert.rejects(async()=>rpc.run(first.owner,first.format,first.bytes,{resolver:'resolve'}),/no external thenable resolver/),
+    ])
+    assert.equal(requests,1);assert.deepEqual(copy(results),cases.map(record=>record.outcome))
+    assert.deepEqual(ran,cases.map(record=>record.owner))
+    assert.deepEqual(seen,cases.map(({owner,bytes})=>[owner,bytes])
+      .concat(wrong.map(([record,bytes])=>[record.owner,bytes]),[[last.owner,first.bytes]]))
+    assert(results.every(outcome=>['steps','queue','transitions','resolver','descriptor','job'].every(k=>!Object.hasOwn(outcome,k))))
+  }finally{globalThis.fetch=saved}
+})
