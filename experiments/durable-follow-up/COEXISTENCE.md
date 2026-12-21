@@ -1147,3 +1147,18 @@ Node confirms the visible success and rejection traces; the wire
 projects only numeric snapshots and owned cursors, never resumable
 frame data. An authentic foreign cursor and a stale cursor are refused.
 The previous post-await reader still runs in the opening batch.
+
+### Frozen computed setter with owned RHS
+
+Pins `4208f1f` and `d7a6835` drive unchanged TypeScript emission into
+the computed frozen setter reader. The receiver-owned checkpoint reports
+prior and captured value 2 and frozen data value 4 before RHS completion;
+it does not export the property reference or grant caller state authority.
+Fulfillment calls the setter and returns captured value 14; RHS rejection
+or conversion throw keeps it at 2 and never calls the setter. The earlier
+computed-write reader remains in the same batch; its genuine grant is not
+interchangeable. The ordered fixture matches native Bun, not a blanket
+Node parity claim: the separate earlier controlled comparison documents
+Node v26.9.0's extra success-path coercion. This is an in-memory fixture
+with validated checkpoint reconstruction, not durable or exactly-once
+execution.

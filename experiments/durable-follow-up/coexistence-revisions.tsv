@@ -1195,3 +1195,6 @@ rpc	c7bab2964043da331df3184afc32d9fdf10ba455	experiments/durable-follow-up/lexic
 rpc	c7bab2964043da331df3184afc32d9fdf10ba455	experiments/durable-follow-up/lexical-callable-fixtures/retained/left.mjs	retained-local-wire/lexical-callable-fixtures/retained/left.mjs
 rpc	c7bab2964043da331df3184afc32d9fdf10ba455	experiments/durable-follow-up/lexical-callable-fixtures/retained/native.mjs	retained-local-wire/lexical-callable-fixtures/retained/native.mjs
 rpc	c7bab2964043da331df3184afc32d9fdf10ba455	experiments/durable-follow-up/lexical-callable-fixtures/retained/right.mjs	retained-local-wire/lexical-callable-fixtures/retained/right.mjs
+rpc	4208f1fe3e5de29aa82f4ac2c7075cfa57d39daf	experiments/durable-follow-up/portable-accessor.mjs	frozen-computed-wire/portable-accessor.mjs
+rpc	d7a6835feb559ae097c819e413dd5b28db4fba18	experiments/durable-follow-up/portable-ts.mjs	frozen-computed-wire/portable-ts.mjs
+rpc	d7a6835feb559ae097c819e413dd5b28db4fba18	experiments/durable-follow-up/portable-esm.mjs	frozen-computed-wire/portable-esm.mjs

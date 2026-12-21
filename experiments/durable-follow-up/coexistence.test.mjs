@@ -8296,3 +8296,141 @@ test('owned wire retains pre-await lexical locals without replay or foreign curs
     }
   }finally{globalThis.fetch=saved}
 })
+
+test('owned retained frozen setter resumes only on its own RHS and exports scalar summaries',async()=>{
+  const {lowerFrozenAccessor,beginFrozenAccessor,finishFrozenAccessor}=await load('frozen-computed-wire/portable-accessor.mjs')
+  const {emitTypeScriptModuleArtifact}=await load('frozen-computed-wire/portable-ts.mjs')
+  const old=await load('computed-write/portable-accessor.mjs')
+    const source = `
+      import type { Count } from "./types.js";
+      declare function observe(hint: string): void;
+      declare function pause(label: "rhs"): Promise<Count>;
+      export async function run(fail: boolean): Promise<unknown[]> {
+        let captured: Count = 2;
+        const o = { p: 4, get q(): Count { return captured; },
+          set q(n: Count) { captured = n + this.p; } };
+        Object.freeze(o);
+        let blocked: boolean = false;
+        try { o.p = 5; } catch (error) { blocked = error instanceof TypeError; }
+        const key = { [Symbol.toPrimitive](hint: string): "q" {
+          observe(hint); if (fail) throw 17; return "q";
+        } };
+        let errorCode: Count = 0;
+        try { o[key as unknown as "q"] += await pause("rhs"); }
+        catch (error: unknown) { errorCode = error as Count; }
+        const d = Object.getOwnPropertyDescriptor(o, "q")!;
+        return [blocked, o.p, o.q, d.configurable, typeof d.set, Object.isFrozen(o), errorCode];
+      }`
+    const { entry, javascript } = copy(emitTypeScriptModuleArtifact({
+      './state.ts': 'export {};', './types.ts': 'export type Count = number;', './entry.ts': source,
+    }).moduleArtifact)
+    assert.deepEqual(Object.keys(javascript), ['./entry.js'])
+    assert.match(javascript[entry], /o\[key\] \+= await pause\("rhs"\);/)
+    assert.doesNotMatch(javascript[entry], /import|declare|Count|unknown| as |!/)
+    const plan = copy(lowerFrozenAccessor(javascript[entry]))
+    // A controlled Bun native comparison. The separately measured Node
+    // double-coercion on successful writes is not this portable contract.
+    const reference = async (fail, reject) => {
+      const trace = []
+      let captured = 2
+      const o = { p: 4, get q() { trace.push('get'); return captured },
+        set q(n) { trace.push('set'); captured = n + this.p } }
+      Object.freeze(o)
+      let blocked = false
+      try { o.p = 5 } catch (error) { blocked = error instanceof TypeError }
+      const key = { [Symbol.toPrimitive](hint) { trace.push(hint); if (fail) throw 17; return 'q' } }
+      const pause = async () => { trace.push('rhs'); if (reject) throw 9; return 8 }
+      let errorCode = 0
+      try { o[key] += await pause() } catch (error) { errorCode = error }
+      const d = Object.getOwnPropertyDescriptor(o, 'q')
+      return { result: [blocked, o.p, o.q, d.configurable, typeof d.set, Object.isFrozen(o), errorCode], trace }
+    }
+  const oldTyped=`
+    import type { Count } from "./types.js";
+    declare function observe(label: string): void;
+    declare function pause(label: "rhs"): Promise<Count>;
+    export async function run(fail: boolean): Promise<Count> {
+      const key = { [Symbol.toPrimitive](hint: string): "p" {
+        observe(hint); if (fail) throw 12; return "p";
+      } };
+      const target = {
+        v: 4, get p(): Count { observe("get"); return this.v; },
+        set p(n: Count) { observe("set"); this.v = n; }
+      };
+      try { target[key as unknown as "p"] += await pause("rhs"); return target.v; }
+      catch (error: unknown) { return error as Count; }
+    }`
+  const emit=(source)=>{
+    const {entry,javascript}=emitTypeScriptModuleArtifact({'./state.ts':'export {};',
+      './types.ts':'export type Count = number;','./entry.ts':source}).moduleArtifact
+    return javascript[entry]
+  }
+
+  const prior=old.lowerPropertyKey(emit(oldTyped))
+  const alternate=lowerFrozenAccessor(emit(source.replace('captured: Count = 2','captured: Count = 3')))
+  assert.equal(alternate.format,plan.format)
+  assert.notDeepEqual(alternate,plan)
+  const lanes=new Map([
+    ['main',{plan,begin:beginFrozenAccessor,finish:finishFrozenAccessor,fail:false,reply:{id:0,value:8}}],
+    ['reject',{plan,begin:beginFrozenAccessor,finish:finishFrozenAccessor,fail:false,reply:{id:0,reject:9}}],
+    ['coercion-throw',{plan,begin:beginFrozenAccessor,fail:true}],
+    ['prior',{plan:prior,begin:old.beginPropertyKey,finish:old.finishPropertyKey,fail:false,reply:{id:0,value:5}}],
+  ])
+  let requests=0
+  const waiting=new Map(),writes=[]
+  class Endpoint extends RpcTarget{
+    open(owner,reader,artifact){
+      const route=lanes.get(owner)
+      assert(route?.plan.format===reader&&!waiting.has(owner),'wrong frozen accessor reader')
+      assert.deepEqual(artifact,route.plan,'wrong frozen accessor artifact')
+      const owned=route.begin(route.plan,route.fail)
+      const receipt=owned.request?{owner,reader,...owned.request}:null
+      waiting.set(owner,{owned,receipt})
+      return {receipt,result:owned.result,trace:owned.trace,
+        ...(receipt&&reader===plan.format?{scalars:[owned.prior,owned.captured,route.plan.ordinary]}:{})}
+    }
+    resume(owner,receipt,...input){
+      const wait=waiting.get(owner),route=lanes.get(owner)
+      assert.equal(input.length,0,'caller cannot supply receiver, state or RHS')
+      assert(wait?.receipt,'no owned RHS request')
+      assert.deepEqual(receipt,wait.receipt,'foreign frozen setter receipt')
+      const {result,trace}=route.finish(route.plan,wait.owned,route.reply)
+      wait.receipt=null
+      if(trace.includes('set'))writes.push(owner)
+      return {result,trace}
+    }
+  }
+  const saved=globalThis.fetch,endpoint=new Endpoint()
+  globalThis.fetch=(url,init)=>{requests++;return newHttpBatchRpcResponse(new Request(url,init),endpoint)}
+  try{
+    const rpc=RPC(http('https://fixture.invalid/frozen-computed-setter'))
+    await assert.rejects(async()=>rpc.open('main',prior.format,plan),/wrong frozen accessor reader/)
+    await assert.rejects(async()=>rpc.open('main',plan.format,alternate),/wrong frozen accessor artifact/)
+    assert.equal(waiting.size,0)
+    const before=requests
+    const [main,reject,thrown,other]=await Promise.all([...lanes].map(([owner,route])=>rpc.open(owner,route.plan.format,route.plan)))
+    assert.equal(requests-before,1)
+    for(const start of [main,reject]){
+      assert.deepEqual(start.scalars,[2,2,4])
+      assert.deepEqual(start.trace,['string','get','rhs'])
+      assert.equal(start.result,null)
+      assert.deepEqual(Object.keys(start).sort(),['receipt','result','scalars','trace'])
+    }
+    assert.equal(thrown.receipt,null)
+    const held=waiting.get('main').owned
+    assert.throws(()=>finishFrozenAccessor(plan,{...held,captured:3},{id:0,value:8}),/Outside/)
+    await assert.rejects(async()=>rpc.resume('main',other.receipt),/foreign frozen setter receipt/)
+    await assert.rejects(async()=>rpc.resume('main',reject.receipt),/foreign frozen setter receipt/)
+    await assert.rejects(async()=>rpc.resume('main',main.receipt,{reference:held.reference,value:8}),/caller cannot supply receiver, state or RHS/)
+    await assert.rejects(async()=>rpc.resume('coercion-throw',main.receipt),/no owned RHS request/)
+    assert.deepEqual(writes,[])
+    const [good,bad,legacy]=await Promise.all([main,reject,other].map(({receipt})=>rpc.resume(receipt.owner,receipt)))
+    assert.deepEqual(good,await reference(false,false))
+    assert.deepEqual(bad,await reference(false,true))
+    assert.deepEqual({result:thrown.result,trace:thrown.trace},await reference(true,false))
+    assert.deepEqual(good,{result:[true,4,14,false,'function',true,0],trace:['string','get','rhs','set','get']})
+    assert.equal(bad.result[2],2);assert.equal(thrown.result[2],2)
+    assert.deepEqual(legacy,{result:9,trace:['string','get','rhs','set']})
+    assert.deepEqual(writes,['main','prior'])
+  }finally{globalThis.fetch=saved}
+})
