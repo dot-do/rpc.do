@@ -594,3 +594,10 @@ Boolean live exports feed the existing Values scalar port without coercion
 to integer or string; older numeric and string cases still pass. Array
 length -1 is caught as a language RangeError, while valid JavaScript
 length 4 exceeds this fixture profile and cannot publish.
+
+Actual declared Module Booleans enter Values through its synchronous
+scalar port and select precompiled stepped RHS fixtures without caller
+input. Those fixtures produce true/false after a numeric pause, assign
+length 1/0, and preserve the Boolean assignment value. A separate null
+fixture returns null from the assignment while setting length zero.
+Stepped input and resume replies are still integer-only.
