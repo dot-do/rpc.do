@@ -4,11 +4,13 @@ const integer = (value) => Number.isSafeInteger(value) && Math.abs(value) <= 1_0
 export const settledChainLimit = 4
 export const isSettledAwait = (op) => op === 'awaitSettled' || op === 'awaitThenSettled' || op === 'awaitSettledChain'
 
+const adopts = (recipe) => recipe?.op === 'adopt-add' || recipe?.op === 'adopt-reject-add'
+
 function admitCallback(callback, need) {
   need(callback && typeof callback === 'object' && Object.keys(callback).sort().join() === 'literal,op')
   const numericLiteral = integer(callback.literal) && callback.literal >= 0 && callback.literal <= 999999
   const scalarLiteral = numericLiteral || callback.literal === null || typeof callback.literal === 'boolean'
-  need((callback.op === '+' || callback.op === 'adopt-add') && numericLiteral || (callback.op === 'value' || callback.op === 'throw') && scalarLiteral ||
+  need((callback.op === '+' || adopts(callback)) && numericLiteral || (callback.op === 'value' || callback.op === 'throw') && scalarLiteral ||
     callback.op === 'throw-input' && callback.literal === null)
 }
 
@@ -33,7 +35,7 @@ export function makeAwaitReaction([op, kind, fulfilled, rejected], pc, value, ne
   need(value === null || typeof value === 'boolean' || integer(value))
   const settled = { kind, value }
   if (op === 'awaitSettledChain') return chainJob(pc, settled, structuredClone(fulfilled), site, sequence, 0)
-  if (op === 'awaitThenSettled' && [fulfilled, rejected].some((recipe) => recipe?.op === 'adopt-add'))
+  if (op === 'awaitThenSettled' && [fulfilled, rejected].some(adopts))
     return chainJob(pc, settled, structuredClone([[fulfilled, rejected]]), site, sequence, 0)
   return op === 'awaitThenSettled' ? {
     kind: 'then', pc, settled, callback: fulfilled === null ? null : { ...fulfilled },
@@ -57,7 +59,7 @@ export function runThenReaction(job, need) {
     return chainJob(job.pc, job.settled, job.remaining, job.site, job.sequence, job.phase + 1)
   const selected = job.settled.kind === 'resolve' ? job.callback : job.onRejected
   const next = runRecipe(job, need)
-  if (selected?.op === 'adopt-add') {
+  if (adopts(selected)) {
     need(job.remaining)
     const {pc, remaining, site, sequence, phase} = job
     return {kind: 'adopt-promise', pc, remaining, site, sequence, phase:phase + 1,
@@ -74,7 +76,7 @@ function runRecipe({ pc, settled, callback, onRejected }, need) {
     kind: 'resume-await', pc, settled: { kind: 'reject', value: selected.op === 'throw-input' ? settled.value : selected.literal },
   }
   need(integer(settled.value))
-  const value = applyEagerOperator(selected.op === 'adopt-add' ? '+' : selected.op, settled.value, selected.literal, need)
+  const value = applyEagerOperator(adopts(selected) ? '+' : selected.op, settled.value, selected.literal, need)
   need(integer(value))
-  return { kind: 'resume-await', pc, settled: { kind: 'resolve', value } }
+  return { kind: 'resume-await', pc, settled: { kind: selected.op === 'adopt-reject-add' ? 'reject' : 'resolve', value } }
 }

@@ -450,5 +450,8 @@ an owned adoption recipe. After the callback job, separate
 `adopt-promise` and `forward-adoption` jobs precede downstream reaction
 or await resumption. These use portable data, not host Promise values.
 A native microtask separator checks the corresponding gap between
-handlers. Arbitrary returned promises, returned rejections, recursive
-adoption, thenables, and a fifth attachment remain unsupported.
+handlers. The equally bounded `x => Promise.reject(x + literal)` follows the
+same two extra jobs but forwards a rejected settlement. A comparison
+against a direct callback throw checks the three-versus-one native
+microtask gap before late recovery. Arbitrary returned promises,
+recursive adoption, thenables, and a fifth attachment stay unsupported.

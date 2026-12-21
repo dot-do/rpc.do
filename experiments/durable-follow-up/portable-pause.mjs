@@ -302,11 +302,11 @@ export function lowerPause(source, { functionPort = false, sync = false, settled
               return { op: 'throw', literal }
             }
             let body = arrow.body
-            let adoption = false
+            let adoption
             if (ts.isCallExpression(body) && !body.questionDotToken && !body.typeArguments &&
-                body.arguments.length === 1 && member(body.expression)?.name.text === 'resolve' &&
+                body.arguments.length === 1 && ['resolve', 'reject'].includes(member(body.expression)?.name.text) &&
                 ts.isIdentifier(body.expression.expression) && body.expression.expression.text === 'Promise') {
-              adoption = true
+              adoption = body.expression.name.text
               body = body.arguments[0]
             }
             const constant = adoption ? undefined : defaultLiteral(body)
@@ -317,7 +317,7 @@ export function lowerPause(source, { functionPort = false, sync = false, settled
               ts.isNumericLiteral(right))
             const literal = defaultLiteral(right)
             need(literal !== undefined)
-            return { op: adoption ? 'adopt-add' : '+', literal }
+            return { op: adoption === 'resolve' ? 'adopt-add' : adoption === 'reject' ? 'adopt-reject-add' : '+', literal }
           }
           const recipes = stages.map(([method, args]) => {
             if (method === 'catch') {

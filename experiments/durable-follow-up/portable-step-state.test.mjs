@@ -1417,6 +1417,38 @@ test('owned Promise adoption forwards in two separate jobs before downstream rec
   assert.equal(edge?.label, 'cleanup')
   assert.deepEqual(resumeSteppedPauseFunction(plan,clone(edge.state),{kind:'resolve',value:8,step:edge.step}),
     {result:{kind:'return',value}, observations:[8]})
-  for (const unsupported of ['Promise.reject(x + 2)','Promise.resolve(Promise.resolve(x + 2))','({then:x})'])
+  for (const unsupported of ['Promise.reject(Promise.reject(x + 2))','Promise.resolve(Promise.resolve(x + 2))','({then:x})'])
     assert.throws(() => lowerPause(source.replace('Promise.resolve(x + 2)',unsupported),options), /Outside/)
+})
+
+test('rejected adoption differs from direct throw by two owned turns', async () => {
+  const options = {functionPort:true, settledAwait:true}
+  for (const adopted of [true,false]) {
+    const action = adopted ? 'x => Promise.reject(x + 2)' : 'x => {throw x;}'
+    const plan = clone(lowerPause('export async function run(cell){return await Promise.resolve(cell).then(' +
+      action + ').catch(x => x + 3);}', options))
+    let tick = 0
+    let first, next
+    const pulse = () => { if (++tick < 16) queueMicrotask(pulse) }
+    queueMicrotask(pulse)
+    const value = await Promise.resolve(4).then(x => {
+      first=tick
+      if (adopted) return Promise.reject(x + 2)
+      throw x
+    }).catch(x => {next=tick; return x+3})
+    assert.equal(next-first, adopted ? 3 : 1)
+    let state = startExplicitState(plan, 4)
+    const jobs = []
+    for (let i=0; i<50 && !state.outcome; i++) {
+      if (state.frame.reaction) {
+        jobs.push(state.frame.reaction)
+        assert.throws(() => stepExplicitState(plan, clone(state), {kind:'reject',value:'external',step:0}), /Outside/)
+      }
+      state = stepExplicitState(plan,clone(state)).state
+    }
+    assert.deepEqual(jobs.map(({kind})=>kind), adopted ?
+      ['then','adopt-promise','forward-adoption','then','resume-await'] : ['then','then','resume-await'])
+    assert.deepEqual(jobs[adopted ? 3 : 1].settled, {kind:'reject',value:adopted ? 6 : 4})
+    assert.deepEqual(state.outcome, {result:{kind:'return',value},observations:[]})
+  }
 })
