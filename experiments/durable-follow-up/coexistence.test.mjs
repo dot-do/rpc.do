@@ -23468,3 +23468,103 @@ test('owned /21 array exotic abrupt shrink commits deletions and locks length ov
     assert.deepEqual(ran,[...lanes.keys()]);assert.deepEqual(accepted,['reflect','strict'])
   }finally{globalThis.fetch=saved}
 })
+
+test('owned /22 owned array spread keeps alias live and trailing evaluation ordered over mixed wire',async()=>{
+  const reader=await load('owned-spread22-wire/linked-module-envelope.mjs')
+  const {compileStaticGraph:compile}=await load('owned-spread22-wire/static-esm-graph.mjs')
+  const oldReader=await load('owned-array21-wire/linked-module-envelope.mjs')
+  const {compileStaticGraph:compileOld}=await load('owned-array21-wire/static-esm-graph.mjs')
+  const entry='./entry.mjs',dir='owned-spread22-wire/lexical-callable-fixtures/owned-record'
+  const priorSource=readFileSync(resolve(root,'owned-array21-wire/lexical-callable-fixtures/owned-record/array-exotic/reflect.mjs'),'utf8')
+  const port={exportRead:{module:entry,export:'latest',cell:entry+':latest',type:'number'}}
+  const priorPort=port
+  const make=(source,ownedRecords='array-spread')=>reader.lowerLinkedModuleEnvelope(compile({[entry]:source},entry,{ownedRecords}))
+  const capture=(runtime,envelope,selected=port)=>{
+    const machine=runtime.createLinkedModuleStepper(envelope,selected),prefix=[]
+    for(let step;(step=machine.step());)prefix.push(step)
+    return {plan:{descriptor:runtime.describeLinkedModuleCapability(envelope),envelope},result:machine.result(),selected,
+      witness:{format:runtime.linkedReplayWitnessFormat,envelope,prefix:copy(prefix)}}
+  }
+  const old=capture(oldReader,oldReader.lowerLinkedModuleEnvelope(compileOld({[entry]:priorSource},entry,{ownedRecords:'array-exotic'})),priorPort)
+  const prior=capture(reader,make(priorSource,'array-exotic'),priorPort)
+  assert.equal(JSON.stringify(prior),JSON.stringify(old))
+  const {execFileSync}=await import('node:child_process')
+  const lanes=new Map()
+  const u={kind:'undefined'}
+  for(const [name,expected] of [
+    ['entry',{trace:[u,true,true,23,u,15],latest:22}],
+    ['abrupt',{trace:[7,8],reason:42}],
+  ]){
+    const row=capture(reader,make(readFileSync(resolve(root,dir,'array-spread',name+'.mjs'),'utf8')))
+    assert.equal(row.plan.descriptor.capability,'portable-linked-module-owned-record/22')
+    const native=JSON.parse(execFileSync('node',['--max-old-space-size=32',resolve(root,dir,'native/array-spread.mjs'),...(name==='abrupt'?[name]:[])],
+      {timeout:2000,maxBuffer:8192,env:{PATH:process.env.PATH}}))
+    const signals=row.witness.prefix.flatMap(record=>record.signals)
+    assert.deepEqual(native,expected)
+    assert.deepEqual({trace:row.result.trace.map(([,value])=>value),...(name==='abrupt'?
+      {reason:signals.find(signal=>signal.kind==='owned-getter-throw').completion.value}:{latest:row.result.output.value})},native)
+    if(name==='abrupt'){
+      assert.deepEqual(signals.filter(signal=>signal.kind.startsWith('owned-getter')||signal.kind==='owned-array-spread').map(signal=>signal.kind),
+        ['owned-getter-install','owned-array-spread','owned-getter-enter','owned-getter-observe','owned-getter-throw'])
+      assert(!signals.some(signal=>signal.kind==='owned-ordinary-frame'))
+      assert.equal(row.result.output,undefined)
+    }else{
+      assert.deepEqual(signals.filter(signal=>signal.kind==='owned-array-spread').map(signal=>signal.values.map(value=>
+        value.kind==='undefined'?u:value.value)),[[u,5],[9,5],[9],[9]])
+      assert.deepEqual(signals.filter(signal=>signal.kind==='owned-call').map(signal=>signal.argument),[[9,5],[3,9],[9,4]])
+    }
+    lanes.set(name,row)
+  }
+  lanes.set('prior',prior)
+  const success=lanes.get('entry'),strict=lanes.get('abrupt')
+  const forged=copy(success.plan)
+  forged.envelope.format='portable-linked-module-owned-record/21'
+  assert.throws(()=>reader.createLinkedModuleStepper(forged.envelope,port),/Invalid linked owned array declaration/)
+  const mismatch=copy(strict.witness)
+  mismatch.prefix.flatMap(step=>step.signals).find(signal=>signal.kind==='owned-array-spread').values.reverse()
+  const cursor= mismatch.prefix.flatMap(step=>step.signals).find(signal=>signal.kind==='owned-array-spread')
+  cursor.values.pop()
+  const nativeHole=execFileSync('node',['--max-old-space-size=32','--input-type=module','-e',
+    'function pair(a,b){return a+a+b}; console.log(Number.isNaN(pair(...[,5])))'],
+    {encoding:"utf8",timeout:2000,maxBuffer:8192,env:{PATH:process.env.PATH}}).trim()
+  assert.equal(nativeHole,'true','native call accepts the undefined operand; only the numeric profile rejects it')
+  const numericOnly=make('function pair(a,b){return a+a+b;} const a=[,5]; export const latest=pair(...a);')
+  const numericRequest={descriptor:reader.describeLinkedModuleCapability(numericOnly),envelope:numericOnly}
+  const ran=[],accepted=[]
+  function bind(name,plan){
+    if(name==='numeric-gate'){assert.deepEqual(plan,numericRequest);return {selected:port}}
+    const row=lanes.get(name);assert(row)
+    assert.deepEqual(plan,row.plan,'wrong registered descriptor artifact');return row
+  }
+  class Endpoint extends RpcTarget{
+    run(name,plan,options){
+      const row=bind(name,plan);assert.deepEqual(options,row.selected,'no raw array handle output')
+      const result=reader.runLinkedModuleDispatch(plan,row.selected);ran.push(name);return result
+    }
+    inspect(name,plan,witness){
+      const row=bind(name,plan)
+      const result=reader.replayLinkedModulePrefix(plan.envelope,witness,row.selected).result
+      assert.deepEqual(result,row.result);accepted.push(name);return result.status
+    }
+  }
+  const saved=globalThis.fetch,endpoint=new Endpoint();let requests=0
+  globalThis.fetch=(url,init)=>{requests++;return newHttpBatchRpcResponse(new Request(url,init),endpoint)}
+  try{
+    const rpc=RPC(http('https://fixture.invalid/owned-array-spread'))
+    const [results,status,equivalent]=await Promise.all([
+      Promise.all([...lanes].map(([name,row])=>rpc.run(name,row.plan,row.selected))),
+      rpc.inspect('entry',success.plan,success.witness),
+      rpc.inspect('abrupt',strict.plan,strict.witness),
+      assert.rejects(async()=>rpc.run('numeric-gate',numericRequest,port),/Expanded arguments outside bounded ordinary numeric frame/),
+      assert.rejects(async()=>rpc.run('entry',forged,port),/wrong registered descriptor artifact/),
+      assert.rejects(async()=>rpc.run('abrupt',success.plan,port),/wrong registered descriptor artifact/),
+      assert.rejects(async()=>rpc.inspect('abrupt',strict.plan,success.witness),/envelope mismatch/),
+      assert.rejects(async()=>rpc.inspect('abrupt',strict.plan,mismatch),/prefix mismatch/),
+      assert.rejects(async()=>rpc.run('entry',success.plan,{exportRead:{...port.exportRead,type:'array'}}),/no raw array handle output/),
+    ])
+    assert.equal(requests,1)
+    assert.deepEqual(copy(results),[...lanes.values()].map(row=>row.result))
+    assert.equal(status,success.result.status);assert.equal(equivalent,strict.result.status)
+    assert.deepEqual(ran,[...lanes.keys()]);assert.deepEqual(accepted,['entry','abrupt'])
+  }finally{globalThis.fetch=saved}
+})
