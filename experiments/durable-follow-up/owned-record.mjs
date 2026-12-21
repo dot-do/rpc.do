@@ -1,9 +1,10 @@
-import { createOwnedPropertyKeys, ownedSymbolBinding, propertyKeyIndex } from './owned-property-key.mjs'
+import { createOwnedPropertyKeys, ownedSymbolBinding, propertyKeyIndex, ordinaryOwnPropertyKeys } from './owned-property-key.mjs'
 import ts from 'typescript'
 import { ownedExpressionValue, reduceOwnedMemberCall } from './owned-member-call.mjs'
 import { addOrdinaryNumbers, isBoundedExpressionBody, runBoundedOrdinaryCall } from './bounded-recursion.mjs'
 
 export const ownedRecordGraphFormat = 'portable-esm-owned-record/1'
+export const ownedRecordOwnKeysGraphFormat = 'portable-esm-owned-record/18'
 export const ownedRecordKeyGraphFormat = 'portable-esm-owned-record/17'
 export const ownedRecordDerivedPrivateGraphFormat = 'portable-esm-owned-record/16'
 export const ownedRecordPrivateGraphFormat = 'portable-esm-owned-record/15'
@@ -384,7 +385,19 @@ function ownedArgument(node, depth = 0, keys = null) {
   check(ref, 'Expected bounded owned argument expression')
   return ['argument-read', ...ref]
 }
-function projection(node, nested = false, callable = false, ordinary = false, method = false, argumentTree = false, setters = false, updates = false, keys = null) {
+function projection(node, nested = false, callable = false, ordinary = false, method = false, argumentTree = false, setters = false, updates = false, keys = null, ownKeys = false) {
+  if (ownKeys && node && ts.isBinaryExpression(node) && node.operatorToken.kind === ts.SyntaxKind.EqualsEqualsEqualsToken) {
+    const search = node.left, value = node.right
+    const call = ts.isElementAccessExpression(search) && !search.questionDotToken && search.expression
+    const ref = plainCall(call) && ts.isPropertyAccessExpression(call.expression) && !call.expression.questionDotToken &&
+      named(call.expression.expression, 'Reflect') && named(call.expression.name, 'ownKeys')
+    check(ref && call.arguments.length === 1 && numeric(search.argumentExpression) && Number(search.argumentExpression.text) < 24,
+      'Expected bounded own key position')
+    const expected = ts.isStringLiteral(value) && validString(value.text) ? value.text :
+      ts.isIdentifier(value) && keys.has(value.text) ? ['owned-symbol-key', value.text] : null
+    check(expected !== null, 'Expected owned scalar key comparison')
+    return ['owned-key-at-is', identifier(call.arguments[0]), Number(search.argumentExpression.text), expected]
+  }
   if (setters && node) {
     const expression = unwrap(node)
     if (ts.isBinaryExpression(expression) && (expression.operatorToken.kind === ts.SyntaxKind.EqualsToken ||
@@ -537,7 +550,7 @@ function lowerOwnedClass(node, name, lowerOrdinary, derived = false, superTarget
 }
 
 export function compileOwnedRecordGraph(sources, entry, mode = false, lowerOrdinary = null) {
-  const keyed = mode === 'property-key', derivedPrivate = mode === 'derived-private', privateClasses = derivedPrivate || mode === 'private-class', superMethods = derivedPrivate || mode === 'super-method', derivedClasses = superMethods || mode === 'derived-class', classes = privateClasses || derivedClasses || mode === 'class', updates = mode === 'compound', setters = keyed || classes || updates || mode === 'setter', accessors = setters || mode === 'accessor', prototypes = accessors || mode === 'prototype', argumentTree = prototypes || mode === 'reference-arguments', method = argumentTree || mode === 'method', ordinary = method || mode === 'ordinary', callable = ordinary || mode === 'callable', nested = callable || mode === 'nested', aliases = nested || mode === 'aliases'
+  const ownKeys = mode === 'own-keys', keyed = ownKeys || mode === 'property-key', derivedPrivate = mode === 'derived-private', privateClasses = derivedPrivate || mode === 'private-class', superMethods = derivedPrivate || mode === 'super-method', derivedClasses = superMethods || mode === 'derived-class', classes = privateClasses || derivedClasses || mode === 'class', updates = mode === 'compound', setters = keyed || classes || updates || mode === 'setter', accessors = setters || mode === 'accessor', prototypes = accessors || mode === 'prototype', argumentTree = prototypes || mode === 'reference-arguments', method = argumentTree || mode === 'method', ordinary = method || mode === 'ordinary', callable = ordinary || mode === 'callable', nested = callable || mode === 'nested', aliases = nested || mode === 'aliases'
   const entries = Object.entries(sources)
   check(path(entry) && entries.length > 0 && entries.length <= 8, 'Invalid owned record modules')
   const modules = entries.map(([url, source]) => {
@@ -705,16 +718,22 @@ export function compileOwnedRecordGraph(sources, entry, mode = false, lowerOrdin
               recordNames.add(name)
               steps.push(['owned-method-extract', name, ...ref])
               if (privateClasses) functions.add(name)
-            } else steps.push(['init', name, projection(init, nested, callable, ordinary, method, argumentTree, setters, updates, keys)])
+            } else steps.push(['init', name, projection(init, nested, callable, ordinary, method, argumentTree, setters, updates, keys, ownKeys)])
           }
         }
       } else {
         check(ts.isExpressionStatement(stmt), 'Unsupported owned record module statement')
         const expr = stmt.expression
+        if (ownKeys && ts.isDeleteExpression(expr)) {
+          const ref = literalMember(expr.expression, keys)
+          check(ref, 'Expected scoped own data deletion')
+          steps.push(['owned-delete-data', ...ref])
+          continue
+        }
         const iife = lowerIife(expr, nested)
         if (iife) steps.push(iife)
         else if (plainCall(expr) && named(expr.expression, 'observe') && expr.arguments.length === 1)
-          steps.push(['observe', projection(expr.arguments[0], nested, callable, ordinary, method, argumentTree, setters, updates, keys)])
+          steps.push(['observe', projection(expr.arguments[0], nested, callable, ordinary, method, argumentTree, setters, updates, keys, ownKeys)])
         else {
           check(ts.isBinaryExpression(expr) && (expr.operatorToken.kind === ts.SyntaxKind.EqualsToken ||
             updates && expr.operatorToken.kind === ts.SyntaxKind.PlusEqualsToken))
@@ -722,14 +741,14 @@ export function compileOwnedRecordGraph(sources, entry, mode = false, lowerOrdin
           if (ref && expr.operatorToken.kind === ts.SyntaxKind.EqualsToken && ts.isIdentifier(expr.right) && functions.has(expr.right.text)) {
             methods.install(...ref, 1)
             steps.push(['owned-method-install', ...ref, identifier(expr.right)])
-          } else if (setters && ref) steps.push(['owned-set-effect', projection(expr, nested, callable, ordinary, method, argumentTree, setters, updates, keys)])
+          } else if (setters && ref) steps.push(['owned-set-effect', projection(expr, nested, callable, ordinary, method, argumentTree, setters, updates, keys, ownKeys)])
           else steps.push(['write', identifier(expr.left), projection(expr.right, nested, callable, ordinary, method, argumentTree, false, false, keys)])
         }
       }
     }
     return { url, imports, bindings, steps, exports, requests, namespaceImports, effectImports }
   })
-  return { format: keyed ? ownedRecordKeyGraphFormat : derivedPrivate ? ownedRecordDerivedPrivateGraphFormat : privateClasses ? ownedRecordPrivateGraphFormat : superMethods ? ownedRecordSuperGraphFormat : derivedClasses ? ownedRecordDerivedGraphFormat : classes ? ownedRecordClassGraphFormat : updates ? ownedRecordUpdateGraphFormat : setters ? ownedRecordSetterGraphFormat : accessors ? ownedRecordAccessorGraphFormat : prototypes ? ownedRecordPrototypeGraphFormat : argumentTree ? ownedRecordArgumentGraphFormat : method ? ownedRecordMethodGraphFormat : ordinary ? ownedRecordOrdinaryGraphFormat : callable ? ownedRecordCallableGraphFormat : nested ? ownedRecordNestedGraphFormat : aliases ? ownedRecordAliasGraphFormat : ownedRecordGraphFormat, entry, modules }
+  return { format: ownKeys ? ownedRecordOwnKeysGraphFormat : keyed ? ownedRecordKeyGraphFormat : derivedPrivate ? ownedRecordDerivedPrivateGraphFormat : privateClasses ? ownedRecordPrivateGraphFormat : superMethods ? ownedRecordSuperGraphFormat : derivedClasses ? ownedRecordDerivedGraphFormat : classes ? ownedRecordClassGraphFormat : updates ? ownedRecordUpdateGraphFormat : setters ? ownedRecordSetterGraphFormat : accessors ? ownedRecordAccessorGraphFormat : prototypes ? ownedRecordPrototypeGraphFormat : argumentTree ? ownedRecordArgumentGraphFormat : method ? ownedRecordMethodGraphFormat : ordinary ? ownedRecordOrdinaryGraphFormat : callable ? ownedRecordCallableGraphFormat : nested ? ownedRecordNestedGraphFormat : aliases ? ownedRecordAliasGraphFormat : ownedRecordGraphFormat, entry, modules }
 }
 
 export function createOwnedRecordHeap(invokeGetter = null, invokeSetter = null, journalPrivate = null, propertyKeys = createOwnedPropertyKeys()) {
@@ -950,13 +969,25 @@ export function createOwnedRecordHeap(invokeGetter = null, invokeSetter = null, 
     return target
   }
   const idOf = ref => identity.get(ref)
+  function ownDataKeys(ref) {
+    const own = fields(ref)
+    if ([...own.values()].some(value => isHandle(value) || accessors.has(value)))
+      throw TypeError('Own key projection requires ordinary scalar data slots')
+    return ordinaryOwnPropertyKeys(own.keys(), propertyKeys.isSymbol)
+  }
+  function deleteOwnData(ref, key) {
+    if (!ownedRecordKey(key) && !propertyKeys.isSymbol(key)) throw TypeError('Invalid owned key deletion')
+    const name = propertyKeys.resolve(key), own = fields(ref), value = own.get(name)
+    if (isHandle(value) || accessors.has(value)) throw TypeError('Only ordinary own data slots may be deleted')
+    return own.delete(name)
+  }
   function inspect(ref) {
     return [...fields(ref)].map(([key, value]) => [propertyKeys.journal(key), accessors.has(value) ? accessors.get(value).setter ?
       { kind: 'owned-accessor', get: Boolean(accessors.get(value).getter), set: true } : { kind: 'owned-getter' } : callTargets.has(value) ? { kind: 'owned-method-ref', id: idOf(value) } : isHandle(value)
       ? { kind: 'owned-child', id: identity.get(value), fields: inspect(value) }
       : value === undefined ? { kind: 'undefined' } : { kind: typeof value, value }])
   }
-  return { make, makeCallable, createBrand, installPrivate, writePrivate, isHandle, read, path, call, installGetter: (ref, key, body) => installAccessor(ref, key, 'getter', body),
+  return { make, makeCallable, createBrand, installPrivate, writePrivate, isHandle, read, path, call, ownDataKeys, deleteOwnData, installGetter: (ref, key, body) => installAccessor(ref, key, 'getter', body),
     installSetter: (ref, key, body) => installAccessor(ref, key, 'setter', body), assignScalar, installMethod, methodRef, idOf,
     memberValue: lookup, prototype: ref => prototypes.get(ref), isCallable: ref => callTargets.has(ref), execute, inspect }
 }

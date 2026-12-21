@@ -1085,3 +1085,46 @@ test('portable property keys keep numeric/string alias and distinct same-descrip
   forged.modules[0].steps.find(s => s[0] === 'observe' && s[1][0] === 'owned-member-call')[1][2][1] = entry + ':data'
   assert.throws(() => createLinkedModuleStepper(forged, port), /Invalid linked owned member call operand/)
 })
+
+test('ordinary own data keys sort canonical indices then preserve string and Symbol creation order', async () => {
+  const base = new URL('./lexical-callable-fixtures/owned-record/', import.meta.url), entry = './entry.mjs'
+  const source = readFileSync(new URL('own-keys/entry.mjs', base), 'utf8')
+  const port = { exportRead: { module: entry, export: 'latest', type: 'boolean', cell: entry + ':latest' } }
+  const compile = text => lowerLinkedModuleEnvelope(compileStaticGraph({ [entry]: text }, entry, { ownedRecords: 'own-keys' }))
+  const envelope = compile(source), descriptor = describeLinkedModuleCapability(envelope)
+  assert.equal(descriptor.capability, 'portable-linked-module-owned-record/18')
+  const stepper = createLinkedModuleStepper(envelope, port), records = []
+  for (let step; (step = stepper.step());) records.push(step)
+  const actual = stepper.result(), signals = records.flatMap(r => r.signals)
+  const native = JSON.parse(execFileSync('node', ['--max-old-space-size=32',
+    fileURLToPath(new URL('native/own-keys.mjs', base))],
+    { timeout: 2000, maxBuffer: 8192, env: { PATH: process.env.PATH } }))
+  assert.deepEqual({ trace: actual.trace.map(([, value]) => value), latest: actual.output.value }, native)
+  assert.equal(native.trace[0], 99)
+  assert.deepEqual(native.trace.slice(1), [true, true, true, true, true, true, true, true, true, false, true, true, true])
+  assert.equal(native.latest, true)
+  const queries = signals.filter(s => s.kind === 'owned-key-query')
+  assert.ok(queries.every(s => typeof s.matches === 'boolean' && !Object.hasOwn(s, 'key')))
+  assert.deepEqual(signals.filter(s => s.kind === 'owned-data-delete').map(s => s.present), [true, true])
+  const heap = stepper.snapshot().cells.find(c => c.id === entry + ':data').contents.fields
+  assert.equal(heap.filter(([k]) => k === '2').length, 1)
+  assert.ok(heap.some(([k]) => k === '4294967295'))
+  assert.deepEqual(replayLinkedModulePrefix(envelope, { format: linkedReplayWitnessFormat, envelope,
+    prefix: JSON.parse(JSON.stringify(records)) }, port).result, actual)
+  class Endpoint extends RpcTarget {
+    run(request, options) { return runLinkedModuleDispatch(request, options) }
+  }
+  const saved = globalThis.fetch
+  try {
+    globalThis.fetch = (url, init) => {
+      assert.equal(String(url), 'https://fixture.invalid/owned-record')
+      return newHttpBatchRpcResponse(new Request(url, init), new Endpoint())
+    }
+    assert.deepEqual(await RPC(http('https://fixture.invalid/owned-record')).run({ descriptor, envelope }, port), actual)
+  } finally { globalThis.fetch = saved }
+  const forged = structuredClone(envelope)
+  forged.modules[0].steps.find(s => s[0] === 'observe' && s[1][0] === 'owned-key-at-is')[1][2] = 29
+  assert.throws(() => createLinkedModuleStepper(forged, port), /Invalid linked owned scalar key query/)
+  assert.throws(() => compile('const o={}; observe(Reflect.ownKeys(o));'), /Invalid owned identifier|Expected bounded/)
+  assert.throws(() => compile('const o={}; const Reflect=7; observe(Reflect.ownKeys(o)[0] === "x");'), /Invalid or duplicate binding/)
+})

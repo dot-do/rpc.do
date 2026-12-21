@@ -1035,3 +1035,20 @@ description each and bounded local mutable aliases: all candidate
 methods must accept the same arity. Symbols cannot be exported or
 observed as scalars. No Symbol.for, well-known symbol/host methods,
 arbitrary key conversions, proxy hooks or new wire command.
+
+The /18 profile uses an OrdinaryOwnPropertyKeys helper over the owned
+heap's slot creation order. Canonical decimal array-index names
+(0 through 2^32−2) sort numerically; other strings retain creation
+order, then owned Symbol identities retain creation order. Numeric
+writes canonicalize to their exact string aliases. Overwrite does not
+recreate a slot; deleting a direct own configurable scalar data slot
+and reinserting gives it a new creation position. Inherited slots
+never enter this list. The only source-facing query is bounded
+`Reflect.ownKeys(record)[literalIndex] === expectedKnownKey`,
+lowered to a Boolean comparison in the private model, not host
+reflection. The authored native fixture separately runs actual
+Reflect.ownKeys, including boundaries 4294967294 and 4294967295,
+noncanonical '01', same-description Symbols and delete/reinsert.
+No key array, raw identity, arbitrary host reflection, accessor
+descriptors, object-valued own slots, prototype mutation, or new
+wire command.

@@ -31,3 +31,23 @@ export function createOwnedPropertyKeys() {
     },
   }
 }
+
+// ECMA array-index names are canonical decimal strings less than
+// 2^32−1. Input order is slot creation order from an admitted owned heap,
+// never Reflect/object reflection over a host object.
+export const ownArrayIndex = key => typeof key === 'string' &&
+  /^(0|[1-9][0-9]{0,9})$/.test(key) && Number(key) < 4294967295 ? Number(key) : null
+
+export function ordinaryOwnPropertyKeys(creationOrder, isSymbol) {
+  const indices = [], strings = [], symbols = []
+  for (const key of creationOrder) {
+    if (typeof key === 'string') {
+      const index = ownArrayIndex(key)
+      if (index === null) strings.push(key)
+      else indices.push([index, key])
+    } else if (isSymbol(key)) symbols.push(key)
+    else throw TypeError('Invalid owned key in creation order')
+  }
+  indices.sort(([a], [b]) => a - b)
+  return [...indices.map(([, key]) => key), ...strings, ...symbols]
+}
