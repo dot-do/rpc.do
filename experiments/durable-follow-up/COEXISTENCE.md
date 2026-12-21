@@ -952,3 +952,13 @@ registration yields [7,13,7]. Mutable and cross-owner captures refuse;
 source-site verification is separate and the wire rejects supplied
 mapping evidence. Prior hoisted-callable reader shares the batch, and
 no closure objects, environments, or source positions are returned.
+
+Exact `0d1df6b` adds an independently registered numeric parameter factory.
+Calling with 7 twice still creates unequal closures; the re-export alias
+preserves identity and invokes the original captured value. Native traces
+match [true,true,false,7,11,7], and independently admitted source changes
+only the second capture to 13. A defining-module call before initialization
+returns ReferenceError with no observation or typed output. Prior lexical
+closures share the batch. Reordered factory initialization, alternate exact
+artifact, mismatched reader and attached source evidence are refused.
+Only identity comparisons and scalar reads are returned, not closures.

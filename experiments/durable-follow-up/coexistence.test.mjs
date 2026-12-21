@@ -6595,3 +6595,71 @@ test('owned lexical callables capture distinct live cells and decline caller sou
     assert.deepEqual(sent,['lexical','alternate'])
   }finally{globalThis.fetch=saved}
 })
+
+test('registered parameter factory creates fresh closures for repeated arguments and preserves aliases',async()=>{
+  const {execFileSync}=await import('node:child_process')
+  const {compileNamespaceSourceMapping:compile,verifyNamespaceSourceMapping:verify}=await load('factory-wire/linked-source-manifest.mjs')
+  const {runLinkedModuleEnvelope:run,requiredLinkedEnvelopeCapability:required}=await load('factory-wire/linked-module-envelope.mjs')
+  const previousCompiler=await load('lexical-wire/linked-source-manifest.mjs')
+  const previousReader=await load('lexical-wire/linked-module-envelope.mjs')
+  const repoFixture=(dir,names)=>Object.fromEntries(names.map((n)=>['./'+n+'.mjs',readFileSync(resolve(root,dir,n+'.mjs'),'utf8')]))
+  const dir='factory-wire/lexical-callable-fixtures',entry='./entry.mjs'
+  const source=repoFixture(dir+'/factory',['entry','maker','bridge'])
+  const pair=compile(source,entry),profile=required(pair.envelope)
+  assert.match(profile,/\+parameter-factory$/)
+  assert.deepEqual(verify(source,entry,pair).sites.filter(({kind})=>kind==='factory-call').map(({factory})=>factory),
+    Array(3).fill('./maker.mjs:make'))
+  const changed=compile({...source,'./maker.mjs':source['./maker.mjs'].replace('make(11)','make(13)')},entry)
+  const tdz=compile(repoFixture(dir+'/tdz',['entry']),entry)
+  const previous=previousCompiler.compileNamespaceSourceMapping(repoFixture('lexical-wire/lexical-callable-fixtures',['entry','a','b']),entry)
+  const port={module:entry,export:'answer',type:'number',cell:entry+':answer'}
+  const fixtures=[['factory',pair],['alternate',changed],['tdz',tdz]]
+  const published=[]
+  const registry=createRegisteredArtifacts(fixtures.map(([owner,{envelope}])=>({
+    owner,profile:envelope.format,artifact:envelope,
+    run:(data)=>{
+      const result=owner==='tdz'?run(data):run(data,{exportRead:port})
+      if(result.output)published.push(owner)
+      return result
+    },
+  })))
+  const forged=copy(pair.envelope)
+  const ops=forged.modules.find(({url})=>url==='./maker.mjs').steps
+  ;[ops[0],ops[1]]=[ops[1],ops[0]]
+  assert.throws(()=>run(forged),/previously initialized owned linked factory/)
+  class Endpoint extends RpcTarget{
+    call(owner,reader,artifact,...extras){
+      assert.equal(extras.length,0,'cannot attach closure or source mapping')
+      const fixture=fixtures.find(([name])=>name===owner)
+      assert(fixture&&reader===required(fixture[1].envelope),'incorrect parameter factory owner or reader')
+      return registry.run(owner,artifact.format,artifact)
+    }
+    legacy(){return previousReader.runLinkedModuleEnvelope(previous.envelope,{exportRead:port})}
+  }
+  const native=(fixture)=>JSON.parse(execFileSync('node',['--max-old-space-size=32',resolve(root,dir,fixture,'native.mjs')],
+    {timeout:2000,maxBuffer:8192,env:{PATH:process.env.PATH}}))
+  const saved=globalThis.fetch,endpoint=new Endpoint()
+  let requests=0
+  globalThis.fetch=(url,init)=>{requests++;return newHttpBatchRpcResponse(new Request(url,init),endpoint)}
+  try{
+    const rpc=RPC(http('https://fixture.invalid/parameter-factory'))
+    await assert.rejects(async()=>rpc.call('factory',profile,forged),/artifact differs/)
+    await assert.rejects(async()=>rpc.call('factory',profile,changed.envelope),/artifact differs/)
+    await assert.rejects(async()=>rpc.call('factory',previousReader.requiredLinkedEnvelopeCapability(previous.envelope),pair.envelope),
+      /incorrect parameter factory owner or reader/)
+    await assert.rejects(async()=>rpc.call('factory',profile,pair.envelope,pair.manifest),/cannot attach closure or source mapping/)
+    assert.deepEqual(published,[])
+    const before=requests
+    const [a,b,c,d]=await Promise.all([...fixtures.map(([owner,{envelope}])=>rpc.call(owner,required(envelope),envelope)),rpc.legacy()])
+    assert.equal(requests-before,1)
+    assert.deepEqual({trace:a.trace.map(([,v])=>v),answer:a.output.value},native('factory'))
+    assert.deepEqual(a.trace.map(([,v])=>v),[true,true,false,7,11,7])
+    assert.deepEqual(b.trace.map(([,v])=>v),[true,true,false,7,13,7])
+    assert.deepEqual(a.output,b.output)
+    assert.deepEqual({trace:c.trace,error:c.status},native('tdz'))
+    assert.equal(c.status,'ReferenceError')
+    assert(!Object.hasOwn(c,'output'))
+    assert.deepEqual(d.trace.map(([,v])=>v),[7,11,7])
+    assert.deepEqual(published,['factory','alternate'])
+  }finally{globalThis.fetch=saved}
+})
