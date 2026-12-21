@@ -345,6 +345,7 @@ export function compileStaticGraph(sources, entry, { asyncDag = false, reexports
           const operand = op[0] === 'observe' ? op[1] : op[2]
           const kind = op[0] === 'pause' ? 'await' : operand?.[0] === 'json-count' ? 'json-read' :
             op[0] === 'write-default-callable' ? 'callable-write' :
+            op[0] === 'eval-default-callable' && Array.isArray(op[1]) ? 'callable-capture' :
             ['call-default', 'call-namespace-default'].includes(operand?.[0]) ? 'callable-call' : null
           if (kind) reportedSourceSites.push({ ...coordinates(stmt, statement), kind, instruction: steps.length })
         }
@@ -398,8 +399,8 @@ export function compileStaticGraph(sources, entry, { asyncDag = false, reexports
         if (defaultCallable && ts.isArrowFunction(stmt.expression)) {
           const arrow = stmt.expression
           check(!arrow.modifiers?.length && !arrow.type && !arrow.typeParameters && arrow.parameters.length === 0 &&
-            kind(arrow.body, 'NumericLiteral'), 'Expected bounded default arrow expression')
-          emit(['eval-default-callable', value(arrow.body)[1]])
+            (kind(arrow.body, 'NumericLiteral') || namespaceGraph && ts.isIdentifier(arrow.body)), 'Expected bounded default arrow expression')
+          emit(['eval-default-callable', ts.isIdentifier(arrow.body) ? ['capture', id(arrow.body)] : value(arrow.body)[1]])
         } else emit(['init', 'default', value(stmt.expression, namespaces, dynamic, namespaceExports, quotedNamespaceExports, jsonAliases, namespaceGraph)])
       } else if (reexports && ts.isExportDeclaration(stmt)) {
         check(!stmt.attributes && !stmt.isTypeOnly)
@@ -724,7 +725,8 @@ function link(plan) {
       if (step?.[0] !== 'hoist-default-callable' && step?.[0] !== 'eval-default-callable') continue
       const target = callableBinding(step), def = local.get(target)?.cell
       const named = step[0] === 'hoist-default-callable' && tuple(step, 3) && name(step[2])
-      check((named || tuple(step, 2)) && number(step[1]) && def && !def.callable &&
+      const capture = namespaceGraph && step[0] === 'eval-default-callable' && tuple(step[1], 2) && step[1][0] === 'capture' && name(step[1][1])
+      check((named || tuple(step, 2)) && (number(step[1]) || capture) && def && !def.callable &&
         (named ? !def.exported && bounded(m.exports) && m.exports.some((item) =>
           tuple(item, 3) && item[0] === 'local' && item[1] === 'default' && item[2] === target) : def.exported && !def.mutable),
         'Invalid defining callable declaration')
@@ -947,6 +949,12 @@ function link(plan) {
         const target = callableBinding(op)
         check(isDefaultCallableFormat(plan.format) && local.get(target)?.own &&
           local.get(target).cell.callable === op[0] && !init.has(target), 'Invalid default callable initialization')
+        if (Array.isArray(op[1])) {
+          const captured = local.get(op[1][1])
+          check(captured?.own && !captured.cell.mutable && !captured.cell.callable && captured.cell !== local.get(target).cell &&
+            m.steps.some(([tag, name, operand]) => tag === 'init' && name === op[1][1] && operand?.[0] === 'number'),
+          'Expected own immutable scalar capture')
+        }
         init.add(target)
       } else if (op[0] === 'write-default-callable') {
         const binding = local.get(op[1])
@@ -1380,7 +1388,7 @@ export function describeLinkedModuleOverlap(plan, { syncOpen = false } = {}) {
         check(kind === 'namespace-get', 'No operand adapter')
         return ['cell', ids.get(ns.get(x).get(member))]
       }
-      if (tag === 'hoist-default-callable' || tag === 'eval-default-callable') return [tag, ids.get(local.get(b ?? 'default').cell), a]
+      if (tag === 'hoist-default-callable' || tag === 'eval-default-callable') return [tag, ids.get(local.get(b ?? 'default').cell), Array.isArray(a) ? ['capture', ids.get(local.get(a[1]).cell)] : a]
       if (tag === 'write-default-callable') return [tag, ids.get(local.get(a).cell), b]
       if (tag === 'observe') return [tag, lowerValue(a)]
       if (tag === 'pause') return [tag, a]

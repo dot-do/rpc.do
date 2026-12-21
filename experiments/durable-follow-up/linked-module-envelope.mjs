@@ -204,7 +204,8 @@ function admit(envelope) {
       assert(defaultCallable && tuple(op, 3) && own.has(op[1]) &&
         (op[0] === 'hoist-default-callable' || op[1] === m.url + ':default') &&
         (!cell.mutable || op[0] === 'hoist-default-callable' && op[1] !== m.url + ':default') &&
-        !cell.callable && Number.isInteger(op[2]) && op[2] >= 0 && op[2] <= 9999 &&
+        !cell.callable && (Number.isInteger(op[2]) && op[2] >= 0 && op[2] <= 9999 ||
+          namespaceGraph && op[0] === 'eval-default-callable' && tuple(op[2], 2) && op[2][0] === 'capture' && own.has(op[2][1])) &&
         m.exports.some((pair) => tuple(pair, 2) && pair[0] === 'default' && pair[1] === op[1]),
       'Invalid linked defining callable declaration')
       cell.callable = op[0]
@@ -490,6 +491,11 @@ function admit(envelope) {
       if (tag === 'hoist-default-callable' || tag === 'eval-default-callable') {
         assert(defaultCallable && own.has(dest) && cells.get(dest).callable === tag && !initialization.has(dest),
           'Invalid linked default callable initialization')
+        if (Array.isArray(src)) {
+          const captured = cells.get(src[1])
+          assert(!captured.mutable && !captured.callable && m.steps.some(([tag, key, operand]) =>
+            tag === 'init' && key === src[1] && operand?.[0] === 'number'), 'Expected owned immutable linked scalar capture')
+        }
         initialization.add(dest)
       } else if (tag === 'write-default-callable') {
         const cell = cells.get(dest)
@@ -726,7 +732,7 @@ function admit(envelope) {
     }
   }
   return { modules, cells, scope: lineage(envelope.entry), callableRoutes,
-    namespaceCallableUsed: namespaceGraph && [...cells.values()].some((cell) => cell.callable), namespaceConsumers, namespaceAwaitOwners, namespaceAwaitDependency, namespaceKeysUsed, namespaceRoute, joinTarget, jsonHost, namespaceJson, imports, pauses, scheduled, chordTopology, awaitPlan, pendingPlan, pendingSites, pendingCount, pendingOwner: pendingGroups || pendingSequence || pendingBounded || pendingAllSettled || pendingAll || pendingAny || pendingRace ? [...pausedModules][0] : null, sccSize: ring.size, cycleRoot: new Map([...modules.keys()].map((url) => [url, ring.has(url) ? root : url])) }
+    namespaceCaptureUsed: namespaceGraph && [...cells.values()].some((cell) => Array.isArray(cell.literal)), namespaceCallableUsed: namespaceGraph && [...cells.values()].some((cell) => cell.callable), namespaceConsumers, namespaceAwaitOwners, namespaceAwaitDependency, namespaceKeysUsed, namespaceRoute, joinTarget, jsonHost, namespaceJson, imports, pauses, scheduled, chordTopology, awaitPlan, pendingPlan, pendingSites, pendingCount, pendingOwner: pendingGroups || pendingSequence || pendingBounded || pendingAllSettled || pendingAll || pendingAny || pendingRace ? [...pausedModules][0] : null, sccSize: ring.size, cycleRoot: new Map([...modules.keys()].map((url) => [url, ring.has(url) ? root : url])) }
 }
 
 export function requiredLinkedEnvelopeCapability(envelope) {
@@ -734,9 +740,9 @@ export function requiredLinkedEnvelopeCapability(envelope) {
   return capabilityFor(envelope.format, admission)
 }
 
-function capabilityFor(format, { imports, pauses, sccSize, namespaceJson, namespaceCallableUsed }) {
+function capabilityFor(format, { imports, pauses, sccSize, namespaceJson, namespaceCallableUsed, namespaceCaptureUsed }) {
   if (format === linkedNamespaceGraphFormat && (namespaceJson || namespaceCallableUsed)) {
-    return format + (namespaceJson ? '+closed-json' : '') + (namespaceCallableUsed ? '+literal-callable' : '')
+    return format + (namespaceJson ? '+closed-json' : '') + (namespaceCaptureUsed ? '+lexical-callable' : namespaceCallableUsed ? '+literal-callable' : '')
   }
   if (format === linkedNamespaceGraphFormat || format === linkedNamespaceAsyncFormat || format === linkedNamespaceCallableFormat || format === linkedUnicodeNamespaceExportsFormat || format === linkedQuotedNamespaceExportsFormat || format === linkedNamespaceExportsFormat || format === linkedDefaultCallableFormat || format === linkedDynamicBlockedFormat || format === linkedJsonHostFormat || format === linkedImportMetaFormat || format === linkedDynamicBranchFormat || format === linkedDynamicJoinFormat || format === linkedDynamicCatchFormat || format === linkedSyncOpenFormat || Object.hasOwn(chordModes, format)) return format
   if (sccSize >= 4) return linkedEnvelopeBoundedRingCapability
@@ -790,10 +796,18 @@ export function createLinkedModuleStepper(envelope, options = undefined) {
     assert(binding[1] === spec.cell && !cells.get(spec.cell).callable, 'Export read cell provenance mismatch')
     exportRead = { module: spec.module, export: spec.export, cell: spec.cell, type: spec.type }
   }
-  const literalCallable = (value) => Object.freeze({ op: 'literal-return', value })
-  function invokeCallable(body) {
-    assert(body?.op === 'literal-return' && Number.isInteger(body.value), 'Invalid modeled callable body')
-    return body.value
+  const callableBodies = new WeakMap()
+  function literalCallable(operand) {
+    const callable = Object.freeze({})
+    callableBodies.set(callable, Array.isArray(operand) ? { capture: operand[1] } : { literal: operand })
+    return callable
+  }
+  function invokeCallable(callable) {
+    const body = callableBodies.get(callable)
+    assert(body, 'Invalid modeled callable identity')
+    const result = body.capture ? read(body.capture) : body.literal
+    assert(Number.isInteger(result), 'Invalid modeled callable result')
+    return result
   }
   if ([linkedDefaultCallableFormat, linkedNamespaceCallableFormat, linkedNamespaceGraphFormat].includes(envelope.format)) {
     // Source graph is fully admitted; only reachable declarations are
@@ -1415,7 +1429,7 @@ export function runLinkedChordDispatch(request, options = undefined) {
 export const linkedModuleDispatchFormat = 'portable-linked-module-dispatch/1'
 export function describeLinkedModuleCapability(envelope) {
   const admission = admit(envelope)
-  const { imports, pauses, sccSize, chordTopology, awaitPlan, pendingPlan, pendingSites, namespaceConsumers, namespaceAwaitOwners, namespaceAwaitDependency, namespaceKeysUsed, callableRoutes, namespaceCallableUsed, namespaceJson } = admission
+  const { imports, pauses, sccSize, chordTopology, awaitPlan, pendingPlan, pendingSites, namespaceConsumers, namespaceAwaitOwners, namespaceAwaitDependency, namespaceKeysUsed, callableRoutes, namespaceCallableUsed, namespaceCaptureUsed, namespaceJson } = admission
   const capability = capabilityFor(envelope.format, admission)
   const mode = Object.hasOwn(chordModes, capability) ? chordModes[capability] : null
   if (mode) assert((mode.awaits === null || pauses === mode.awaits) && (mode.topology === null || chordTopology === mode.topology), 'Chord matrix admission mismatch')
@@ -1436,7 +1450,7 @@ export function describeLinkedModuleCapability(envelope) {
       suspension: namespaceAwaitDependency ? 'owned-dependent-awaits' : namespaceAwaitOwners ? 'owned-parallel-awaits' : pauses === 0 ? 'none' : 'owned-single-await',
       ...(namespaceAwaitOwners ? { owners: namespaceAwaitOwners } : {}),
       ...(namespaceAwaitDependency ? { dependency: namespaceAwaitDependency } : {}),
-      ...(namespaceCallableUsed ? { callables: 'literal-nullary', callableRoutes } : {}),
+      ...(namespaceCallableUsed ? { callables: namespaceCaptureUsed ? 'lexical-nullary-scalar' : 'literal-nullary', callableRoutes } : {}),
     } } : {}),
     ...(awaitPlan ? { awaitPlan } : {}),
     ...(pendingPlan ? { pendingPlan } : {}),

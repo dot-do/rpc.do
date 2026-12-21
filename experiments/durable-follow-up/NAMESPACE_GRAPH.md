@@ -49,3 +49,13 @@ its result; namespaces and callable objects still cannot be scalar outputs.
 The mapping verifies callable write and call sites as well. General function
 bodies, receiver-dependent methods, closures and async functions are outside
 this slice.
+
+The negotiated `+lexical-callable` profile admits lexical default arrows of
+the form `() => ownConst`, where the same defining module initializes the
+immutable cell from a bounded numeric literal. A run creates opaque callable
+identities and keeps their body/cell recipes in a private table. Calling an
+import alias or a namespace route resolves the same callable allocation and
+reads the captured cell at invocation, not at creation. The compiler manifest
+records the exact source declaration and linked capture; it confers no authority.
+This is a first closure slice across distinct module environments, not a factory,
+parameter, nested-scope, generic JS closure, or Function object claim.
