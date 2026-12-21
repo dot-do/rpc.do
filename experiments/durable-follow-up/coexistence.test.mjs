@@ -5279,3 +5279,123 @@ test('one receiver-owned graph combines namespace identity and live callable reb
     assert.deepEqual(published.sort(),[composed,standalone,plainCall.format,plainNamespace.format].sort())
   }finally{globalThis.fetch=saved}
 })
+
+test('owned async generator catch distinguishes host rejection from queued language throw over wire',async()=>{
+  const modern=await load('async-catch-wire/portable-async-generator.mjs')
+  const prior=await load('async-generator-wire/portable-async-generator.mjs')
+  const {emitTypeScriptModuleArtifact}=await load('async-catch-wire/portable-ts.mjs')
+  const typed=`
+    import type { Count, Yield } from './types.js';
+    declare function observe(value: Count): void;
+    declare function pause(label: "load"): Promise<Count>;
+    export async function* run(cell: Count): AsyncGenerator<Yield, Count, Count> {
+      try { cell = await pause("load"); yield cell; cell = yield cell + 1; return cell; }
+      catch (error: unknown) { cell = yield error as Yield; return cell + 1; }
+      finally { observe(cell); }
+    }`
+  const {entry,javascript}=emitTypeScriptModuleArtifact({'./state.ts':'export {};',
+    './types.ts':'export type Count = number; export type Yield = Count | string;',
+    './entry.ts':typed}).moduleArtifact
+  const circuit=modern.lowerAsyncGenerator(javascript[entry])
+  const basic=prior.lowerAsyncGenerator("export async function* run(cell){try{cell=await pause('load'); yield cell; cell=yield cell+1; return cell;}finally{observe(cell);}}")
+  const v1='portable-owned-async-generator-fixture/1',v2='portable-owned-async-generator-catch-fixture/1'
+  const fixtures=new Map([
+    ['fixture',{profile:v2,plan:circuit,engine:modern,kind:'fixture-reject',value:'fixture'}],
+    ['queued',{profile:v2,plan:circuit,engine:modern,kind:'fixture-resolve',value:5}],
+    ['legacy',{profile:v1,plan:basic,engine:prior,kind:'fixture-resolve',value:2}],
+  ])
+  const active=new Map()
+  const tick=(owner,ticket,event)=>{
+    assert(event&&fixtures.has(owner),'invalid async generator owner')
+    const state=active.get(owner),fixture=fixtures.get(owner)
+    assert.deepEqual(ticket,{owner,cursor:state.cursor},'wrong async control cursor')
+    const next=fixture.engine.stepAsyncGenerator(fixture.plan,state.snapshot,{format:fixture.engine.eventFormat,...event})
+    const results=next.state.results.slice(state.snapshot.results.length)
+    const delta=next.state.observations.slice(state.snapshot.observations.length)
+    state.snapshot=next.state;state.cursor++
+    state.receipt=next.request?{owner,step:next.request.step,label:next.request.label}:null
+    return {ticket:{owner,cursor:state.cursor},results,delta,receipt:state.receipt,jobCount:state.snapshot.jobs.length}
+  }
+  class Endpoint extends RpcTarget{
+    open(owner,profile,plan){
+      const fixture=fixtures.get(owner)
+      assert(fixture&&fixture.profile===profile&&!active.has(owner),'wrong async catch reader or owner')
+      assert.deepEqual(plan,fixture.plan,'wrong async catch artifact')
+      active.set(owner,{snapshot:fixture.engine.startAsyncGenerator(plan,4),cursor:0})
+      return {owner,cursor:0}
+    }
+    control(owner,ticket,kind,id,value){
+      assert(['next','tick','throw'].includes(kind),'fixture delivery is not source control')
+      assert(kind!=='throw'||fixtures.get(owner)?.profile===v2,'prior reader has no queued throw')
+      return tick(owner,ticket,kind==='tick'?{kind}:{kind,id,value})
+    }
+    deliver(owner,ticket,receipt,...extras){
+      const expected=active.get(owner)?.receipt
+      assert.equal(extras.length,0,'no caller supplied outcome')
+      assert(expected,'no pending receipt')
+      assert.deepEqual(receipt,expected,'foreign fixture receipt')
+      const {kind,value}=fixtures.get(owner)
+      return tick(owner,ticket,{kind,step:expected.step,value})
+    }
+  }
+  const native=(origin)=>{
+    let resolve,reject
+    const wait=new Promise((yes,no)=>{resolve=yes;reject=no})
+    const tape=[],settled=[]
+    async function* model(cell){
+      try{cell=await wait;yield cell;cell=yield cell+1;return cell}
+      catch(error){cell=yield error;return cell+1}
+      finally{tape.push(cell)}
+    }
+    const machine=model(4),first=machine.next(0).then((r)=>settled.push({id:0,...r}))
+    const second=(origin==='fixture'?machine.next(8):machine.throw('injected')).then((r)=>settled.push({id:1,...r}))
+    return {resolve,reject,tape,settled,machine,both:Promise.all([first,second])}
+  }
+  let count=0
+  const saved=globalThis.fetch,endpoint=new Endpoint()
+  globalThis.fetch=(url,init)=>{count++;return newHttpBatchRpcResponse(new Request(url,init),endpoint)}
+  try{
+    const rpc=RPC(http('https://fixture.invalid/async-catch-generator'))
+    await assert.rejects(async()=>rpc.open('fixture',v1,circuit),/wrong async catch reader/)
+    const before=count
+    const owners=await Promise.all([...fixtures].map(([owner,{profile,plan}])=>rpc.open(owner,profile,plan)))
+    assert.equal(count-before,1)
+    let edges=await Promise.all(owners.map((t)=>rpc.control(t.owner,t,'next',0,0)))
+    edges=await Promise.all(edges.map(({ticket:t})=>rpc.control(t.owner,t,'tick')))
+    edges=await Promise.all(edges.map(({ticket:t},i)=>i===1?rpc.control(t.owner,t,'throw',1,'injected'):rpc.control(t.owner,t,'next',1,8)))
+    assert.deepEqual(edges.map(({results,delta})=>[results,delta]),[[[],[]],[[],[]],[[],[]]])
+    const [f,q]=edges
+    await assert.rejects(async()=>rpc.control('fixture',f.ticket,'fixture-reject',0,'fake'),/not source control/)
+    await assert.rejects(async()=>rpc.deliver('fixture',f.ticket,q.receipt),/foreign fixture receipt/)
+    await assert.rejects(async()=>rpc.deliver('queued',q.ticket,q.receipt,'fake'),/no caller supplied outcome/)
+    const refs=[native('fixture'),native('queued')]
+    await Promise.resolve()
+    assert.deepEqual(refs.map(({settled})=>settled),[[],[]])
+    const drain=async(initial)=>{
+      const results=[],delta=[]
+      let edge=initial
+      for(let i=0;i<16;i++){
+        results.push(...edge.results);delta.push(...edge.delta)
+        if(!edge.jobCount)return {results,delta,ticket:edge.ticket}
+        edge=await rpc.control(edge.ticket.owner,edge.ticket,'tick')
+      }
+      assert.fail('fixture did not quiesce')
+    }
+    const delivered=await Promise.all(edges.map(({ticket,receipt})=>rpc.deliver(ticket.owner,ticket,receipt)))
+    assert.deepEqual(delivered.map(({results})=>results),[[],[],[]])
+    const [f1,q1,old]=await Promise.all(delivered.map(drain))
+    refs[0].reject('fixture');refs[1].resolve(5)
+    await Promise.all(refs.map(({both})=>both))
+    assert.deepEqual(f1.results,refs[0].settled)
+    assert.deepEqual(f1.results,[{id:0,done:false,value:'fixture'},{id:1,done:true,value:9}])
+    assert.deepEqual(f1.delta,refs[0].tape)
+    assert.deepEqual(q1.results,refs[1].settled)
+    assert.deepEqual(q1.results,[{id:0,done:false,value:5},{id:1,done:false,value:'injected'}])
+    assert.deepEqual(q1.delta,[])
+    assert.deepEqual(old.results,[{id:0,done:false,value:2},{id:1,done:false,value:3}])
+    const terminal=await drain(await rpc.control('queued',q1.ticket,'next',2,8))
+    assert.deepEqual(terminal.results,[{id:2,...await refs[1].machine.next(8)}])
+    assert.deepEqual(terminal.delta,refs[1].tape)
+    assert.deepEqual(terminal.delta,[8])
+  }finally{globalThis.fetch=saved}
+})

@@ -888,3 +888,7 @@ rpc	3e79c79f4a425496b6138fe37ef32bdf9612e086	experiments/durable-follow-up/names
 rpc	3e79c79f4a425496b6138fe37ef32bdf9612e086	experiments/durable-follow-up/namespace-callable-fixtures/mirror.mjs	composed-ns/namespace-callable-fixtures/mirror.mjs
 rpc	3e79c79f4a425496b6138fe37ef32bdf9612e086	experiments/durable-follow-up/namespace-callable-fixtures/native.mjs	composed-ns/namespace-callable-fixtures/native.mjs
 rpc	3e79c79f4a425496b6138fe37ef32bdf9612e086	experiments/durable-follow-up/namespace-callable-fixtures/owner.mjs	composed-ns/namespace-callable-fixtures/owner.mjs
+rpc	41000d5edf0738e475dbe52f83bbec317d430d34	experiments/durable-follow-up/portable-async-generator.mjs	async-catch-wire/portable-async-generator.mjs
+rpc	41000d5edf0738e475dbe52f83bbec317d430d34	experiments/durable-follow-up/portable-operators.mjs	async-catch-wire/portable-operators.mjs
+rpc	a3d8aeea7f108f9f112659f762ca8b88c4afe858	experiments/durable-follow-up/portable-ts.mjs	async-catch-wire/portable-ts.mjs
+rpc	a3d8aeea7f108f9f112659f762ca8b88c4afe858	experiments/durable-follow-up/portable-esm.mjs	async-catch-wire/portable-esm.mjs

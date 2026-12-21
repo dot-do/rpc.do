@@ -785,3 +785,11 @@ but differs for the mirror. The same batch retains the standalone joined
 profile and both earlier canonical readers. No callable or namespace
 reference crosses the transport; wrong owner, altered graph, and
 incompatible readers publish nothing.
+
+Exact `41000d5` with unchanged typed emission from `a3d8aee` adds an
+opt-in async catch reader. A host fixture rejection yields from the first
+request's catch and the second finishes; a queued source throw instead
+waits for the first successful next, then yields from its own catch.
+Native results and cleanup match. The old queue reader runs unchanged
+in the same batch. Fixture replies require an invocation-scoped receipt,
+and cannot be supplied or redirected through the source-control lane.
