@@ -1,4 +1,4 @@
-import { bindingProjectionMode, pendingAggregateSpec, pendingGroupSites, reducePendingAggregate } from './settled-aggregate.mjs'
+import { bindingProjectionType, bindingProjectionMode, pendingAggregateSpec, pendingGroupSites, reducePendingAggregate } from './settled-aggregate.mjs'
 import { isScalarReaction, isTwoStageScalarChain, isBoundedScalarChain, isAdoptingScalarChain, isScalarFinalizer, isTwoSettledScalarInputs } from './promise-reaction.mjs'
 import { createSccTransitionStepper } from './reference-scc.mjs'
 import { chordGraphFormat, parallelChordGraphFormat, twoChordGraphFormat, figureEightGraphFormat, structuralSccGraphFormat, intrinsicPromiseGraphFormat, intrinsicBindGraphFormat, intrinsicBindChainGraphFormat, intrinsicBindAdoptionGraphFormat, intrinsicBindProjectionGraphFormat, intrinsicBindStatusGraphFormat, intrinsicThenGraphFormat, intrinsicBranchGraphFormat, intrinsicChainGraphFormat, boundedChainGraphFormat, adoptingChainGraphFormat, adoptingOutcomeGraphFormat, intrinsicFinallyGraphFormat, intrinsicAllGraphFormat, intrinsicRaceGraphFormat, intrinsicAllSettledGraphFormat, intrinsicAnyGraphFormat, pendingRaceGraphFormat, pendingAnyGraphFormat, pendingAllGraphFormat, pendingAllSettledGraphFormat, pendingBoundedGraphFormat, pendingSequenceGraphFormat, pendingGroupsGraphFormat, pendingOverlapRejectionGraphFormat, describeLinkedModuleOverlap } from './static-esm-graph.mjs'
@@ -743,11 +743,12 @@ function createChordStepper(envelope, options) {
           assert(record?.status === expected && Object.hasOwn(record, field) &&
             (field === 'status' ? record[field] === expected : Number.isInteger(record[field])),
           'Invalid modeled aggregate outcome')
-          value = record[field]
+          value = projectionIndex.length === 3 ? record[field] === projectionIndex[2] : record[field]
         } else {
           assert(delivered.every((n) => Number.isInteger(n)), 'Invalid modeled aggregate payload')
           value = delivered[projectionIndex]
         }
+        assert(typeof value === bindingProjectionType(projectionIndex), 'Invalid modeled projection scalar type')
       }
       target.ready = true
       target.value = value

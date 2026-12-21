@@ -1575,16 +1575,17 @@ test('adopted intrinsic chains hold live binding through forwarding and late rec
 })
 
 test('literal Promise.all projection initializes or writes only at actual aggregate resume', () => {
-  for (const [fixture, value] of [['bind-all-first', 42], ['bind-all-second', 7], ['bind-all-reject', null], ['bind-settled-value', 42], ['bind-settled-reason', 7], ['bind-status-value', 'fulfilled'], ['bind-status-reason', 'rejected']]) {
+  for (const [fixture, value] of [['bind-all-first', 42], ['bind-all-second', 7], ['bind-all-reject', null], ['bind-settled-value', 42], ['bind-settled-reason', 7], ['bind-status-value', 'fulfilled'], ['bind-status-reason', 'rejected'], ['bind-boolean-value', true], ['bind-boolean-reason', false]]) {
     const sources = Object.fromEntries(['c', 'watch', 'sibling', 'm0', 'm1', 'm2', 'm3'].map((m) => [
       './' + m + '.js', readFileSync(new URL('./ring-esm-fixtures/' + fixture + '/' + m + '.js', import.meta.url), 'utf8'),
     ]))
-    const status = fixture.startsWith('bind-status-')
+    const boolean = fixture.startsWith('bind-boolean-')
+    const status = boolean || fixture.startsWith('bind-status-')
     const compile = (src) => lowerLinkedModuleEnvelope(compileStaticGraph(src, './c.js',
       { asyncDag: status ? 'intrinsic-bind-status-scc' : 'intrinsic-bind-projection-scc', namespaces: true }))
     const plan = compile(sources)
     assert.equal(requiredLinkedEnvelopeCapability(plan), status ? linkedIntrinsicBindStatusFormat : linkedIntrinsicBindProjectionFormat)
-    const port = { module: './c.js', export: 'latest', cell: './m1.js:val', type: status ? 'string' : 'number' }
+    const port = { module: './c.js', export: 'latest', cell: './m1.js:val', type: boolean ? 'boolean' : status ? 'string' : 'number' }
     const options = { exportRead: port }, prefix = [], machine = createLinkedModuleStepper(plan, options)
     for (const key of ['start', 'aggregate-input', 'aggregate-input', 'resume', 'settle']) {
       const step = machine.step()
@@ -1612,6 +1613,14 @@ test('literal Promise.all projection initializes or writes only at actual aggreg
     if (status) {
       assert.throws(() => runLinkedModuleEnvelope(plan, { exportRead: { ...port, type: 'number' } }), /scalar type mismatch/)
       assert.throws(() => createLinkedModuleStepper({ ...plan, format: linkedIntrinsicBindProjectionFormat }), /Invalid linked intrinsic awaited binding/)
+    }
+    if (boolean) {
+      assert.throws(() => runLinkedModuleEnvelope(plan, { exportRead: { ...port, type: 'string' } }), /scalar type mismatch/)
+      assert.throws(() => compile({ ...sources, './m1.js': sources['./m1.js'].replace('===', '==') }),
+        /Expected strict equality/)
+      const bad = structuredClone(plan)
+      bad.modules.find(({ url }) => url === './m1.js').steps.find(([tag]) => tag === 'promise-bind-projection-await')[4][2] = true
+      assert.throws(() => createLinkedModuleStepper(bad), /Invalid linked intrinsic awaited binding/)
     }
     if (fixture.startsWith('bind-settled-')) {
       const wrong = fixture.endsWith('value') ? 'reason' : 'value'

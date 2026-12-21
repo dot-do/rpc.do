@@ -103,7 +103,20 @@ function boundIntrinsic(call) {
   return [callee.name.text === 'resolve', Number(call.arguments[0].text)]
 }
 
+function isBindingProjectionExpression(expression) {
+  return ts.isElementAccessExpression(expression) || ts.isPropertyAccessExpression(expression) ||
+    ts.isBinaryExpression(expression)
+}
+
 function boundAggregateProjection(source, statusOnly) {
+  const comparison = ts.isBinaryExpression(source)
+  if (comparison) {
+    check(statusOnly && source.operatorToken.kind === ts.SyntaxKind.EqualsEqualsEqualsToken &&
+      ts.isStringLiteral(source.right) && source.right.text === 'fulfilled' &&
+      ts.isPropertyAccessExpression(source.left) && source.left.name.text === 'status',
+    'Expected strict equality with the literal fulfilled status')
+    source = source.left
+  }
   const field = ts.isPropertyAccessExpression(source)
   check(!field || !source.questionDotToken, 'Optional aggregate result fields are unsupported')
   const element = field ? source.expression : source
@@ -119,7 +132,7 @@ function boundAggregateProjection(source, statusOnly) {
     call.arguments[0].elements.length === 2, 'Expected two pristine settled Promise.all inputs')
   const inputs = call.arguments[0].elements.map(boundIntrinsic)
   const index = Number(element.argumentExpression.text)
-  const selector = field ? [index, source.name.text] : index
+  const selector = field ? [index, source.name.text, ...(comparison ? ['fulfilled'] : [])] : index
   check(bindingProjectionMode(inputs, selector, statusOnly), 'Selected aggregate outcome field is not admitted')
   return [inputs, selector]
 }
@@ -259,7 +272,7 @@ export function compileStaticGraph(sources, entry, { asyncDag = false, reexports
               ts.isNumericLiteral(node.arguments[0]) && Number(node.arguments[0].text) === index),
               'Expected indexed pending group markers')
             steps.push(['pending-group-open', n, callee.name.text, 2])
-          } else if (['intrinsic-bind-projection-scc', 'intrinsic-bind-status-scc'].includes(asyncDag) && (ts.isElementAccessExpression(initializer) || ts.isPropertyAccessExpression(initializer))) {
+          } else if (['intrinsic-bind-projection-scc', 'intrinsic-bind-status-scc'].includes(asyncDag) && isBindingProjectionExpression(initializer)) {
             check(lexical === ts.NodeFlags.Let && modifiers.length === 1, 'Expected exported let projected await initializer')
             bindings.push([n, true, true])
             steps.push(['promise-bind-projection-await', 'init', n, ...boundAggregateProjection(initializer, asyncDag === 'intrinsic-bind-status-scc')])
@@ -399,7 +412,7 @@ export function compileStaticGraph(sources, entry, { asyncDag = false, reexports
           check(operand[0] === 'number' && (operand[1] === 0 || operand[1] === 1), 'Invalid pause outcome')
           steps.push(['pause', operand[1]])
         } else if (ts.isBinaryExpression(e) && kind(e.operatorToken, 'EqualsToken')) {
-          if (['intrinsic-bind-projection-scc', 'intrinsic-bind-status-scc'].includes(asyncDag) && (ts.isElementAccessExpression(e.right) || ts.isPropertyAccessExpression(e.right))) {
+          if (['intrinsic-bind-projection-scc', 'intrinsic-bind-status-scc'].includes(asyncDag) && isBindingProjectionExpression(e.right)) {
             steps.push(['promise-bind-projection-await', 'write', id(e.left), ...boundAggregateProjection(e.right, asyncDag === 'intrinsic-bind-status-scc')])
           } else if ((asyncDag === 'intrinsic-bind-scc' || asyncDag === 'intrinsic-bind-chain-scc' || asyncDag === 'intrinsic-bind-adoption-scc' ) && ts.isAwaitExpression(e.right)) {
             steps.push(asyncDag !== 'intrinsic-bind-scc' ? ['promise-bind-chain-await', 'write', id(e.left), ...boundIntrinsicChain(e.right.expression, asyncDag === 'intrinsic-bind-adoption-scc')] :
