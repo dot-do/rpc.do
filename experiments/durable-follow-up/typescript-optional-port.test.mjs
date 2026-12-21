@@ -306,3 +306,59 @@ test('typed emitted closure factory preserves aliases and separate captures acro
     }
   })
 })
+
+test('unchanged typed for-let emit allocates one captured cell per admitted iteration', async () => {
+  await withBackend('d09dfef8b83a28355ab8b138564d056277503e5f', async ({
+    lowerPause, startSteppedPauseFunction, resumeSteppedPauseFunction,
+  }) => {
+    const typed = `
+      import type { Count, Next } from "./types.js";
+      declare function observe(value: Count): void;
+      declare function pause(label: "delta"): Promise<Count>;
+      export async function run(cell: Count): Promise<Count> {
+        try {
+          const f: Next[] = [];
+          for (let i: Count = 0; i < 2; i++) {
+            f.push(async (v: Count): Promise<Count> => {
+              i = i + v + await pause("delta");
+              return i;
+            });
+          }
+          observe(await f[0](1));
+          return await f[1](0);
+        } finally { observe(cell); }
+      }`;
+    const emit = (source) => {
+      const { entry, javascript } = clone(emitTypeScriptModuleArtifact({
+        ...fixture, './entry.ts': source,
+        './types.ts': 'export type Count = number; export type Next = (value: Count) => Promise<Count>;',
+      }).moduleArtifact)
+      assert.deepEqual(Object.keys(javascript), ['./entry.js'])
+      assert.doesNotMatch(javascript[entry], /Count|Next|import|declare/)
+      return javascript[entry]
+    }
+    const options = { functionPort: true, settledAwait: true }
+    const js = emit(typed)
+    assert.match(js, /for \(let i = 0; i < 2; i\+\+\)/)
+    const plan = clone(lowerPause(js, options))
+    let edge = startSteppedPauseFunction(plan, 4)
+    const steps = new Set()
+    for (const [i, value] of [2, 3].entries()) {
+      assert.equal(edge.label, 'delta')
+      steps.add(edge.step)
+      assert.deepEqual(edge.checkpoint.closures.bindings, [0, 1])
+      assert.deepEqual(edge.checkpoint.closures.cells.map(({ value }) => value), [[0, 1], [3, 1]][i])
+      assert.equal(edge.checkpoint.frame.closureCall.environment, i)
+      const bad = clone(edge.checkpoint)
+      bad.closures.bindings[1] = 0
+      const reply = { kind: 'resolve', value, step: edge.step }
+      assert.throws(() => resumeSteppedPauseFunction(plan, bad, reply), /Outside/)
+      edge = resumeSteppedPauseFunction(plan, clone(edge.checkpoint), reply)
+    }
+    assert.equal(steps.size, 2)
+    assert.deepEqual(edge, { result: { kind: 'return', value: 4 }, observations: [3, 4] })
+    const shared = emit(typed.replace('let i:', 'var i:'))
+    assert.match(shared, /for \(var i = 0; i < 2; i\+\+\)/)
+    assert.throws(() => lowerPause(shared, options), /Outside/)
+  })
+})
