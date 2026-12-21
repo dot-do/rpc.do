@@ -1656,3 +1656,15 @@ and the owned permit, not a cursor object or table. Wrong or
 foreign receipts, stale authority, alternate artifact, unsupported
 source keys or length, and caller resize/state refuse. Older
 array spread and scalar Map profiles share the opening batch.
+
+### Observable ordinary operand and call order
+
+Exact `f80eb9eb` wires the admitted numeric observation marker
+sequence, not general host effects. Native Node confirms argument
+and operand order, including left observation before calling g
+and right observation after g. Two registered artifacts differ
+only in a visible marker (40 or 41), produce the same scalar 13,
+and cannot substitute for each other. Synthetic host calls and
+mutated observation data fail before any output. The earlier
+pure ordinary and bounded-recursion readers remain byte-identical
+and retain their results in the same batch.

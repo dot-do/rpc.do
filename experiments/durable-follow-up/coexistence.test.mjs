@@ -13048,3 +13048,80 @@ test('owned live Array.values wire distinguishes holes from permanent exhaustion
     assert.deepEqual(published,[...lanes.keys()])
   }finally{globalThis.fetch=saved}
 })
+
+test('admitted ordinary scalar observations match native operand and call order on wire',async()=>{
+  const {execFileSync}=await import('node:child_process')
+  const {compileNamespaceSourceMapping:compile}=await load('effect-call-wire/linked-source-manifest.mjs')
+  const {createLinkedModuleStepper:stepper,requiredLinkedEnvelopeCapability:required}=await load('effect-call-wire/linked-module-envelope.mjs')
+  const dir='effect-call-wire/lexical-callable-fixtures/effect-call',entry='./entry.mjs'
+  const exportRead={module:entry,export:'latest',type:'number',cell:entry+':latest'}
+  const sources=(path,names)=>Object.fromEntries(names.map(name=>['./'+name+'.mjs',readFileSync(resolve(root,path,name+'.mjs'),'utf8')]))
+  const original=sources(dir,['entry','side']),{envelope:artifact,manifest}=compile(original,entry),profile=required(artifact)
+  assert.equal(manifest.capability,profile)
+  assert.match(profile,/\+call-observations\+bounded-ordinary-call\+/)
+  const alternate=compile({...original,[entry]:original[entry].replaceAll('observe(40)','observe(41)')},entry).envelope
+  assert.notDeepEqual(artifact,alternate);assert.equal(required(alternate),profile)
+  const forged=structuredClone(artifact)
+  forged.modules.find(module=>module.url===entry).steps.find(op=>op[2]?.[0]==='bounded-ordinary-caller')[2][5]='effect'
+  assert.throws(()=>stepper(forged,{exportRead}),/linked defining callable declaration/)
+  assert.throws(()=>compile({...original,[entry]:original[entry].replace('observe(50)','other(50)')},entry),/scalar observation sequence/)
+  const previous=[]
+  for(const [prefix,fixture] of [['ordinary-call-wire','ordinary'],['recursion-wire','recursive']]){
+    const earlierCompiler=await load(prefix+'/linked-source-manifest.mjs')
+    const earlierReader=await load(prefix+'/linked-module-envelope.mjs')
+    const source=sources(prefix+'/lexical-callable-fixtures/'+fixture,['entry','side'])
+    const old=earlierCompiler.compileNamespaceSourceMapping(source,entry)
+    assert.equal(JSON.stringify(compile(source,entry)),JSON.stringify(old))
+    previous.push({old:old.envelope,options:{exportRead},reader:earlierReader.requiredLinkedEnvelopeCapability(old.envelope),earlierReader})
+  }
+  let requests=0
+  const recorded=[]
+  class Endpoint extends RpcTarget{
+    run(owner,reader,submitted,...args){
+      assert.equal(args.length,0,'no caller observation or host operation')
+      assert(['ordinary','alternate'].includes(owner)&&reader===profile,'wrong observation reader or owner')
+      const allowed=owner==='ordinary'?artifact:alternate
+      assert.deepEqual(submitted,allowed,'wrong observation artifact')
+      const machine=stepper(allowed,{exportRead}),frames=[]
+      assert(machine.snapshot().cells.every(({contents})=>contents.kind==='uninitialized'))
+      for(let record;(record=machine.step());)
+        for(const {kind,closure,events} of record.signals)if(kind==='bounded-ordinary-call')frames.push({closure,events})
+      const result=machine.result()
+      recorded.push(owner)
+      return {trace:result.trace.map(([,value])=>value),latest:result.output.value,frames}
+    }
+    older(index,reader,plan){
+      const {old,options,reader:expected,earlierReader}=previous[index]
+      assert.equal(reader,expected);assert.deepEqual(plan,old)
+      const active=stepper(plan,options);while(active.step()){}
+      return {old:earlierReader.runLinkedModuleEnvelope(plan,options),current:active.result()}
+    }
+  }
+  const saved=globalThis.fetch,endpoint=new Endpoint()
+  globalThis.fetch=(url,init)=>{requests++;return newHttpBatchRpcResponse(new Request(url,init),endpoint)}
+  try{
+    const rpc=RPC(http('https://fixture.invalid/ordinary-observation-order'))
+    await assert.rejects(async()=>rpc.run('ordinary',profile,forged),/wrong observation artifact/)
+    await assert.rejects(async()=>rpc.run('ordinary',profile,alternate),/wrong observation artifact/)
+    await assert.rejects(async()=>rpc.run('ordinary',previous[0].reader,artifact),/wrong observation reader or owner/)
+    await assert.rejects(async()=>rpc.run('ordinary',profile,artifact,{operation:'other',value:50}),/no caller observation or host operation/)
+    assert.deepEqual(recorded,[])
+    const before=requests
+    const [full,short,...prior]=await Promise.all([rpc.run('ordinary',profile,artifact),rpc.run('alternate',profile,alternate)]
+      .concat(previous.map(({old,reader},i)=>rpc.older(i,reader,old))))
+    assert.equal(requests-before,1)
+    for(const [i,value] of prior.entries()){
+      assert.deepEqual(copy(value.old),copy(value.current));assert.equal(value.current.output.value,[13,11][i])
+    }
+    const opts={timeout:2000,maxBuffer:8192,env:{PATH:process.env.PATH}}
+    const native=JSON.parse(execFileSync('node',['--max-old-space-size=32',resolve(root,dir,'native.mjs')],opts))
+    const otherNative=JSON.parse(execFileSync('node',['--max-old-space-size=32','--input-type=module','-e',
+      "const trace=[9],observe=x=>trace.push(x),g=n=>{observe(n);return n+5},f=n=>(observe(41),4)+g((observe(50),n+2)),h=n=>g((observe(60),n+3))+(observe(70),9);observe(f(3));observe(h(2));const latest=f(2);console.log(JSON.stringify({trace,latest}))"],opts))
+    assert.deepEqual(copy({trace:full.trace,latest:full.latest}),native)
+    assert.deepEqual(copy({trace:short.trace,latest:short.latest}),otherNative)
+    assert.deepEqual(copy(full.trace),[9,40,50,5,14,60,5,70,19,40,50,4])
+    assert.deepEqual(copy(short.trace),[9,41,50,5,14,60,5,70,19,41,50,4])
+    assert.equal(full.latest,13);assert.equal(short.latest,13)
+    assert.deepEqual(recorded,['ordinary','alternate'])
+  }finally{globalThis.fetch=saved}
+})

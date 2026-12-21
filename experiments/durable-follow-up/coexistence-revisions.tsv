@@ -1646,3 +1646,17 @@ rpc	23c56c4a8f2b8a6a417ea8b45918773ccea8c3a1	experiments/durable-follow-up/porta
 rpc	23c56c4a8f2b8a6a417ea8b45918773ccea8c3a1	experiments/durable-follow-up/portable-array-cursor.mjs	live-array-wire/portable-array-cursor.mjs
 rpc	5cd088d25fe5916293e5bc14aa30ebc10ff2d450	experiments/durable-follow-up/portable-ts.mjs	live-array-wire/portable-ts.mjs
 rpc	5cd088d25fe5916293e5bc14aa30ebc10ff2d450	experiments/durable-follow-up/portable-esm.mjs	live-array-wire/portable-esm.mjs
+rpc	f80eb9eb4d94331ef9d8b6a34701de484897c0c1	experiments/durable-follow-up/import-meta.mjs	effect-call-wire/import-meta.mjs
+rpc	f80eb9eb4d94331ef9d8b6a34701de484897c0c1	experiments/durable-follow-up/json-import.mjs	effect-call-wire/json-import.mjs
+rpc	f80eb9eb4d94331ef9d8b6a34701de484897c0c1	experiments/durable-follow-up/static-esm-graph.mjs	effect-call-wire/static-esm-graph.mjs
+rpc	f80eb9eb4d94331ef9d8b6a34701de484897c0c1	experiments/durable-follow-up/linked-module-envelope.mjs	effect-call-wire/linked-module-envelope.mjs
+rpc	f80eb9eb4d94331ef9d8b6a34701de484897c0c1	experiments/durable-follow-up/linked-source-manifest.mjs	effect-call-wire/linked-source-manifest.mjs
+rpc	f80eb9eb4d94331ef9d8b6a34701de484897c0c1	experiments/durable-follow-up/module-scalar.mjs	effect-call-wire/module-scalar.mjs
+rpc	f80eb9eb4d94331ef9d8b6a34701de484897c0c1	experiments/durable-follow-up/promise-reaction.mjs	effect-call-wire/promise-reaction.mjs
+rpc	f80eb9eb4d94331ef9d8b6a34701de484897c0c1	experiments/durable-follow-up/settled-aggregate.mjs	effect-call-wire/settled-aggregate.mjs
+rpc	f80eb9eb4d94331ef9d8b6a34701de484897c0c1	experiments/durable-follow-up/reference-scc.mjs	effect-call-wire/reference-scc.mjs
+rpc	f80eb9eb4d94331ef9d8b6a34701de484897c0c1	experiments/durable-follow-up/closure-transition.mjs	effect-call-wire/closure-transition.mjs
+rpc	f80eb9eb4d94331ef9d8b6a34701de484897c0c1	experiments/durable-follow-up/bounded-recursion.mjs	effect-call-wire/bounded-recursion.mjs
+rpc	f80eb9eb4d94331ef9d8b6a34701de484897c0c1	experiments/durable-follow-up/lexical-callable-fixtures/effect-call/entry.mjs	effect-call-wire/lexical-callable-fixtures/effect-call/entry.mjs
+rpc	f80eb9eb4d94331ef9d8b6a34701de484897c0c1	experiments/durable-follow-up/lexical-callable-fixtures/effect-call/side.mjs	effect-call-wire/lexical-callable-fixtures/effect-call/side.mjs
+rpc	f80eb9eb4d94331ef9d8b6a34701de484897c0c1	experiments/durable-follow-up/lexical-callable-fixtures/effect-call/native.mjs	effect-call-wire/lexical-callable-fixtures/effect-call/native.mjs
