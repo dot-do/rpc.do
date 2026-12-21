@@ -107,3 +107,35 @@ scope initialization, pending throw, lazy cleanup result, and caller
 observation/publication agree on identical bytes. The original capability
 is not silently widened; changing a cleanup operation or exposing a
 protected event through the menu rejects before execution.
+
+### Intrinsic TLA cut
+
+The paired primitives local pin `ec9a1d32a5d93b807b88617d8c2befbac5fb1274`
+adds `portable-program/closed-linked-intrinsic-tla/1` for one bounded literal
+intrinsic fulfillment or rejection. It carries the unchanged
+`portable-linked-module-intrinsic-bind-scc/1` payload in a four-module
+closed-pair/independent-sibling shape. The fixture starts from **direct
+authored ESM**, because the narrow original GraphDL extraction bridge
+admits one callable body, not a static TLA module graph. The Program carries
+neither source evidence nor any dynamic fixture-reply authority.
+
+Both runtimes independently expose three local diagnostic steps:
+start with a pending owned intrinsic resume and uninitialized live cell;
+resume with the cell initialized only on fulfillment and the dependent
+still gated; and settlement with either a released reference and public
+Number result, or a Number rejection without publication. The rpc.do
+adapter projects the actual checked queue, program position, initialization
+and observation signals. Projected reference events identify the read
+operand from the admitted IR and compare its value to the observed signal
+and prior initialization; they are not a new runtime event command.
+Opening/enqueue/resume/settlement and cell diagnostics remain local,
+while the existing fixture `run` returns only status, scalar
+result/rejection and ordered Number observations. Local Cap’n Web compares
+the exact received bytes. Native authored controls observe the same public
+order without supplying a callback to either interpreter.
+
+Set `ORDINARY_PROGRAM_CUT_ROOT` to the matching primitives
+`experiments/inline-program` directory and run
+`bun test experiments/durable-follow-up/intrinsic-tla-program-cut-adapter.test.mjs`.
+No general module cycles, arbitrary promises, external effects or
+durable recovery are covered.
