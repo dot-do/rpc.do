@@ -29203,3 +29203,92 @@ test('inline GraphDL normalized source certifies the same registered Cap’n Web
     assert.deepEqual(copy([checked,fromCrlf,fromStrip,unchecked]),Array(4).fill(terminal))
   }finally{globalThis.fetch=saved}
 })
+
+test('certified GraphDL Program bytes agree in separate interpreters without changing wire authority',async()=>{
+  const pin='ordinary-cut79-wire',readerPin='inline-graphdl78-wire'
+  const {deriveInlineOrdinaryDiagnostic:derive,verifyInlineOrdinaryDiagnostic:verify}=await load(pin+'/inline-graphdl-certificate.mjs')
+  const {ordinaryProgramCutFormat,readOrdinaryProgramCut,encodeOrdinaryProgramCut,interpretOrdinaryProgramCut}=
+    await load(pin+'/ordinary-program-cut.mjs')
+  const {runOrdinaryProgramCut}=await load(pin+'/ordinary-program-cut-adapter.mjs')
+  const {runLinkedModuleEnvelope}=await load(pin+'/linked-module-envelope.mjs')
+  const {readSource}=await load(readerPin+'/contract.mjs')
+  const yamlRoot=process.env.COEXISTENCE_YAML_ROOT??resolve(import.meta.dirname,'../../node_modules/.pnpm/yaml@2.8.2/node_modules/yaml')
+  assert.equal(JSON.parse(readFileSync(resolve(yamlRoot,'package.json'),'utf8')).version,'2.8.2')
+  const {parse}=await import(pathToFileURL(resolve(yamlRoot,'dist/index.js')))
+  const yaml=readFileSync(resolve(root,pin,'inline-ordinary-fixtures/choose.yaml'),'utf8')
+  const entry='./entry.mjs',selection={entry,functionName:'choose'},parser={parse,readSource}
+  const original=derive(yaml,selection,parser),alternateYaml=yaml.replace('pivot + 7','pivot + 8')
+  const alternate=derive(alternateYaml,selection,parser)
+  const bytes=encodeOrdinaryProgramCut(original.envelope),variant=encodeOrdinaryProgramCut(alternate.envelope)
+  const shape=readOrdinaryProgramCut(bytes)
+  const encode=artifact=>new TextEncoder().encode(JSON.stringify(artifact))
+  const reordered=encode(Object.fromEntries(Object.entries(shape).reverse()))
+  assert.notDeepEqual(bytes,variant);assert.notDeepEqual(bytes,reordered)
+  assert.deepEqual(readOrdinaryProgramCut(reordered),shape)
+  assert.deepEqual(shape.program,original.envelope)
+  assert.deepEqual(encodeOrdinaryProgramCut(shape.program),bytes)
+  const expected={result:12,effects:[['observe',7]]},variantResult={result:13,effects:[['observe',7]]}
+  for(const [vector,outcome] of [[bytes,expected],[variant,variantResult],[reordered,expected]]){
+    assert.deepEqual(interpretOrdinaryProgramCut(vector),outcome)
+    assert.deepEqual(runOrdinaryProgramCut(vector,{readOrdinaryProgramCut}),outcome)
+  }
+  const invalid=copy(shape);invalid.dependencies.push('service@1')
+  const badBytes=encode(invalid)
+  assert.throws(()=>interpretOrdinaryProgramCut(badBytes),/Invalid closed ordinary Program/)
+  assert.throws(()=>runOrdinaryProgramCut(badBytes,{readOrdinaryProgramCut}),/Invalid closed ordinary Program/)
+  const selects={exportRead:{module:entry,export:'latest',cell:entry+':latest',type:'number'}}
+  const profile=ordinaryProgramCutFormat,packet=vector=>({format:profile,bytes:vector})
+  const reached=[]
+  const registry=createRegisteredArtifacts([
+    {owner:'cut',profile,artifact:packet(bytes),run(artifact){
+      reached.push('cut')
+      assert.deepEqual(artifact.bytes,bytes)
+      return runOrdinaryProgramCut(artifact.bytes,{readOrdinaryProgramCut})
+    }},
+    {owner:'linked',profile:original.envelope.format,artifact:original.envelope,run(artifact){
+      reached.push('linked')
+      const value=runLinkedModuleEnvelope(artifact,selects)
+      return {result:value.output.value,effects:value.trace.map(([module,scalar])=>{
+        assert.equal(module,entry);return ['observe',scalar]
+      })}
+    }},
+  ])
+  const received=[]
+  class Endpoint extends RpcTarget{
+    run(owner,payload,...extra){
+      assert.equal(extra.length,0,'certificate is not wire registration')
+      if(owner==='cut'){
+        assert(payload instanceof Uint8Array)
+        received.push(payload)
+        return registry.run(owner,profile,packet(payload))
+      }
+      return registry.run(owner,payload.format,payload)
+    }
+  }
+  const saved=globalThis.fetch,endpoint=new Endpoint();let requests=0
+  globalThis.fetch=(url,init)=>{requests++;return newHttpBatchRpcResponse(new Request(url,init),endpoint)}
+  try{
+    const rpc=RPC(http('https://fixture.invalid/certified-ordinary-program-cut'))
+    const submit=(text,diagnostic,payload)=>{
+      assert.equal(verify(text,selection,parser,diagnostic).format,'portable-ordinary-pure-certificate/1')
+      // Compare the exact Program vector rather than treating parse-equivalent bytes as registration.
+      assert.deepEqual(payload,encodeOrdinaryProgramCut(diagnostic.envelope),'unexpected certified vector')
+      return rpc.run('cut',payload)
+    }
+    assert.throws(()=>submit(alternateYaml,original,variant),/normalized source identity mismatch/)
+    assert.throws(()=>submit(yaml,original,reordered),/unexpected certified vector/)
+    assert.equal(requests,0)
+    const [cut,linked]=await Promise.all([
+      submit(yaml,original,bytes),
+      rpc.run('linked',original.envelope),
+      assert.rejects(async()=>submit(alternateYaml,alternate,variant),/artifact differs from receiver registration/),
+      assert.rejects(async()=>rpc.run('cut',reordered),/artifact differs from receiver registration/),
+      assert.rejects(async()=>rpc.run('cut',badBytes),/artifact differs from receiver registration/),
+      assert.rejects(async()=>rpc.run('cut',bytes,original.certificate),/not wire registration/),
+    ])
+    assert.equal(requests,1)
+    assert.deepEqual(copy([cut,linked]),[interpretOrdinaryProgramCut(bytes),expected])
+    assert.deepEqual(reached,['cut','linked'])
+    assert.deepEqual(received,[bytes,variant,reordered,badBytes])
+  }finally{globalThis.fetch=saved}
+})
