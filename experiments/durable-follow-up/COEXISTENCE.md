@@ -2562,3 +2562,7 @@ Pin `bfc28e4f30ab24cecdaec43f3eb3f0af314b292c`. Four strict TS 5.9.3 byte-exact 
 ### Mixed primitive and private Error catch /10
 
 Pin `f9ff7c5a75c2d129dbeb4a410b2b9c09ad52db6d`. Eight strict TS 5.9.3 byte-identical fixtures match independent Node pulses and ordered catches. One socketless Cap’n Web batch carries present tagged undefined, null, false, or zero through an awaited catch, either to its exact terminal rejection or on to the authored Error rethrow, without a scalar success export. Deleting the undefined binding or substituting an authentic equal-terminal-result null prefix fails replay. Invalid primitive tag/payload and raw catch observation fail before wire; wrong reader/private port fails registered dispatch. Prior /9 bytes, result, and history remain exact.
+
+### Exact signed-zero and private Error catch /11
+
+Pin `c89cefc42f5225d138229e1a37f500bc57100e09`. Three strict TS 5.9.3 byte-exact sources match independently authored Node pulses and results. A single socketless Cap’n Web batch preserves both signs through awaited catch, JSON transport and shared special-number reprojection: strict equality agrees while SameValue distinguishes. A genuine alternate with the same later Error but a different intermediate observation cannot replay against the original. Replacing the owned negative-zero binding with positive zero, malformed typed tags, private ports and wrong readers fail their respective gates; earlier /10 artifact, output and replay bytes remain exact.
