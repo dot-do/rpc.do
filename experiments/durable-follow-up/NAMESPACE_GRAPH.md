@@ -1924,3 +1924,12 @@ record can be returned from the export port. Prototype operations, methods,
 arbitrary property access, foreign records and raw handles remain outside
 this profile. The older Error projection and /13 ground encoding are
 unchanged.
+
+The /15 Symbol catch profile reuses the run-owned PropertyKey registry.
+Bounded literal `Symbol(description)` source allocates private tokens,
+not host Symbols. After resumption a checked equality guard permits one
+actual own-slot lookup with the *caught token* as key. Equal descriptions
+do not identify allocations. A rejected Program can publish only the
+opaque Symbol kind; witness labels are diagnostics, not exportable handles
+or resumption authority. Global/foreign Symbols, exposing descriptions,
+arbitrary computed keys, and getters/prototypes remain outside the profile.
