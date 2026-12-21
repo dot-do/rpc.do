@@ -214,7 +214,9 @@ function admit(envelope) {
           op[2][3] === 1 && op[2][2][6][1] !== op[2][1] && (op[2][2][0] === 'nested-finally-program' || op[2][2][6][2] !== op[2][1]) && op[2][2]?.[7]?.[1] !== op[2][1]))) &&
           op[2][0] === 'factory-create' && name(op[2][1]) ||
          tuple(op[2], 3) && op[2][0] === 'factory-call' && own.has(op[2][1]) &&
-         Number.isInteger(op[2][2]) && op[2][2] >= 0 && op[2][2] <= 9999)
+         Number.isInteger(op[2][2]) && op[2][2] >= 0 && op[2][2] <= 9999 ||
+         tuple(op[2], 5) && op[2][0] === 'closure-choice' && own.has(op[2][1]) && Number.isInteger(op[2][2]) &&
+         op[2][2] >= 0 && op[2][2] <= 9999 && op[2].slice(3).every((id) => own.has(id)))
       assert(defaultCallable && tuple(op, 3) && own.has(op[1]) &&
         (factory || op[0] === 'hoist-default-callable' || op[1] === m.url + ':default') &&
         (!cell.mutable || op[0] === 'hoist-default-callable' && op[1] !== m.url + ':default') &&
@@ -225,7 +227,7 @@ function admit(envelope) {
       'Invalid linked defining callable declaration')
       cell.callable = op[0]
       cell.literal = op[2]
-      cell.factory = factory ? op[2][0] : null
+      cell.factory = factory ? op[2][0] === 'closure-choice' ? 'factory-call' : op[2][0] : null
       const asyncFactory = factory && op[2][0] === 'factory-call' && m.steps.find(([tag, cell, descriptor]) =>
         tag === 'eval-default-callable' && cell === op[2][1] && descriptor?.[0] === 'factory-create' && descriptor.length === 4)
       cell.asyncClosure = Boolean(asyncFactory)
@@ -521,6 +523,12 @@ function admit(envelope) {
         if (src?.[0] === 'factory-call') {
           assert(own.has(src[1]) && cells.get(src[1]).factory === 'factory-create' && initialization.has(src[1]),
             'Expected previously initialized owned linked factory')
+        } else if (src?.[0] === 'closure-choice') {
+          const [_, selector, , ...arms] = src
+          assert(own.has(selector) && !cells.get(selector).mutable && initialization.has(selector) &&
+            m.steps.some(([tag, id, operand]) => tag === 'init' && id === selector && operand?.[0] === 'number') &&
+            arms.every(id => own.has(id) && initialization.has(id) && !cells.get(id).asyncClosure &&
+              cells.get(id).literal?.[0] === 'factory-call'), 'Expected owned initialized scalar and linked synchronous closures')
         } else if (src?.[0] === 'capture') {
           const captured = cells.get(src[1])
           assert(!captured.mutable && !captured.callable && m.steps.some(([tag, key, operand]) =>
@@ -824,6 +832,7 @@ function admit(envelope) {
     namespaceClosureArgumentUsed: namespaceGraph && [...cells.values()].some((cell) => cell.parameterizedClosure),
     namespaceAsyncClosureUsed: namespaceGraph && [...cells.values()].some((cell) => cell.factory === 'factory-create' && cell.literal.length === 4),
     namespaceMutableFactoryUsed: namespaceGraph && [...cells.values()].some((cell) => cell.factory === 'factory-create' && cell.literal.length >= 3),
+    namespaceClosureChoiceUsed: namespaceGraph && [...cells.values()].some((cell) => cell.literal?.[0] === 'closure-choice'),
     namespaceFactoryUsed: namespaceGraph && [...cells.values()].some((cell) => cell.factory),
     namespaceCaptureUsed: namespaceGraph && [...cells.values()].some((cell) => cell.literal?.[0] === 'capture'), namespaceCallableUsed: namespaceGraph && [...cells.values()].some((cell) => cell.callable), namespaceConsumers, namespaceAwaitOwners, namespaceAwaitDependency, namespaceKeysUsed, namespaceRoute, joinTarget, jsonHost, namespaceJson, imports, pauses, scheduled, chordTopology, awaitPlan, pendingPlan, pendingSites, pendingCount, pendingOwner: pendingGroups || pendingSequence || pendingBounded || pendingAllSettled || pendingAll || pendingAny || pendingRace ? [...pausedModules][0] : null, sccSize: ring.size, cycleRoot: new Map([...modules.keys()].map((url) => [url, ring.has(url) ? root : url])) }
 }
@@ -833,9 +842,9 @@ export function requiredLinkedEnvelopeCapability(envelope) {
   return capabilityFor(envelope.format, admission)
 }
 
-function capabilityFor(format, { imports, pauses, sccSize, namespaceJson, namespaceCallableUsed, namespaceCaptureUsed, namespaceFactoryUsed, namespaceMutableFactoryUsed, namespaceAsyncClosureUsed, parallelAsyncClosures, namespaceClosureArgumentUsed, scalarReplyOwners, namespaceExpressionUsed, namespaceConditionalUsed, namespaceLocalProgramUsed, namespaceSuspendedLocalUsed, stagedClosure }) {
+function capabilityFor(format, { imports, pauses, sccSize, namespaceJson, namespaceCallableUsed, namespaceCaptureUsed, namespaceFactoryUsed, namespaceMutableFactoryUsed, namespaceAsyncClosureUsed, parallelAsyncClosures, namespaceClosureChoiceUsed, namespaceClosureArgumentUsed, scalarReplyOwners, namespaceExpressionUsed, namespaceConditionalUsed, namespaceLocalProgramUsed, namespaceSuspendedLocalUsed, stagedClosure }) {
   if (format === linkedNamespaceGraphFormat && (namespaceJson || namespaceCallableUsed)) {
-    return format + (namespaceJson ? '+closed-json' : '') + (namespaceMutableFactoryUsed ? '+mutable-parameter-factory' + (pauses ? '+capture-checkpoint' : '') + (namespaceAsyncClosureUsed ? '+async-closure' + (parallelAsyncClosures ? '+parallel-owned' : '') + (namespaceClosureArgumentUsed ? '+scalar-call-frame' : '') + (scalarReplyOwners.size ? '+scalar-fixture-reply' : '') + (namespaceExpressionUsed ? '+numeric-expression' : '') + (namespaceConditionalUsed ? '+conditional-expression' : '') + (namespaceLocalProgramUsed ? '+scoped-local-program' : '') + (namespaceSuspendedLocalUsed ? '+retained-local' : '') + (stagedClosure ? '+sequential-closure' + (stagedClosure.catcher ? '+owned-catch' + (stagedClosure.nestedHandlers ? '+nested-handlers' + (stagedClosure.nestedFinally ? '+outer-finally' : '') : stagedClosure.handledFinally ? '+owned-finally-join' : '') : stagedClosure.cleanup ? '+owned-finally' + (stagedClosure.cleanupReturn ? '+pending-return' : '') + (stagedClosure.sourceThrows ? '+source-throw' : '') : stagedClosure.loop ? '+bounded-loop' + (stagedClosure.loopFinally ? '+loop-finally' : stagedClosure.controlled ? '+loop-control' : '') : stagedClosure.joins ? '+site-join' : stagedClosure.stages > 2 ? '+three-stages' : '') + (stagedClosure.branch ? '+guarded-await' : '') : '') : '') : namespaceFactoryUsed ? '+parameter-factory' : namespaceCaptureUsed ? '+lexical-callable' : namespaceCallableUsed ? '+literal-callable' : '')
+    return format + (namespaceClosureChoiceUsed ? '+owned-closure-choice' : '') + (namespaceJson ? '+closed-json' : '') + (namespaceMutableFactoryUsed ? '+mutable-parameter-factory' + (pauses ? '+capture-checkpoint' : '') + (namespaceAsyncClosureUsed ? '+async-closure' + (parallelAsyncClosures ? '+parallel-owned' : '') + (namespaceClosureArgumentUsed ? '+scalar-call-frame' : '') + (scalarReplyOwners.size ? '+scalar-fixture-reply' : '') + (namespaceExpressionUsed ? '+numeric-expression' : '') + (namespaceConditionalUsed ? '+conditional-expression' : '') + (namespaceLocalProgramUsed ? '+scoped-local-program' : '') + (namespaceSuspendedLocalUsed ? '+retained-local' : '') + (stagedClosure ? '+sequential-closure' + (stagedClosure.catcher ? '+owned-catch' + (stagedClosure.nestedHandlers ? '+nested-handlers' + (stagedClosure.nestedFinally ? '+outer-finally' : '') : stagedClosure.handledFinally ? '+owned-finally-join' : '') : stagedClosure.cleanup ? '+owned-finally' + (stagedClosure.cleanupReturn ? '+pending-return' : '') + (stagedClosure.sourceThrows ? '+source-throw' : '') : stagedClosure.loop ? '+bounded-loop' + (stagedClosure.loopFinally ? '+loop-finally' : stagedClosure.controlled ? '+loop-control' : '') : stagedClosure.joins ? '+site-join' : stagedClosure.stages > 2 ? '+three-stages' : '') + (stagedClosure.branch ? '+guarded-await' : '') : '') : '') : namespaceFactoryUsed ? '+parameter-factory' : namespaceCaptureUsed ? '+lexical-callable' : namespaceCallableUsed ? '+literal-callable' : '')
   }
   if (format === linkedNamespaceGraphFormat || format === linkedNamespaceAsyncFormat || format === linkedNamespaceCallableFormat || format === linkedUnicodeNamespaceExportsFormat || format === linkedQuotedNamespaceExportsFormat || format === linkedNamespaceExportsFormat || format === linkedDefaultCallableFormat || format === linkedDynamicBlockedFormat || format === linkedJsonHostFormat || format === linkedImportMetaFormat || format === linkedDynamicBranchFormat || format === linkedDynamicJoinFormat || format === linkedDynamicCatchFormat || format === linkedSyncOpenFormat || Object.hasOwn(chordModes, format)) return format
   if (sccSize >= 4) return linkedEnvelopeBoundedRingCapability
@@ -936,12 +945,17 @@ export function createLinkedModuleStepper(envelope, options = undefined) {
       body = factory.delta === undefined ? { activation: Object.freeze(activation) } :
         { activation, delta: factory.delta, origin, factory: operand[1], awaitedOutcome: factory.awaitedOutcome }
       if (factory.delta !== undefined && activationInspections) activationInspections.set(origin, body)
-    } else body = operand?.[0] === 'capture' ? { capture: operand[1] } : { literal: operand }
+    } else if (operand?.[0] === 'closure-choice') body = { choice: operand.slice(1) }
+    else body = operand?.[0] === 'capture' ? { capture: operand[1] } : { literal: operand }
     callableBodies.set(callable, body)
     return callable
   }
   function invokeCallable(callable, caller, resuming = false, argument, fulfilled = true, reply, frame, skipEffect = false, continuationJob) {
     const body = resolveCallable(callable, resuming ? 'async' : 'sync')
+    if (body.choice) {
+      const [selector, threshold, left, right] = body.choice
+      return invokeCallable(read(read(selector) < threshold ? left : right), caller)
+    }
     if (body.delta !== undefined) {
       const completion = frame?.graph.family === 'direct-closure' ?
         stepClosureContinuation(body.delta, { site: frame.graph.entry, occurrence: continuationJob?.occurrence ?? 1,

@@ -1290,3 +1290,31 @@ test('one graph runs sync and async factory instances without confusing their ca
     assert.equal(body.after.capturedParameters.length, 1)
   }
 })
+
+test('a source wrapper chooses one of two owned mutable closure cells without touching the other', () => {
+  const files = new URL('./lexical-callable-fixtures/choice-graph/', import.meta.url)
+  for (const [entry, side, observed] of [['entry', 'side', [4, 5, 7, 10]], ['alternate', 'right', [4, 10, 5, 12]]]) {
+    const entryId = './' + entry + '.mjs'
+    const sources = Object.fromEntries([entry, 'producer', 'barrel', side].map(name => ['./' + name + '.mjs',
+      readFileSync(new URL(name + '.mjs', files), 'utf8')]))
+    const paired = compileNamespaceSourceMapping(sources, entryId)
+    const { envelope } = paired
+    const site = verifyNamespaceSourceMapping(sources, entryId, paired).sites.find(({ kind }) => kind === 'closure-choice')
+    assert.deepEqual([site.selector, site.threshold, site.whenTrue, site.whenFalse],
+      ['./'+side+'.mjs:selector', 5, './'+side+'.mjs:left', './'+side+'.mjs:right'])
+    const options = { exportRead: { module: entryId, export: 'latest', type: 'number', cell: entryId + ':latest' } }
+    const machine = createLinkedModuleStepper(envelope, options), start = machine.step()
+    const pending = start.signals.filter(({ kind }) => kind === 'observe').map(({ value }) => value.value)
+    machine.step(); machine.step()
+    const result = machine.result()
+    const native = JSON.parse(execFileSync('node', ['--max-old-space-size=32',
+      fileURLToPath(new URL('native.mjs', files)), 'resolve', side],
+    { timeout: 2000, maxBuffer: 8192, env: { PATH: process.env.PATH } }))
+    assert.deepEqual({ pending, trace: result.trace.map(([, value]) => value), latest: result.output.value }, native)
+    assert.deepEqual(pending, observed)
+    const forged = JSON.parse(JSON.stringify(envelope))
+    const [_, ownCell, op] = forged.modules.find(({ url }) => url === './' + side + '.mjs').steps.find(([, , op]) => op?.[0] === 'closure-choice')
+    op[3] = ownCell
+    assert.throws(() => createLinkedModuleStepper(forged, options), /owned initialized scalar/)
+  }
+})
