@@ -1,3 +1,5 @@
+import { scalarIdentity } from './portable-scalar-identity.mjs'
+
 // Pure language operator transitions; each evaluator owns operand order,
 // short-circuiting and its runtime limits. No user-selectable host coercion.
 const arithmetic = new Set(['+', '-', '*', '/', '%', '===', '!==', '<', '<=', '>', '>='])
@@ -12,8 +14,8 @@ export function applyEagerOperator(op, x, y, need) {
     case '*': return x * y
     case '/': return x / y
     case '%': return x % y
-    case '===': return x === y
-    case '!==': return x !== y
+    case '===': return scalarIdentity('strict',x,y)
+    case '!==': return !scalarIdentity('strict',x,y)
     case '<': return x < y
     case '<=': return x <= y
     case '>': return x > y

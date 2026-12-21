@@ -1,5 +1,6 @@
 import ts from 'typescript'
 import {isDeepStrictEqual,types} from 'node:util'
+import {scalarIdentity} from './portable-scalar-identity.mjs'
 
 const format='portable-own-accessor/1'
 const logicalFormat='portable-own-accessor/2'
@@ -293,7 +294,7 @@ function ownTransition(object,operands){
     const d=own.get(key)
     need(d?.kind==='data'&&!d.configurable)
     if(!d.writable&&(value.writable===true||
-      Object.hasOwn(value,'value')&&!Object.is(value.value,d.value)))return false
+      Object.hasOwn(value,'value')&&!scalarIdentity('same',value.value,d.value)))return false
     own.set(key,{...d,...value})
     return true
   }

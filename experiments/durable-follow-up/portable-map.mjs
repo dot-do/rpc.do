@@ -1,5 +1,6 @@
 import ts from 'typescript'
 import {types} from 'node:util'
+import {scalarIdentity} from './portable-scalar-identity.mjs'
 
 const format='portable-map/1'
 const objectFormat='portable-map/2'
@@ -101,10 +102,9 @@ function decode(row){
 }
 const encode=value=>value===undefined?{kind:'undefined'}:Number.isNaN(value)?{kind:'nan'}:
   Object.is(value,-0)?{kind:'negative-zero'}:value
-const same=(a,b)=>a===b||Number.isNaN(a)&&Number.isNaN(b)
 function orderedTable(){
   const entries=[]
-  const find=key=>entries.find(row=>row.active&&same(row.key,key))
+  const find=key=>entries.find(row=>row.active&&scalarIdentity('zero',row.key,key))
   return {
     entries,find,
     remove(key){const found=find(key);if(found)found.active=false},

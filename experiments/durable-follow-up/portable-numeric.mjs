@@ -1,13 +1,15 @@
 import ts from 'typescript'
 import {types} from 'node:util'
+import {scalarIdentity} from './portable-scalar-identity.mjs'
 
 const legacyFormat='portable-numeric/1'
 const format='portable-numeric/2'
 const conversionFormat='portable-numeric/3'
 const truthFormat='portable-numeric/4'
+const sameValueFormat='portable-numeric/5'
 const conversionCalls=new Set(['Number','String','Boolean'])
 const truthOps=new Set(['Boolean','!','typeof'])
-const rootFormat=op=>truthOps.has(op)?truthFormat:conversionCalls.has(op)?conversionFormat:format
+const rootFormat=op=>op==='Object.is'?sameValueFormat:truthOps.has(op)?truthFormat:conversionCalls.has(op)?conversionFormat:format
 const need=(ok)=>{if(!ok)throw Error('Outside the portable numeric profile')}
 const smallDecimal=s=>typeof s==='string'&&/^(0|[1-9][0-9]{0,23})$/.test(s)
 const decimal=s=>typeof s==='string'&&/^(0|[1-9][0-9]{0,23})(\.[0-9]{1,24})?$/.test(s)
@@ -31,8 +33,14 @@ export function lowerNumeric(source){
     const child=e=>lower(e,depth+1,false)
     if(ts.isParenthesizedExpression(n))return lower(n.expression,depth+1,isRoot,allowText,allowPrimitive)
     if(ts.isCallExpression(n)){
-      need(isRoot&&!n.questionDotToken&&!n.typeArguments&&ts.isIdentifier(n.expression)&&
-        conversionCalls.has(n.expression.text)&&n.arguments.length===1)
+      need(isRoot&&!n.questionDotToken&&!n.typeArguments)
+      const callee=n.expression
+      if(ts.isPropertyAccessExpression(callee)&&!callee.questionDotToken&&
+        ts.isIdentifier(callee.expression)&&callee.expression.text==='Object'&&callee.name.text==='is'){
+        need(n.arguments.length===2)
+        return ['Object.is',...n.arguments.map(x=>lower(x,depth+1,false,true,true))]
+      }
+      need(ts.isIdentifier(callee)&&conversionCalls.has(callee.text)&&n.arguments.length===1)
       return [n.expression.text,lower(n.arguments[0],depth+1,false,true,true)]
     }
     if(ts.isTypeOfExpression(n)||ts.isPrefixUnaryExpression(n)&&n.operator===ts.SyntaxKind.ExclamationToken){
@@ -78,7 +86,7 @@ function data(value,keys){
 export function runNumeric(artifact){
   need(artifact&&!types.isProxy(artifact)&&[Object.prototype,null].includes(Object.getPrototypeOf(artifact)))
   const [version,raw]=data(artifact,['format','code'])
-  need([format,legacyFormat,conversionFormat,truthFormat].includes(version))
+  need([format,legacyFormat,conversionFormat,truthFormat,sameValueFormat].includes(version))
   const modern=version!==legacyFormat
   let nodes=0
   function admit(node,depth=0,allowText=false,allowPrimitive=false){
@@ -86,6 +94,10 @@ export function runNumeric(artifact){
     const [length,op,a,b]=data(node,node.length===2?['length','0','1']:['length','0','1','2'])
     if(op==='bigint'||op==='number'){need(length===2&&(modern&&op==='number'?decimal(a):smallDecimal(a)));return [op,a]}
     if(op==='string'){need(modern&&allowText&&length===2&&shortText(a));return [op,a]}
+    if(op==='Object.is'){
+      need(version===sameValueFormat&&depth===0&&length===3)
+      return [op,admit(a,depth+1,true,true),admit(b,depth+1,true,true)]
+    }
     if(conversionCalls.has(op)||truthOps.has(op)){
       need(version===rootFormat(op)&&depth===0&&length===2)
       return [op,admit(a,depth+1,true,true)]
@@ -123,7 +135,8 @@ export function runNumeric(artifact){
     // Only admitted primitive operands reach this fixed operator dispatch:
     // native primitive comparison preserves exact BigInt / Number ordering
     // without a lossy Number cast or evaluating any admitted source text.
-    if(op==='===')return normal(x===y)
+    if(op==='===')return normal(scalarIdentity('strict',x,y))
+    if(op==='Object.is')return normal(scalarIdentity('same',x,y))
     if(op==='==')return normal(x==y)
     if(op==='<')return normal(x<y)
     if(op==='>')return normal(x>y)

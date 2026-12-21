@@ -84,3 +84,19 @@ test('Boolean, logical not and typeof preserve scalar falseyness and type',()=>{
    assert.throws(()=>model(expr),/Outside/)
  assert.throws(()=>runNumeric({format:'portable-numeric/3',code:['Boolean',['literal',null]]}),/Outside/)
 })
+
+test('closed Object.is SameValue differs from strict equality for NaN and signed zero',()=>{
+ const rows=[
+  ['Object.is(0/0,0/0)',Object.is(0/0,0/0)],['Object.is(0,-0)',Object.is(0,-0)],
+  ['Object.is(-0,-0)',Object.is(-0,-0)],['Object.is(0,0n)',Object.is(0,0n)],
+  ['Object.is(9007199254740993n,9007199254740993n)',Object.is(9007199254740993n,9007199254740993n)],
+  ['Object.is("0",0)',Object.is("0",0)],['Object.is("abc","abc")',Object.is("abc","abc")],
+  ['Object.is(null,undefined)',Object.is(null,undefined)],['Object.is(false,false)',Object.is(false,false)],
+ ]
+ for(const [expr,value] of rows)assert.deepEqual(model(expr),normal({type:'boolean',value}),expr)
+ assert.deepEqual(model('(0/0)===(0/0)'),normal({type:'boolean',value:false}))
+ assert.deepEqual(model('0===-0'),normal({type:'boolean',value:true}))
+ assert.throws(()=>model('Object.is({}, {})'),/Outside/)
+ assert.throws(()=>model('Object.is?.(0,0)'),/Outside/)
+ assert.throws(()=>runNumeric({format:'portable-numeric/4',code:['Object.is',['number','0'],['number','0']]}),/Outside/)
+})
