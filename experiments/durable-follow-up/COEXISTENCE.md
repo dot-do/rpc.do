@@ -2230,3 +2230,7 @@ The exact `8e3839253e574f4e62cbb1f7df1e3bf93a586a9c` reader runs a receiver-regi
 ### Lexical switch-to-loop continue
 
 The exact `f7e7386e5244697234d5be29884ecd56795288d0` reader consumes the nested switch's labeled continue at the owning counted loop, advances its iteration, and skips the remainder of that iteration. The fixed native trace and terminal value match over Cap’n Web. Replayed internal target and iteration events, invalid target refusal, unchanged ordinary/labeled-break readers, and publication isolation are tested separately. No general label or loop-target coverage is implied.
+
+### Per-case loop targets
+
+The exact `3fa5601062742f0af82bfceebd07f90a0aba4255` reader gives each authored switch arm its own lexical transfer. An owner break exits without its increment; a later owner continue follows its increment and next test. Native result and trace, plus replay of internal completions, agree. The original counted-loop continue and block-label break keep their exact plans/manifests and coexist in the same wire batch. A retargeted later arm and wrong reader are refused before publication.
