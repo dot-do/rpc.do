@@ -1,7 +1,7 @@
 import { bindingProjectionMode, pendingAggregateSpec, pendingGroupSites, reducePendingAggregate } from './settled-aggregate.mjs'
 import { isScalarReaction, isTwoStageScalarChain, isBoundedScalarChain, isAdoptingScalarChain, isScalarFinalizer, isTwoSettledScalarInputs } from './promise-reaction.mjs'
 import { createSccTransitionStepper } from './reference-scc.mjs'
-import { chordGraphFormat, parallelChordGraphFormat, twoChordGraphFormat, figureEightGraphFormat, structuralSccGraphFormat, intrinsicPromiseGraphFormat, intrinsicBindGraphFormat, intrinsicBindChainGraphFormat, intrinsicBindAdoptionGraphFormat, intrinsicBindProjectionGraphFormat, intrinsicThenGraphFormat, intrinsicBranchGraphFormat, intrinsicChainGraphFormat, boundedChainGraphFormat, adoptingChainGraphFormat, adoptingOutcomeGraphFormat, intrinsicFinallyGraphFormat, intrinsicAllGraphFormat, intrinsicRaceGraphFormat, intrinsicAllSettledGraphFormat, intrinsicAnyGraphFormat, pendingRaceGraphFormat, pendingAnyGraphFormat, pendingAllGraphFormat, pendingAllSettledGraphFormat, pendingBoundedGraphFormat, pendingSequenceGraphFormat, pendingGroupsGraphFormat, pendingOverlapRejectionGraphFormat, describeLinkedModuleOverlap } from './static-esm-graph.mjs'
+import { chordGraphFormat, parallelChordGraphFormat, twoChordGraphFormat, figureEightGraphFormat, structuralSccGraphFormat, intrinsicPromiseGraphFormat, intrinsicBindGraphFormat, intrinsicBindChainGraphFormat, intrinsicBindAdoptionGraphFormat, intrinsicBindProjectionGraphFormat, intrinsicBindStatusGraphFormat, intrinsicThenGraphFormat, intrinsicBranchGraphFormat, intrinsicChainGraphFormat, boundedChainGraphFormat, adoptingChainGraphFormat, adoptingOutcomeGraphFormat, intrinsicFinallyGraphFormat, intrinsicAllGraphFormat, intrinsicRaceGraphFormat, intrinsicAllSettledGraphFormat, intrinsicAnyGraphFormat, pendingRaceGraphFormat, pendingAnyGraphFormat, pendingAllGraphFormat, pendingAllSettledGraphFormat, pendingBoundedGraphFormat, pendingSequenceGraphFormat, pendingGroupsGraphFormat, pendingOverlapRejectionGraphFormat, describeLinkedModuleOverlap } from './static-esm-graph.mjs'
 
 export const linkedPendingOverlapRejectionFormat = 'portable-linked-module-fixture-pending-groups-scc/2'
 export const linkedPendingGroupsFormat = 'portable-linked-module-fixture-pending-groups-scc/1'
@@ -22,6 +22,7 @@ export const linkedBoundedChainFormat = 'portable-linked-module-intrinsic-bounde
 export const linkedIntrinsicChainFormat = 'portable-linked-module-intrinsic-chain-scc/1'
 export const linkedIntrinsicBranchFormat = 'portable-linked-module-intrinsic-branch-scc/1'
 export const linkedIntrinsicThenFormat = 'portable-linked-module-intrinsic-then-scc/1'
+export const linkedIntrinsicBindStatusFormat = 'portable-linked-module-intrinsic-bind-projection-scc/2'
 export const linkedIntrinsicBindProjectionFormat = 'portable-linked-module-intrinsic-bind-projection-scc/1'
 export const linkedIntrinsicBindAdoptionFormat = 'portable-linked-module-intrinsic-bind-adoption-scc/1'
 export const linkedIntrinsicBindChainFormat = 'portable-linked-module-intrinsic-bind-chain-scc/1'
@@ -57,7 +58,7 @@ const ordered = (list, key) => list.every((item, i) => i === 0 || key(list[i - 1
 export function lowerLinkedModuleEnvelope(plan) {
   const modules = describeLinkedModuleOverlap(plan)
   const awaits = modules.reduce((n, m) => n + m.steps.filter(([tag]) => tag === 'pause').length, 0)
-  const format = plan.format === intrinsicBindProjectionGraphFormat ? linkedIntrinsicBindProjectionFormat : plan.format === intrinsicBindAdoptionGraphFormat ? linkedIntrinsicBindAdoptionFormat : plan.format === intrinsicBindChainGraphFormat ? linkedIntrinsicBindChainFormat : plan.format === intrinsicBindGraphFormat ? linkedIntrinsicBindFormat : plan.format === pendingOverlapRejectionGraphFormat ? linkedPendingOverlapRejectionFormat : plan.format === pendingGroupsGraphFormat ? linkedPendingGroupsFormat : plan.format === pendingSequenceGraphFormat ? linkedPendingSequenceFormat : plan.format === pendingBoundedGraphFormat ? linkedPendingBoundedFormat : plan.format === pendingAllSettledGraphFormat ? linkedPendingAllSettledFormat : plan.format === pendingAllGraphFormat ? linkedPendingAllFormat : plan.format === pendingAnyGraphFormat ? linkedPendingAnyFormat : plan.format === pendingRaceGraphFormat ? linkedPendingRaceFormat : plan.format === intrinsicAnyGraphFormat ? linkedIntrinsicAnyFormat : plan.format === intrinsicAllSettledGraphFormat ? linkedIntrinsicAllSettledFormat : plan.format === intrinsicRaceGraphFormat ? linkedIntrinsicRaceFormat : plan.format === intrinsicAllGraphFormat ? linkedIntrinsicAllFormat : plan.format === intrinsicFinallyGraphFormat ? linkedIntrinsicFinallyFormat : plan.format === adoptingOutcomeGraphFormat ? linkedAdoptingOutcomeFormat : plan.format === adoptingChainGraphFormat ? linkedAdoptingChainFormat : plan.format === boundedChainGraphFormat ? linkedBoundedChainFormat : plan.format === intrinsicChainGraphFormat ? linkedIntrinsicChainFormat : plan.format === intrinsicBranchGraphFormat ? linkedIntrinsicBranchFormat : plan.format === intrinsicThenGraphFormat ? linkedIntrinsicThenFormat : plan.format === intrinsicPromiseGraphFormat ? linkedIntrinsicPromiseFormat : plan.format === structuralSccGraphFormat
+  const format = plan.format === intrinsicBindStatusGraphFormat ? linkedIntrinsicBindStatusFormat : plan.format === intrinsicBindProjectionGraphFormat ? linkedIntrinsicBindProjectionFormat : plan.format === intrinsicBindAdoptionGraphFormat ? linkedIntrinsicBindAdoptionFormat : plan.format === intrinsicBindChainGraphFormat ? linkedIntrinsicBindChainFormat : plan.format === intrinsicBindGraphFormat ? linkedIntrinsicBindFormat : plan.format === pendingOverlapRejectionGraphFormat ? linkedPendingOverlapRejectionFormat : plan.format === pendingGroupsGraphFormat ? linkedPendingGroupsFormat : plan.format === pendingSequenceGraphFormat ? linkedPendingSequenceFormat : plan.format === pendingBoundedGraphFormat ? linkedPendingBoundedFormat : plan.format === pendingAllSettledGraphFormat ? linkedPendingAllSettledFormat : plan.format === pendingAllGraphFormat ? linkedPendingAllFormat : plan.format === pendingAnyGraphFormat ? linkedPendingAnyFormat : plan.format === pendingRaceGraphFormat ? linkedPendingRaceFormat : plan.format === intrinsicAnyGraphFormat ? linkedIntrinsicAnyFormat : plan.format === intrinsicAllSettledGraphFormat ? linkedIntrinsicAllSettledFormat : plan.format === intrinsicRaceGraphFormat ? linkedIntrinsicRaceFormat : plan.format === intrinsicAllGraphFormat ? linkedIntrinsicAllFormat : plan.format === intrinsicFinallyGraphFormat ? linkedIntrinsicFinallyFormat : plan.format === adoptingOutcomeGraphFormat ? linkedAdoptingOutcomeFormat : plan.format === adoptingChainGraphFormat ? linkedAdoptingChainFormat : plan.format === boundedChainGraphFormat ? linkedBoundedChainFormat : plan.format === intrinsicChainGraphFormat ? linkedIntrinsicChainFormat : plan.format === intrinsicBranchGraphFormat ? linkedIntrinsicBranchFormat : plan.format === intrinsicThenGraphFormat ? linkedIntrinsicThenFormat : plan.format === intrinsicPromiseGraphFormat ? linkedIntrinsicPromiseFormat : plan.format === structuralSccGraphFormat
     ? (awaits === 2 ? linkedStructuralTwoAwaitUnifiedFormat : linkedStructuralSccFormat) : plan.format === figureEightGraphFormat ? linkedFigureEightFormat : plan.format === twoChordGraphFormat ? linkedTwoChordFormat : plan.format === parallelChordGraphFormat ? linkedChordParallelFormat : plan.format !== chordGraphFormat ? linkedEnvelopeFormat :
     awaits === 2
       ? linkedChordTwoAwaitFormat : linkedChordFormat
@@ -99,7 +100,8 @@ function admit(envelope) {
   const intrinsicBind = envelope?.format === linkedIntrinsicBindFormat
   const intrinsicBindChain = envelope?.format === linkedIntrinsicBindChainFormat
   const intrinsicBindAdoption = envelope?.format === linkedIntrinsicBindAdoptionFormat
-  const intrinsicBindProjection = envelope?.format === linkedIntrinsicBindProjectionFormat
+  const intrinsicBindStatus = envelope?.format === linkedIntrinsicBindStatusFormat
+  const intrinsicBindProjection = intrinsicBindStatus || envelope?.format === linkedIntrinsicBindProjectionFormat
   const structural = intrinsicBindProjection || intrinsicBindAdoption || intrinsicBindChain || intrinsicBind || pendingGroups || pendingSequence || pendingBounded || pendingAllSettled || pendingAll || pendingAny || pendingRace || intrinsicAny || intrinsicAllSettled || intrinsicRace || intrinsicAll || intrinsicFinally || adopting || boundedChain || intrinsicChain || intrinsicBranch || intrinsicThen || intrinsicPromise || unifiedTwo || sequential || structuralTwo || envelope?.format === linkedStructuralSccFormat
   const chord = structural || figureEight || twoChords || two || envelope?.format === linkedChordFormat
   assert(shape(envelope, 'entry,format,modules') && (envelope.format === linkedEnvelopeFormat || chord) &&
@@ -311,7 +313,7 @@ function admit(envelope) {
       } else if (tag === 'promise-bind-await' || tag === 'promise-bind-chain-await' || tag === 'promise-bind-projection-await') {
         const projection = tag === 'promise-bind-projection-await'
         const scoped = projection ? intrinsicBindProjection && tuple(op, 5) &&
-          bindingProjectionMode(op[3], op[4]) : tag === 'promise-bind-chain-await' ? tuple(op, 6) &&
+          bindingProjectionMode(op[3], op[4], intrinsicBindStatus) : tag === 'promise-bind-chain-await' ? tuple(op, 6) &&
           (intrinsicBindAdoption ? isAdoptingScalarChain(op[5], true) : intrinsicBindChain && isBoundedScalarChain(op[5])) : intrinsicBind && tuple(op, 5)
         assert(scoped && own.has(src) && cells.get(src).mutable &&
           (projection || typeof op[3] === 'boolean' && Number.isInteger(op[4]) && op[4] >= 0 && op[4] <= 9999) && ++pauses === 1,
@@ -701,7 +703,7 @@ function createChordStepper(envelope, options) {
   if (options && Object.hasOwn(options, 'exportRead')) {
     assert(shape(options.exportRead, 'cell,export,module,type'), 'Invalid export read descriptor')
     descriptor = { ...options.exportRead }
-    assert(scope.has(descriptor.module) && ['number', 'boolean'].includes(descriptor.type) &&
+    assert(scope.has(descriptor.module) && (descriptor.type === 'string' ? envelope.format === linkedIntrinsicBindStatusFormat : ['number', 'boolean'].includes(descriptor.type)) &&
       modules.get(descriptor.module).m.exports.some(([n, id]) => n === descriptor.export && id === descriptor.cell),
     'Invalid chord export read provenance')
   }
@@ -709,7 +711,7 @@ function createChordStepper(envelope, options) {
   const scalar = (value) => ({ kind: typeof value, value })
   const records = [...modules].map(([id, { m }]) => ({
     id, requests: m.requests, body: m.steps.map(([tag, v, operand, increment, onRejected, chain], i) => tag === 'pause' ? ['await', v === 1] :
-      tag === 'promise-bind-projection-await' ? [tag, increment, i, Array.isArray(m.steps[i][4]) ? 'allSettled' : 'all'] :
+      tag === 'promise-bind-projection-await' ? [tag, increment, i, Array.isArray(onRejected) ? 'allSettled' : 'all'] :
       tag === 'promise-bind-chain-await' ? [tag, increment, onRejected, chain, i] :
       tag === 'promise-bind-await' ? [tag, increment, onRejected, i] :
       tag === 'promise-await' ? ['promise-await', v, operand] :
@@ -734,10 +736,13 @@ function createChordStepper(envelope, options) {
       if (tag === 'promise-bind-projection-await') {
         assert(tuple(delivered, 2), 'Invalid modeled aggregate payload')
         if (Array.isArray(projectionIndex)) {
-          const [index, field] = projectionIndex
-          const record = delivered[index]
-          assert(record?.status === (field === 'value' ? 'fulfilled' : 'rejected') &&
-            Object.hasOwn(record, field) && Number.isInteger(record[field]), 'Invalid modeled aggregate outcome')
+          const [slot, field] = projectionIndex
+          const record = delivered[slot]
+          const [, , , inputs] = modules.get(id).m.steps[index]
+          const expected = inputs[slot][0] ? 'fulfilled' : 'rejected'
+          assert(record?.status === expected && Object.hasOwn(record, field) &&
+            (field === 'status' ? record[field] === expected : Number.isInteger(record[field])),
+          'Invalid modeled aggregate outcome')
           value = record[field]
         } else {
           assert(delivered.every((n) => Number.isInteger(n)), 'Invalid modeled aggregate payload')
@@ -801,6 +806,7 @@ function createChordStepper(envelope, options) {
 // and capability identifiers; the wrapper is opt-in and has no authority.
 export const linkedChordDispatchFormat = 'portable-linked-module-chord-dispatch/1'
 const chordModes = Object.freeze({
+  [linkedIntrinsicBindStatusFormat]: Object.freeze({ family: 'closed-scc', awaits: 1, topology: 'bounded-closed-scc-intrinsic-bind-projection', reactions: 'split' }),
   [linkedIntrinsicBindProjectionFormat]: Object.freeze({ family: 'closed-scc', awaits: 1, topology: 'bounded-closed-scc-intrinsic-bind-projection', reactions: 'split' }),
   [linkedIntrinsicBindAdoptionFormat]: Object.freeze({ family: 'closed-scc', awaits: 1, topology: 'bounded-closed-scc-intrinsic-bind-adoption', reactions: 'split' }),
   [linkedIntrinsicBindChainFormat]: Object.freeze({ family: 'closed-scc', awaits: 1, topology: 'bounded-closed-scc-intrinsic-bind-chain', reactions: 'split' }),

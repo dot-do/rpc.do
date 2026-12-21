@@ -7,7 +7,7 @@ import { RpcTarget, newHttpBatchRpcResponse } from 'capnweb'
 import { RPC } from '../../src/index.ts'
 import { http } from '../../src/transports.ts'
 import { compileStaticGraph, runAsyncGraph } from './static-esm-graph.mjs'
-import { linkedEnvelopeFormat, linkedEnvelopeRingCapability, linkedEnvelopeBoundedRingCapability, linkedChordFormat, linkedChordTwoAwaitFormat, linkedChordParallelFormat, linkedTwoChordFormat, linkedFigureEightFormat, linkedStructuralSccFormat, linkedStructuralTwoAwaitFormat, linkedStructuralSequentialAwaitFormat, linkedStructuralTwoAwaitUnifiedFormat, linkedIntrinsicPromiseFormat, linkedIntrinsicBindFormat, linkedIntrinsicBindChainFormat, linkedIntrinsicBindAdoptionFormat, linkedIntrinsicBindProjectionFormat, linkedIntrinsicThenFormat, linkedIntrinsicBranchFormat, linkedIntrinsicChainFormat, linkedBoundedChainFormat, linkedAdoptingChainFormat, linkedAdoptingOutcomeFormat, linkedIntrinsicFinallyFormat, linkedIntrinsicAllFormat, linkedIntrinsicRaceFormat, linkedIntrinsicAllSettledFormat, linkedIntrinsicAnyFormat, linkedPendingRaceFormat, linkedPendingAnyFormat, linkedPendingAllFormat, linkedPendingAllSettledFormat, linkedPendingBoundedFormat, linkedPendingSequenceFormat, linkedPendingGroupsFormat, linkedPendingOverlapRejectionFormat, describeLinkedModuleCapability, runLinkedModuleDispatch, lowerLinkedModuleEnvelope,
+import { linkedEnvelopeFormat, linkedEnvelopeRingCapability, linkedEnvelopeBoundedRingCapability, linkedChordFormat, linkedChordTwoAwaitFormat, linkedChordParallelFormat, linkedTwoChordFormat, linkedFigureEightFormat, linkedStructuralSccFormat, linkedStructuralTwoAwaitFormat, linkedStructuralSequentialAwaitFormat, linkedStructuralTwoAwaitUnifiedFormat, linkedIntrinsicPromiseFormat, linkedIntrinsicBindFormat, linkedIntrinsicBindChainFormat, linkedIntrinsicBindAdoptionFormat, linkedIntrinsicBindProjectionFormat, linkedIntrinsicBindStatusFormat, linkedIntrinsicThenFormat, linkedIntrinsicBranchFormat, linkedIntrinsicChainFormat, linkedBoundedChainFormat, linkedAdoptingChainFormat, linkedAdoptingOutcomeFormat, linkedIntrinsicFinallyFormat, linkedIntrinsicAllFormat, linkedIntrinsicRaceFormat, linkedIntrinsicAllSettledFormat, linkedIntrinsicAnyFormat, linkedPendingRaceFormat, linkedPendingAnyFormat, linkedPendingAllFormat, linkedPendingAllSettledFormat, linkedPendingBoundedFormat, linkedPendingSequenceFormat, linkedPendingGroupsFormat, linkedPendingOverlapRejectionFormat, describeLinkedModuleCapability, runLinkedModuleDispatch, lowerLinkedModuleEnvelope,
   requiredLinkedEnvelopeCapability, runLinkedModuleEnvelope, createLinkedModuleStepper,
   replayLinkedModulePrefix, linkedReplayWitnessFormat } from './linked-module-envelope.mjs'
 
@@ -1575,15 +1575,16 @@ test('adopted intrinsic chains hold live binding through forwarding and late rec
 })
 
 test('literal Promise.all projection initializes or writes only at actual aggregate resume', () => {
-  for (const [fixture, value] of [['bind-all-first', 42], ['bind-all-second', 7], ['bind-all-reject', null], ['bind-settled-value', 42], ['bind-settled-reason', 7]]) {
+  for (const [fixture, value] of [['bind-all-first', 42], ['bind-all-second', 7], ['bind-all-reject', null], ['bind-settled-value', 42], ['bind-settled-reason', 7], ['bind-status-value', 'fulfilled'], ['bind-status-reason', 'rejected']]) {
     const sources = Object.fromEntries(['c', 'watch', 'sibling', 'm0', 'm1', 'm2', 'm3'].map((m) => [
       './' + m + '.js', readFileSync(new URL('./ring-esm-fixtures/' + fixture + '/' + m + '.js', import.meta.url), 'utf8'),
     ]))
+    const status = fixture.startsWith('bind-status-')
     const compile = (src) => lowerLinkedModuleEnvelope(compileStaticGraph(src, './c.js',
-      { asyncDag: 'intrinsic-bind-projection-scc', namespaces: true }))
+      { asyncDag: status ? 'intrinsic-bind-status-scc' : 'intrinsic-bind-projection-scc', namespaces: true }))
     const plan = compile(sources)
-    assert.equal(requiredLinkedEnvelopeCapability(plan), linkedIntrinsicBindProjectionFormat)
-    const port = { module: './c.js', export: 'latest', cell: './m1.js:val', type: 'number' }
+    assert.equal(requiredLinkedEnvelopeCapability(plan), status ? linkedIntrinsicBindStatusFormat : linkedIntrinsicBindProjectionFormat)
+    const port = { module: './c.js', export: 'latest', cell: './m1.js:val', type: status ? 'string' : 'number' }
     const options = { exportRead: port }, prefix = [], machine = createLinkedModuleStepper(plan, options)
     for (const key of ['start', 'aggregate-input', 'aggregate-input', 'resume', 'settle']) {
       const step = machine.step()
@@ -1593,10 +1594,10 @@ test('literal Promise.all projection initializes or writes only at actual aggreg
     }
     assert.deepEqual(prefix.slice(1,3).map(({ job }) => job.inputIndex), [0, 1])
     const target = (step) => step.after.cells.find(({ id }) => id === port.cell).contents
-    const before = (fixture === 'bind-all-first' || fixture.startsWith('bind-settled-')) ? { kind: 'uninitialized' } : { kind: 'number', value: 1 }
+    const before = (fixture === 'bind-all-first' || (fixture.startsWith('bind-settled-') || status)) ? { kind: 'uninitialized' } : { kind: 'number', value: 1 }
     for (const step of prefix.slice(0,3)) assert.deepEqual(target(step), before)
-    assert.deepEqual(target(prefix[3]), value === null ? before : { kind: 'number', value })
-    assert.deepEqual(prefix[3].job.payload, value === null ? undefined : fixture.startsWith('bind-settled-') ? [
+    assert.deepEqual(target(prefix[3]), value === null ? before : { kind: typeof value, value })
+    assert.deepEqual(prefix[3].job.payload, value === null ? undefined : (fixture.startsWith('bind-settled-') || status) ? [
       fixture.endsWith('value') ? { status: 'fulfilled', value: 42 } : { status: 'rejected', reason: 42 },
       { status: 'rejected', reason: 7 },
     ] : [42, 7])
@@ -1608,6 +1609,10 @@ test('literal Promise.all projection initializes or writes only at actual aggreg
     assert.deepEqual({ ...result, observed: trace.map(([, n]) => n), ...(output ? { latest: output.value } : {}) }, native)
     assert.deepEqual(machine.result(), runLinkedModuleEnvelope(plan, options))
     assert.throws(() => createLinkedModuleStepper({ ...plan, format: linkedIntrinsicBindFormat }), /Invalid linked intrinsic awaited binding/)
+    if (status) {
+      assert.throws(() => runLinkedModuleEnvelope(plan, { exportRead: { ...port, type: 'number' } }), /scalar type mismatch/)
+      assert.throws(() => createLinkedModuleStepper({ ...plan, format: linkedIntrinsicBindProjectionFormat }), /Invalid linked intrinsic awaited binding/)
+    }
     if (fixture.startsWith('bind-settled-')) {
       const wrong = fixture.endsWith('value') ? 'reason' : 'value'
       assert.throws(() => compile({ ...sources, './m1.js': sources['./m1.js'].replace(/\.(value|reason);/, '.' + wrong + ';') }),

@@ -1,4 +1,6 @@
 const cases = {
+  'bind-status-value': () => import('./bind-status-value/c.js'),
+  'bind-status-reason': () => import('./bind-status-reason/c.js'),
   'bind-settled-value': () => import('./bind-settled-value/c.js'),
   'bind-settled-reason': () => import('./bind-settled-reason/c.js'),
   'bind-all-reject': () => import('./bind-all-reject/c.js'),

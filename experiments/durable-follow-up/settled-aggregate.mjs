@@ -111,9 +111,10 @@ export function pendingGroupSites(steps) {
 
 // A number selects an all result. A pair selects an own, statically
 // present field on an allSettled result. Missing fields are outside this ABI.
-export function bindingProjectionMode(inputs, selector) {
-  if ([0, 1].includes(selector) && isTwoSettledScalarInputs(inputs)) return 'all'
+export function bindingProjectionMode(inputs, selector, statusOnly = false) {
+  if (!statusOnly && [0, 1].includes(selector) && isTwoSettledScalarInputs(inputs)) return 'all'
   if (!Array.isArray(selector) || selector.length !== 2 || ![0, 1].includes(selector[0]) ||
       !isTwoSettledScalarInputs(inputs, true)) return null
+  if (statusOnly) return selector[1] === 'status' ? 'allSettled' : null
   return selector[1] === (inputs[selector[0]][0] ? 'value' : 'reason') ? 'allSettled' : null
 }
