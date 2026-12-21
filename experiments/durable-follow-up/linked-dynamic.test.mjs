@@ -227,3 +227,60 @@ test('separate static importers own continuations into one deferred module evalu
     for (const { options, expected } of comparisons) assert.deepEqual(await rpc.run(plan, options), expected)
   } finally { globalThis.fetch = saved }
 })
+
+test('quiescent dynamic import cycle reports blocked, with a checked wait graph and no invented rejection', async () => {
+  const dir = new URL('./dynamic-esm-fixtures/wait-cycle/', import.meta.url)
+  const src = Object.fromEntries(['entry', 'target', 'checkpoint', 'relay', 'control'].map((name) => [
+    './' + name + '.mjs', readFileSync(new URL(name + '.mjs', dir), 'utf8'),
+  ]))
+  const compile = (source) => lowerLinkedModuleEnvelope(compileStaticGraph(source, './entry.mjs', { dynamic: 'blocked' }))
+  const plan = compile(src)
+  assert.equal(requiredLinkedEnvelopeCapability(plan), 'portable-linked-module-dynamic-wait-cycle/1')
+  const machine = createLinkedModuleStepper(plan), first = machine.step(), second = machine.step()
+  const options = undefined
+  assert.equal(first.job.kind, 'start')
+  assert.equal(first.after.blockedWaitCycle, null)
+  assert.equal(second.job.kind, 'import-start')
+  assert.equal(machine.step(), null)
+  const waitCycle = [
+    { kind: 'await-import', from: './entry.mjs', to: './target.mjs' },
+    { kind: 'static-module', from: './target.mjs', to: './relay.mjs' },
+    { kind: 'static-module', from: './relay.mjs', to: './entry.mjs' },
+  ]
+  assert.deepEqual(second.after.blockedWaitCycle, waitCycle)
+  assert.equal(second.after.modules.find(({ url }) => url === './target.mjs').status, 'waiting')
+  assert.equal(second.after.modules.find(({ url }) => url === './control.mjs').status, 'unstarted')
+  const result = { status: 'BlockedModuleCycle', trace: [['./entry.mjs', 1], ['./checkpoint.mjs', 2]], waitCycle }
+  assert.deepEqual(machine.result(), result)
+  assert.deepEqual(runLinkedModuleEnvelope(plan, options), result)
+  const replay = replayLinkedModulePrefix(plan, { format: linkedReplayWitnessFormat, envelope: plan, prefix: [first, second] })
+  assert.equal(replay.next, null)
+  assert.deepEqual(replay.result, result)
+  const forged = structuredClone(second)
+  forged.after.blockedWaitCycle.pop()
+  assert.throws(() => replayLinkedModulePrefix(plan, { format: linkedReplayWitnessFormat, envelope: plan, prefix: [first, forged] }),
+    /prefix mismatch/)
+  assert.throws(() => compile({ ...src, './relay.mjs': 'observe(3);' }), /static path back/)
+  assert.throws(() => createLinkedModuleStepper({ ...plan, format: linkedEnvelopeFormat }), /forbids static dependencies/)
+  const ordinary = { ...src, './relay.mjs': 'observe(3);' }
+  const resolvePlan = lowerLinkedModuleEnvelope(compileStaticGraph(ordinary, './entry.mjs', { dynamic: true }))
+  assert.deepEqual(runLinkedModuleEnvelope(resolvePlan).trace.map(([, value]) => value), [1, 2, 3, 8, 8])
+  const native = JSON.parse(execFileSync('node', ['--max-old-space-size=32',
+    fileURLToPath(new URL('./dynamic-esm-fixtures/native-wait-cycle.mjs', import.meta.url))],
+  { timeout: 2000, maxBuffer: 8192, env: { PATH: process.env.PATH } }))
+  assert.deepEqual(native, { outcome: 'pending', trace: [1, 2, 9] })
+  class Endpoint extends RpcTarget {
+    capabilities() { return ['portable-linked-module-dynamic-wait-cycle/1'] }
+    run(data) { return runLinkedModuleEnvelope(data) }
+  }
+  const saved = globalThis.fetch, endpoint = new Endpoint()
+  globalThis.fetch = (url, init) => {
+    assert.equal(String(url), 'https://fixture.invalid/module-wait-cycle')
+    return newHttpBatchRpcResponse(new Request(url, init), endpoint)
+  }
+  try {
+    const rpc = RPC(http('https://fixture.invalid/module-wait-cycle'))
+    assert.deepEqual(await rpc.capabilities(), ['portable-linked-module-dynamic-wait-cycle/1'])
+    assert.deepEqual(await rpc.run(plan), result)
+  } finally { globalThis.fetch = saved }
+})

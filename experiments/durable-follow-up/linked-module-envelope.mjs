@@ -4,7 +4,7 @@ import { moduleScalarType, describeModuleScalar } from './module-scalar.mjs'
 import { bindingProjectionType, bindingProjectionMode, pendingAggregateSpec, pendingGroupSites, reducePendingAggregate } from './settled-aggregate.mjs'
 import { isScalarReaction, isTwoStageScalarChain, isBoundedScalarChain, isAdoptingScalarChain, isScalarFinalizer, isTwoSettledScalarInputs } from './promise-reaction.mjs'
 import { createSccTransitionStepper } from './reference-scc.mjs'
-import { importMetaGraphFormat, dynamicBranchGraphFormat, dynamicJoinGraphFormat, dynamicCatchGraphFormat, asyncOpenDependentSccGraphFormat, asyncOpenDagSccGraphFormat, asyncOpenSiblingSccGraphFormat, asyncOpenTwoSccGraphFormat, asyncOpenSccGraphFormat, namespaceGraphFormat, chordGraphFormat, parallelChordGraphFormat, twoChordGraphFormat, figureEightGraphFormat, structuralSccGraphFormat, intrinsicPromiseGraphFormat, intrinsicBindGraphFormat, intrinsicBindNullGraphFormat, intrinsicBindChainGraphFormat, intrinsicBindAdoptionGraphFormat, intrinsicBindProjectionGraphFormat, intrinsicBindStatusGraphFormat, intrinsicThenGraphFormat, intrinsicBranchGraphFormat, intrinsicChainGraphFormat, boundedChainGraphFormat, adoptingChainGraphFormat, adoptingOutcomeGraphFormat, intrinsicFinallyGraphFormat, intrinsicAllGraphFormat, intrinsicRaceGraphFormat, intrinsicAllSettledGraphFormat, intrinsicAnyGraphFormat, pendingRaceGraphFormat, pendingAnyGraphFormat, pendingAllGraphFormat, pendingAllSettledGraphFormat, pendingBoundedGraphFormat, pendingSequenceGraphFormat, pendingGroupsGraphFormat, pendingOverlapRejectionGraphFormat, describeLinkedModuleOverlap } from './static-esm-graph.mjs'
+import { importMetaGraphFormat, dynamicBlockedGraphFormat, dynamicBranchGraphFormat, dynamicJoinGraphFormat, dynamicCatchGraphFormat, asyncOpenDependentSccGraphFormat, asyncOpenDagSccGraphFormat, asyncOpenSiblingSccGraphFormat, asyncOpenTwoSccGraphFormat, asyncOpenSccGraphFormat, namespaceGraphFormat, chordGraphFormat, parallelChordGraphFormat, twoChordGraphFormat, figureEightGraphFormat, structuralSccGraphFormat, intrinsicPromiseGraphFormat, intrinsicBindGraphFormat, intrinsicBindNullGraphFormat, intrinsicBindChainGraphFormat, intrinsicBindAdoptionGraphFormat, intrinsicBindProjectionGraphFormat, intrinsicBindStatusGraphFormat, intrinsicThenGraphFormat, intrinsicBranchGraphFormat, intrinsicChainGraphFormat, boundedChainGraphFormat, adoptingChainGraphFormat, adoptingOutcomeGraphFormat, intrinsicFinallyGraphFormat, intrinsicAllGraphFormat, intrinsicRaceGraphFormat, intrinsicAllSettledGraphFormat, intrinsicAnyGraphFormat, pendingRaceGraphFormat, pendingAnyGraphFormat, pendingAllGraphFormat, pendingAllSettledGraphFormat, pendingBoundedGraphFormat, pendingSequenceGraphFormat, pendingGroupsGraphFormat, pendingOverlapRejectionGraphFormat, describeLinkedModuleOverlap } from './static-esm-graph.mjs'
 
 export const linkedPendingOverlapRejectionFormat = 'portable-linked-module-fixture-pending-groups-scc/2'
 export const linkedPendingGroupsFormat = 'portable-linked-module-fixture-pending-groups-scc/1'
@@ -49,6 +49,7 @@ export const linkedAsyncOpenFormat = 'portable-linked-module-one-await-open-scc/
 export const linkedJsonHostFormat = 'portable-linked-module-json-attributes/1'
 export const linkedJsonPolicy = 'closed-json-fixture-bundle/1'
 export const linkedImportMetaFormat = 'portable-linked-module-logical-import-meta/1'
+export const linkedDynamicBlockedFormat = 'portable-linked-module-dynamic-wait-cycle/1'
 export const linkedDynamicBranchFormat = 'portable-linked-module-two-importers/1'
 export const linkedDynamicJoinFormat = 'portable-linked-module-joined-import/1'
 export const linkedDynamicCatchFormat = 'portable-linked-module-caught-import/1'
@@ -87,7 +88,7 @@ export function lowerLinkedModuleEnvelope(plan, { syncOpen = false } = {}) {
   }
   const modules = describeLinkedModuleOverlap(plan, { syncOpen })
   const awaits = modules.reduce((n, m) => n + m.steps.filter(([tag]) => tag === 'pause').length, 0)
-  const format = plan.format === importMetaGraphFormat ? linkedImportMetaFormat : plan.format === dynamicBranchGraphFormat ? linkedDynamicBranchFormat : plan.format === dynamicJoinGraphFormat ? linkedDynamicJoinFormat : plan.format === dynamicCatchGraphFormat ? linkedDynamicCatchFormat : plan.format === asyncOpenDependentSccGraphFormat ? linkedAsyncOpenDependentFormat : plan.format === asyncOpenDagSccGraphFormat ? linkedAsyncOpenDagFormat : plan.format === asyncOpenSiblingSccGraphFormat ? linkedAsyncOpenSiblingFormat : plan.format === asyncOpenTwoSccGraphFormat ? linkedAsyncOpenTwoFormat : plan.format === asyncOpenSccGraphFormat ? linkedAsyncOpenFormat : plan.format === namespaceGraphFormat ? linkedSyncOpenFormat : plan.format === intrinsicBindStatusGraphFormat ? linkedIntrinsicBindStatusFormat : plan.format === intrinsicBindProjectionGraphFormat ? linkedIntrinsicBindProjectionFormat : plan.format === intrinsicBindAdoptionGraphFormat ? linkedIntrinsicBindAdoptionFormat : plan.format === intrinsicBindChainGraphFormat ? linkedIntrinsicBindChainFormat : plan.format === intrinsicBindNullGraphFormat ? linkedIntrinsicBindNullFormat : plan.format === intrinsicBindGraphFormat ? linkedIntrinsicBindFormat : plan.format === pendingOverlapRejectionGraphFormat ? linkedPendingOverlapRejectionFormat : plan.format === pendingGroupsGraphFormat ? linkedPendingGroupsFormat : plan.format === pendingSequenceGraphFormat ? linkedPendingSequenceFormat : plan.format === pendingBoundedGraphFormat ? linkedPendingBoundedFormat : plan.format === pendingAllSettledGraphFormat ? linkedPendingAllSettledFormat : plan.format === pendingAllGraphFormat ? linkedPendingAllFormat : plan.format === pendingAnyGraphFormat ? linkedPendingAnyFormat : plan.format === pendingRaceGraphFormat ? linkedPendingRaceFormat : plan.format === intrinsicAnyGraphFormat ? linkedIntrinsicAnyFormat : plan.format === intrinsicAllSettledGraphFormat ? linkedIntrinsicAllSettledFormat : plan.format === intrinsicRaceGraphFormat ? linkedIntrinsicRaceFormat : plan.format === intrinsicAllGraphFormat ? linkedIntrinsicAllFormat : plan.format === intrinsicFinallyGraphFormat ? linkedIntrinsicFinallyFormat : plan.format === adoptingOutcomeGraphFormat ? linkedAdoptingOutcomeFormat : plan.format === adoptingChainGraphFormat ? linkedAdoptingChainFormat : plan.format === boundedChainGraphFormat ? linkedBoundedChainFormat : plan.format === intrinsicChainGraphFormat ? linkedIntrinsicChainFormat : plan.format === intrinsicBranchGraphFormat ? linkedIntrinsicBranchFormat : plan.format === intrinsicThenGraphFormat ? linkedIntrinsicThenFormat : plan.format === intrinsicPromiseGraphFormat ? linkedIntrinsicPromiseFormat : plan.format === structuralSccGraphFormat
+  const format = plan.format === dynamicBlockedGraphFormat ? linkedDynamicBlockedFormat : plan.format === importMetaGraphFormat ? linkedImportMetaFormat : plan.format === dynamicBranchGraphFormat ? linkedDynamicBranchFormat : plan.format === dynamicJoinGraphFormat ? linkedDynamicJoinFormat : plan.format === dynamicCatchGraphFormat ? linkedDynamicCatchFormat : plan.format === asyncOpenDependentSccGraphFormat ? linkedAsyncOpenDependentFormat : plan.format === asyncOpenDagSccGraphFormat ? linkedAsyncOpenDagFormat : plan.format === asyncOpenSiblingSccGraphFormat ? linkedAsyncOpenSiblingFormat : plan.format === asyncOpenTwoSccGraphFormat ? linkedAsyncOpenTwoFormat : plan.format === asyncOpenSccGraphFormat ? linkedAsyncOpenFormat : plan.format === namespaceGraphFormat ? linkedSyncOpenFormat : plan.format === intrinsicBindStatusGraphFormat ? linkedIntrinsicBindStatusFormat : plan.format === intrinsicBindProjectionGraphFormat ? linkedIntrinsicBindProjectionFormat : plan.format === intrinsicBindAdoptionGraphFormat ? linkedIntrinsicBindAdoptionFormat : plan.format === intrinsicBindChainGraphFormat ? linkedIntrinsicBindChainFormat : plan.format === intrinsicBindNullGraphFormat ? linkedIntrinsicBindNullFormat : plan.format === intrinsicBindGraphFormat ? linkedIntrinsicBindFormat : plan.format === pendingOverlapRejectionGraphFormat ? linkedPendingOverlapRejectionFormat : plan.format === pendingGroupsGraphFormat ? linkedPendingGroupsFormat : plan.format === pendingSequenceGraphFormat ? linkedPendingSequenceFormat : plan.format === pendingBoundedGraphFormat ? linkedPendingBoundedFormat : plan.format === pendingAllSettledGraphFormat ? linkedPendingAllSettledFormat : plan.format === pendingAllGraphFormat ? linkedPendingAllFormat : plan.format === pendingAnyGraphFormat ? linkedPendingAnyFormat : plan.format === pendingRaceGraphFormat ? linkedPendingRaceFormat : plan.format === intrinsicAnyGraphFormat ? linkedIntrinsicAnyFormat : plan.format === intrinsicAllSettledGraphFormat ? linkedIntrinsicAllSettledFormat : plan.format === intrinsicRaceGraphFormat ? linkedIntrinsicRaceFormat : plan.format === intrinsicAllGraphFormat ? linkedIntrinsicAllFormat : plan.format === intrinsicFinallyGraphFormat ? linkedIntrinsicFinallyFormat : plan.format === adoptingOutcomeGraphFormat ? linkedAdoptingOutcomeFormat : plan.format === adoptingChainGraphFormat ? linkedAdoptingChainFormat : plan.format === boundedChainGraphFormat ? linkedBoundedChainFormat : plan.format === intrinsicChainGraphFormat ? linkedIntrinsicChainFormat : plan.format === intrinsicBranchGraphFormat ? linkedIntrinsicBranchFormat : plan.format === intrinsicThenGraphFormat ? linkedIntrinsicThenFormat : plan.format === intrinsicPromiseGraphFormat ? linkedIntrinsicPromiseFormat : plan.format === structuralSccGraphFormat
     ? (awaits === 2 ? linkedStructuralTwoAwaitUnifiedFormat : linkedStructuralSccFormat) : plan.format === figureEightGraphFormat ? linkedFigureEightFormat : plan.format === twoChordGraphFormat ? linkedTwoChordFormat : plan.format === parallelChordGraphFormat ? linkedChordParallelFormat : plan.format !== chordGraphFormat ? linkedEnvelopeFormat :
     awaits === 2
       ? linkedChordTwoAwaitFormat : linkedChordFormat
@@ -99,6 +100,7 @@ export function lowerLinkedModuleEnvelope(plan, { syncOpen = false } = {}) {
 function admit(envelope) {
   const jsonHostProfile = envelope?.format === linkedJsonHostFormat
   const logicalMeta = envelope?.format === linkedImportMetaFormat
+  const dynamicBlocked = envelope?.format === linkedDynamicBlockedFormat
   const branchImports = envelope?.format === linkedDynamicBranchFormat
   const joinedImport = envelope?.format === linkedDynamicJoinFormat
   const caughtImport = envelope?.format === linkedDynamicCatchFormat
@@ -147,7 +149,7 @@ function admit(envelope) {
   const structural = intrinsicBindProjection || intrinsicBindAdoption || intrinsicBindChain || intrinsicBind || pendingGroups || pendingSequence || pendingBounded || pendingAllSettled || pendingAll || pendingAny || pendingRace || intrinsicAny || intrinsicAllSettled || intrinsicRace || intrinsicAll || intrinsicFinally || adopting || boundedChain || intrinsicChain || intrinsicBranch || intrinsicThen || intrinsicPromise || unifiedTwo || sequential || structuralTwo || envelope?.format === linkedStructuralSccFormat
   const chord = asyncOpen || structural || figureEight || twoChords || two || envelope?.format === linkedChordFormat
   assert(shape(envelope, jsonHostProfile ? 'entry,format,host,modules' : 'entry,format,modules') &&
-    (jsonHostProfile || envelope.format === linkedEnvelopeFormat || chord || syncOpen || caughtImport || joinedImport || branchImports || logicalMeta) &&
+    (jsonHostProfile || envelope.format === linkedEnvelopeFormat || chord || syncOpen || caughtImport || joinedImport || branchImports || logicalMeta || dynamicBlocked) &&
     moduleId(envelope.entry) && bounded(envelope.modules, 16) && envelope.modules.length, 'Invalid linked envelope')
   let jsonHost
   if (jsonHostProfile) {
@@ -573,13 +575,19 @@ function admit(envelope) {
   if (joinedImport) assert(joinTarget && imports === 2 && pauses === 1 && pausedModules.has(joinTarget),
     'Joined imports require one owned modeled await in the bundle target')
   if (caughtImport) assert(imports >= 2 && pauses === 0, 'Caught import requires at least two synchronous bundle loads')
+  if (dynamicBlocked) {
+    const [target] = deferredTargets
+    assert(!root && imports === 1 && deferredTargets.size === 1 && pauses === 0 &&
+      !lineage(envelope.entry).has(target) && lineage(target).has(envelope.entry),
+    'Expected one awaited known bundle target with a static path back to the importer')
+  }
   if (imports) {
     assert(pauses <= 1, 'Deferred bundle imports admit at most one modeled await')
     for (const url of pausedModules) {
       assert(!lineage(envelope.entry).has(url) && [...deferredTargets].some((target) => lineage(target).has(url)),
         'Modeled await must be in a deferred target dependency graph')
     }
-    for (const { m } of modules.values()) {
+    if (!dynamicBlocked) for (const { m } of modules.values()) {
       assert(!m.requests.includes(envelope.entry), 'Deferred profile forbids static dependencies on entry')
     }
   }
@@ -592,7 +600,7 @@ export function requiredLinkedEnvelopeCapability(envelope) {
 }
 
 function capabilityFor(format, { imports, pauses, sccSize }) {
-  if (format === linkedJsonHostFormat || format === linkedImportMetaFormat || format === linkedDynamicBranchFormat || format === linkedDynamicJoinFormat || format === linkedDynamicCatchFormat || format === linkedSyncOpenFormat || Object.hasOwn(chordModes, format)) return format
+  if (format === linkedDynamicBlockedFormat || format === linkedJsonHostFormat || format === linkedImportMetaFormat || format === linkedDynamicBranchFormat || format === linkedDynamicJoinFormat || format === linkedDynamicCatchFormat || format === linkedSyncOpenFormat || Object.hasOwn(chordModes, format)) return format
   if (sccSize >= 4) return linkedEnvelopeBoundedRingCapability
   if (sccSize === 3) return linkedEnvelopeRingCapability
   if (sccSize === 2) return linkedEnvelopePairedCapability
@@ -699,7 +707,10 @@ export function createLinkedModuleStepper(envelope, options = undefined) {
             return
           }
           waitingImport = { url, alias: dest, target: src, ...(tag === 'deferred-import-catch' ? { catches: true } : {}) }
-          if (modules.has(src)) start(src)
+          if (modules.has(src)) {
+            if (envelope.format === linkedDynamicBlockedFormat) enqueue({ kind: 'import-start', url: src })
+            else start(src)
+          }
           return
         } else if (tag === 'observe') {
           const value = evalOperand(url, dest)
@@ -765,6 +776,23 @@ export function createLinkedModuleStepper(envelope, options = undefined) {
       waitingImport = undefined
     }
   }
+  function blockedWaitCycle() {
+    if (envelope.format !== linkedDynamicBlockedFormat || pending.length ||
+      !waitingImport || states.get(entry).phase !== 'import-wait') return null
+    const seen = new Set(), target = waitingImport.target
+    function waitPath(url) {
+      if (url === entry) return []
+      if (seen.has(url) || states.get(url).phase !== 'waiting') return null
+      seen.add(url)
+      for (const dep of scheduled.get(url)) {
+        const path = waitPath(dep)
+        if (path) return [{ kind: 'static-module', from: url, to: dep }, ...path]
+      }
+      return null
+    }
+    const path = waitPath(target)
+    return path && [{ kind: 'await-import', from: entry, to: target }, ...path]
+  }
   function snapshot() {
     return {
       format: linkedEvaluationRecordFormat,
@@ -785,6 +813,7 @@ export function createLinkedModuleStepper(envelope, options = undefined) {
       } : {}),
       waiting: [...waits.values()],
       importContinuation: waitingImport ? { ...waitingImport } : null,
+      ...(envelope.format === linkedDynamicBlockedFormat ? { blockedWaitCycle: blockedWaitCycle() } : {}),
       ...(joinTarget ? {
         joinedImports: join ? structuredClone(join) : null,
         ...(branchMode ? { importerContinuations: [...branchContinuations.values()].map((record) => ({ ...record })) } : {}),
@@ -855,6 +884,11 @@ export function createLinkedModuleStepper(envelope, options = undefined) {
   function result() {
     assert(!pending.length && stepIndex > 0, 'Linked evaluation still has queued jobs')
     const { phase } = states.get(entry)
+    if (phase === 'import-wait' && envelope.format === linkedDynamicBlockedFormat) {
+      const waitCycle = blockedWaitCycle()
+      assert(waitCycle, 'No mechanically witnessed blocked module cycle')
+      return { status: 'BlockedModuleCycle', trace: trace.map((row) => [...row]), waitCycle }
+    }
     assert(phase === 'ok' || phase === 'FixtureRejection' || phase === 'ReferenceError' || phase === 'ModuleNotFound', 'Incomplete linked evaluation')
     const result = { status: phase, trace: trace.map((row) => [...row]) }
     if (phase !== 'ok' || !exportRead) return result
@@ -1154,8 +1188,8 @@ export function describeLinkedModuleCapability(envelope) {
     format: linkedModuleDispatchFormat,
     capability,
     ...(capability === linkedJsonHostFormat ? { hostPolicy: linkedJsonPolicy } : {}),
-    family: capability === linkedJsonHostFormat ? 'static-with-module-provider' : capability === linkedSyncOpenFormat ? 'sync-open-scc' : mode ? (mode.family ?? 'chord-scc') : sccSize ? 'closed-ring-scc' : imports ? 'bundle-import' : 'static-dag',
-    topology: capability === linkedSyncOpenFormat ? 'bounded-open-sync-scc' : mode ? chordTopology : sccSize ? 'closed-directed-ring' : imports ? 'deferred-bundle' : 'acyclic-static',
+    family: capability === linkedDynamicBlockedFormat ? 'dynamic-wait-cycle' : capability === linkedJsonHostFormat ? 'static-with-module-provider' : capability === linkedSyncOpenFormat ? 'sync-open-scc' : mode ? (mode.family ?? 'chord-scc') : sccSize ? 'closed-ring-scc' : imports ? 'bundle-import' : 'static-dag',
+    topology: capability === linkedDynamicBlockedFormat ? 'static-return-path-to-awaiting-importer' : capability === linkedSyncOpenFormat ? 'bounded-open-sync-scc' : mode ? chordTopology : sccSize ? 'closed-directed-ring' : imports ? 'deferred-bundle' : 'acyclic-static',
     reactions: mode?.reactions ?? (imports || pauses > 1 ? 'queued' : pauses ? 'single' : 'none'),
     awaits: pauses,
     deferredImports: imports,
