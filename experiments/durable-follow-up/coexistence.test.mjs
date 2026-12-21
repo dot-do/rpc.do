@@ -20970,3 +20970,93 @@ test('condensed intrinsic pair chooses DFS root from authored requests over mixe
     assert.deepEqual(published,['tailsuccess','rootsuccess','diamond'])
   }finally{globalThis.fetch=saved}
 })
+
+test('owned record wire preserves exact checked enum emission and a separate handwritten initializer',async()=>{
+  const {compileStaticGraph:compile}=await load('owned-record-wire/static-esm-graph.mjs')
+  const reader=await load('owned-record-wire/linked-module-envelope.mjs')
+  const {emitTypeScriptModuleArtifact:emit,explicitEmitProfile}=await load('owned-record-wire/portable-ts.mjs')
+  const entry='./entry.mjs',state='./state.mjs',dir='owned-record-wire/lexical-callable-fixtures/owned-record'
+  const read=(path,names)=>Object.fromEntries(names.map(name=>[name,readFileSync(resolve(root,path,name),'utf8')]))
+  const raw=read(dir+'/typed',['./entry.mts','./state.mts'])
+  const checked=emit(raw,{emitProfile:explicitEmitProfile})
+  assert.equal(checked.checkerGraph.compiler,'typescript@5.9.3')
+  assert.equal(checked.checkerGraph.emitProfile,'ts-5.9.3-program-emit/1')
+  assert.equal(checked.moduleArtifact.entry,entry)
+  const expected=read(dir+'/emitted',[entry,state])
+  assert.deepEqual(checked.moduleArtifact.javascript,expected)
+  const port={exportRead:{module:entry,export:'latest',cell:entry+':latest',type:'number'}}
+  const make=(source,opts={ownedRecords:true})=>reader.lowerLinkedModuleEnvelope(compile(source,entry,opts))
+  const asRequest=envelope=>({envelope,descriptor:reader.describeLinkedModuleCapability(envelope)})
+  const handwritten=read(dir+'/handwritten',[entry,state])
+  const variants=[
+    ['enum',checked.moduleArtifact.javascript,'Tier',[['Base',7],['7','Base'],['Ready',8],['8','Ready']]],
+    ['handwritten',handwritten,'rack',[['row',2],['2','spare'],['row',7]]],
+  ]
+  const {execFileSync}=await import('node:child_process')
+  const native=name=>JSON.parse(execFileSync('node',['--max-old-space-size=32',resolve(root,dir,'native',name+'.mjs')],
+    {timeout:2000,maxBuffer:8192,env:{PATH:process.env.PATH}}))
+  const routes=new Map(variants.map(([name,source,binding,writes])=>{
+    const request=asRequest(make(source))
+    assert.equal(request.descriptor.capability,reader.linkedOwnedRecordFormat)
+    const machine=reader.createLinkedModuleStepper(request.envelope,port),records=[]
+    assert.equal(machine.snapshot().cells.find(cell=>cell.id===state+':'+binding).contents.kind,name==='enum'?'undefined':'uninitialized')
+    for(let step;(step=machine.step());)records.push(step)
+    const result=machine.result(),writesActual=records.flatMap(record=>record.signals.filter(signal=>signal.kind==='owned-record-write'))
+    assert.deepEqual(writesActual.map(signal=>[signal.key,signal.value.value]),writes)
+    assert(writesActual.every(signal=>signal.module===state&&signal.cell===state+':'+binding))
+    assert(result.trace.every(([,value])=>['string','number'].includes(typeof value)))
+    assert.equal(typeof result.output.value,'number')
+    assert.deepEqual({observed:result.trace.map(([,value])=>value),latest:result.output.value},native(name))
+    const witness={format:reader.linkedReplayWitnessFormat,envelope:request.envelope,prefix:copy(records)}
+    assert.deepEqual(reader.replayLinkedModulePrefix(request.envelope,witness,port).result,result)
+    assert.throws(()=>reader.createLinkedModuleStepper(request.envelope,{exportRead:{module:state,export:binding,
+      cell:state+':'+binding,type:'number'}}),/Export read cell provenance mismatch|Invalid export read descriptor/)
+    return [name,{request,result}]
+  }))
+  assert.deepEqual(routes.get('enum').result.trace.map(([,value])=>value),[3,8,'Ready',9])
+  assert.deepEqual(routes.get('handwritten').result.trace.map(([,value])=>value),[2,'spare',7])
+  const invalidSource={...handwritten,[entry]:handwritten[entry].replace('export const latest = rack.row','export const latest = rack.missing')}
+  const invalid=asRequest(make(invalidSource))
+  assert.throws(()=>reader.runLinkedModuleDispatch(invalid,port),/Export read scalar type mismatch/)
+  routes.set('invalid',{request:invalid})
+  const earlier=read('intrinsic-condensation-wire/lexical-callable-fixtures/intrinsic-condensation/rootsuccess',[entry,'./left.mjs','./right.mjs','./external.mjs'])
+  const earlierOpts={asyncDag:'intrinsic-condensation',namespaces:true}
+  const oldCompiler=await load('intrinsic-condensation-wire/static-esm-graph.mjs')
+  const oldReader=await load('intrinsic-condensation-wire/linked-module-envelope.mjs')
+  const prior=oldReader.lowerLinkedModuleEnvelope(oldCompiler.compileStaticGraph(earlier,entry,earlierOpts)),now=make(earlier,earlierOpts)
+  assert.equal(JSON.stringify(now),JSON.stringify(prior))
+  routes.set('scc',{request:asRequest(now),result:oldReader.runLinkedModuleEnvelope(prior,port)})
+  const forged=copy(routes.get('enum').request.envelope)
+  forged.modules.find(module=>module.url===state).steps.find(op=>op[0]==='owned-record-iife')[3][0][1]=['number',-1]
+  assert.throws(()=>reader.createLinkedModuleStepper(forged),/Invalid linked owned lexical record call/)
+  const published=[]
+  class Endpoint extends RpcTarget{
+    run(name,request,options,...extra){
+      const lane=routes.get(name)
+      assert.equal(extra.length,0,'no sender checker graph or owned heap')
+      assert(lane,'unknown owned-record route')
+      assert.deepEqual(request,lane.request,'wrong registered owned-record artifact')
+      assert.deepEqual(options,port,'no raw record projection')
+      const result=reader.runLinkedModuleDispatch(request,options)
+      if(result.output)published.push(name)
+      return result
+    }
+  }
+  const saved=globalThis.fetch,endpoint=new Endpoint();let requests=0
+  globalThis.fetch=(url,init)=>{requests++;return newHttpBatchRpcResponse(new Request(url,init),endpoint)}
+  try{
+    const rpc=RPC(http('https://fixture.invalid/owned-record-mixed'))
+    const enumRequest=routes.get('enum').request,handRequest=routes.get('handwritten').request
+    const names=['enum','handwritten','scc'],jobs=names.map(name=>rpc.run(name,routes.get(name).request,port))
+    const rejected=[
+      assert.rejects(async()=>rpc.run('enum',handRequest,port),/wrong registered owned-record artifact/),
+      assert.rejects(async()=>rpc.run('enum',{...enumRequest,envelope:forged},port),/wrong registered owned-record artifact/),
+      assert.rejects(async()=>rpc.run('enum',enumRequest,{exportRead:{module:state,export:'Tier',type:'number',cell:state+':Tier'}}),/no raw record projection/),
+      assert.rejects(async()=>rpc.run('enum',enumRequest,port,checked.checkerGraph),/no sender checker graph/),
+      assert.rejects(async()=>rpc.run('invalid',invalid,port),/Export read scalar type mismatch/)]
+    const [results]=await Promise.all([Promise.all(jobs),Promise.all(rejected)])
+    assert.equal(requests,1)
+    assert.deepEqual(copy(results),names.map(name=>routes.get(name).result))
+    assert.deepEqual(published,names)
+  }finally{globalThis.fetch=saved}
+})
