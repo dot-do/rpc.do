@@ -1727,3 +1727,17 @@ rpc	a662ecb5de1c62fa94d4055b2cb75fdd97ecbf7a	experiments/durable-follow-up/porta
 rpc	a662ecb5de1c62fa94d4055b2cb75fdd97ecbf7a	experiments/durable-follow-up/portable-operators.mjs	default-spread-wire/portable-operators.mjs
 rpc	b10da6b9fb4220e66d030ce5504a8a0e5cf8333d	experiments/durable-follow-up/portable-ts.mjs	default-spread-wire/portable-ts.mjs
 rpc	b10da6b9fb4220e66d030ce5504a8a0e5cf8333d	experiments/durable-follow-up/portable-esm.mjs	default-spread-wire/portable-esm.mjs
+rpc	d688d758cbbef656b7854e9f61d3181465d7ee52	experiments/durable-follow-up/import-meta.mjs	local-call-wire/import-meta.mjs
+rpc	d688d758cbbef656b7854e9f61d3181465d7ee52	experiments/durable-follow-up/json-import.mjs	local-call-wire/json-import.mjs
+rpc	d688d758cbbef656b7854e9f61d3181465d7ee52	experiments/durable-follow-up/static-esm-graph.mjs	local-call-wire/static-esm-graph.mjs
+rpc	d688d758cbbef656b7854e9f61d3181465d7ee52	experiments/durable-follow-up/linked-module-envelope.mjs	local-call-wire/linked-module-envelope.mjs
+rpc	d688d758cbbef656b7854e9f61d3181465d7ee52	experiments/durable-follow-up/linked-source-manifest.mjs	local-call-wire/linked-source-manifest.mjs
+rpc	d688d758cbbef656b7854e9f61d3181465d7ee52	experiments/durable-follow-up/module-scalar.mjs	local-call-wire/module-scalar.mjs
+rpc	d688d758cbbef656b7854e9f61d3181465d7ee52	experiments/durable-follow-up/promise-reaction.mjs	local-call-wire/promise-reaction.mjs
+rpc	d688d758cbbef656b7854e9f61d3181465d7ee52	experiments/durable-follow-up/settled-aggregate.mjs	local-call-wire/settled-aggregate.mjs
+rpc	d688d758cbbef656b7854e9f61d3181465d7ee52	experiments/durable-follow-up/reference-scc.mjs	local-call-wire/reference-scc.mjs
+rpc	d688d758cbbef656b7854e9f61d3181465d7ee52	experiments/durable-follow-up/closure-transition.mjs	local-call-wire/closure-transition.mjs
+rpc	d688d758cbbef656b7854e9f61d3181465d7ee52	experiments/durable-follow-up/bounded-recursion.mjs	local-call-wire/bounded-recursion.mjs
+rpc	d688d758cbbef656b7854e9f61d3181465d7ee52	experiments/durable-follow-up/lexical-callable-fixtures/local-call/entry.mjs	local-call-wire/lexical-callable-fixtures/local-call/entry.mjs
+rpc	d688d758cbbef656b7854e9f61d3181465d7ee52	experiments/durable-follow-up/lexical-callable-fixtures/local-call/side.mjs	local-call-wire/lexical-callable-fixtures/local-call/side.mjs
+rpc	d688d758cbbef656b7854e9f61d3181465d7ee52	experiments/durable-follow-up/lexical-callable-fixtures/local-call/native.mjs	local-call-wire/lexical-callable-fixtures/local-call/native.mjs

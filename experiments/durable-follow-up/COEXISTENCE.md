@@ -1739,3 +1739,14 @@ before the parameter is overwritten. Neither that overwrite nor a changed
 write value modifies the original argument slots. Legacy owned spread and
 Array.values results are identical in the same batch. No raw arguments
 object, cursor, callable, or array identity crosses the wire.
+
+### Single initialization of lexical call bindings
+
+Pin `d688d758cbbef656b7854e9f61d3181465d7ee52`. In three ordinary
+invocations the local initializer calls once despite two uses in the
+next initializer, and both local values feed the return. Internal
+initialization events are verified receiver-side; only scalar traces and
+output cross the wire. A separately authored local-variable rename has
+identical native behavior but is accepted only in its own registration.
+Self/forward reads fail admission. Prior expression, conditional, and
+ordinary artifacts and source maps remain byte-identical in the mixed batch.
