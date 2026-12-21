@@ -5490,3 +5490,108 @@ test('owned async namespace exposes typed publication only after successful prod
     }
   }finally{globalThis.fetch=saved}
 })
+
+test('owned for-await requests gate serial next, body and awaited close on local wire',async()=>{
+  const {lowerForAwait:lower,replayForAwait:replay}=await load('for-await-wire/current.mjs')
+  const {replayForAwait:legacyReplay}=await load('for-await-wire/prior.mjs')
+  const {emitTypeScriptModuleArtifact}=await load('for-await-wire/portable-ts.mjs')
+  const typed=`
+    import type { Count } from "./types.js";
+    declare function fixture(): AsyncIterable<Count>;
+    declare function pause(item: Count): Promise<Count>;
+    export async function run(): Promise<Count> {
+      let sum: Count = 0;
+      for await (const item of fixture()) {
+        const reply: Count = await pause(item);
+        if (reply === 0) break;
+        sum = sum + reply;
+      }
+      return sum;
+    }`
+  const {entry,javascript}=emitTypeScriptModuleArtifact({'./state.ts':'export {};',
+    './types.ts':'export type Count = number;','./entry.ts':typed}).moduleArtifact
+  const plan=lower(javascript[entry])
+  const reader='portable-owned-for-await/2',prior='portable-owned-for-await/1'
+  const fixture=new Map([
+    ['break',[[null,0,null],reader]],['close',[[null,0,'close error'],reader]],
+    ['body',[[null,'body error','close error'],reader]],['next',[['next error'],reader]],
+    ['old',[[null,5,null,8,null],prior]],
+  ])
+  const owners=new Map(),completed=[]
+  let requests=0
+  const grant=(owner,state)=>state.request?{...state.request,owner}:null
+  class Endpoint extends RpcTarget{
+    open(owner,profile,artifact){
+      const binding=fixture.get(owner)
+      assert(binding&&binding[1]===profile&&!owners.has(owner),'wrong iterator owner or reader')
+      assert.deepEqual(artifact,plan,'wrong iterator artifact')
+      const replayBound=profile===prior?legacyReplay:replay
+      const state=replayBound(plan,[])
+      owners.set(owner,{journal:[],state,replayBound})
+      return {grant:grant(owner,state),trace:state.trace}
+    }
+    deliver(owner,presented,...extras){
+      assert.equal(extras.length,0,'no caller reply or replay journal')
+      const active=owners.get(owner)
+      assert(active?.state.request,'no owned iterator request pending')
+      assert.deepEqual(presented,grant(owner,active.state),'wrong iterator operation receipt')
+      const [answers]=fixture.get(owner)
+      const id=active.state.request.id
+      assert(id<answers.length,'no owned reply for request')
+      const answer=answers[id]
+      const row=typeof answer==='string'?{id,reject:answer}:{id,value:answer}
+      const journal=[...active.journal,row]
+      const state=active.replayBound(plan,journal)
+      active.journal=journal;active.state=state
+      if(state.request)return {grant:grant(owner,state),trace:state.trace}
+      const {request,...outcome}=state
+      completed.push([owner,outcome])
+      return {grant:null,outcome}
+    }
+  }
+  const native=async(answers)=>{
+    let cursor=0
+    const trace=[]
+    const pick=()=>{assert(cursor<answers.length);const v=answers[cursor++];if(typeof v==='string')throw v;return v}
+    let n=0
+    const create=()=>({[Symbol.asyncIterator](){return this},async next(){trace.push('next');pick();return n<2?{value:++n,done:false}:{done:true}},
+      async return(){trace.push('close');pick();return {done:true}}})
+    const pause=async(item)=>{trace.push(['body',item]);return pick()}
+    try{
+      let total=0
+      for await(const item of create()){const value=await pause(item);if(value===0)break;total+=value}
+      assert.equal(cursor,answers.length)
+      return {result:total,trace}
+    }catch(error){assert.equal(cursor,answers.length);return {result:null,error,trace}}
+  }
+  const saved=globalThis.fetch,endpoint=new Endpoint()
+  globalThis.fetch=(url,init)=>{requests++;return newHttpBatchRpcResponse(new Request(url,init),endpoint)}
+  try{
+    const rpc=RPC(http('https://fixture.invalid/owned-for-await'))
+    await assert.rejects(async()=>rpc.open('break',prior,plan),/wrong iterator owner or reader/)
+    const before=requests
+    const names=[...fixture.keys()]
+    const initial=await Promise.all(names.map((owner)=>rpc.open(owner,fixture.get(owner)[1],plan)))
+    assert.equal(requests-before,1)
+    assert(initial.every(({grant,trace})=>grant.kind==='next'&&trace.length===1))
+    await assert.rejects(async()=>rpc.deliver('break',initial[1].grant),/wrong iterator operation receipt/)
+    await assert.rejects(async()=>rpc.deliver('break',{...initial[0].grant,kind:'close'}),/wrong iterator operation receipt/)
+    await assert.rejects(async()=>rpc.deliver('break',initial[0].grant,{id:0,value:1}),/no caller reply/)
+    let progress=await Promise.all(initial.map(({grant})=>rpc.deliver(grant.owner,grant)))
+    assert.deepEqual(progress.map(({grant})=>grant?.kind),['body','body','body',undefined,'body'])
+    assert.deepEqual(progress[3].outcome,{result:null,error:'next error',trace:['next']})
+    for(let tick=0;tick<5&&progress.some(({grant})=>grant);tick++){
+      if(tick===1){
+        assert(progress.slice(0,3).every(({grant,outcome})=>grant.kind==='close'&&!outcome))
+        assert.deepEqual(completed.map(([owner])=>owner),['next'])
+        await assert.rejects(async()=>rpc.deliver('break',initial[0].grant),/wrong iterator operation receipt/)
+        await assert.rejects(async()=>rpc.deliver('break',progress[2].grant),/wrong iterator operation receipt/)
+      }
+      progress=await Promise.all(progress.map((edge)=>edge.grant?rpc.deliver(edge.grant.owner,edge.grant):edge))
+    }
+    assert.deepEqual(progress.map(({outcome})=>outcome),await Promise.all(names.map((owner)=>native(fixture.get(owner)[0]))))
+    assert.deepEqual(progress.map(({outcome})=>outcome.error??outcome.result),[0,'close error','body error','next error',13])
+    assert.equal(completed.length,5)
+    await assert.rejects(async()=>rpc.deliver('break',initial[0].grant),/no owned iterator request pending/)
+  }finally{globalThis.fetch=saved}
+})

@@ -801,3 +801,13 @@ publishes 8. A rejected resume remains inspectable, retains the old cell,
 and publishes no export. Native traces agree, and the previous dynamic
 reader shares the opening batch. Foreign observer, provenance, cursor,
 and replay snapshot are refused.
+
+The owned for-await wire fixture pins `19f646e` for the old reader,
+`a7964c2` for abrupt close semantics, and `b919015` for unchanged typed
+emission. The adapter arms one scoped receipt for each next/body/close and
+takes the reply only from the bounded receiver fixture. Break waits for
+close; close rejection replaces break, body rejection is preserved over
+close rejection, and rejected next has no close. Five mixed lanes match
+native traces, including the unchanged older reader's normal exhaustion.
+Wrong kind, owner, stale receipt, or caller-supplied journal/reply cannot
+settle a request. No iterator or frame crosses the wire.
