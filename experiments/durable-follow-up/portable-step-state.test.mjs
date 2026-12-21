@@ -2015,3 +2015,41 @@ test('future overlap rejection stays latent until its own await and then crosses
   assert.deepEqual(resumeSteppedPauseFunction(plan,clone(cleanup.state),{step:cleanup.step,kind:'resolve',value:9}),
     {result:{kind:'return',value:await expected},observations:tape})
 })
+
+test('plain heap field writes survive pause and remain visible through an alias', async () => {
+  const {startSteppedPauseFunction,resumeSteppedPauseFunction}=await import('./portable-step-state.mjs')
+  const {lowerValues,runValuesFunction}=await import('./portable-values.mjs')
+  const source="export async function run(cell){try{const a={score:cell}, b=a; observe(a === b); b.score = b.score + await pause('delta'); return a.score;}finally{observe(cell);}}"
+  const options={functionPort:true,settledAwait:true}
+  const plan=clone(lowerPause(source,options))
+  const tape=[]
+  const observe=v=>tape.push(v)
+  const pause=async()=>7
+  const native=async(cell)=>{
+    try{const a={score:cell},b=a; observe(a===b); b.score=b.score+await pause(); return a.score}
+    finally{observe(cell)}
+  }
+  const expected={result:{kind:'return',value:await native(4)},observations:tape}
+  const edge=startSteppedPauseFunction(plan,4)
+  assert.equal(edge.label,'delta')
+  assert.deepEqual(edge.checkpoint.heap,{bindings:[0,0],objects:[{id:0,field:'score',value:4}]})
+  assert.deepEqual(edge.checkpoint.frame.operands,[4])
+  const reply={kind:'resolve',value:7,step:edge.step}
+  for(const mutate of [(heap)=>{heap.bindings[1]=1},(heap)=>{heap.objects[0].id=1},(heap)=>{heap.objects[0].value=99}]){
+    const bad=clone(edge.checkpoint)
+    mutate(bad.heap)
+    assert.throws(()=>resumeSteppedPauseFunction(plan,bad,reply),/Outside/)
+  }
+  assert.deepEqual(resumeSteppedPauseFunction(plan,clone(edge.checkpoint),reply),expected)
+  const tree=lowerValues(source.replace('export async','export').replace('}, b=a;', '}; const b=a;').replace("await pause('delta')",'7'),{functionPort:true})
+  assert.deepEqual(runValuesFunction(tree,4),expected)
+  for(const bad of [
+    source.replace('score:cell','get score(){return cell;}'),
+    source.replace('score:cell','__proto__:cell'),
+    source.replace('score:cell','...cell'),
+    source.replace('{score:cell}','new Proxy(cell,cell)'),
+    source.replace('return a.score','return a'),
+    source.replace('return a.score','return a.missing'),
+  ]) assert.throws(()=>lowerPause(bad,options),/Outside/)
+  assert.throws(()=>startSteppedPauseFunction(plan,{score:4}),/Outside/)
+})

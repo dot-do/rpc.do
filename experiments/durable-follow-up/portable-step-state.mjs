@@ -32,6 +32,7 @@ function admit(plan) {
   let requestRaces = 0
   let overlap = false
   let overlapAwaits = 0
+  let heap = false
   function block(rows, cleanup, helper = false) {
     need(Array.isArray(rows) && rows.length > 0 && rows.length <= 42)
     let depth = 0
@@ -47,6 +48,20 @@ function admit(plan) {
       if (op === 'push' || op === 'await') {
         need(row.length === 2 && (op === 'push' ? integer(arg) || typeof arg === 'boolean' : validLabel(arg)))
         depth++
+        continue
+      }
+      if (['heapAlloc','heapRead','heapWrite','heapSame'].includes(op)) {
+        need(row.length === 2 && rows === plan.instructions)
+        const binding = (i) => i === 0 || i === 1
+        if (op === 'heapAlloc') {
+          need(!heap && index === 1 && depth === 1 && typeof arg === 'string' && /^[a-z][a-z0-9]{0,15}$/.test(arg))
+          heap = true
+          depth--
+        } else {
+          need(heap && (op === 'heapSame' ? Array.isArray(arg) && arg.length === 2 && Array.from(arg).every(binding) : binding(arg)))
+          if (op === 'heapWrite') need(depth >= 1)
+          else depth++
+        }
         continue
       }
       if (op === 'initOverlap') {
@@ -140,6 +155,7 @@ function admit(plan) {
     need(calls >= 1)
     block(plan.helper, false, true)
   }
+  if (heap) need(!loops && !overlap && !requestRaces && plan.helper === null)
   if (overlap) need(overlapAwaits === 2 && !loops && !requestRaces && plan.helper === null &&
     plan.instructions.every(([op]) => op !== 'await' && !shortCircuit.has(op)))
   if (loops) need(requestRaces === 0)
@@ -314,7 +330,17 @@ function advance(plan, state, reply) {
       state.steps++
       return null
     }
-    if (op === 'push') operands.push(arg)
+    if (op === 'heapAlloc') {
+      const value = operands.pop()
+      need(value === null || typeof value === 'boolean' || integer(value))
+      state.heap = { bindings:[0,0], objects:[{id:0, field:arg, value}] }
+    } else if (op === 'heapSame') operands.push(state.heap.bindings[arg[0]] === state.heap.bindings[arg[1]])
+    else if (op === 'heapRead') operands.push(state.heap.objects[state.heap.bindings[arg]].value)
+    else if (op === 'heapWrite') {
+      const value = operands.at(-1)
+      need(value === null || typeof value === 'boolean' || integer(value))
+      state.heap.objects[state.heap.bindings[arg]].value = value
+    } else if (op === 'push') operands.push(arg)
     else if (op === 'pushNull') operands.push(null)
     else if (op === 'getCell') operands.push(state.cells.entry)
     else if (op === 'getHelperParam') operands.push(state.frame.parameters[arg])
@@ -380,6 +406,7 @@ function restore(plan, snapshot) {
   const fields = 'caller,cells,format,frame,input,loopPending,outcome,pending,plan,replies,steps,tape'.split(',')
   if (snapshot && Object.hasOwn(snapshot, 'requestRace')) fields.push('requestRace')
   if (snapshot && Object.hasOwn(snapshot, 'requestRaceHistory')) fields.push('requestRaceHistory')
+  if (snapshot && Object.hasOwn(snapshot, 'heap')) fields.push('heap')
   if (snapshot && Object.hasOwn(snapshot, 'overlap')) fields.push('overlap')
   if (snapshot && Object.hasOwn(snapshot, 'raceOwner')) fields.push('raceOwner')
   need(exact(snapshot, fields.sort().join()) &&

@@ -581,3 +581,12 @@ record. It does not throw into the current await, change local writes,
 or reach catch until the Function actually awaits the rejected group.
 The native test attaches an observer to avoid host unhandled-rejection
 policy; no such host policy or notification is modeled by this profile.
+
+The opt-in stepped Function also admits one plain object and one
+alias in a leading `const a = {field: scalar}, b = a` declaration.
+Named reads, writes, and strict equality of those bindings use a
+single heap record with stable ID 0. Replay reconstructs the heap from
+the plan and replies, and rejects edited object IDs, alias bindings,
+or values. Objects cannot escape the frame or enter through runtime
+inputs. Accessors, prototype changes, proxies, computed/member methods,
+additional allocations, and general heap graphs remain unsupported.
