@@ -9024,3 +9024,110 @@ test('guarded closure admits the second wire occurrence only on the selected sou
     }
   }finally{globalThis.fetch=saved}
 })
+
+test('registered inherited setter uses its actual receiver without exporting prototype authority',async()=>{
+  const {lowerInheritedSet:lower,runInheritedSet:run}=await load('inherited-set-wire/portable-accessor.mjs')
+  const {emitTypeScriptModuleArtifact}=await load('inherited-set-wire/portable-ts.mjs')
+  const descriptor=await load('descriptor-wire/portable-accessor.mjs')
+  const frozen=await load('frozen-accessor-wire/portable-accessor.mjs')
+    const typed = value => `
+      import type { Model } from "./types.js";
+      export function run(): unknown[] {
+        const proto: Model = { data: 2, set via(n: number) { this.own = n + this.data; } };
+        Object.defineProperty(proto, "locked", { value: 4, writable: false });
+        const o = Object.create(proto) as Model;
+        o.data = ${value};
+        o.via = 5;
+        let blocked: boolean = false;
+        try { o.locked = 9; } catch (error) { blocked = error instanceof TypeError; }
+        return [o.own, o.data, o.locked, proto.data, proto.locked, Object.hasOwn(proto, "own"), Object.keys(o), blocked];
+      }`
+    const emit = source => {
+      const { entry, javascript } = copy(emitTypeScriptModuleArtifact({
+        './state.ts': 'export {};',
+        './types.ts': 'export interface Model { data: number; via: number; own?: number; locked?: number }',
+        './entry.ts': source,
+      }).moduleArtifact)
+      assert.deepEqual(Object.keys(javascript), ['./entry.js'])
+      assert.match(javascript[entry], /Object\.create\(proto\);/)
+      assert.doesNotMatch(javascript[entry], /import|Model| as |: number/)
+      return javascript[entry]
+    }
+    const native = value => {
+      const proto = { data: 2, set via(n) { this.own = n + this.data } }
+      Object.defineProperty(proto, 'locked', { value: 4, writable: false })
+      const o = Object.create(proto)
+      o.data = value
+      o.via = 5
+      let blocked = false
+      try { o.locked = 9 } catch (error) { blocked = error instanceof TypeError }
+      return [o.own, o.data, o.locked, proto.data, proto.locked, Object.hasOwn(proto, 'own'), Object.keys(o), blocked]
+    }
+  const old=descriptor.lowerDescriptor(`export function run(){
+    const o = { get q() { observe('called'); return 0; } };
+    Object.defineProperty(o,'p',{value:4,writable:true,configurable:false,enumerable:true});
+    let write=false,drop=false;
+    try{o.p = 9;}catch(error){write=error instanceof TypeError;}
+    const d=Object.getOwnPropertyDescriptor(o,'p'),q=Object.getOwnPropertyDescriptor(o,'q');
+    const count=Object.keys(o).length;
+    try{delete o.p;}catch(error){drop=error instanceof TypeError;}
+    return [write,drop,count,d.value,d.writable,d.configurable,d.enumerable,typeof q.get,Object.hasOwn(o,'p')];
+  }`)
+
+
+  const frozenPlan=frozen.lowerFrozenAccessor(`export function run(){
+    let captured=2;
+    const o={p:4,get q(){return captured;},set q(n){captured=n+this.p;}};
+    Object.freeze(o);
+    let blocked=false;
+    try{o.p=5;}catch(error){blocked=error instanceof TypeError;}
+    o.q=8;
+    const d=Object.getOwnPropertyDescriptor(o,'q');
+    return [blocked,o.p,o.q,d.configurable,typeof d.set,Object.isFrozen(o)];
+  }`)
+  const cases=[0,8].map(value=>({owner:'receiver-'+value,artifact:lower(emit(typed(value)))}))
+  const [a,b]=cases
+  const malformed={...a.artifact,parent:0}
+  assert.throws(()=>run(malformed),/Outside/)
+  assert.throws(()=>lower(emit(typed(8).replace('this.own = n + this.data','proto.own = n + this.data'))),/Outside/)
+  const observed=[]
+  const registry=createRegisteredArtifacts([...cases.map(({owner,artifact})=>({owner,artifact,profile:artifact.format,run(p){
+    const out=run(p)
+    assert(out.every(value=>['boolean','number','string'].includes(typeof value)||
+      (Array.isArray(value)&&value.every(key=>typeof key==='string'))))
+    observed.push(owner)
+    return out
+  }})),{owner:'descriptor',artifact:old,profile:old.format,run:descriptor.runDescriptor},
+    {owner:'frozen',artifact:frozenPlan,profile:frozenPlan.format,run:frozen.runFrozenAccessor}])
+  let requests=0
+  class Endpoint extends RpcTarget{
+    set(owner,reader,artifact,...extra){
+      assert.equal(extra.length,0,'no caller receiver or prototype')
+      return registry.run(owner,reader,artifact)
+    }
+  }
+  const saved=globalThis.fetch,endpoint=new Endpoint()
+  globalThis.fetch=(url,init)=>{requests++;return newHttpBatchRpcResponse(new Request(url,init),endpoint)}
+  try{
+    const rpc=RPC(http('https://fixture.invalid/inherited-receiver-set'))
+    const profile=a.artifact.format
+    await assert.rejects(async()=>rpc.set(a.owner,profile,b.artifact),/artifact differs/)
+    await assert.rejects(async()=>rpc.set(a.owner,profile,malformed),/artifact differs/)
+    await assert.rejects(async()=>rpc.set(a.owner,frozenPlan.format,frozenPlan),/unregistered artifact owner or profile/)
+    await assert.rejects(async()=>rpc.set(a.owner,profile,a.artifact,{receiver:{data:8},parent:{data:2}}),/no caller receiver or prototype/)
+    assert.deepEqual(observed,[])
+    const before=requests
+    const results=await Promise.all(cases.map(({owner,artifact})=>rpc.set(owner,profile,artifact))
+      .concat(rpc.set('descriptor',old.format,old),rpc.set('frozen',frozenPlan.format,frozenPlan)))
+    assert.equal(requests-before,1)
+    assert.deepEqual(copy(results.pop()),[true,4,12,false,'function',true])
+    assert.deepEqual(copy(results.pop()),{result:[false,true,2,9,true,false,true,'function',true],trace:[]})
+    const {execFileSync}=await import('node:child_process')
+    const expected=JSON.parse(execFileSync('node',['--max-old-space-size=32','--input-type=module','-e',
+      'console.log(JSON.stringify([0,8].map('+native.toString()+')))'],
+      {timeout:2000,maxBuffer:8192,encoding:'utf8',env:{PATH:process.env.PATH}}))
+    assert.deepEqual(copy(results),expected)
+    assert.deepEqual(copy(results),[[5,0,4,2,4,false,['data','own'],true],[13,8,4,2,4,false,['data','own'],true]])
+    assert.deepEqual(observed,cases.map(({owner})=>owner))
+  }finally{globalThis.fetch=saved}
+})

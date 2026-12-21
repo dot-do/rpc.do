@@ -1223,3 +1223,15 @@ the original capture 7. An authentic permit from take cannot be used
 in skip; a forged skip occurrence and caller branch options never
 gain authority. Native Node traces and await counts agree. Earlier
 two- and three-stage linear readers run in the same opening batch.
+
+### Inherited setter receiver and data shadowing
+
+Pins `0d3bd60` / `099787c` use the inherited setter on two
+registered programs whose receiver shadows inherited data with 0 or 8.
+The setter adds 5 to the actual receiver's value, producing 5 or 13;
+the prototype stays at 2 and never gains an own property. The inherited
+non-writable value stays 4, and strict assignment fails. Native Node
+validates only the scalar and key summaries that cross the wire.
+An authentic differently configured receiver artifact, malformed
+parent, wrong reader, or caller prototype state is not admitted.
+Independent frozen-accessor and descriptor readers remain in the batch.

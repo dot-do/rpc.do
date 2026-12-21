@@ -1249,3 +1249,6 @@ rpc	e7a0f2c12a4bdc04e1af22c7c62648b76bcdea01	experiments/durable-follow-up/lexic
 rpc	e7a0f2c12a4bdc04e1af22c7c62648b76bcdea01	experiments/durable-follow-up/lexical-callable-fixtures/branch-await/barrel.mjs	guarded-closure-wire/lexical-callable-fixtures/branch-await/barrel.mjs
 rpc	e7a0f2c12a4bdc04e1af22c7c62648b76bcdea01	experiments/durable-follow-up/lexical-callable-fixtures/branch-await/side.mjs	guarded-closure-wire/lexical-callable-fixtures/branch-await/side.mjs
 rpc	e7a0f2c12a4bdc04e1af22c7c62648b76bcdea01	experiments/durable-follow-up/lexical-callable-fixtures/branch-await/native.mjs	guarded-closure-wire/lexical-callable-fixtures/branch-await/native.mjs
+rpc	0d3bd60839216c59bc7b8f453a192d608204b6e3	experiments/durable-follow-up/portable-accessor.mjs	inherited-set-wire/portable-accessor.mjs
+rpc	099787c8761e88c41c1cb2660c4783f99005a85e	experiments/durable-follow-up/portable-ts.mjs	inherited-set-wire/portable-ts.mjs
+rpc	099787c8761e88c41c1cb2660c4783f99005a85e	experiments/durable-follow-up/portable-esm.mjs	inherited-set-wire/portable-esm.mjs
