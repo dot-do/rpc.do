@@ -2,6 +2,7 @@ import ts from 'typescript'
 import { isBoundedExpressionBody, runBoundedOrdinaryCall } from './bounded-recursion.mjs'
 
 export const ownedRecordGraphFormat = 'portable-esm-owned-record/1'
+export const ownedRecordArgumentGraphFormat = 'portable-esm-owned-record/7'
 export const ownedRecordMethodGraphFormat = 'portable-esm-owned-record/6'
 export const ownedRecordOrdinaryGraphFormat = 'portable-esm-owned-record/5'
 export const ownedRecordCallableGraphFormat = 'portable-esm-owned-record/4'
@@ -38,6 +39,36 @@ export function createOwnedMethodBindings() {
     install: (owner, key, arity) => methods.set(slot(owner, key), arity),
     arity: (owner, key) => methods.get(slot(owner, key)),
   }
+}
+// Numeric argument expressions may sequence a ref-valued assignment only
+// in a discarded position. IDs are resolved/checked independently at each
+// source/linked boundary, and never supplied by actual runtime arguments.
+export function validOwnedArgumentTree(root, scope) {
+  let count = 0
+  function check(node, depth, discard = false) {
+    if (!Array.isArray(node) || depth > 4 || ++count > 12) return false
+    const [tag, a, b, c] = node
+    if (tag === 'number') return tuple(node, 2) && validNumber(a)
+    if (tag === 'argument-read') return tuple(node, 3) && ownedRecordKey(b) && scope.read(a)
+    if (tag === 'argument-assign-method') return discard && tuple(node, 4) && ownedRecordKey(b) && scope.assign(a, b, c)
+    if (tag === 'argument-sequence') return tuple(node, 3) && check(a, depth + 1, true) && check(b, depth + 1, discard)
+    return false
+  }
+  return check(root, 0)
+}
+export function mapOwnedArgumentTree(node, resolve) {
+  const [tag, a, b, c] = node
+  if (tag === 'argument-read') return [tag, resolve(a), b]
+  if (tag === 'argument-assign-method') return [tag, resolve(a), b, resolve(c)]
+  if (tag === 'argument-sequence') return [tag, mapOwnedArgumentTree(a, resolve), mapOwnedArgumentTree(b, resolve)]
+  return [...node]
+}
+export function executeOwnedArgumentTree([tag, a, b, c], scope) {
+  if (tag === 'number') return a
+  if (tag === 'argument-read') return scope.read(a, b)
+  if (tag === 'argument-assign-method') return scope.assign(a, b, c)
+  executeOwnedArgumentTree(a, scope)
+  return executeOwnedArgumentTree(b, scope)
 }
 export const ownedArity = body => body?.[2] === 2 ? 2 : 1
 const check = (ok, reason = 'Unsupported owned record syntax') => { if (!ok) throw Error(reason) }
@@ -181,12 +212,33 @@ function literalMember(node) {
   const key = ref && (Array.isArray(ref[1]) ? ref[1][1] : literal(ref[1])?.[1])
   return ref && ownedRecordKey(key) ? [ref[0], key] : null
 }
-function projection(node, nested = false, callable = false, ordinary = false, method = false) {
+function ownedArgument(node, depth = 0) {
+  check(depth <= 4, 'Owned argument tree exceeds budget')
+  if (numeric(node)) return ['number', Number(node.text)]
+  if (ts.isParenthesizedExpression(node)) return ownedArgument(node.expression, depth + 1)
+  if (ts.isBinaryExpression(node)) {
+    if (node.operatorToken.kind === ts.SyntaxKind.CommaToken)
+      return ['argument-sequence', ownedArgument(node.left, depth + 1), ownedArgument(node.right, depth + 1)]
+    if (node.operatorToken.kind === ts.SyntaxKind.EqualsToken) {
+      const ref = literalMember(node.left)
+      check(ref, 'Expected scoped owned argument assignment')
+      return ['argument-assign-method', ...ref, identifier(node.right)]
+    }
+  }
+  const ref = literalMember(node)
+  check(ref, 'Expected bounded owned argument expression')
+  return ['argument-read', ...ref]
+}
+function projection(node, nested = false, callable = false, ordinary = false, method = false, argumentTree = false) {
   if (callable && plainCall(node)) {
     if (ordinary) {
+      const ref = method && literalMember(node.expression)
+      if (ref && argumentTree) {
+        check(node.arguments.length >= 1 && node.arguments.length <= 2, 'Expected bounded owned argument tuple')
+        return ['owned-member-call', ...ref, node.arguments.map(n => ownedArgument(n))]
+      }
       const args = node.arguments.map(n => numeric(n) ? Number(n.text) : null)
       check(validOwnedActuals(args), 'Expected bounded numeric ordinary argument tuple')
-      const ref = method && literalMember(node.expression)
       return ref ? ['owned-member-call', ...ref, args] : ['owned-call', identifier(node.expression), args]
     }
     const arg = node.arguments.length === 1 && literal(node.arguments[0])
@@ -217,7 +269,7 @@ function projection(node, nested = false, callable = false, ordinary = false, me
 // AST-only front end. This consumes ordinary emitted JS as-is. The subset
 // is an owned-record capability, not a recognizer for enum names or maps.
 export function compileOwnedRecordGraph(sources, entry, mode = false, lowerOrdinary = null) {
-  const method = mode === 'method', ordinary = method || mode === 'ordinary', callable = ordinary || mode === 'callable', nested = callable || mode === 'nested', aliases = nested || mode === 'aliases'
+  const argumentTree = mode === 'reference-arguments', method = argumentTree || mode === 'method', ordinary = method || mode === 'ordinary', callable = ordinary || mode === 'callable', nested = callable || mode === 'nested', aliases = nested || mode === 'aliases'
   const entries = Object.entries(sources)
   check(path(entry) && entries.length > 0 && entries.length <= 8, 'Invalid owned record modules')
   const modules = entries.map(([url, source]) => {
@@ -292,7 +344,7 @@ export function compileOwnedRecordGraph(sources, entry, mode = false, lowerOrdin
             if (ref && methods.arity(...ref)) {
               recordNames.add(name)
               steps.push(['owned-method-extract', name, ...ref])
-            } else steps.push(['init', name, projection(init, nested, callable, ordinary, method)])
+            } else steps.push(['init', name, projection(init, nested, callable, ordinary, method, argumentTree)])
           }
         }
       } else {
@@ -301,20 +353,20 @@ export function compileOwnedRecordGraph(sources, entry, mode = false, lowerOrdin
         const iife = lowerIife(expr, nested)
         if (iife) steps.push(iife)
         else if (plainCall(expr) && named(expr.expression, 'observe') && expr.arguments.length === 1)
-          steps.push(['observe', projection(expr.arguments[0], nested, callable, ordinary, method)])
+          steps.push(['observe', projection(expr.arguments[0], nested, callable, ordinary, method, argumentTree)])
         else {
           check(ts.isBinaryExpression(expr) && expr.operatorToken.kind === ts.SyntaxKind.EqualsToken)
           const ref = method && literalMember(expr.left)
           if (ref && ts.isIdentifier(expr.right) && functions.has(expr.right.text)) {
             methods.install(...ref, 1)
             steps.push(['owned-method-install', ...ref, identifier(expr.right)])
-          } else steps.push(['write', identifier(expr.left), projection(expr.right, nested, callable, ordinary, method)])
+          } else steps.push(['write', identifier(expr.left), projection(expr.right, nested, callable, ordinary, method, argumentTree)])
         }
       }
     }
     return { url, imports, bindings, steps, exports, requests, namespaceImports, effectImports }
   })
-  return { format: method ? ownedRecordMethodGraphFormat : ordinary ? ownedRecordOrdinaryGraphFormat : callable ? ownedRecordCallableGraphFormat : nested ? ownedRecordNestedGraphFormat : aliases ? ownedRecordAliasGraphFormat : ownedRecordGraphFormat, entry, modules }
+  return { format: argumentTree ? ownedRecordArgumentGraphFormat : method ? ownedRecordMethodGraphFormat : ordinary ? ownedRecordOrdinaryGraphFormat : callable ? ownedRecordCallableGraphFormat : nested ? ownedRecordNestedGraphFormat : aliases ? ownedRecordAliasGraphFormat : ownedRecordGraphFormat, entry, modules }
 }
 
 export function createOwnedRecordHeap() {
@@ -424,5 +476,6 @@ export function createOwnedRecordHeap() {
       ? { kind: 'owned-child', id: identity.get(value), fields: inspect(value) }
       : value === undefined ? { kind: 'undefined' } : { kind: typeof value, value }])
   }
-  return { make, makeCallable, isHandle, read, path, call, installMethod, methodRef, idOf, execute, inspect }
+  return { make, makeCallable, isHandle, read, path, call, installMethod, methodRef, idOf,
+    memberValue: lookup, isCallable: ref => callTargets.has(ref), execute, inspect }
 }

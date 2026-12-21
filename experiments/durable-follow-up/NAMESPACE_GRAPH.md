@@ -820,3 +820,20 @@ portable input cannot supply these as authority. This is a bounded
 local data-slot model, not generic JS object/class method syntax:
 no arbitrary receiver expressions, method argument effects, foreign
 writes, prototype lookup, call/apply/bind, or primitive boxing.
+
+The /7 successor preserves the receiver and the actual member GetValue
+across bounded argument evaluation. A pair of literal or finite owned
+argument expression trees runs left-to-right: a numeric literal or
+numeric own data read supplies an argument; a comma sequence may
+discard a private same-arity method-slot assignment before evaluating
+its numeric right side. Neither the old target nor the receiver is
+read again after arguments. Callability is checked after the arguments,
+so side effects are retained even when GetValue returned a non-callable
+scalar. A replacement installed during that evaluation cannot
+retroactively change the current target; later calls resolve the new
+slot correctly. The JS fixtures distinguish different results, equal
+results with different target identities, and non-callable GetValue
+followed by a successful argument-side method assignment and TypeError.
+Both source and linked receivers check scope/arity and reject the use
+of an assigned private callable value as a numeric argument. No generic
+assignment/effect authority, computed member keys, or external calls.

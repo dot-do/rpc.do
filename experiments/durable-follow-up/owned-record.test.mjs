@@ -335,3 +335,59 @@ test('owned member reference supplies its exact receiver; extracting preserves t
     assert.throws(() => compile('function f(a,b){return a+b;} observe(f.call(0,1));'), /Invalid owned member call operand/)
   } finally { globalThis.fetch = saved }
 })
+
+test('member GetValue precedes ordered owned argument effects; even a noncallable saved value evaluates arguments', async () => {
+  const base = new URL('./lexical-callable-fixtures/owned-record/', import.meta.url), entry = './entry.mjs'
+  const port = { exportRead: { module: entry, export: 'latest', type: 'number', cell: entry + ':latest' } }
+  const compile = source => lowerLinkedModuleEnvelope(compileStaticGraph({ [entry]: source }, entry, { ownedRecords: 'reference-arguments' }))
+  class Endpoint extends RpcTarget {
+    run(request, options) { return runLinkedModuleDispatch(request, options) }
+  }
+  const saved = globalThis.fetch
+  globalThis.fetch = (url, init) => {
+    assert.equal(String(url), 'https://fixture.invalid/owned-record')
+    return newHttpBatchRpcResponse(new Request(url, init), new Endpoint())
+  }
+  try {
+    for (const fixture of ['distinct', 'equal', 'noncallable']) {
+      const source = readFileSync(new URL('reference-arguments/' + fixture + '.mjs', base), 'utf8')
+      const envelope = compile(source), descriptor = describeLinkedModuleCapability(envelope)
+      assert.equal(descriptor.capability, 'portable-linked-module-owned-record/7')
+      const stepper = createLinkedModuleStepper(envelope, port), records = []
+      for (let step; (step = stepper.step());) records.push(step)
+      const actual = stepper.result(), signals = records.flatMap(r => r.signals)
+      const native = JSON.parse(execFileSync('node', ['--max-old-space-size=32',
+        fileURLToPath(new URL('native/reference-arguments.mjs', base)), fixture],
+        { timeout: 2000, maxBuffer: 8192, env: { PATH: process.env.PATH } }))
+      assert.deepEqual(native, fixture === 'noncallable' ? { trace: [], error: 'TypeError' } :
+        { trace: [15], latest: fixture === 'equal' ? 15 : 19 })
+      assert.deepEqual({ trace: actual.trace.map(([, value]) => value), ...(actual.output ? { latest: actual.output.value } :
+        { error: signals.find(s => s.kind === 'owned-method-throw')?.error }) }, native)
+      const events = signals.filter(s => ['owned-member-reference', 'owned-argument-install', 'owned-argument-read',
+        'owned-method-throw'].includes(s.kind) || s.kind === 'owned-ordinary-frame' && s.event[0] === 'enter')
+      if (fixture === 'noncallable') {
+        assert.deepEqual(events.map(s => s.kind), ['owned-member-reference', 'owned-argument-install', 'owned-method-throw'])
+        assert.equal(events[0].target, null)
+        assert.equal(actual.output, undefined)
+      } else {
+        assert.deepEqual(events.map(s => s.kind), ['owned-member-reference', 'owned-argument-install', 'owned-argument-read',
+          'owned-argument-read', 'owned-ordinary-frame', 'owned-member-reference', 'owned-argument-read', 'owned-argument-read', 'owned-ordinary-frame'])
+        assert.deepEqual(events.filter(e => e.kind === 'owned-argument-read').map(e => e.key), ['first', 'second', 'first', 'second'])
+        assert.equal(events[0].receiver, events[5].receiver)
+        assert.notEqual(events[0].target, events[1].target)
+        assert.equal(events[1].target, events[5].target)
+        assert.deepEqual([events[4].event[1], events[8].event[1]], [entry + ':old', entry + ':replacement'])
+      }
+      assert.deepEqual(replayLinkedModulePrefix(envelope, { format: linkedReplayWitnessFormat, envelope,
+        prefix: JSON.parse(JSON.stringify(records)) }, port).result, actual)
+      assert.deepEqual(await RPC(http('https://fixture.invalid/owned-record')).run({ descriptor, envelope }, port), actual)
+      const malformed = structuredClone(envelope)
+      malformed.modules[0].steps.find(s => s[0] === 'observe')[1][3][0][1][3] = entry + ':owner'
+      assert.throws(() => createLinkedModuleStepper(malformed, port), /Invalid linked owned member call operand/)
+      assert.throws(() => createLinkedModuleStepper({ ...envelope, format: 'portable-linked-module-owned-record/6' }),
+        /Invalid linked owned member call operand/)
+      assert.throws(() => compile(source.replace('(owner.run = replacement, owner.first)', '(owner.run = replacement)').replace(
+        '(owner.run = replacement, 1)', '(owner.run = replacement)')), /Invalid owned member call operand/)
+    }
+  } finally { globalThis.fetch = saved }
+})
