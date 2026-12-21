@@ -6988,3 +6988,89 @@ test('owned accessor wire orders getter, RHS, and success-only setter without ex
     await assert.rejects(async()=>rpc.resume('success',a.receipt),/no owned RHS grant/)
   }finally{globalThis.fetch=saved}
 })
+
+test('async closure body changes its capture before the separate caller continuation can publish',async()=>{
+  const {execFileSync}=await import('node:child_process')
+  const {compileNamespaceSourceMapping:compile}=await load('async-body-wire/linked-source-manifest.mjs')
+  const {createLinkedModuleStepper:stepper,requiredLinkedEnvelopeCapability:required}=await load('async-body-wire/linked-module-envelope.mjs')
+  const priorCompiler=await load('suspended-factory/linked-source-manifest.mjs'),priorReader=await load('suspended-factory/linked-module-envelope.mjs')
+  const fixture=(path,names)=>Object.fromEntries(names.map((n)=>['./'+n+'.mjs',readFileSync(resolve(root,path,n+'.mjs'),'utf8')]))
+  const dir='async-body-wire/lexical-callable-fixtures/async-body',entry='./entry.mjs',producer='./producer.mjs'
+  const source=fixture(dir,['entry','producer','barrel','side'])
+  const good=compile(source,entry).envelope
+  const no=compile({...source,[producer]:source[producer].replace('pause(1)','pause(0)')},entry).envelope
+  const profile=required(good)
+  assert.match(profile,/\+async-closure$/)
+  const old=priorCompiler.compileNamespaceSourceMapping(fixture('suspended-factory/lexical-callable-fixtures/suspended',['entry','producer','barrel','side']),entry).envelope
+  assert.throws(()=>compile({...source,[producer]:source[producer].replace('(x)','(pause)').replace('x += 3','pause += 3')},entry),
+    /bounded lexical factory/)
+  const forged=copy(good)
+  forged.modules.find(({url})=>url===producer).steps.find(([, ,spec])=>spec?.[0]==='factory-create')[2][1]='pause'
+  assert.throws(()=>stepper(forged),/defining callable/)
+  const port={module:entry,export:'latest',type:'number',cell:entry+':latest'}
+  const registry=new Map([['success',good],['reject',no]]),active=new Map(),published=[]
+  let requests=0
+  class Endpoint extends RpcTarget{
+    open(owner,reader,plan){
+      assert(reader===profile&&registry.has(owner)&&!active.has(owner),'wrong async closure owner or reader')
+      assert.deepEqual(plan,registry.get(owner),'wrong registered async closure')
+      active.set(owner,{machine:stepper(registry.get(owner),{exportRead:port}),cursor:0})
+      return {owner,cursor:0}
+    }
+    advance(owner,ticket,...extras){
+      assert.equal(extras.length,0,'no caller continuation')
+      const run=active.get(owner)
+      assert(run,'unknown async closure owner')
+      assert.deepEqual(ticket,{owner,cursor:run.cursor},'foreign async closure cursor')
+      const transition=run.machine.step()
+      assert(transition,'no owned async closure step')
+      return {ticket:{owner,cursor:++run.cursor},job:transition.job.kind,
+        phases:transition.after.asyncClosureFrames.map(({phase})=>phase),
+        capture:transition.after.capturedParameters[0].value,
+        sequence:transition.after.cells.find(({id})=>id===producer+':sequence').contents.value,
+        outputKind:transition.after.cells.find(({id})=>id===port.cell).contents.kind,
+        trace:transition.signals.filter(({kind})=>kind==='observe').map(({value})=>value.value)}
+    }
+    read(owner){
+      const result=active.get(owner).machine.result()
+      if(result.output)published.push([owner,result.output.value])
+      return result
+    }
+    previous(){return priorReader.runLinkedModuleEnvelope(old,{exportRead:port})}
+  }
+  const saved=globalThis.fetch,endpoint=new Endpoint()
+  globalThis.fetch=(url,init)=>{requests++;return newHttpBatchRpcResponse(new Request(url,init),endpoint)}
+  try{
+    const rpc=RPC(http('https://fixture.invalid/async-closure-body'))
+    await assert.rejects(async()=>rpc.open('success',profile,forged),/wrong registered async closure/)
+    await assert.rejects(async()=>rpc.open('success',priorReader.requiredLinkedEnvelopeCapability(old),good),/wrong async closure owner or reader/)
+    const before=requests
+    const [a,b,p]=await Promise.all([rpc.open('success',profile,good),rpc.open('reject',profile,no),rpc.previous()])
+    assert.equal(requests-before,1)
+    assert.equal(p.output.value,13)
+    const first=await Promise.all([a,b].map((ticket)=>rpc.advance(ticket.owner,ticket)))
+    assert.deepEqual(first.map(({job,phases,capture,outputKind})=>[job,phases,capture,outputKind]),
+      [['start',['waiting-body'],7,'uninitialized'],['start',['waiting-body'],7,'uninitialized']])
+    const body=await Promise.all(first.map(({ticket})=>rpc.advance(ticket.owner,ticket)))
+    assert.deepEqual(body.map(({job,phases,capture,sequence,outputKind})=>[job,phases,capture,sequence,outputKind]),[
+      ['resume-async-closure',['fulfilled'],10,4,'uninitialized'],['resume-async-closure',['rejected'],7,4,'uninitialized'],
+    ])
+    await assert.rejects(async()=>rpc.read('success'),/queued jobs/)
+    await assert.rejects(async()=>rpc.read('reject'),/queued jobs/)
+    await assert.rejects(async()=>rpc.advance('success',body[1].ticket),/foreign async closure cursor/)
+    await assert.rejects(async()=>rpc.advance('success',body[0].ticket,body[1]),/no caller continuation/)
+    assert.deepEqual(published,[])
+    const caller=await Promise.all(body.map(({ticket})=>rpc.advance(ticket.owner,ticket)))
+    assert.deepEqual(caller.map(({job,phases})=>[job,phases]),[['resume-async-closure-caller',[]],['resume-async-closure-caller',[]]])
+    const results=await Promise.all([rpc.read('success'),rpc.read('reject')])
+    for(const [i,result] of results.entries()){
+      const native=JSON.parse(execFileSync('node',['--max-old-space-size=32',resolve(root,dir,'native.mjs'),i?'reject':'resolve'],
+        {timeout:2000,maxBuffer:8192,env:{PATH:process.env.PATH}}))
+      assert.deepEqual({pending:first[i].trace,trace:result.trace.map(([,v])=>v),
+        ...(i?{reason:'fixture'}:{latest:result.output.value})},native)
+    }
+    assert.equal(results[1].status,'FixtureRejection')
+    assert(!Object.hasOwn(results[1],'output'))
+    assert.deepEqual(published,[['success',results[0].output.value]])
+  }finally{globalThis.fetch=saved}
+})

@@ -997,3 +997,12 @@ keeps 4. An early getter throw returns 12 with only the getter observation
 and creates no RHS receipt. Native traces match; a prior numeric reader
 shares the batch. Foreign, replayed and supplied frames/values are refused,
 and the wire exposes no raw accessor or heap handle.
+
+Exact `78fa4791` distinguishes the async closure body's continuation
+from its module caller. A successful body changes the capture from 7
+to 10 while the caller's sequence remains 4 and its typed export is
+still uninitialized; a rejected body leaves the capture at 7. Neither
+publishes before the separate caller job, and rejection never exports.
+The earlier capture checkpoint runs in the same batch. Native traces
+match both outcomes; a shadowed pause marker, foreign cursor, and
+caller-supplied continuation cannot dispatch the owned body.
