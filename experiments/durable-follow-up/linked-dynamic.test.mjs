@@ -8,7 +8,7 @@ import { RPC } from '../../src/index.ts'
 import { http } from '../../src/transports.ts'
 import { compileStaticGraph, runDynamicGraph } from './static-esm-graph.mjs'
 import { linkedEnvelopeFormat, linkedEnvelopeDynamicCapability, lowerLinkedModuleEnvelope,
-  requiredLinkedEnvelopeCapability, runLinkedModuleEnvelope } from './linked-module-envelope.mjs'
+  linkedDynamicCatchFormat, createLinkedModuleStepper, linkedReplayWitnessFormat, replayLinkedModulePrefix, requiredLinkedEnvelopeCapability, runLinkedModuleEnvelope } from './linked-module-envelope.mjs'
 
 test('canonical envelope defers literal bundle edges and distinguishes missing from TDZ', async () => {
   const fixtures = ['success', 'missing', 'tdz']
@@ -92,4 +92,32 @@ test('canonical envelope defers literal bundle edges and distinguishes missing f
     assert.deepEqual(await Promise.all(plans.map((plan) => rpc.run(plan))), expected)
     assert.equal(requests - before, 1)
   } finally { globalThis.fetch = saved }
+})
+
+
+test('caught cached dynamic evaluation errors preserve identity without re-running the target', () => {
+  const directory = new URL('./dynamic-esm-fixtures/evaluation-cache/', import.meta.url)
+  const source = Object.fromEntries(['entry.mjs', 'bad.mjs', 'other.mjs', 'good.mjs'].map((filename) => [
+    './' + filename, readFileSync(new URL(filename, directory), 'utf8'),
+  ]))
+  const compile = (value) => lowerLinkedModuleEnvelope(compileStaticGraph(value, './entry.mjs', { dynamic: 'caught' }))
+  const plan = compile(source), machine = createLinkedModuleStepper(plan), prefix = []
+  assert.equal(requiredLinkedEnvelopeCapability(plan), linkedDynamicCatchFormat)
+  for (let next; (next = machine.step()); prefix.push(next)) {
+    assert.deepEqual(replayLinkedModulePrefix(plan, { format: linkedReplayWitnessFormat, envelope: plan, prefix }).next, next)
+  }
+  assert.equal(prefix.filter(({ job }) => job.kind === 'import-complete').length, 5)
+  const catches = prefix.filter(({ job }) => job.kind === 'import-catch')
+  assert.deepEqual(catches.map(({ job }) => job.outcome), ['ReferenceError', 'ReferenceError', 'ReferenceError', 'ok', 'ok'])
+  const expected = { status: 'ok', trace: [['./bad.mjs', 2], ['./other.mjs', 5], ['./entry.mjs', true],
+    ['./entry.mjs', false], ['./good.mjs', 7], ['./entry.mjs', true]] }
+  assert.deepEqual(machine.result(), expected)
+  const native = JSON.parse(execFileSync('node', ['--max-old-space-size=32',
+    fileURLToPath(new URL('./dynamic-esm-fixtures/native.mjs', import.meta.url)), 'evaluation-cache'],
+  { timeout: 2000, maxBuffer: 8192, env: { PATH: process.env.PATH } }))
+  assert.deepEqual(native, { status: 'ok', observed: expected.trace.map(([, n]) => n) })
+  assert.throws(() => createLinkedModuleStepper({ ...plan, format: linkedEnvelopeFormat }), /Invalid deferred bundle import/)
+  assert.throws(() => compile({ ...source, './entry.mjs': source['./entry.mjs'].replace('err => err', 'err => 7') }), /identity-only/)
+  assert.throws(() => compile({ ...source, './entry.mjs': source['./entry.mjs'].replace('./bad.mjs', './missing.mjs') }), /Invalid dynamic import instruction/)
+  assert.throws(() => compile({ ...source, './entry.mjs': source['./entry.mjs'] + '\nobserve(first.message);' }), /only support identity/)
 })

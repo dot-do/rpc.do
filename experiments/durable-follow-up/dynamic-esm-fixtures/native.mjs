@@ -1,4 +1,5 @@
 const fixtures = {
+  'evaluation-cache': () => import('./evaluation-cache/entry.mjs'),
   success: () => import('./success/entry.mjs'),
   missing: () => import('./missing/entry.mjs'),
   tdz: () => import('./tdz/entry.mjs'),
