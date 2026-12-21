@@ -297,6 +297,12 @@ function ownTransition(object,operands){
     own.set(key,{...d,...value})
     return true
   }
+  if(op==='create-data'){
+    const existing=own.get(key)
+    need(existing?existing.configurable:object.extensible)
+    own.set(key,{kind:'data',value,writable:true,configurable:true,enumerable:true})
+    return normalCompletion
+  }
   if(op==='write')return writeOwn(object,key,value)
   if(op==='inherited-set'||op==='reflect-set'){
     const receiver=op==='reflect-set'?operands[3]:object
@@ -921,4 +927,67 @@ export function runPrototypeChange(artifact){
   const refused=fromLeaf('prototype-set',base)
   return [before,changed,inherited,fromLeaf('inherited-data','p'),fromBase('inherited-data','p'),
     fromAlt('inherited-data','p'),cycle,same,refused,fromLeaf('prototype-is',alt)]
+}
+
+const spreadFormat='portable-object-spread/1'
+const spreadGrammar=parse(`export function run(){
+  const source={z:0,'10':0,get x(){observe('get');return 0;},'2':0};
+  Object.defineProperty(source,'hidden',{value:0});
+  const target={set x(n){observe('set');},first:0,...source,z:0};
+  const d=Object.getOwnPropertyDescriptor(target,'x');
+  return [Object.keys(target),target.z,d.value,d.writable,d.enumerable,d.configurable,Object.hasOwn(target,'hidden')];
+}`)
+const spreadFields=['z','ten','getter','two','hidden','first','overwrite']
+
+export function lowerObjectSpread(source){
+  need(typeof source==='string'&&source.length<=900)
+  const file=parse(source),numbers=[]
+  function compare(want,got){
+    need(want.kind===got.kind)
+    if(ts.isNumericLiteral(want)){
+      need(/^(0|[1-9][0-9]{0,2})$/.test(got.getText()))
+      numbers.push(Number(got.text))
+      return
+    }
+    if(ts.isIdentifier(want)||ts.isStringLiteral(want))need(want.text===got.text)
+    const a=want.getChildren(spreadGrammar),b=got.getChildren(file)
+    need(a.length===b.length)
+    for(let i=0;i<a.length;i++)compare(a[i],b[i])
+  }
+  compare(spreadGrammar,file)
+  return Object.freeze({format:spreadFormat,...Object.fromEntries(spreadFields.map((k,i)=>[k,numbers[i]]))})
+}
+
+export function runObjectSpread(artifact){
+  const p=copy(artifact)
+  need(exact(p,[...spreadFields,'format'].sort().join(','))&&p.format===spreadFormat&&
+    spreadFields.every(k=>integer(p[k])&&p[k]>=0&&p[k]<=999))
+  const source=ownMachine(ownState(0)),target=ownMachine(ownState(1))
+  const trace=[]
+  source('create-data','z',p.z)
+  source('create-data','10',p.ten)
+  const get={kind:'function',op:'source-getter',value:p.getter}
+  source('define','x',{kind:'accessor',getter:get,configurable:true,enumerable:true})
+  source('create-data','2',p.two)
+  source('define','hidden',{kind:'data',value:p.hidden,writable:false,configurable:false,enumerable:false})
+  target('define','x',{kind:'accessor',setter:{kind:'function',op:'target-setter'},configurable:true,enumerable:true})
+  target('create-data','first',p.first)
+  // CopyDataProperties performs own-key ordering, descriptor filtering,
+  // getter read on source, then CreateDataProperty rather than target Set.
+  for(const key of source('ownKeys')){
+    const d=source('inspect',key)
+    if(!d?.enumerable)continue
+    const read=source('read',key)
+    let value=read.value
+    if(read.kind==='invoke'){
+      need(read.receiver===0&&read.recipe===get)
+      trace.push('get')
+      value=get.value
+    }
+    target('create-data',key,value)
+  }
+  target('create-data','z',p.overwrite)
+  const d=target('inspect','x')
+  return {trace,result:[target('keys'),target('read','z').value,d.value,d.writable,d.enumerable,d.configurable,
+    target('has','hidden')]}
 }

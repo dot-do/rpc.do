@@ -470,3 +470,24 @@ test('prototype replacement affects lookup, refuses cycle and preserves frozen l
  assert.throws(()=>lowerPrototypeChange(source.replace('leaf,alt','leaf,Object.prototype')),/Outside/)
  assert.throws(()=>runPrototypeChange({...artifact,newPrototype:0}),/Outside/)
 })
+
+test('object spread copies enumerable own keys, invokes source getter once, and replaces target setter',async()=>{
+ const {lowerObjectSpread,runObjectSpread}=await import('./portable-accessor.mjs')
+ const input=`export function run(){
+   const source={z:3,'10':4,get x(){observe('get');return 7;},'2':5};
+   Object.defineProperty(source,'hidden',{value:9});
+   const target={set x(n){observe('set');}, first:1,...source,z:8};
+   const d=Object.getOwnPropertyDescriptor(target,'x');
+   return [Object.keys(target),target.z,d.value,d.writable,d.enumerable,d.configurable,Object.hasOwn(target,'hidden')];
+ }`
+ const trace=[]
+ const source={z:3,'10':4,get x(){trace.push('get');return 7},'2':5}
+ Object.defineProperty(source,'hidden',{value:9})
+ const target={set x(n){trace.push('set')},first:1,...source,z:8}
+ const d=Object.getOwnPropertyDescriptor(target,'x')
+ const plan=JSON.parse(JSON.stringify(lowerObjectSpread(input)))
+ assert.deepEqual(runObjectSpread(plan),{trace,result:[Object.keys(target),target.z,d.value,d.writable,
+   d.enumerable,d.configurable,Object.hasOwn(target,'hidden')]})
+ assert.throws(()=>lowerObjectSpread(input.replace('...source','...foreign')),/Outside/)
+ assert.throws(()=>runObjectSpread({...plan,hidden:()=>1}),/Outside/)
+})
