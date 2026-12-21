@@ -417,3 +417,8 @@ The same batch keeps the two-stage reader and separately negotiates the
 bounded-chain capability for held-out three-stage recovery. No parent
 release occurs until settlement. Over-bound chains, unsupported dormant
 recipes, and injected host replies fail without publication.
+
+Fulfilled intrinsic adoption adds distinct adopt and forward jobs before
+the downstream reaction. Adopted and scalar Module results agree, but the
+native timing control finds two extra turns. Stale or host input cannot
+advance either adoption phase. Scope is pristine intrinsic fulfillment only.
