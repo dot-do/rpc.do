@@ -12,6 +12,7 @@ const keyword = new Set('await break case catch class const continue debugger de
 const validId = (n) => typeof n === 'string' && id.test(n) && !keyword.has(n)
 const format = 'portable-values/5'
 const functionFormat = 'portable-values-function/1'
+const scopedUnresolvable = 'portablemiss'
 const need = (ok) => { if (!ok) throw new Error('Outside portable values profile') }
 const excludedKeys = new Set([
   '__proto__', 'constructor', 'hasOwnProperty', 'isPrototypeOf', 'propertyIsEnumerable',
@@ -49,6 +50,11 @@ export function lowerValues(source, { functionPort = false } = {}) {
     if (n.kind === ts.SyntaxKind.TrueKeyword) return ['lit', true]
     if (n.kind === ts.SyntaxKind.FalseKeyword) return ['lit', false]
     if (n.kind === ts.SyntaxKind.NullKeyword) return ['lit', null]
+    if (ts.isTypeOfExpression(n)) {
+      let operand=n.expression
+      while(ts.isParenthesizedExpression(operand))operand=operand.expression
+      return ['typeofId',name(operand)]
+    }
     if (ts.isIdentifier(n)) return ['get', name(n)]
     if (ts.isArrayLiteralExpression(n)) {
       need(n.elements.length <= 16)
@@ -168,7 +174,7 @@ function validate(plan, functionPort = false) {
     tick(d); need(Array.isArray(v))
     const [op, a, b, c] = v
     if (op === 'lit') need(v.length === 2 && primitive(a))
-    else if (op === 'get') need(v.length === 2 && validId(a))
+    else if (op === 'get' || op === 'typeofId') need(v.length === 2 && validId(a))
     else if (op === 'assign') { need(v.length === 3 && validId(a)); e(b, d + 1) }
     else if (op === 'select' && functionPort) { need(v.length === 4); e(a, d + 1); e(b, d + 1); e(c, d + 1) }
     else if (op === 'binary') { need(v.length === 4 && isBinary(a)); e(b, d + 1); e(c, d + 1) }
@@ -271,18 +277,29 @@ function executeValues(plan, functionPort, input, observations) {
   let budget = 2048
   let frames = 0
   const tick = () => need(--budget >= 0)
-  const lookup = (scopes, key) => {
-    for (let i = scopes.length - 1; i >= 0; i--) if (scopes[i].has(key)) {
-      const cell = scopes[i].get(key)
-      if (!cell.ready) throw fault('ReferenceError')
-      return cell
-    }
+  const resolve = (scopes, key) => {
+    for (let i = scopes.length - 1; i >= 0; i--) if (scopes[i].has(key)) return scopes[i].get(key)
     if (key === 'undefined') return { ready: true, mutable: false, value: undefined }
-    throw fault('ReferenceError')
+    return null
   }
+  const readCell = (cell) => {
+    if (!cell?.ready) throw fault('ReferenceError')
+    return cell
+  }
+  const lookup = (scopes,key) => readCell(resolve(scopes,key))
   function evaluate([op, a, l, r], scopes) {
     tick()
     if (op === 'lit') return a
+    if(op === 'typeofId'){
+      const reference=resolve(scopes,a)
+      if(reference===null){
+        // Standalone controlled fixture: no ambient/global binding discovery.
+        need(a===scopedUnresolvable)
+        return 'undefined'
+      }
+      const value=readCell(reference).value
+      return value instanceof Closure?'function':typeof value
+    }
     if (op === 'select') return evaluate(evaluate(a, scopes) ? l : r, scopes)
     if (op === 'closure') return new Closure(a, l, scopes)
     if (op === 'call') {

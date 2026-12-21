@@ -237,3 +237,24 @@ test('function effects are closed, bounded, and validated before execution', () 
   assert.deepEqual(runValuesFunction(lower('observe(input); throw 4;'), false),
     { result: { kind: 'throw', value: 4 }, observations: [false] })
 })
+
+test('typeof keeps unresolvable references distinct from lexical TDZ without reading ambient globals',()=>{
+ const unresolved='portablemiss'
+ assert.equal(Object.hasOwn(globalThis,unresolved),false)
+ const nativeTypeof=()=>typeof portablemiss
+ const nativeRead=()=>{try{return portablemiss}catch(error){return error.name}}
+ const nativeTdz=()=>{
+  let n=3
+  try{{let m=typeof (n);let n=4;return m}}catch(error){return error.name+':'+n}
+ }
+ assert.deepEqual(execute('return typeof portablemiss;'),{kind:'return',value:nativeTypeof()})
+ assert.deepEqual(execute('try{return portablemiss;}catch(e){return "ReferenceError";}'),{kind:'return',value:nativeRead()})
+ assert.deepEqual(execute('let n=3;try{{let m=typeof (n);let n=4;return m;}}catch(e){return "ReferenceError:"+n;}'),
+   {kind:'return',value:nativeTdz()})
+ assert.deepEqual(execute('let n=null;return typeof n;'),{kind:'return',value:'object'})
+ assert.deepEqual(execute('const f=()=>{return 1;};return typeof f;'),{kind:'return',value:'function'})
+ assert.deepEqual(execute('return typeof undefined;'),{kind:'return',value:'undefined'})
+ assert.throws(()=>execute('return typeof console;'),/Outside/)
+ assert.throws(()=>execute('return typeof run;'),/Outside/)
+ assert.throws(()=>execute('return typeof console.log;'),/Outside/)
+})
