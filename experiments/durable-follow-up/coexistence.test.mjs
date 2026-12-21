@@ -28972,3 +28972,151 @@ test('inductive abrupt certificate checks masked throw independently of wire aut
     assert.deepEqual(copy([checked,unchecked,priorResult]),[native('a'),native('b'),{trace:[9,7],latest:12}])
   }finally{globalThis.fetch=saved}
 })
+
+test('inductive async translation certificate cannot grant a wire receipt',async()=>{
+  const {compileNamespaceSourceMapping:compile}=await load('inductive-async77-wire/linked-source-manifest.mjs')
+  const reader=await load('inductive-async77-wire/linked-module-envelope.mjs')
+  const {createAsyncOwnedCertificate:derive,verifyAsyncOwnedCertificate:verify,asyncOwnedCertificateFormat}=
+    await load('inductive-async77-wire/async-translation-certificate.mjs')
+  const entry='./entry.mjs',left='./left.mjs',right='./right.mjs',chosen={module:left,factory:'make',closure:'work',result:'sequence'}
+  const rightChosen={...chosen,module:right},dir='inductive-async77-wire/lexical-callable-fixtures/async-witness'
+  const read=(path,names)=>Object.fromEntries(names.map(name=>[name,readFileSync(resolve(root,path,name),'utf8')]))
+  const source=read(dir,[entry,left,right]),paired=compile(source,entry),plan=paired.envelope,profile=paired.manifest.capability
+  const witness=copy(derive(source[left],plan,chosen)),rightWitness=copy(derive(source[right],plan,rightChosen))
+  const expected={format:asyncOwnedCertificateFormat,claim:'one-local-await-fulfill-integer-or-reject/1',checked:10,
+    location:{owner:left,closure:left+':work',site:1},scope:{capture:'x',formal:'delta',reply:'reply'},
+    write:{cell:left+':sequence',instruction:4}}
+  assert.deepEqual(verify(source[left],plan,chosen,witness),expected)
+  assert.equal(source[left].slice(...witness.sequence[0].span),'await pause(1)')
+  assert.notDeepEqual(verify(source[right],plan,rightChosen,rightWitness).location,expected.location)
+  const changedSources={...source,[left]:source[left].replace('reply + 10','reply + 11')}
+  const changed=compile(changedSources,entry),changedWitness=derive(changedSources[left],changed.envelope,chosen)
+  const exportRead={module:entry,export:'latest',type:'number',cell:entry+':latest'}
+  const options=value=>({exportRead,fixtureReplies:[{owner:left,occurrence:1,fulfilled:value>0,...(value>0?{value}:{})},
+    {owner:right,occurrence:1,fulfilled:true,value:9}]})
+  assert.throws(()=>reader.createLinkedModuleStepper(plan,{...options(4),
+    fixtureReplies:[{...options(4).fixtureReplies[0],owner:entry},options(4).fixtureReplies[1]]}),/owned namespace fixture/)
+  const ordinary=[]
+  const previous=await load('inductive-abrupt76-wire/ordinary-translation-certificate.mjs')
+  const current=await load('inductive-async77-wire/ordinary-translation-certificate.mjs')
+  for(const [name,fixture,kind] of [['pure','ordinary-witness','Pure'],['abrupt','ordinary-abrupt-certificate/a','Abrupt']]){
+    const basis=read('inductive-abrupt76-wire/lexical-callable-fixtures/'+fixture,[entry,'./side.mjs'])
+    const record=compile(basis,entry),selector={module:entry,binding:'f'}
+    const create='createOrdinary'+kind+'Certificate',check='verifyOrdinary'+kind+'Certificate'
+    const term=previous[create](basis[entry],record.envelope,selector)
+    assert.equal(JSON.stringify(current[create](basis[entry],record.envelope,selector)),JSON.stringify(term))
+    assert.deepEqual(current[check](basis[entry],record.envelope,selector,term),previous[check](basis[entry],record.envelope,selector,term))
+    ordinary.push({name,record})
+  }
+  const modes=new Map([['lt',4],['ge',1],['reject',0],['legacy',4]]),sessions=new Map(),checked=[],published=[]
+  function next(session){
+    const witness={format:reader.linkedReplayWitnessFormat,envelope:plan,prefix:copy(session.records)}
+    return reader.replayLinkedModulePrefix(plan,witness,session.options).next?.job
+  }
+  function genReceipt(name,session){
+    const job=next(session)
+    return job?{name,cursor:session.records.length,kind:job.kind,owner:job.kind==='deliver-namespace-fixture'?job.url:null,
+      occurrence:job.occurrence??null,site:job.kind==='deliver-namespace-fixture'?1:null}:null
+  }
+  class Endpoint extends RpcTarget{
+    open(name,capability,artifact,...extra){
+      assert.equal(extra.length,0,'static witness cannot authorize open or configure replies')
+      assert(modes.has(name)&&capability===profile&&!sessions.has(name),'wrong registered continuation owner or profile')
+      assert.deepEqual(artifact,plan,'wrong registered continuation artifact')
+      const setup=options(modes.get(name)),session={machine:reader.createLinkedModuleStepper(plan,setup),options:setup,records:[]}
+      session.receipt=genReceipt(name,session);sessions.set(name,session)
+      return session.receipt
+    }
+    advance(name,receipt,...extra){
+      assert.equal(extra.length,0,'static witness cannot authorize delivery')
+      const state=sessions.get(name)
+      assert(state?.receipt,'no live owned continuation receipt')
+      assert.deepEqual(receipt,state.receipt,'foreign or stale owned continuation receipt')
+      const record=state.machine.step()
+      assert(record)
+      state.records.push(record);state.receipt=genReceipt(name,state)
+      return {receipt:state.receipt,delivered:record.job.kind==='deliver-namespace-fixture',
+        deliveryOwner:record.job.kind==='deliver-namespace-fixture'?record.job.url:null,observations:record.signals.filter(signal=>signal.kind==='observe').map(signal=>signal.value.value),
+        right:record.after.cells.find(cell=>cell.id===right+':sequence').contents.value}
+    }
+    finish(name){
+      const state=sessions.get(name),result=state.machine.result()
+      if(result.output)published.push(name)
+      return {trace:result.trace.map(([,value])=>value),...(result.output?{latest:result.output.value}:{reason:'fixture'})}
+    }
+    prior(name,capability,artifact){
+      const record=ordinary.find(row=>row.name===name)?.record
+      assert(record&&record.manifest.capability===capability)
+      assert.deepEqual(artifact,record.envelope)
+      const result=reader.runLinkedModuleEnvelope(record.envelope,{exportRead})
+      return {trace:result.trace.map(([,value])=>value),latest:result.output.value}
+    }
+  }
+  const {execFileSync}=await import('node:child_process')
+  const native=value=>JSON.parse(execFileSync('node',['--max-old-space-size=32',resolve(root,dir,'native.mjs'),
+    value?'success':'reject',String(value)],{timeout:2000,maxBuffer:8192,env:{PATH:process.env.PATH}}))
+  const saved=globalThis.fetch,endpoint=new Endpoint();let requests=0
+  globalThis.fetch=(url,init)=>{requests++;return newHttpBatchRpcResponse(new Request(url,init),endpoint)}
+  try{
+    const rpc=RPC(http('https://fixture.invalid/owned-async-certificate'))
+    const open=(name,body,artifact,reported)=>{
+      assert.deepEqual(verify(body,artifact,chosen,reported),expected)
+      checked.push(name)
+      return rpc.open(name,profile,artifact)
+    }
+    const wireName='lt'
+    for(const edit of [
+      proof=>{proof.sequence[1].point[2]=2},
+      proof=>{proof.sequence[1].reply='delta'},
+      proof=>{proof.sequence[1].receipt={owner:left,occurrence:1,fulfilled:true,value:4}},
+    ]){
+      const invalid=copy(witness);edit(invalid)
+      assert.throws(()=>open(wireName,source[left],plan,invalid),/certificate/i)
+    }
+    assert.throws(()=>open(wireName,source[left],changed.envelope,witness),/certificate/i)
+    assert.throws(()=>open('ge',source[left],plan,rightWitness),/certificate/i)
+    assert.equal(requests,0)
+    assert.deepEqual(checked,[])
+    const readback=(artifact,value)=>reader.runLinkedModuleEnvelope(artifact,options(value)).output.value
+    assert.equal(readback(plan,4),readback(changed.envelope,4))
+    assert.notEqual(readback(plan,1),readback(changed.envelope,1))
+    const names=[...modes.keys()]
+    const jobs=names.map(name=>name==='legacy'?rpc.open(name,profile,plan):open(name,source[left],plan,witness))
+      .concat(ordinary.map(({name,record})=>rpc.prior(name,record.manifest.capability,record.envelope)))
+    const rejected=[
+      assert.rejects(async()=>open('reject',changedSources[left],changed.envelope,copy(changedWitness)),/wrong registered continuation/),
+      assert.rejects(async()=>rpc.open('lt',profile,plan,witness),/cannot authorize open/)]
+    const [initial]=await Promise.all([Promise.all(jobs),Promise.all(rejected)])
+    assert.equal(requests,1)
+    assert.deepEqual(copy(initial.slice(names.length)),Array.from({length:2},()=>({trace:[9,7],latest:12})))
+    let receipts=initial.slice(0,names.length),history=names.map(()=>[])
+    const tick=async()=>{await Promise.all(names.flatMap((name,index)=>!receipts[index]?[]:[(async()=>{
+      const update=copy(await rpc.advance(name,receipts[index]));history[index].push(update);receipts[index]=update.receipt
+    })()]))}
+    await tick()
+    assert(receipts.every(r=>r.owner===left&&r.site===1&&r.occurrence===1))
+    const first=copy(receipts[0])
+    await assert.rejects(async()=>rpc.advance('lt',receipts[1]),/foreign or stale/)
+    await assert.rejects(async()=>rpc.advance('lt',rightWitness),/foreign or stale/)
+    await assert.rejects(async()=>rpc.advance('lt',first,witness),/cannot authorize delivery/)
+    for(let i=0;i<3;i++)await tick()
+    assert(receipts.every(r=>r.owner===right&&r.site===1&&r.occurrence===1))
+    await assert.rejects(async()=>rpc.advance('lt',first),/foreign or stale/)
+    await assert.rejects(async()=>rpc.finish('reject'),/suspended owners|queued jobs/)
+    while(receipts.some(Boolean)&&history[0].length<12)await tick()
+    assert(!receipts.some(Boolean))
+    const terminal=copy(await Promise.all(names.map(name=>rpc.finish(name))))
+    for(const [index,name] of names.entries()){
+      const trace=[],checkpoints=[]
+      for(const step of history[index]){
+        if(step.delivered)checkpoints.push([...trace])
+        trace.push(...step.observations)
+      }
+      assert.deepEqual(history[index].filter(step=>step.delivered).map(step=>step.deliveryOwner),[left,right])
+      assert.equal(history[index].at(-1).right,26)
+      assert.deepEqual({...terminal[index],checkpoints,awaits:checkpoints.length},native(modes.get(name)))
+    }
+    assert.deepEqual(terminal.map(result=>result.latest),[10,18,undefined,10])
+    assert.deepEqual(published,['lt','ge','legacy'])
+  }finally{globalThis.fetch=saved}
+})
