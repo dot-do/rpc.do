@@ -60,7 +60,7 @@ export function transitionIntrinsicPromiseJob({ kind, fulfilled, scalar, handler
 // Derive a transport-neutral readiness shape from bounded static
 // dependencies and admitted Promise chain instructions. This does not run
 // the modules, predict job ordering, or accept a sender's ready set.
-export function describeIntrinsicDependencyGraph(entry, modules) {
+export function describeIntrinsicDependencyGraph(entry, modules, { closedPair = false } = {}) {
   if (!Array.isArray(modules) || modules.length < 3 || modules.length > 5) return null
   const byId = new Map(modules.map(m => [m?.url, m]))
   if (byId.size !== modules.length || !byId.has(entry)) return null
@@ -73,17 +73,40 @@ export function describeIntrinsicDependencyGraph(entry, modules) {
         Array.from(m.steps).some(op => !Array.isArray(op) || !['observe', 'init', 'write', 'promise-chain-await'].includes(op[0]))) return null
     edges += m.requests.length
   }
-  if (edges > 8) return null
+  if (edges > 8 || modules.some(m => m.requests.includes(m.url))) return null
+  let component, cycleRoot
+  if (closedPair) {
+    const reach = new Map()
+    for (const { url } of modules) {
+      const seen = new Set()
+      function walk(id) {
+        if (seen.has(id)) return
+        seen.add(id)
+        for (const dep of byId.get(id).requests) walk(dep)
+      }
+      walk(url)
+      reach.set(url, seen)
+    }
+    component = [...byId.keys()].filter(url => [...reach.get(url)].some(dep => dep !== url && reach.get(dep).has(url))).sort()
+    if (component.length !== 2 || component.includes(entry) ||
+        !component.every(url => byId.get(url).requests.length === 1 &&
+          byId.get(url).requests.every(dep => component.includes(dep)))) return null
+  }
   function visit(url) {
     if (active.has(url)) return null
+    if (component?.includes(url)) cycleRoot ??= url
     if (waits.has(url)) return waits.get(url)
     active.add(url)
     const { requests, steps } = byId.get(url)
     let dependsOnAsync = false
     for (const dep of requests) {
+      const internal = component?.includes(url) && component.includes(dep)
+      // Only skip this closed pair's active DFS edge for readiness; the
+      // execution scheduler receives the original requests, not this cut.
+      if (internal && active.has(dep)) continue
       const pending = visit(dep)
       if (pending === null) return null
-      dependsOnAsync ||= pending
+      dependsOnAsync ||= pending || Boolean(component?.includes(dep) && !internal)
     }
     const chains = steps.filter(op => op[0] === 'promise-chain-await')
     if (chains.length > 1) return null
@@ -104,7 +127,10 @@ export function describeIntrinsicDependencyGraph(entry, modules) {
   }
   if (visit(entry) !== true || waits.size !== byId.size || owners.length !== 2 ||
       owners.includes(entry) || initiallyReady.length === 0) return null
-  return { owners, initiallyReady, terminalRejections: rejections }
+  const inside = closedPair ? owners.filter(url => component.includes(url)) : []
+  if (closedPair && (inside.length !== 1 || !initiallyReady.includes(inside[0]))) return null
+  return { owners, initiallyReady, terminalRejections: rejections,
+    ...(closedPair ? { component: { members: component, cycleRoot, internalOwner: inside[0] } } : {}) }
 }
 
 // The v1/v2 readers keep their original leaf placement and failure domains.

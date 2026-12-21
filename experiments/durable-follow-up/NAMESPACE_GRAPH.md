@@ -672,3 +672,22 @@ completed sibling intact and blocks the entry. Source and target are tested
 with the same authored bytes and actual existing Cap’n Web dispatch. The
 same generic profile also admits the earlier independent sibling shape;
 older sibling formats retain their narrower placement and rejection policies.
+
+The bounded intrinsic condensation profile extends admission to one reachable
+closed two-module SCC, with exactly one intrinsic TLA owner inside it and
+one outside; the entry is not a member. Reachability identifies membership
+and the first DFS entry identifies the CycleRoot. Readiness ignores only
+the active internal DFS back edge, while an outside importer depends on the
+component's async completion. The linked evaluator still receives and
+traverses the original requests. As in ECMA-262
+[InnerModuleEvaluation](https://tc39.es/ecma262/2026/multipage/ecmascript-language-scripts-and-modules.html#sec-InnerModuleEvaluation),
+an internal requested module is not necessarily an awaited dependency.
+
+The native controls use an identical right-hand source in opposite entry
+request orders. In one order the right module resumes while the left
+binding is still in TDZ; in the other, the left module already initialized
+it. A separate tail-success fixture confirms that the non-TLA root can
+resume after its internal dependency and that the parent waits for the
+whole component. The external promise owner still runs independently.
+No open pair, three-node cycle, arbitrary cyclic topology, or host receipt
+is admitted by this profile.

@@ -9,7 +9,7 @@ import { RpcTarget, newHttpBatchRpcResponse } from 'capnweb'
 import { RPC } from '../../src/index.ts'
 import { http } from '../../src/transports.ts'
 import { createLinkedModuleStepper, describeLinkedModuleCapability, lowerLinkedModuleEnvelope, runLinkedModuleDispatch,
-  linkedIntrinsicSiblingsFormat, linkedIntrinsicCompetingSiblingsFormat, linkedIntrinsicDependencyDagFormat, linkedReplayWitnessFormat, replayLinkedModulePrefix } from './linked-module-envelope.mjs'
+  linkedIntrinsicSiblingsFormat, linkedIntrinsicCompetingSiblingsFormat, linkedIntrinsicDependencyDagFormat, linkedIntrinsicCondensationFormat, linkedReplayWitnessFormat, replayLinkedModulePrefix } from './linked-module-envelope.mjs'
 import { transitionIntrinsicPromiseJob } from './promise-reaction.mjs'
 
 test('independently lowered intrinsic chains share the existing FIFO with nested adoption enqueue', () => {
@@ -229,5 +229,64 @@ test('bounded dependency DAG admits a diamond without duplicating the shared asy
     const diamond = load('success')
     assert.throws(() => compile({ ...diamond, [shared]: "import './left.mjs';\n" + diamond[shared] }), /dependency DAG topology/)
     assert.throws(() => compile({ ...diamond, [right]: diamond[right] + '\nawait Promise.resolve(1).then(x => x + 1)' }), /intrinsic chain await|dependency DAG topology/)
+  } finally { globalThis.fetch = saved }
+})
+
+test('bounded condensation keeps DFS-root-dependent TDZ and awaited readiness distinct', async () => {
+  const files = new URL('./lexical-callable-fixtures/intrinsic-condensation/', import.meta.url)
+  const options = { asyncDag: 'intrinsic-condensation', namespaces: true }
+  const entry = './entry.mjs', left = './left.mjs', right = './right.mjs', external = './external.mjs'
+  const sources = mode => Object.fromEntries([entry, left, right, external].map(name => [name,
+    readFileSync(new URL(mode + '/' + name.slice(2), files), 'utf8')]))
+  const read = { exportRead: { module: entry, export: 'latest', type: 'number', cell: entry + ':latest' } }
+  const saved = globalThis.fetch
+  class Endpoint extends RpcTarget {
+    run(request, options) { return runLinkedModuleDispatch(request, options) }
+  }
+  globalThis.fetch = (url, init) => {
+    assert.equal(String(url), 'https://fixture.invalid/intrinsic-condensation')
+    return newHttpBatchRpcResponse(new Request(url, init), new Endpoint())
+  }
+  try {
+    const rpc = RPC(http('https://fixture.invalid/intrinsic-condensation'))
+    assert.equal(sources('tailtdz')[right], sources('rootsuccess')[right])
+    for (const [mode, root, observed] of [
+      ['tailsuccess', left, [1, 3, 33, 7, 11, 2, 99]], ['tailtdz', left, [1, 3, 33]], ['rootsuccess', right, [2, 1, 3, 33, 7, 11, 99]],
+    ]) {
+      const source = sources(mode)
+      const envelope = lowerLinkedModuleEnvelope(compileStaticGraph(source, entry, options))
+      const descriptor = describeLinkedModuleCapability(envelope)
+      assert.equal(descriptor.capability, linkedIntrinsicCondensationFormat)
+      assert.equal(descriptor.sccWidth, 2)
+      assert.deepEqual(descriptor.intrinsicReadiness, { owners: [right, external], initiallyReady: [right, external],
+        terminalRejections: 0, component: { members: [left, right], cycleRoot: root, internalOwner: right } })
+      const machine = createLinkedModuleStepper(envelope, read), first = machine.step(), steps = [first]
+      const before = new Map(first.after.records.map(record => [record.id, record]))
+      assert.deepEqual(first.after.queue.map(j => j.url), [right, external])
+      assert.deepEqual([before.get(left).root, before.get(right).root], [root, root])
+      assert.equal(before.get(left).pending, root === left ? 1 : 0)
+      assert.equal(first.after.cells.find(c => c.id === left + ':value').contents.kind,
+        root === left ? 'uninitialized' : 'number')
+      assert.deepEqual(before.get(root).parents, [entry])
+      for (let step; (step = machine.step());) steps.push(step)
+      const outcome = machine.result(), native = JSON.parse(execFileSync('node', ['--max-old-space-size=32',
+        fileURLToPath(new URL('native.mjs', files)), mode], { timeout: 2000, maxBuffer: 8192, env: { PATH: process.env.PATH } }))
+      assert.deepEqual({ status: outcome.status, observed: outcome.trace.map(([, value]) => value),
+        ...(outcome.output ? { latest: outcome.output.value } : {}) }, native)
+      assert.deepEqual(native.observed, observed)
+      assert.deepEqual(await rpc.run({ descriptor, envelope }, read), outcome)
+      const replay = { format: linkedReplayWitnessFormat, envelope, prefix: JSON.parse(JSON.stringify(steps)) }
+      assert.deepEqual(replayLinkedModulePrefix(envelope, replay, read).result, outcome)
+      assert.equal(steps.at(-1).after.cells.find(c => c.id === entry + ':latest').contents.kind,
+        mode === 'tailtdz' ? 'uninitialized' : 'number')
+      if (mode === 'tailtdz') assert.deepEqual(steps.at(-1).after.records.find(r => r.id === entry).failure, { origin: right })
+      const forged = structuredClone(descriptor)
+      forged.intrinsicReadiness.component.cycleRoot = root === left ? right : left
+      assert.throws(() => runLinkedModuleDispatch({ descriptor: forged, envelope }, read), /descriptor mismatch/)
+      assert.throws(() => createLinkedModuleStepper(envelope, { fixtureReplies: [] }), /does not admit fixture replies/)
+      assert.throws(() => compileStaticGraph(source, entry, { ...options, asyncDag: 'intrinsic-dependency-dag' }), /dependency DAG topology/)
+      assert.throws(() => compileStaticGraph({ ...source, [right]: "import './external.mjs';\n" + source[right] }, entry, options),
+        /condensation topology/)
+    }
   } finally { globalThis.fetch = saved }
 })
