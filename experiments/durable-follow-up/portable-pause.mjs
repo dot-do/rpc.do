@@ -290,6 +290,14 @@ export function lowerPause(source, { functionPort = false, sync = false, settled
       }
       need(ref !== null)
       instructions.push(['heapDelete',ref])
+    } else if (settledAwait && ts.isPropertyAccessExpression(n) && n.questionDotToken) {
+      const name = n.name.text
+      need(isOwnHeapField(name) && name !== heapLink && !heapArrayLength)
+      const ref = heapReference(n.expression)
+      const receiver = ref !== null ? ['heap',ref] : n.expression.kind === ts.SyntaxKind.NullKeyword ? ['null',null] :
+        ts.isIdentifier(n.expression) && n.expression.text === cellName && !loweringHelper ? ['cell',null] : null
+      need(receiver)
+      instructions.push(['optionalOwn',[...receiver,name]])
     } else if (heapArrayElement(n)) {
       instructions.push(['heapArrayRead',heapArrayElement(n)])
     } else if (heapArrayLength && ts.isPropertyAccessExpression(n) && heapBinding(n.expression) >= 0) {
@@ -349,6 +357,16 @@ export function lowerPause(source, { functionPort = false, sync = false, settled
     } else if (ts.isBinaryExpression(n)) {
       const op = n.operatorToken.getText()
       const lhsObject = heapReference(n.left), rhsObject = heapReference(n.right)
+      if (settledAwait && op === '===') {
+        const undefinedName = (node) => ts.isIdentifier(node) && node.text === 'undefined'
+        const operand = undefinedName(n.left) ? n.right : undefinedName(n.right) ? n.left : null
+        if (operand && ts.isPropertyAccessExpression(operand) && operand.questionDotToken) {
+          emit(instructions,operand,depth+1)
+          instructions.push(['optionalIsUndefined'])
+          return
+        }
+      }
+
       if (op === '===' && lhsObject !== null && rhsObject !== null) {
         instructions.push(['heapSame',[lhsObject,rhsObject]])
         return
@@ -854,6 +872,9 @@ function validatePlan(plan, functionPort = false, settledAwait = false) {
       } else if (op === 'setCell') {
         need(row.length === 1 && (functionPort || plan.initial !== null) && depth >= 1)
         next(depth)
+      } else if (op === 'optionalOwn' || op === 'optionalIsUndefined') {
+        need(functionPort && settledAwait && (op === 'optionalOwn' ? row.length === 2 : row.length === 1 && depth >= 1))
+        next(depth + (op === 'optionalOwn' ? 1 : 0))
       } else if (op.startsWith('heapArray')) {
         need(functionPort && settledAwait && row.length === 2 &&
           (op === 'heapArrayAlloc' ? depth >= arg : ['heapArrayWrite','heapArrayResizeDynamic'].includes(op) ? depth >= 1 : true))

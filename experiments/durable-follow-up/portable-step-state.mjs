@@ -16,6 +16,8 @@ const exact = (v, keys) => v && typeof v === 'object' && Object.keys(v).sort().j
 const integer = (v) => Number.isSafeInteger(v) && Math.abs(v) <= 1_000_000 && !Object.is(v, -0)
 const binary = new Set(['+', '-', '*', '%', '<', '==='])
 const shortCircuit = new Set(['&&', '||', '??'])
+const undefinedScalar = Object.freeze({kind:'portable-undefined'})
+const isUndefinedScalar = (value) => value === undefinedScalar
 const pendingRequestOps = new Set(['awaitRaceRequests','awaitAnyRequests','awaitAllRequests','awaitAllSettledRequests'])
 const validLabel = (v) => typeof v === 'string' && /^[a-z][a-z0-9-]{0,15}$/.test(v)
 const pin = (plan) => JSON.stringify([plan.format, plan.initial, plan.instructions, plan.cleanup, plan.helper,
@@ -40,6 +42,7 @@ function admit(plan) {
   let heapPending = 0
   let heapDeletes = 0
   let arrayLength = 0
+  let optionalOps = false
   const field = isOwnHeapField
   const binding = (i) => i === 0 || i === 1 || heap === 2 &&
     (i === 2 || Array.isArray(i) && i.length === 2 && [0,1,2].includes(i[0]) && [1,2].includes(i[1]) &&
@@ -59,6 +62,16 @@ function admit(plan) {
       if (op === 'push' || op === 'await' || op === 'awaitBoolean' || op === 'awaitScalar') {
         need(row.length === 2 && (op === 'push' ? integer(arg) || typeof arg === 'boolean' : validLabel(arg)))
         depth++
+        continue
+      }
+      if (op === 'optionalOwn' || op === 'optionalIsUndefined') {
+        optionalOps = true
+        if (op === 'optionalOwn') {
+          need(row.length === 2 && Array.isArray(arg) && arg.length === 3 && field(arg[2]) &&
+            (arg[0] === 'heap' ? heap && heap !== 3 && binding(arg[1]) :
+              ['null','cell'].includes(arg[0]) && arg[1] === null))
+          depth++
+        } else need(row.length === 1 && depth >= 1)
         continue
       }
       if (typeof op === 'string' && op.startsWith('heapArray')) {
@@ -215,6 +228,7 @@ function admit(plan) {
     need(calls >= 1)
     block(plan.helper, false, true)
   }
+  if (optionalOps) need(!loops)
   if (heapComputed) need(heapPending === 0)
   if (heapForwarded || heapComputed) need(plan.instructions.every(([op]) => !shortCircuit.has(op)))
   if (heap) need(!loops && !overlap && !requestRaces && plan.helper === null)
@@ -430,7 +444,18 @@ function advance(plan, state, reply) {
       for(let i=0;i<depth;i++) id = state.heap.objects[id].reference.target
       return id
     }
-    if (op === 'heapArrayAlloc') {
+    if (op === 'optionalOwn') {
+      const [receiver,ref,key] = arg
+      if (receiver === 'heap') {
+        const object=state.heap.objects[objectId(ref)]
+        need(object.reference?.field !== key)
+        operands.push(object.field === key && object.present !== false ? object.value : undefinedScalar)
+      } else {
+        need(receiver === 'null' || state.cells.entry === null)
+        operands.push(undefinedScalar)
+      }
+    } else if (op === 'optionalIsUndefined') operands.push(isUndefinedScalar(operands.pop()))
+    else if (op === 'heapArrayAlloc') {
       const values = operands.splice(-arg)
       need(values.every((value) => value === null || typeof value === 'boolean' || integer(value)))
       state.heap = {bindings:[0,0],objects:[{id:0,kind:'array',length:arg,slots:values.map(value=>({present:true,value}))}]}
@@ -521,7 +546,7 @@ function advance(plan, state, reply) {
     else if (op === 'getCell') operands.push(state.cells.entry)
     else if (op === 'getHelperParam') operands.push(state.frame.parameters[arg])
     else if (isRestRead(op)) operands.push(readRest(rows[pc], state.frame.rest))
-    else if (op === 'setCell') state.cells.entry = operands.at(-1)
+    else if (op === 'setCell') { need(!isUndefinedScalar(operands.at(-1))); state.cells.entry = operands.at(-1) }
     else if (op === 'observe') observeScalar(state.tape, operands.pop(), need)
     else if (op === 'drop') operands.pop()
     else if (op === 'callHelper') {
@@ -551,12 +576,13 @@ function advance(plan, state, reply) {
     else if (op === 'loopFalse' || op === 'loopIfFalse') { if (!operands.pop()) state.frame.pc = arg - 1 }
     else if (shortCircuit.has(op)) {
       const lhs = operands.at(-1)
-      if (skipLazyRight(op, lhs)) state.frame.pc = arg - 1
+      if (skipLazyRight(op, isUndefinedScalar(lhs) ? undefined : lhs)) state.frame.pc = arg - 1
       else operands.pop()
     } else if (binary.has(op)) {
       const right = operands.pop()
       const left = operands.pop()
-      const value = applyEagerOperator(op, left, right, need)
+      const value = applyEagerOperator(op, isUndefinedScalar(left) ? undefined : left,
+        isUndefinedScalar(right) ? undefined : right, need)
       need(integer(value) || typeof value === 'boolean')
       operands.push(value)
     } else {

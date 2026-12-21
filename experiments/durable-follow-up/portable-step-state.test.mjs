@@ -2455,3 +2455,38 @@ test('nullish coalescing preserves false zero and empty string and only pauses o
   const legal=lowerPause('export async function run(cell){return (cell || 1) ?? 2;}',options)
   assert.equal(startSteppedPauseFunction(legal,0).result.value,1)
 })
+
+test('optional own access distinguishes modeled undefined from defined null on replay', async () => {
+  const {startSteppedPauseFunction,resumeSteppedPauseFunction}=await import('./portable-step-state.mjs')
+  const source="export async function run(cell){try{const a={score:null},b=a; observe(null?.score === undefined); observe(a?.missing === undefined); observe(b?.score === undefined); observe(b?.score === null); return a?.missing ?? await pause('fallback');}finally{observe(cell);}}"
+  const options={functionPort:true,settledAwait:true}
+  const plan=clone(lowerPause(source,options))
+  const tape=[]
+  const observe=v=>tape.push(v)
+  const pause=async()=>9
+  const native=async(cell)=>{
+    try{const a={score:null},b=a;observe(null?.score===undefined);observe(a?.missing===undefined)
+      observe(b?.score===undefined);observe(b?.score===null);return a?.missing??await pause()}
+    finally{observe(cell)}
+  }
+  const expected={result:{kind:'return',value:await native(4)},observations:tape}
+  let state=startExplicitState(plan,4)
+  let checked=false
+  for(let n=0;n<60;n++){
+    if(state.frame.operands.some(v=>v?.kind==='portable-undefined')){
+      const forged=clone(state)
+      forged.frame.operands[forged.frame.operands.findIndex(v=>v?.kind==='portable-undefined')]=null
+      assert.throws(()=>stepExplicitState(plan,forged),/Outside/)
+      checked=true
+    }
+    const next=stepExplicitState(plan,clone(state))
+    if(next.kind==='pause')break
+    state=next.state
+  }
+  assert(checked)
+  const edge=startSteppedPauseFunction(plan,4)
+  assert.equal(edge.label,'fallback')
+  assert.deepEqual(resumeSteppedPauseFunction(plan,clone(edge.checkpoint),{step:edge.step,kind:'resolve',value:9}),expected)
+  for(const bad of ["a?.[await pause('dynamic')]",'a?.constructor','a?.score.deep'])
+    assert.throws(()=>lowerPause(source.replace('a?.missing ??',bad+' ??'),options),/Outside/)
+})

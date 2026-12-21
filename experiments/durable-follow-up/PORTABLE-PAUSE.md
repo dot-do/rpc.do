@@ -676,5 +676,13 @@ Function plans admit `??` with an explicit forward short-circuit
 edge. Only nullish input evaluates the RHS; false, zero, and empty
 string are preserved. Both admitted arms are checked before execution,
 and reachable pauses are reconstructed on replay. Unparenthesized
-mixing with `&&` or `||` is rejected. Optional chaining and
-optional receiver/undefined heap values are not modeled here.
+mixing with `&&` or `||` is rejected.
+
+The stepped fixture also supports one static own optional access on
+an internal plain heap object or a null receiver. Missing fields and
+null receivers produce an internal serializable undefined marker;
+an existing null field stays null. Strict comparison to undefined
+and coalescing can observe that difference, and replay rejects
+substitution. The marker cannot become an external result or a
+general cell/heap value. Computed optional keys, chained accesses,
+prototype lookup, accessors, and loop combinations are unsupported.
