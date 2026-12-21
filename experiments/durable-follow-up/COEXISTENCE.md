@@ -428,9 +428,8 @@ and forward before the reject handler recovers. Native controls show two
 extra turns versus a direct throw with the same result. Unknown recipes,
 wrong profile tags, stale jobs, and external settlement are refused.
 
-The bounded Promise.finally wire cohort compares fulfillment, rejection,
-and cleanup throw against native fixtures. The Module exposes a cleanup
-thunk plus adoption/forward jobs, while this Values revision folds the
-normal thunk into its adoption step. That is terminal conformance, not
-identical job-frontier equivalence. Forged cleanup state and external
-settlement are refused before publication.
+The bounded Promise.finally cohort matches native terminal behavior and
+ordered cleanup roles: restore the original settlement, then adopt. Module
+shows ordered jobs; Values exposes those roles in one frontier. The native
+pulse sees two extra turns for normal cleanup versus throwing cleanup.
+Reordered roles, forged cleanup state, and external settlement are refused.

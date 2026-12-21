@@ -2585,9 +2585,10 @@ test('bounded Promise.finally preserves or replaces settlement across both reade
       assert.notEqual(mode,'host','cleanup is owned')
       const m=stepper(plan), jobs=[]
       for(let job=m.step();job;job=m.step()) jobs.push(job)
-      if(mode==='forged') {
+      if(mode==='forged'||mode==='reorder') {
         const bad=copy(jobs[1])
         bad.job.scalar=999
+        if(mode==='reorder') {bad.job.scalar=jobs[1].job.scalar;bad.after.queue.reverse()}
         replay(plan,{format:linkedReplayWitnessFormat,envelope:plan,prefix:[jobs[0],bad]})
         assert.fail('forged cleanup accepted')
       }
@@ -2597,15 +2598,17 @@ test('bounded Promise.finally preserves or replaces settlement across both reade
     }
     fn(plan,mode) {
       let state=start(plan,4)
-      const kinds=[]
+      const kinds=[], frontiers=[]
       for(let n=0;n<50&&!state.outcome;n++) {
         const r=state.frame.reaction
         if(r){
           kinds.push(r.kind)
-          if(mode&&r.kind==='adopt-promise') {
+          if(r.kind==='finally-frontier') frontiers.push(r.frontier)
+          if(mode&&r.kind==='finally-frontier') {
             if(mode==='host') step(plan,state,{kind:'resolve',step:0,value:999})
             const bad=copy(state)
-            bad.frame.reaction.settled.value=999
+            if(mode==='reorder') bad.frame.reaction.frontier.reverse()
+            else bad.frame.reaction.frontier[0].settlement.value=999
             step(plan,bad)
             assert.fail('forged cleanup accepted')
           }
@@ -2614,7 +2617,7 @@ test('bounded Promise.finally preserves or replaces settlement across both reade
       }
       assert(state.outcome)
       published.push(state.outcome)
-      return {outcome:state.outcome,kinds}
+      return {outcome:state.outcome,kinds,frontiers}
     }
   }
   const saved=globalThis.fetch, endpoint=new Endpoint()
@@ -2622,7 +2625,7 @@ test('bounded Promise.finally preserves or replaces settlement across both reade
   try {
     const rpc=RPC(http('https://fixture.invalid/intrinsic-finally'))
     assert.deepEqual(await rpc.capabilities(),[cap,'fixture-function-finally/1'])
-    for(const mode of ['host','forged']){
+    for(const mode of ['host','forged','reorder']){
       await assert.rejects(async()=>rpc.module(plans[0],mode),/cleanup is owned|prefix mismatch/)
       await assert.rejects(async()=>rpc.fn(fns[0],mode),/Outside/)
     }
@@ -2638,13 +2641,21 @@ test('bounded Promise.finally preserves or replaces settlement across both reade
       assert.equal(result.rejection,native.rejection)
       assert.deepEqual(result.trace.map(([,v])=>v),native.observed)
       assert.equal(jobs.at(-2).job.scalar,native.scalar??native.rejection)
+      if(i!==2) assert.deepEqual(jobs[1].after.queue.map(({kind})=>kind),['cleanup-thunk','adopt-cleanup'])
     }
     for(const [i,actual] of results.slice(3).entries()){
       const initial=i===1?Promise.reject(4):Promise.resolve(4)
-      const value=await initial.finally(()=>{if(i===2)throw 7;return 99}).then(x=>x+1,x=>x+2)
+      let pulse=0, inputTurn, resultTurn
+      const tick=()=>{if(++pulse<20)queueMicrotask(tick)}
+      queueMicrotask(tick)
+      const value=await initial.finally(()=>{inputTurn=pulse;if(i===2)throw 7;return 99})
+        .then(x=>{resultTurn=pulse;return x+1},x=>{resultTurn=pulse;return x+2})
+      assert.equal(resultTurn-inputTurn,i===2?1:3)
+      assert.deepEqual(actual.frontiers,i===2?[]:[[{kind:'restore-original',settlement:{kind:i===1?'reject':'resolve',value:4}},
+        {kind:'adopt-promise'}]])
       assert.deepEqual(actual.outcome,{result:{kind:'return',value},observations:[]})
       assert.deepEqual(actual.kinds,i===2?['then','then','resume-await']:
-        ['then','adopt-promise','forward-adoption','then','resume-await'])
+        ['then','finally-frontier','forward-adoption','then','resume-await'])
     }
     assert.equal(published.length,6)
   }finally{globalThis.fetch=saved}
