@@ -901,3 +901,13 @@ infinities retain tagged strings through Cap’n Web. A mixed typed-asserted
 operation reports a language TypeError, zero BigInt divisor a RangeError;
 malformed decimal, unsupported exponent, wrong profile, and valid but
 different artifact are refused as admission or compilation failures.
+
+Exact `52176e2c` combines one owned JSON sidecar with two transitive
+source importers and the async namespace graph. The combined capability
+is distinct from the envelope version and from standalone JSON, which runs
+in the same wire batch. Changing admitted bytes from 4 to 7 changes both
+initial source observations while the explicit later assignment stays 8.
+No typed read succeeds during suspension; rejection publishes no export.
+Native traces match the unchanged bytes success/rejection; import attribute,
+wrong source scope, wrong capability, and substitution of another valid
+artifact under the original registration are rejected.

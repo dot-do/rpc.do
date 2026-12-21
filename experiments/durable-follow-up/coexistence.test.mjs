@@ -6250,3 +6250,96 @@ test('registered typed numeric artifacts preserve BigInt precision and exception
     assert.deepEqual(observed,cases.map(([owner])=>owner))
   }finally{globalThis.fetch=saved}
 })
+
+test('transitive scoped JSON imports feed registered async namespace publication in a mixed batch',async()=>{
+  const {execFileSync}=await import('node:child_process')
+  const {compileStaticGraph:compile}=await load('async-json-ns/static-esm-graph.mjs')
+  const {lowerLinkedModuleEnvelope:lower,linkedNamespaceJsonCapability:profile,linkedNamespaceGraphFormat:plain,
+    describeLinkedModuleCapability:describe,createLinkedModuleStepper:stepper}=await load('async-json-ns/linked-module-envelope.mjs')
+  const old=await load('bundle-policy/json-import.mjs')
+  const files=(dir,names)=>Object.fromEntries(names.map((n)=>['./'+n,readFileSync(resolve(root,dir,n),'utf8')]))
+  const dir='async-json-ns/namespace-async-fixtures'
+  const source=files(dir+'/json',['entry.mjs','barrel.mjs','priced.mjs','rated.mjs','side.mjs','settings.json'])
+  const build=(src)=>lower(compile(src,'./entry.mjs',{namespaceGraph:true}))
+  const good=build(source),reject=build({...source,'./priced.mjs':source['./priced.mjs'].replace('pause(1)','pause(0)')})
+  const alt=build({...source,'./settings.json':'{"count":7}'})
+  assert.equal(describe(alt).capability,profile)
+  assert.equal(good.format,plain)
+  assert.deepEqual(good.host.imports,[['./priced.mjs','./settings.json','json','cfg'],['./rated.mjs','./settings.json','json','cfg']])
+  assert.deepEqual(good.host.modules,[['./settings.json','{"count":4}\n']])
+  const prior=old.compileJsonImportBundle(files('bundle-policy/json-import-fixtures',['entry.mjs','data.json','other.json']),'./entry.mjs')
+  const port={module:'./entry.mjs',export:'latest-price',cell:'./priced.mjs:price',type:'number'}
+  const plans=new Map([['resolve',good],['reject',reject],['alternate',alt]]),live=new Map(),published=[]
+  let requests=0
+  class Endpoint extends RpcTarget{
+    open(owner,reader,artifact,descriptor,...extras){
+      assert.equal(extras.length,0,'caller cannot provide JSON bytes or grant')
+      assert(reader===profile&&plans.has(owner)&&!live.has(owner),'unregistered JSON graph owner or capability')
+      const plan=plans.get(owner)
+      assert.deepEqual(descriptor,describe(plan),'wrong registered JSON descriptor')
+      assert.deepEqual(artifact,plan,'wrong registered JSON graph artifact')
+      live.set(owner,{machine:stepper(plan,{exportRead:port}),step:0})
+      return {owner,step:0}
+    }
+    advance(owner,ticket){
+      const session=live.get(owner)
+      assert(session,'no owned JSON module session')
+      assert.deepEqual(ticket,{owner,step:session.step},'foreign JSON graph cursor')
+      const transition=session.machine.step()
+      assert(transition,'no owned JSON step')
+      return {ticket:{owner,step:++session.step},entry:transition.after.modules.find(({url})=>url==='./entry.mjs').status,
+        observed:transition.signals.filter(({kind})=>kind==='observe').map(({value})=>value.value),
+        price:transition.after.cells.find(({id})=>id===port.cell).contents.value}
+    }
+    read(owner){
+      const result=live.get(owner).machine.result()
+      if(result.output)published.push([owner,result.output.value])
+      return result
+    }
+    standalone(reader,artifact){
+      assert.equal(reader,old.jsonImportFormat)
+      assert.deepEqual(artifact,prior)
+      return old.runJsonImportBundle(prior)
+    }
+  }
+  const descriptor=describe(good)
+  assert.equal(descriptor.capability,profile)
+  assert.equal(descriptor.hostPolicy,'closed-json-scalar-dependencies/1')
+  const saved=globalThis.fetch,endpoint=new Endpoint()
+  globalThis.fetch=(url,init)=>{requests++;return newHttpBatchRpcResponse(new Request(url,init),endpoint)}
+  try{
+    const rpc=RPC(http('https://fixture.invalid/namespace-scoped-json'))
+    assert.throws(()=>build({...source,'./priced.mjs':source['./priced.mjs'].replace(" with { type: 'json' }",'')}),/exactly type json/)
+    assert.throws(()=>build({...source,'./settings.json':'{"count":4,"extra":1}'}),/Invalid JSON fixture bytes/)
+    const forged=copy(good);forged.host.imports[0][0]='./entry.mjs'
+    assert.throws(()=>stepper(forged),/Unbound scoped JSON alias/)
+    await assert.rejects(async()=>rpc.open('resolve',profile,forged,descriptor),/wrong registered JSON graph artifact/)
+    await assert.rejects(async()=>rpc.open('resolve',profile,alt,descriptor),/wrong registered JSON graph artifact/)
+    await assert.rejects(async()=>rpc.open('resolve',plain,good,descriptor),/unregistered JSON graph/)
+    await assert.rejects(async()=>rpc.open('resolve',profile,good,descriptor,'{"count":9}'),/cannot provide JSON bytes/)
+    assert.deepEqual(published,[])
+    const before=requests
+    const batch=await Promise.all([...plans].map(([owner,plan])=>rpc.open(owner,profile,plan,describe(plan)))
+      .concat(rpc.standalone(old.jsonImportFormat,prior)))
+    assert.equal(requests-before,1)
+    assert.deepEqual(batch.pop().trace.map(([,v])=>v),[8,true,true,true,false,false])
+    const started=await Promise.all(batch.map((t)=>rpc.advance(t.owner,t)))
+    assert(started.every(({entry})=>entry==='waiting'))
+    assert.deepEqual(started.map(({price,observed})=>[price,observed]),[[4,[4,4,6,3]],[4,[4,4,6,3]],[7,[7,7,6,3]]])
+    for(const {ticket} of started)await assert.rejects(async()=>rpc.read(ticket.owner),/queued jobs/)
+    await assert.rejects(async()=>rpc.advance('resolve',started[1].ticket),/foreign JSON graph cursor/)
+    assert.deepEqual(published,[])
+    await Promise.all(started.map(({ticket})=>rpc.advance(ticket.owner,ticket)))
+    const results=await Promise.all([...plans.keys()].map((n)=>rpc.read(n)))
+    for(const [i,result] of results.slice(0,2).entries()){
+      const native=JSON.parse(execFileSync('node',['--max-old-space-size=32',resolve(root,dir,'native.mjs'),i?'reject':'resolve','json'],
+        {timeout:2000,maxBuffer:8192,env:{PATH:process.env.PATH}}))
+      assert.deepEqual({pending:started[i].observed,trace:result.trace.map(([,v])=>v),
+        ...(i?{reason:'fixture'}:{latest:result.output.value})},native)
+    }
+    assert.equal(results[1].status,'FixtureRejection')
+    assert(!Object.hasOwn(results[1],'output'))
+    assert.deepEqual(published,[['resolve',results[0].output.value],['alternate',results[2].output.value]])
+    assert.deepEqual(results.map(({output})=>output?.value),[8,undefined,8])
+  }finally{globalThis.fetch=saved}
+})
