@@ -18279,3 +18279,157 @@ test('nested labeled continues reach their distinct owning loops over Cap’n We
     assert.deepEqual(published,[...lanes.keys()])
   }finally{globalThis.fetch=fetch}
 })
+
+test('owned labeled cleanup retains the lexical target and distinct occurrence on wire',async()=>{
+  const {execFileSync}=await import('node:child_process')
+  const {compileNamespaceSourceMapping:compile}=await load('labeled-finally-wire/linked-source-manifest.mjs')
+  const {createLinkedModuleStepper:stepper,requiredLinkedEnvelopeCapability:required,replayLinkedModulePrefix:replay,linkedReplayWitnessFormat}=await load('labeled-finally-wire/linked-module-envelope.mjs')
+  const dir='labeled-finally-wire/lexical-callable-fixtures/labeled-loop-finally'
+  const entry='./entry.mjs',producer='./producer.mjs'
+  const sources=path=>Object.fromEntries([entry,producer,'./barrel.mjs','./side.mjs'].map(name=>[name,readFileSync(resolve(root,path,name),'utf8')]))
+  const original=sources(dir),modes=['break','continue','body-reject','cleanup-reject']
+  const cases=new Map(modes.map(mode=>{
+    const source=mode==='continue'?{...original,[producer]:readFileSync(resolve(root,dir,'producer-'+mode+'.mjs'),'utf8')}:original
+    const {envelope:artifact,manifest}=compile(source,entry),reader=required(artifact)
+    assert.match(reader,/\+bounded-loop\+loop-finally\+owned-loop-label$/)
+    assert.deepEqual(manifest.sites.find(site=>site.kind==='factory-create').captureWrite.sites,[[1,'reply'],[2,'cleanup']])
+    return [mode,{artifact,reader}]
+  }))
+  const exportRead={module:entry,export:'latest',type:'number',cell:entry+':latest'}
+  const fixtures=name=>[2,3,1,4,5,6].slice(0,name==='continue'?6:4).map((value,index)=>{
+    const fulfilled=!(name==='body-reject'&&index===2||name==='cleanup-reject'&&index===3)
+    return {owner:producer,site:index%2+1,occurrence:index+1,fulfilled,...(fulfilled?{value}:{})}
+  })
+  const earlierDir='loop-finally-wire/lexical-callable-fixtures/loop-finally'
+  const earlierCompiler=await load('loop-finally-wire/linked-source-manifest.mjs')
+  const earlierRunner=await load('loop-finally-wire/linked-module-envelope.mjs')
+  const artifact=earlierCompiler.compileNamespaceSourceMapping(sources(earlierDir),entry).envelope
+  const legacy=earlierRunner.requiredLinkedEnvelopeCapability(artifact)
+  const nestedSources=Object.fromEntries([entry,'./side.mjs'].map(name=>[name,
+    readFileSync(resolve(root,'nested-labels-wire/lexical-callable-fixtures/nested-labels',name),'utf8')]))
+  const nestedCompiler=await load('nested-labels-wire/linked-source-manifest.mjs')
+  const nestedRunner=await load('nested-labels-wire/linked-module-envelope.mjs')
+  const nestedOld=nestedCompiler.compileNamespaceSourceMapping(nestedSources,entry)
+  const nestedCapability=nestedRunner.requiredLinkedEnvelopeCapability(nestedOld.envelope)
+  assert.equal(JSON.stringify(compile(nestedSources,entry)),JSON.stringify(nestedOld))
+  assert.equal(JSON.stringify(compile(sources(earlierDir),entry).envelope),JSON.stringify(artifact))
+  const normal=fixtures('break')
+  assert.throws(()=>stepper(cases.get('break').artifact,{exportRead,fixtureReplies:[...normal,
+    {owner:producer,site:1,occurrence:5,fulfilled:true,value:5}]}),/inactive or stale/)
+  const scheduled=fixtures('continue')
+  assert.throws(()=>stepper(cases.get('continue').artifact,{exportRead,fixtureReplies:
+    [...scheduled.slice(0,3),{...scheduled[3],site:1},...scheduled.slice(4)]}),/inactive or stale/)
+  const live=new Map(),published=[]
+  let requests=0
+  class Endpoint extends RpcTarget{
+    open(owner,reader,artifact,...extra){
+      const route=cases.get(owner)
+      assert.equal(extra.length,0,'no caller schedule or completion authority')
+      assert(route?.reader===reader&&!live.has(owner),'wrong catch finally reader or owner')
+      assert.deepEqual(artifact,route.artifact,'wrong catch finally artifact')
+      const receipt={owner,cursor:0,occurrence:0,site:0}
+      const options={exportRead,fixtureReplies:fixtures(owner)}
+      live.set(owner,{machine:stepper(artifact,options),receipt,options,artifact,prefix:[]})
+      return receipt
+    }
+    advance(owner,receipt,...extra){
+      assert.equal(extra.length,0,'no caller schedule or completion authority')
+      const state=live.get(owner)
+      assert(state?.receipt,'no live catch finally permit')
+      assert.deepEqual(receipt,state.receipt,'foreign or stale catch finally permit')
+      const record=state.machine.step()
+      if(!record){state.receipt=null;return {done:true}}
+      state.prefix.push(record)
+      const wait=record.after.suspendedAwaits[0],frame=record.after.asyncClosureFrames[0]
+      state.receipt={owner,cursor:receipt.cursor+1,occurrence:wait?.occurrence??0,site:wait?frame?.site??0:0}
+      return {receipt:state.receipt,job:record.job.kind,at:record.job.kind==='deliver-namespace-fixture'?[record.job.occurrence,record.job.site]:null,
+        port:record.after.cells.find(({id})=>id===exportRead.cell).contents.kind,
+        writes:record.signals.filter(({kind})=>kind==='write-async-closure-result').length,
+        pending:frame?.bodyCompletion??null,iteration:frame?.iteration??null,capture:record.after.capturedParameters[0]?.value,
+        visible:record.signals.filter(({kind})=>kind==='observe').map(({value})=>value.value)}
+    }
+    result(owner){
+      const out=live.get(owner).machine.result()
+      if(out.output)published.push(owner)
+      return out
+    }
+    audit(owner,...extra){
+      assert.equal(extra.length,0,'no caller replay witness')
+      const state=live.get(owner)
+      assert.equal(state.prefix.length,7,'wrong loop cleanup audit frontier')
+      const {next}=replay(state.artifact,{format:linkedReplayWitnessFormat,envelope:state.artifact,prefix:state.prefix},state.options)
+      return {kind:next.job.kind,site:next.job.site,occurrence:next.job.occurrence}
+    }
+    old(reader,plan){
+      assert.equal(reader,legacy);assert.deepEqual(plan,artifact)
+      return earlierRunner.runLinkedModuleEnvelope(plan,{exportRead,fixtureReplies:fixtures('break')})
+    }
+    nested(reader,plan){
+      assert.equal(reader,nestedCapability);assert.deepEqual(plan,nestedOld.envelope)
+      return nestedRunner.runLinkedModuleEnvelope(plan,{exportRead})
+    }
+  }
+  const saved=globalThis.fetch,endpoint=new Endpoint()
+  globalThis.fetch=(url,init)=>{requests++;return newHttpBatchRpcResponse(new Request(url,init),endpoint)}
+  try{
+    const rpc=RPC(http('https://fixture.invalid/owned-labeled-finally'))
+    const br=cases.get('break'),cont=cases.get('continue')
+    await assert.rejects(async()=>rpc.open('continue',legacy,cont.artifact),/wrong catch finally reader or owner/)
+    await assert.rejects(async()=>rpc.open('continue',cont.reader,br.artifact),/wrong catch finally artifact/)
+    await assert.rejects(async()=>rpc.open('continue',cont.reader,cont.artifact,{fixtures:fixtures('break')}),/no caller schedule or completion authority/)
+    const before=requests
+    const open=await Promise.all(modes.map(owner=>rpc.open(owner,cases.get(owner).reader,cases.get(owner).artifact))
+      .concat(rpc.old(legacy,artifact),rpc.nested(nestedCapability,nestedOld.envelope)))
+    assert.equal(requests-before,1)
+    assert.equal(open.pop().output.value,20)
+    assert.equal(open.pop().output.value,19)
+    let edges=open.map(receipt=>({receipt})),histories=modes.map(()=>[])
+    const tick=async(indices)=>{
+      await Promise.all(indices.map(async i=>{
+        edges[i]=await rpc.advance(modes[i],edges[i].receipt)
+        if(!edges[i].done)histories[i].push(edges[i])
+      }))
+    }
+    const allModes=modes.map((_,i)=>i)
+    for(let n=0;n<7;n++)await tick(allModes)
+    assert.deepEqual(edges.map(edge=>edge.pending.kind),['break','continue','fixture-rejection','break'])
+    for(const edge of edges)assert.deepEqual([edge.receipt.site,edge.receipt.occurrence,edge.iteration,edge.capture,edge.port],
+      [2,4,2,7,'uninitialized'])
+    assert.deepEqual(edges.map(edge=>edge.pending.target),['outer','outer',undefined,'outer'])
+    const cleanupPermit=edges[1].receipt
+    const witness=await rpc.audit('continue')
+    assert.deepEqual(copy(witness),{kind:'deliver-namespace-fixture',site:2,occurrence:4})
+    await assert.rejects(async()=>rpc.advance('continue',witness),/foreign or stale catch finally permit/)
+    await assert.rejects(async()=>rpc.advance('continue',{...cleanupPermit,site:1,occurrence:5}),/foreign or stale catch finally permit/)
+    await assert.rejects(async()=>rpc.advance('continue',cleanupPermit,{kind:'continue',iteration:3}),/no caller schedule or completion authority/)
+    await assert.rejects(async()=>rpc.result('continue'),/queued jobs/)
+    for(let n=0;n<2;n++)await tick(allModes)
+    assert.deepEqual(edges.map(edge=>[edge.receipt.occurrence,edge.receipt.site]),[[0,0],[5,1],[0,0],[0,0]])
+    assert.equal(edges[1].port,'uninitialized')
+    const sameSite=histories[1].find(edge=>edge.receipt.site===1&&edge.receipt.occurrence===3).receipt
+    await assert.rejects(async()=>rpc.advance('continue',sameSite),/foreign or stale catch finally permit/)
+    assert(histories[1].every(step=>step.writes===0))
+    await assert.rejects(async()=>rpc.advance('continue',cleanupPermit),/foreign or stale catch finally permit/)
+    await assert.rejects(async()=>rpc.advance('cleanup-reject',edges[1].receipt),/foreign or stale catch finally permit/)
+    assert.deepEqual(published,[])
+    for(let n=0;n<8&&edges.some(edge=>!edge.done);n++)await tick(edges.flatMap((edge,i)=>edge.done?[]:[i]))
+    assert(edges.every(edge=>edge.done))
+    const terminals=await Promise.all(modes.map(owner=>rpc.result(owner)))
+    assert.deepEqual(terminals.map(out=>out.output?.value),[19,30,undefined,undefined])
+    assert.deepEqual(terminals.map(out=>out.completion?.site),[undefined,undefined,1,2])
+    assert.deepEqual(published,['break','continue'])
+    await assert.rejects(async()=>rpc.advance('break',histories[0].at(-1).receipt),/no live catch finally permit/)
+    for(const [i,mode] of modes.entries()){
+      const trace=[],checkpoints=[],history=histories[i],result=terminals[i]
+      assert.deepEqual(history.filter(edge=>edge.at).map(edge=>edge.at),fixtures(mode).map(({site,occurrence})=>[occurrence,site]))
+      for(const edge of history){
+        if(edge.at)checkpoints.push([...trace])
+        trace.push(...edge.visible)
+      }
+      const native=JSON.parse(execFileSync('node',['--max-old-space-size=32',resolve(root,dir,'native.mjs'),mode],
+        {timeout:2000,maxBuffer:8192,env:{PATH:process.env.PATH}}))
+      assert.deepEqual({trace,checkpoints,awaits:checkpoints.length,...(result.output?{latest:result.output.value}:
+        {reason:result.completion.site===1?'body':'cleanup'})},native)
+    }
+  }finally{globalThis.fetch=saved}
+})

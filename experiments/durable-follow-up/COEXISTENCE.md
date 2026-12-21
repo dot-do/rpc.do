@@ -2238,3 +2238,7 @@ The exact `3fa5601062742f0af82bfceebd07f90a0aba4255` reader gives each authored 
 ### Nested lexical loop owners
 
 The exact `49b2ad6b6dba66e4a6ab9e1402f1ef282ef7705d` reader sends inner and outer continues from a single switch to distinct lexical owners. Native traces and the result match over Cap’n Web. The internal sequence and replay distinguish restarting the inner loop from unwinding to the outer update. A witness does not authorize a wire action; caller-supplied witness, forged target, and mismatched reader are refused. Earlier single-owner artifacts/manifests remain byte-identical in the batch.
+
+### Owned labeled loop targets through async cleanup
+
+The exact `400371a1b6fb9db16c76b8297ea787f4c621cfe1` runner retains the lexical target through the pending cleanup, and the continued iteration is not admitted until the cleanup resolves. A genuine prior receipt for that same source site, a foreign receipt, and the replay-only witness cannot advance the next occurrence. Native break, continue, body rejection, and cleanup rejection agree with the owned wire traces and outcomes: four awaits on break/rejections, six on continue, and exports only on success (19 and 30). Earlier unlabeled async and nested synchronous readers coexist unchanged.
