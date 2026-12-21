@@ -22489,3 +22489,142 @@ test('owned /12 base classes preserve private instance identity through mixed lo
     assert.deepEqual(inspections,[])
   }finally{globalThis.fetch=saved}
 })
+
+test('owned /13 super preserves newTarget and binds derived this only on success through mixed local wire',async()=>{
+  const {compileStaticGraph:compile}=await load('owned-derived-wire/static-esm-graph.mjs')
+  const reader=await load('owned-derived-wire/linked-module-envelope.mjs')
+  const {emitTypeScriptModuleArtifact:emit,explicitEmitProfile}=await load('owned-derived-wire/portable-ts.mjs')
+  const oldCompiler=await load('owned-class-wire/static-esm-graph.mjs')
+  const oldReader=await load('owned-class-wire/linked-module-envelope.mjs')
+  const entry='./entry.mjs',state='./state.mjs',dir='owned-derived-wire/lexical-callable-fixtures/owned-record'
+  const earlier='owned-class-wire/lexical-callable-fixtures/owned-record'
+  const read=(path,names)=>Object.fromEntries(names.map(name=>[name,readFileSync(resolve(root,path,name),'utf8')]))
+  const port={exportRead:{module:entry,export:'latest',cell:entry+':latest',type:'number'}}
+  const make=(source,ownedRecords='derived-class')=>reader.lowerLinkedModuleEnvelope(compile(source,entry,{ownedRecords}))
+  const request=envelope=>({envelope,descriptor:reader.describeLinkedModuleCapability(envelope)})
+  const checked=emit(read(dir+'/derived-typed/typed',['./entry.mts','./state.mts']),{emitProfile:explicitEmitProfile})
+  assert.equal(checked.checkerGraph.compiler,'typescript@5.9.3')
+  assert.equal(checked.checkerGraph.emitProfile,'ts-5.9.3-program-emit/1')
+  assert.deepEqual(checked.moduleArtifact.javascript,read(dir+'/derived-typed/emitted',[entry,state]))
+  const {execFileSync}=await import('node:child_process')
+  const node=args=>JSON.parse(execFileSync('node',['--max-old-space-size=32',...args],
+    {timeout:2000,maxBuffer:8192,env:{PATH:process.env.PATH}}))
+  const typedControl=()=>{
+    class Base{constructor(initial){this.raw=initial} getValue(a){return this.raw+a}}
+    class Derived extends Base{constructor(initial){super(initial+2);this.extra=initial} combined(a){return this.raw+this.extra+a}}
+    const left=new Derived(7),right=new Derived(11)
+    return {trace:[left.getValue(0),right.getValue(0)],latest:right.combined(2)}
+  }
+  const fixtures=[
+    ['success',read(dir+'/derived',['./success.mjs'])['./success.mjs'],null,{trace:[9,13,3,17,13],latest:26}],
+    ['before',read(dir+'/derived',['./before.mjs'])['./before.mjs'],null,{trace:[7],error:'ReferenceError'}],
+    ['base-throw',read(dir+'/derived',['./base-throw.mjs'])['./base-throw.mjs'],null,{trace:[7],error:42}],
+    ['typed',null,checked.moduleArtifact.javascript,{trace:[9,13],latest:26}],
+  ]
+  const collect=(runtime,envelope)=>{
+    const machine=runtime.createLinkedModuleStepper(envelope,port),records=[]
+    for(let step;(step=machine.step());)records.push(step)
+    return {result:machine.result(),witness:{format:runtime.linkedReplayWitnessFormat,envelope,prefix:copy(records)}}
+  }
+  const rows=new Map(fixtures.map(([mode,text,typed,expected])=>{
+    const plan=request(make(typed??{[entry]:text})),{result,witness}=collect(reader,plan.envelope),records=witness.prefix
+    assert.equal(plan.descriptor.capability,'portable-linked-module-owned-record/13')
+    const native=mode==='typed'?node(['--input-type=module','-e','console.log(JSON.stringify(('+typedControl.toString()+')()));']):
+      node([resolve(root,dir,'native/derived.mjs'),mode])
+    assert.deepEqual(native,expected)
+    const signals=records.flatMap(step=>step.signals)
+    const thrown=signals.find(signal=>signal.kind==='owned-constructor-throw')
+    assert.deepEqual({trace:result.trace.map(([,value])=>value),...(result.output?{latest:result.output.value}:
+      {error:thrown?.completion.value??result.status})},native)
+    const base=signals.filter(signal=>signal.kind==='owned-constructor-enter')
+    const binds=signals.filter(signal=>signal.kind==='owned-derived-this-bind')
+    const final=signals.filter(signal=>signal.kind==='owned-constructor-bind')
+    const module=mode==='typed'?state:entry
+    if(mode==='before'||mode==='base-throw'){
+      assert.equal(binds.length,0);assert.equal(final.length,0)
+      assert.equal(base.length,mode==='before'?0:1)
+      assert.equal(records.at(-1).after.cells.find(cell=>cell.id===entry+':child').contents.kind,'uninitialized')
+      assert.equal(result.output,undefined)
+      assert.deepEqual(signals.filter(signal=>signal.kind==='owned-constructor-write').map(signal=>[signal.key,signal.value.value]),
+        mode==='before'?[]:[['raw',11]])
+      if(mode==='base-throw')assert.deepEqual([base[0].class,base[0].newTarget],[entry+':Base',entry+':Derived'])
+    }else{
+      const definitions=signals.filter(signal=>signal.kind==='owned-class-define')
+      const calls=signals.filter(signal=>signal.kind==='owned-member-reference')
+      assert.equal(base.length,mode==='success'?3:2)
+      assert.deepEqual(base.slice(0,2).map(signal=>[signal.class,signal.newTarget,signal.argument.value,signal.prototype]),
+        [9,13].map(value=>[module+':Base',module+':Derived',value,definitions[1].prototype]))
+      assert.deepEqual(binds.map(signal=>signal.receiver),base.slice(0,2).map(signal=>signal.receiver))
+      assert.deepEqual(final.slice(0,2).map(signal=>signal.receiver),binds.map(signal=>signal.receiver))
+      assert.equal(calls[0].target,calls[1].target)
+      assert.notEqual(calls[0].receiver,calls[1].receiver)
+      assert.deepEqual(calls.slice(0,2).map(signal=>signal.receiver),binds.map(signal=>signal.receiver))
+      for(const [index,bind] of binds.entries())assert(signals.indexOf(bind)>signals.indexOf(base[index]))
+    }
+    assert.deepEqual(reader.replayLinkedModulePrefix(plan.envelope,witness,port).result,result)
+    return [mode,{plan,result,witness}]
+  }))
+  const prior=readFileSync(resolve(root,earlier,'class/success.mjs'),'utf8')
+  const priorOptions={ownedRecords:'class'}
+  const old=oldReader.lowerLinkedModuleEnvelope(oldCompiler.compileStaticGraph({[entry]:prior},entry,priorOptions))
+  const current=make({[entry]:prior},'class')
+  assert.equal(JSON.stringify(current),JSON.stringify(old))
+  const original=collect(oldReader,old),currentRecord=collect(reader,current)
+  assert.equal(JSON.stringify(currentRecord.witness),JSON.stringify(original.witness))
+  assert.deepEqual(currentRecord.result,original.result)
+  rows.set('prior',{plan:request(current),...currentRecord})
+  const success=rows.get('success'),failure=rows.get('base-throw'),typed=rows.get('typed')
+  const forged=copy(typed.plan.envelope),def=forged.modules.find(module=>module.url===state).steps.find(step=>step[0]==='owned-derived-class-def')
+  def[3].push(def[3].find(step=>step[0]==='super'))
+  assert.throws(()=>reader.createLinkedModuleStepper(forged,port),/Invalid linked owned derived class descriptor/)
+  assert.throws(()=>make({[entry]:'class A { constructor(x){this.raw=x;} m(a){return a;} } class B extends A { constructor(x){this.raw=x;} m(a){return a;} }'}),
+    /Invalid bounded class descriptor/)
+  const falsified=copy(success.witness)
+  const constructors=falsified.prefix.flatMap(record=>record.signals).filter(signal=>signal.kind==='owned-constructor-enter')
+  constructors[0].newTarget=entry+':Base'
+  constructors[0].receiver=constructors[1].receiver
+  const ran=[],published=[],inspections=[]
+  function bind(name,plan){
+    const scope=rows.get(name)
+    assert(scope,'unknown owned class')
+    assert.deepEqual(plan,scope.plan,'wrong registered class artifact')
+    return scope
+  }
+  class Endpoint extends RpcTarget{
+    run(name,plan,options,...extra){
+      bind(name,plan)
+      assert.deepEqual(options,port,'no raw instance or constructor port')
+      assert.equal(extra.length,0,'no caller receiver or prototype')
+      const result=reader.runLinkedModuleDispatch(plan,options)
+      ran.push(name)
+      if(result.output)published.push(name)
+      return result
+    }
+    inspect(name,plan,witness){
+      const lane=bind(name,plan)
+      const result=reader.replayLinkedModulePrefix(plan.envelope,witness,port).result
+      assert.deepEqual(result,lane.result)
+      inspections.push(name)
+      return result.status
+    }
+  }
+  const saved=globalThis.fetch,endpoint=new Endpoint();let requests=0
+  globalThis.fetch=(url,init)=>{requests++;return newHttpBatchRpcResponse(new Request(url,init),endpoint)}
+  try{
+    const rpc=RPC(http('https://fixture.invalid/owned-derived-class'))
+    const jobs=[...rows].map(([name,lane])=>rpc.run(name,lane.plan,port))
+    const denied=[
+      assert.rejects(async()=>rpc.run('typed',{...typed.plan,envelope:forged},port),/wrong registered class artifact/),
+      assert.rejects(async()=>rpc.run('success',success.plan,{exportRead:{module:entry,export:'left',cell:entry+':left',type:'number'}}),
+        /no raw instance/),
+      assert.rejects(async()=>rpc.run('success',success.plan,port,{receiver:1,prototype:2}),/no caller receiver/),
+      assert.rejects(async()=>rpc.inspect('success',success.plan,falsified),/prefix mismatch/),
+      assert.rejects(async()=>rpc.inspect('base-throw',failure.plan,success.witness),/envelope mismatch/)]
+    const [out]=await Promise.all([Promise.all(jobs),Promise.all(denied)])
+    assert.equal(requests,1)
+    assert.deepEqual(copy(out),[...rows.values()].map(lane=>lane.result))
+    assert.deepEqual(ran,[...rows.keys()])
+    assert.deepEqual(published,['success','typed','prior'])
+    assert.deepEqual(inspections,[])
+  }finally{globalThis.fetch=saved}
+})
