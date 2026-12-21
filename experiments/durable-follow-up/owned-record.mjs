@@ -1,3 +1,4 @@
+import { readResolvedOwnedDescriptor } from './owned-ordinary-get.mjs'
 import { lowerOwnedAsyncGenerator, lowerOwnedAsyncPulse } from './owned-async-generator-lowering.mjs'
 import { lowerOwnedGenerator } from './owned-generator-lowering.mjs'
 import { lowerOwnedIterator } from './owned-iterator-lowering.mjs'
@@ -1218,9 +1219,7 @@ export function createOwnedRecordHeap(invokeGetter = null, invokeSetter = null, 
     throw Error('Owned prototype depth exceeded')
   }
   function lookup(ref, key) {
-    const descriptor = resolveDescriptor(ref, key)
-    return descriptor?.kind === 'accessor' ?
-      descriptor.getter ? invokeGetter(descriptor.holder, ref, String(key), descriptor.getter) : undefined : descriptor?.value
+    return readResolvedOwnedDescriptor(resolveDescriptor(ref,key),ref,key,invokeGetter)
   }
   function isExtensible(ref) {
     fields(ref)

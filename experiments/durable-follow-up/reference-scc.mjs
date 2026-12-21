@@ -1,4 +1,4 @@
-import { validOwnedThenable, captureOwnedThenable, invokeOwnedThenable } from './owned-thenable.mjs'
+import { validOwnedThenable, resolveOwnedThenable, invokeOwnedThenable } from './owned-thenable.mjs'
 import { reduceSettledAggregate, reducePendingAggregate, pendingAggregateSpec, pendingGroupSites, settledAggregateMode } from './settled-aggregate.mjs'
 import { boundedPromiseInteger, isScalarReaction, isBoundedScalarChain, isAdoptingScalarChain, isScalarFinalizer, isTwoSettledScalarInputs, transitionIntrinsicPromiseJob } from './promise-reaction.mjs'
 
@@ -55,7 +55,7 @@ export function createSccTransitionStepper(entry, records, execute, splitReactio
         continue
       }
       if(Array.isArray(op)&&op[0]==='promise-owned-thenable-await'&&op.length===3&&execute&&splitReactions&&
-          !manualReplies&&validOwnedThenable(op[1])&&Number.isInteger(op[2])&&op[2]>=0&&op[2]<body.length){
+          !manualReplies&&validOwnedThenable(op[1],true)&&Number.isInteger(op[2])&&op[2]>=0&&op[2]<body.length){
         awaits++
         continue
       }
@@ -148,9 +148,19 @@ export function createSccTransitionStepper(entry, records, execute, splitReactio
         jobs.push([m, value, 'finally', undefined, scalar, increment])
         return
       } else if(op==='promise-owned-thenable-await'){
-        m.ownedThenReference=captureOwnedThenable(value)
         transitions.push(['get-owned-then',m.id,m.pc-1])
-        jobs.push([m,true,'resolve-owned-thenable',undefined,undefined,scalar])
+        const outcome=resolveOwnedThenable(value,n=>execute(m.id,null,n,'thenable-observe'),true)
+        if(outcome.kind==='invoke'){
+          m.ownedThenReference=outcome.reference
+          jobs.push([m,true,'resolve-owned-thenable',undefined,undefined,scalar])
+        }else if(outcome.kind==='reject'){
+          transitions.push(['reject-owned-then-get',m.id,outcome.scalar])
+          jobs.push([m,false,'resume',++m.occurrences,outcome.scalar,scalar])
+        }else{
+          m.ownedThenValue=outcome.receiver
+          transitions.push(['fulfill-owned-noncallable-then',m.id])
+          jobs.push([m,true,'resume',++m.occurrences,undefined,scalar])
+        }
         return
       } else if (op === 'promise-chain-await') {
         jobs.push([m, value, 'then', undefined, scalar, undefined, increment[0], increment, 0])
@@ -386,7 +396,9 @@ export function createSccTransitionStepper(entry, records, execute, splitReactio
         else jobs.push([m, result.fulfilled, result.next, undefined, result.scalar, undefined, undefined, chain, stage, binding])
       } else if (job.kind === 'resume') {
         if (ok === true) {
-          if (increment !== undefined && execute(m.id, increment, scalar) === 'ReferenceError') jobs.push([m, 'ReferenceError', 'settle'])
+          const delivered=m.ownedThenValue?m.ownedThenValue.value:scalar
+          if(m.ownedThenValue)delete m.ownedThenValue
+          if (increment !== undefined && execute(m.id, increment, delivered) === 'ReferenceError') jobs.push([m, 'ReferenceError', 'settle'])
           else body(m, true)
         } else jobs.push([m, scalar === undefined ? 'FixtureRejection' : 'PromiseRejection', 'settle', undefined, scalar])
       } else if (ok === true) fulfill(m)

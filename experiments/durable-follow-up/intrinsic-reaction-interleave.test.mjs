@@ -337,3 +337,48 @@ test('owned thenable captures its receiver before asynchronous invocation and se
     }
   }finally{globalThis.fetch=saved}
 })
+
+test('Promise resolution reads own then synchronously; throwing lookup and noncallable data never invoke a then job',async()=>{
+  const base=new URL('./lexical-callable-fixtures/owned-then-property/',import.meta.url), entry='./entry.mjs'
+  const compile=source=>lowerLinkedModuleEnvelope(compileStaticGraph(source,entry,{asyncDag:'owned-then-property-dag'}))
+  const port={exportRead:{module:entry,export:'latest',type:'number',cell:entry+':latest'}}
+  class Endpoint extends RpcTarget {run(request,options){return runLinkedModuleDispatch(request,options)}}
+  const saved=globalThis.fetch
+  globalThis.fetch=(url,init)=>{
+    assert.equal(String(url),'https://fixture.invalid/owned-then-property')
+    return newHttpBatchRpcResponse(new Request(url,init),new Endpoint())
+  }
+  try{
+    for(const mode of ['resolved','before','noncallable']){
+      const source=Object.fromEntries(['entry','owner','sibling'].map(id=>['./'+id+'.mjs',readFileSync(new URL(mode+'/'+id+'.mjs',base),'utf8')]))
+      const envelope=compile(source),descriptor=describeLinkedModuleCapability(envelope)
+      assert.equal(descriptor.capability,'portable-linked-module-owned-thenable-dag/2')
+      const machine=createLinkedModuleStepper(envelope,port),steps=[]
+      for(let step;(step=machine.step());)steps.push(step)
+      const first=steps[0], result=machine.result()
+      assert.equal(first.after.cells.find(c=>c.id==='./owner.mjs:result').contents.kind,'uninitialized')
+      assert.deepEqual(first.signals.filter(s=>s.kind==='observe').map(s=>s.value.value),
+        mode==='resolved'?[1,10,2]:mode==='before'?[1,7,2]:[1,2])
+      assert.equal(steps.flatMap(s=>s.transitions).filter(row=>row[0]==='get-owned-then').length,1)
+      assert.equal(steps.filter(s=>s.job.kind==='resolve-owned-thenable').length,mode==='resolved'?1:0)
+      assert.ok(first.transitions.some(row=>row[0]===({resolved:'get-owned-then',before:'reject-owned-then-get',noncallable:'fulfill-owned-noncallable-then'})[mode]))
+      const native=JSON.parse(execFileSync('node',['--max-old-space-size=32',fileURLToPath(new URL('native.mjs',base)),mode],
+        {timeout:2000,maxBuffer:8192,env:{PATH:process.env.PATH}}))
+      assert.deepEqual(native,mode==='resolved'?{trace:[1,10,2,7,7,4,7],latest:7}:
+        mode==='before'?{trace:[1,7,2,4],reason:42}:{trace:[1,2,9,4,9],latest:9})
+      assert.deepEqual({trace:result.trace.map(([,v])=>v),...(result.output?{latest:result.output.value}:{reason:result.rejection})},native)
+      assert.equal(mode==='before'?result.rejectionOrigin:result.output.value,mode==='before'?'./owner.mjs':mode==='resolved'?7:9)
+      assert.deepEqual(await RPC(http('https://fixture.invalid/owned-then-property')).run({descriptor,envelope},port),result)
+      assert.deepEqual(replayLinkedModulePrefix(envelope,{format:linkedReplayWitnessFormat,envelope,
+        prefix:JSON.parse(JSON.stringify(steps))},port).result,result)
+      if(mode==='noncallable'){
+        assert.throws(()=>compile({...source,'./owner.mjs':source['./owner.mjs'].replace('(await Promise.resolve({value: 9, then: 0})).value','await Promise.resolve({value: 9, then: 0})')}),
+          /Invalid owned then property or projection/)
+        assert.ok(!Object.hasOwn(first.after.queue[0],'value')&&!Object.hasOwn(first.after.queue[0],'scalar'))
+      }
+      const spoof=structuredClone(envelope)
+      spoof.format='portable-linked-module-owned-thenable-dag/1'
+      assert.throws(()=>createLinkedModuleStepper(spoof),/Invalid linked owned thenable binding/)
+    }
+  }finally{globalThis.fetch=saved}
+})

@@ -1477,3 +1477,16 @@ results retain the original module and scalar, and the entry does not
 publish. This slice does not claim then accessors, noncallable then fields,
 escaping or async resolving functions, self-resolution, browser/Node
 thenable invocation, or general object/Promise parity.
+
+`asyncDag: 'owned-then-property-dag'` selects the v2 property variant of
+the same thenable evaluation path. The ordinary descriptor getter
+dispatch is shared with owned record lookup. A getter's observations are
+synchronous, before the sibling's synchronous body. A throw during Get
+rejects the resolution without installing a then call. A returned bounded
+ordinary callable is saved and invoked later with the original receiver.
+Numeric noncallable `then` fulfills with the original private object:
+only source `(await Promise.resolve({...})).value` is admitted. The
+receiver remains machine-local until that scalar projection at resume;
+neither it nor the callable/resolvers are wire-visible. The old own-data
+method reader and its step history are unchanged. No general lookup,
+prototype mutation, getter body, host object, or object export is admitted.
