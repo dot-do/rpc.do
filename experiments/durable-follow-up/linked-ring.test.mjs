@@ -7,7 +7,7 @@ import { RpcTarget, newHttpBatchRpcResponse } from 'capnweb'
 import { RPC } from '../../src/index.ts'
 import { http } from '../../src/transports.ts'
 import { compileStaticGraph, runAsyncGraph } from './static-esm-graph.mjs'
-import { linkedEnvelopeFormat, linkedEnvelopeRingCapability, linkedEnvelopeBoundedRingCapability, linkedChordFormat, linkedChordTwoAwaitFormat, linkedChordParallelFormat, linkedTwoChordFormat, linkedFigureEightFormat, linkedStructuralSccFormat, linkedStructuralTwoAwaitFormat, linkedStructuralSequentialAwaitFormat, linkedStructuralTwoAwaitUnifiedFormat, linkedIntrinsicPromiseFormat, linkedIntrinsicBindFormat, linkedIntrinsicBindChainFormat, linkedIntrinsicBindAdoptionFormat, linkedIntrinsicBindProjectionFormat, linkedIntrinsicBindStatusFormat, linkedIntrinsicThenFormat, linkedIntrinsicBranchFormat, linkedIntrinsicChainFormat, linkedBoundedChainFormat, linkedAdoptingChainFormat, linkedAdoptingOutcomeFormat, linkedIntrinsicFinallyFormat, linkedIntrinsicAllFormat, linkedIntrinsicRaceFormat, linkedIntrinsicAllSettledFormat, linkedIntrinsicAnyFormat, linkedPendingRaceFormat, linkedPendingAnyFormat, linkedPendingAllFormat, linkedPendingAllSettledFormat, linkedPendingBoundedFormat, linkedPendingSequenceFormat, linkedPendingGroupsFormat, linkedPendingOverlapRejectionFormat, describeLinkedModuleCapability, runLinkedModuleDispatch, lowerLinkedModuleEnvelope,
+import { linkedEnvelopeFormat, linkedEnvelopeRingCapability, linkedEnvelopeBoundedRingCapability, linkedChordFormat, linkedChordTwoAwaitFormat, linkedChordParallelFormat, linkedTwoChordFormat, linkedFigureEightFormat, linkedStructuralSccFormat, linkedStructuralTwoAwaitFormat, linkedStructuralSequentialAwaitFormat, linkedStructuralTwoAwaitUnifiedFormat, linkedIntrinsicPromiseFormat, linkedIntrinsicBindFormat, linkedIntrinsicBindNullFormat, linkedIntrinsicBindChainFormat, linkedIntrinsicBindAdoptionFormat, linkedIntrinsicBindProjectionFormat, linkedIntrinsicBindStatusFormat, linkedIntrinsicThenFormat, linkedIntrinsicBranchFormat, linkedIntrinsicChainFormat, linkedBoundedChainFormat, linkedAdoptingChainFormat, linkedAdoptingOutcomeFormat, linkedIntrinsicFinallyFormat, linkedIntrinsicAllFormat, linkedIntrinsicRaceFormat, linkedIntrinsicAllSettledFormat, linkedIntrinsicAnyFormat, linkedPendingRaceFormat, linkedPendingAnyFormat, linkedPendingAllFormat, linkedPendingAllSettledFormat, linkedPendingBoundedFormat, linkedPendingSequenceFormat, linkedPendingGroupsFormat, linkedPendingOverlapRejectionFormat, describeLinkedModuleCapability, runLinkedModuleDispatch, lowerLinkedModuleEnvelope,
   requiredLinkedEnvelopeCapability, runLinkedModuleEnvelope, createLinkedModuleStepper,
   replayLinkedModulePrefix, linkedReplayWitnessFormat } from './linked-module-envelope.mjs'
 
@@ -1639,5 +1639,41 @@ test('literal Promise.all projection initializes or writes only at actual aggreg
       bad.modules.find(({ url }) => url === './m1.js').steps.find(([tag]) => tag === 'promise-bind-projection-await')[4] = 2
       assert.throws(() => createLinkedModuleStepper(bad), /Invalid linked intrinsic awaited binding/)
     }
+  }
+})
+
+
+test('versioned null binding distinguishes TDZ, fulfillment, and rejected null', () => {
+  for (const fixture of ['bind-null-ok', 'bind-null-reject']) {
+    const rejected = fixture.endsWith('-reject')
+    const sources = Object.fromEntries(['c', 'watch', 'sibling', 'm0', 'm1', 'm2', 'm3'].map((m) => [
+      './' + m + '.js', readFileSync(new URL('./ring-esm-fixtures/' + fixture + '/' + m + '.js', import.meta.url), 'utf8'),
+    ]))
+    const plan = lowerLinkedModuleEnvelope(compileStaticGraph(sources, './c.js', { asyncDag: 'intrinsic-bind-null-scc', namespaces: true }))
+    assert.equal(requiredLinkedEnvelopeCapability(plan), linkedIntrinsicBindNullFormat)
+    const port = { module: './c.js', export: 'latest', cell: './m1.js:val', type: 'null' }
+    const options = { exportRead: port }, prefix = [], machine = createLinkedModuleStepper(plan, options)
+    for (const kind of ['start', 'resume', 'settle']) {
+      const step = machine.step()
+      assert.equal(step.job.kind, kind)
+      assert.deepEqual(replayLinkedModulePrefix(plan, { format: linkedReplayWitnessFormat, envelope: plan, prefix }, options).next, step)
+      prefix.push(step)
+    }
+    const state = (step) => step.after.cells.find(({ id }) => id === port.cell).contents
+    assert.deepEqual(state(prefix[0]), { kind: 'uninitialized' })
+    assert.equal(prefix[1].job.scalar, null)
+    assert.deepEqual(state(prefix[1]), rejected ? { kind: 'uninitialized' } : { kind: 'null', value: null })
+    const native = JSON.parse(execFileSync('node', ['--max-old-space-size=32',
+      fileURLToPath(new URL('./ring-esm-fixtures/native-await-binding.mjs', import.meta.url)), fixture],
+    { timeout: 2000, maxBuffer: 8192, env: { PATH: process.env.PATH } }))
+    while (machine.step()) {}
+    const { trace, output, ...result } = machine.result()
+    assert.deepEqual({ ...result, observed: trace.map(([, n]) => n), ...(output ? { latest: output.value } : {}) }, native)
+    assert.deepEqual(machine.result(), runLinkedModuleEnvelope(plan, options))
+    assert.throws(() => createLinkedModuleStepper({ ...plan, format: linkedIntrinsicBindFormat }), /Invalid linked intrinsic awaited binding/)
+    const bad = structuredClone(plan)
+    bad.modules.find(({ url }) => url === './m1.js').steps.find(([tag]) => tag === 'promise-bind-await')[4] = {}
+    assert.throws(() => createLinkedModuleStepper(bad), /Invalid linked intrinsic awaited binding/)
+    if (!rejected) assert.throws(() => runLinkedModuleEnvelope(plan, { exportRead: { ...port, type: 'number' } }), /scalar type mismatch/)
   }
 })

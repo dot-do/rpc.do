@@ -58,7 +58,7 @@ export function createSccTransitionStepper(entry, records, execute, splitReactio
         continue
       }
       if (Array.isArray(op) && op[0] === 'promise-bind-await' && op.length === 4 &&
-        execute && splitReactions && !manualReplies && typeof op[1] === 'boolean' && boundedPromiseInteger(op[2]) &&
+        execute && splitReactions && !manualReplies && typeof op[1] === 'boolean' && (op[2] === null || boundedPromiseInteger(op[2])) &&
         Number.isInteger(op[3]) && op[3] >= 0 && op[3] < body.length) {
         awaits++
         continue
