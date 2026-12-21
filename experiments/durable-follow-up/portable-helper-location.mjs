@@ -106,7 +106,7 @@ function readDefaultParameter(parameters, index) {
   return index < parameters.length ? { value: parameters[index] } : tdz()
 }
 
-function evaluateDefaultExpression([op, arg, left, right], parameters, capture, need) {
+export function evaluateDefaultExpression([op, arg, left, right], parameters, capture, need) {
   if (op === 'value') return { value: arg }
   if (op === 'capture') return { value: capture }
   if (op === 'parameter') return readDefaultParameter(parameters, arg)

@@ -84,3 +84,28 @@ test('argument spread drains between awaited leading mutation and trailing push'
  assert.throws(()=>finishArgumentSpread(plan,frame,{id:1,value:0}),/Outside/)
  assert.throws(()=>lowerArgumentSpread(input.replace('...source','...foreign')),/Outside/)
 })
+
+test('sparse spread drives ordered defaults and dense rest without mapping strict arguments',async()=>{
+ const {lowerDefaultsFromSpread,runDefaultsFromSpread}=await import('./portable-array-spread.mjs')
+ const input=`export function run(){
+   function collect(a=2,b=a+3,...tail){
+     const prior=arguments[0];
+     a=8;
+     return [prior,arguments[0],b,tail.length,0 in tail,tail[0]===undefined,tail[1]===null,arguments.length,0 in arguments,a];
+   }
+   const sparse=[,,,null],nulls=[null,null,,null];
+   return [collect(...sparse),collect(...nulls),collect()];
+ }`
+ function collect(a=2,b=a+3,...tail){
+  const prior=arguments[0]
+  a=8
+  return [prior,arguments[0],b,tail.length,0 in tail,tail[0]===undefined,tail[1]===null,arguments.length,0 in arguments,a]
+ }
+ const sparse=[,,,null],nulls=[null,null,,null]
+ const expected=[collect(...sparse),collect(...nulls),collect()].map(row=>row.map(v=>v===undefined?{kind:'undefined'}:v))
+ const plan=JSON.parse(JSON.stringify(lowerDefaultsFromSpread(input)))
+ assert.deepEqual(runDefaultsFromSpread(plan),expected)
+ assert.throws(()=>lowerDefaultsFromSpread(input.replace('b=a+3','b=b+3')),/Outside/)
+ assert.throws(()=>lowerDefaultsFromSpread(input.replace('const prior=arguments[0]','const prior=arguments.callee')),/Outside/)
+ assert.throws(()=>runDefaultsFromSpread({...plan,first:null}),/Outside/)
+})

@@ -1,6 +1,8 @@
 import ts from 'typescript'
 import {types} from 'node:util'
 import {advanceArrayCursor,drainArrayCursor} from './portable-array-cursor.mjs'
+import {evaluateDefaultExpression} from './portable-helper-location.mjs'
+
 
 const format='portable-array-spread/1'
 const need=ok=>{if(!ok)throw Error('Outside the portable array spread profile')}
@@ -225,4 +227,68 @@ export function finishArgumentSpread(artifact,checkpoint,reply){
   const result=collect([leading,...spread,p.trailing])
   return [result.length,result[0].value,result[1].present,result[1].value===undefinedValue,result[2].value===null,
     result[3].value,result[4].value,source.length,source.slots[3].value]
+}
+
+const defaultSpreadFormat='portable-default-argument-spread/1'
+const defaultsGrammar=parse(`export function run(){
+  function collect(a=2,b=a+3,...tail){
+    const prior=arguments[0];
+    a=8;
+    return [prior,arguments[0],b,tail.length,0 in tail,tail[0]===undefined,tail[1]===null,arguments.length,0 in arguments,a];
+  }
+  const sparse=[,,,null],nulls=[null,null,,null];
+  return [collect(...sparse),collect(...nulls),collect()];
+}`)
+
+export function lowerDefaultsFromSpread(source){
+  need(typeof source==='string'&&source.length<=850)
+  const file=parse(source),values=[]
+  function compare(want,got){
+    need(want.kind===got.kind)
+    if(ts.isNumericLiteral(want)){
+      const token=want.getText(defaultsGrammar)
+      if(['2','3','8'].includes(token)){
+        need(/^(0|[1-9][0-9]{0,2})$/.test(got.getText()))
+        values.push(Number(got.text))
+      }else need(token===got.getText())
+      return
+    }
+    if(ts.isIdentifier(want))need(want.text===got.text)
+    const a=want.getChildren(defaultsGrammar),b=got.getChildren(file)
+    need(a.length===b.length)
+    for(let i=0;i<a.length;i++)compare(a[i],b[i])
+  }
+  compare(defaultsGrammar,file)
+  const [first,offset,write]=values
+  return Object.freeze({format:defaultSpreadFormat,first,offset,write})
+}
+
+export function runDefaultsFromSpread(artifact){
+  const [format,first,offset,write]=fields(artifact,['format','first','offset','write'])
+  need(format===defaultSpreadFormat&&[first,offset,write].every(integer))
+  const hole=()=>({present:false})
+  const sparse={length:4,slots:[hole(),hole(),hole(),present(null)]}
+  const nulls={length:4,slots:[present(null),present(null),hole(),present(null)]}
+  function invoke(argList){
+    // Strict/non-simple function: argument slots do not alias parameters.
+    const args=argList.map(present),parameters=[]
+    const read=(list,i)=>list[i]?.present?list[i].value:undefinedValue
+    const defaults=[['value',first],['eager','+',['parameter',0],['value',offset]]]
+    for(let i=0;i<defaults.length;i++){
+      const passed=read(args,i)
+      if(passed!==undefinedValue)parameters.push(passed)
+      else{
+        const evaluated=evaluateDefaultExpression(defaults[i],parameters,null,need)
+        need(!evaluated.error)
+        parameters.push(evaluated.value)
+      }
+    }
+    const tail=argList.slice(2).map(present)
+    const prior=read(args,0)
+    parameters[0]=write
+    return [prior,read(args,0),parameters[1],tail.length,Boolean(tail[0]),read(tail,0)===undefinedValue,
+      read(tail,1)===null,args.length,Boolean(args[0]),parameters[0]]
+  }
+  const spread=source=>drainArrayCursor(source,{index:0,done:false},undefinedValue)
+  return [invoke(spread(sparse)),invoke(spread(nulls)),invoke([])]
 }
