@@ -1307,3 +1307,56 @@ test('typed logical assignment uses real nullable scalars and preserves single g
       error => error.phase === 'typecheck' && error.codes.includes(2345))
   }, 'portable-accessor.mjs')
 })
+
+test('typed computed read coerces its property key before getter and await', async () => {
+  await withGenerator('b2a48cb813bbe443f880c4935e6f166e5fa31080', ({
+    lowerPropertyKey, beginPropertyKey, finishPropertyKey,
+  }) => {
+    const typed = `
+      import type { Count } from "./types.js";
+      declare function observe(label: string): void;
+      declare function pause(label: "rhs"): Promise<Count>;
+      export async function run(fail: boolean): Promise<Count> {
+        const key = { [Symbol.toPrimitive](hint: string): "p" {
+          observe(hint); if (fail) throw 12; return "p";
+        } };
+        const target = { v: 4, get p(): Count { observe("get"); return this.v; } };
+        try { return target[key as unknown as "p"] + await pause("rhs"); }
+        catch (error: unknown) { return error as Count; }
+      }`
+    const emit = source => {
+      const { entry, javascript } = clone(emitTypeScriptModuleArtifact({
+        './state.ts': 'export {};', './types.ts': 'export type Count = number;', './entry.ts': source,
+      }).moduleArtifact)
+      assert.deepEqual(Object.keys(javascript), ['./entry.js'])
+      assert.match(javascript[entry], /\[Symbol\.toPrimitive\]\(hint\)/)
+      assert.doesNotMatch(javascript[entry], /import|declare|Count|unknown| as /)
+      return javascript[entry]
+    }
+    const js = emit(typed)
+    assert.match(js, /target\[key\] \+ await pause\("rhs"\)/)
+    const plan = clone(lowerPropertyKey(js))
+    const native = JSON.parse(execFileSync('node', [
+      fileURLToPath(new URL('./typescript-property-key-native.control.mjs', import.meta.url)),
+    ], { timeout: 2000, maxBuffer: 4096, encoding: 'utf8' }))
+    assert.deepEqual(native.map(({ result, trace }) => [result, trace]),
+      [[9, ['string', 'get', 'rhs']], [42, ['string', 'get', 'rhs']], [12, ['string']]])
+    for (const { fail, reject, result, trace } of native) {
+      const first = beginPropertyKey(plan, fail)
+      assert.deepEqual(first.request, fail ? null : { id: 0, label: 'rhs' })
+      assert.deepEqual(first.trace, trace)
+      const actual = first.request ? finishPropertyKey(plan, clone(first),
+        reject ? { id: 0, reject: 42 } : { id: 0, value: 5 }) : first
+      assert.deepEqual({ result: actual.result, trace: actual.trace }, { result, trace })
+      assert.equal(actual.request, null)
+    }
+    assert.throws(() => emit(typed.replace('key as unknown as "p"', 'key')),
+      error => error.phase === 'typecheck' && error.codes.includes(2538))
+    // Computed compound writes are excluded: native engines disagree in
+    // separately reviewed controls; this fixture does not choose a winner.
+    const write = emit(typed.replace('return this.v; }', 'return this.v; }, set p(n: Count) { this.v = n; }')
+      .replace(' + await pause', ' += await pause'))
+    assert.match(write, /target\[key\] \+= await pause\("rhs"\)/)
+    assert.throws(() => lowerPropertyKey(write), /Outside/)
+  }, 'portable-accessor.mjs')
+})
