@@ -162,3 +162,44 @@ test('base and derived brands coexist on one receiver without sharing private sl
   assert.throws(()=>lowerPrivateInheritance(source.replace('super.read()','this.read()')),/Outside/)
   assert.throws(()=>runPrivateInheritance({...lowerPrivateInheritance(source),brands:[0,0]}),/Outside/)
 })
+
+test('static fields and block run once at class definition, throwing before any instantiation',async()=>{
+  const {lowerStaticClass,runStaticClass}=await import('./portable-class.mjs')
+  const source=`export function run(fail){
+    try {
+      class A {
+        static first=observe(3);
+        static { if(fail)throw 17; observe(this.first+2); }
+        static second=observe(this.first+4);
+        own=observe(7);
+        constructor(){observe(this.own+8);}
+      }
+      const a=new A(),b=new A();
+      return a===b;
+    } catch(error){return error;}
+  }`
+  function native(fail){
+    const trace=[]
+    const observe=n=>{trace.push(n);return n}
+    try {
+      class A {
+        static first=observe(3)
+        static { if(fail)throw 17; observe(this.first+2) }
+        static second=observe(this.first+4)
+        own=observe(7)
+        constructor(){observe(this.own+8)}
+      }
+      const a=new A(),b=new A()
+      return {result:a===b,trace}
+    } catch(error){return {result:error,trace}}
+  }
+  const plan=JSON.parse(JSON.stringify(lowerStaticClass(source)))
+  for(const fail of [false,true]){
+    const {result,trace,heap,classState}=runStaticClass(plan,fail)
+    assert.deepEqual({result,trace},native(fail))
+    assert.deepEqual(heap,fail?[]:[{id:0,own:7},{id:1,own:7}])
+    assert.deepEqual(classState,fail?null:{first:3,second:7})
+  }
+  assert.throws(()=>lowerStaticClass(source.replace('observe(this.first+2)','external(this.first+2)')),/Outside/)
+  assert.throws(()=>runStaticClass(plan,0),/Outside/)
+})

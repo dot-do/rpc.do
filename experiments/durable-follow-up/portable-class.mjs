@@ -230,16 +230,16 @@ const privateFixture=`export function run() {
 
 // This profile accepts one AST skeleton, with just the two numeric field
 // initializer leaves parameterized. No source code is kept in the artifact.
-function privateAst(source){
-  const file=ts.createSourceFile('portable-private.mjs',source,ts.ScriptTarget.ESNext,true,ts.ScriptKind.JS)
+function parseClassFixture(source){
+  const file=ts.createSourceFile('portable-class-fixture.mjs',source,ts.ScriptTarget.ESNext,true,ts.ScriptKind.JS)
   need(!file.parseDiagnostics.length)
   return file
 }
-const expectedPrivateAst=privateAst(privateFixture)
+const expectedPrivateAst=parseClassFixture(privateFixture)
 
-function lowerPrivateSkeleton(source,expectedAst,arity){
+function lowerClassSkeleton(source,expectedAst,arity){
   need(typeof source==='string'&&source.length<=700)
-  const file=privateAst(source),initial=[]
+  const file=parseClassFixture(source),initial=[]
   function compare(expected,actual){
     need(expected.kind===actual.kind)
     if(ts.isNumericLiteral(expected)){
@@ -261,7 +261,7 @@ function lowerPrivateSkeleton(source,expectedAst,arity){
 }
 
 export function lowerPrivateClass(source){
-  const [first,second]=lowerPrivateSkeleton(source,expectedPrivateAst,2)
+  const [first,second]=lowerClassSkeleton(source,expectedPrivateAst,2)
   return Object.freeze({format:privateFormat,first,second})
 }
 
@@ -286,7 +286,7 @@ export function runPrivateClass(artifact){
 }
 
 const privateInheritanceFormat='portable-private-inheritance/1'
-const privateInheritanceAst=privateAst(`export function run() {
+const privateInheritanceAst=parseClassFixture(`export function run() {
   class A { #x=0; constructor(n){this.#x=this.#x+n;} read(){return this.#x;} }
   class B extends A { #x=0; constructor(n){super(n+0);this.#x=this.#x+n;} read(){return [super.read(),this.#x];} }
   const o=new B(0);
@@ -294,7 +294,7 @@ const privateInheritanceAst=privateAst(`export function run() {
 }`)
 
 export function lowerPrivateInheritance(source){
-  const [base,derived,offset,arg]=lowerPrivateSkeleton(source,privateInheritanceAst,4)
+  const [base,derived,offset,arg]=lowerClassSkeleton(source,privateInheritanceAst,4)
   return Object.freeze({format:privateInheritanceFormat,base,derived,offset,arg})
 }
 
@@ -323,4 +323,51 @@ export function runPrivateInheritance(artifact){
   const baseRead=(object)=>get(0,object)
   const derivedRead=(object)=>[baseRead(object),get(1,object)]
   return {heap:[receiver],result:derivedRead(receiver),trace}
+}
+
+const staticFormat='portable-class-static/1'
+const staticAst=parseClassFixture(`export function run(fail){
+  try {
+    class A {
+      static first=observe(0);
+      static { if(fail)throw 0; observe(this.first+0); }
+      static second=observe(this.first+0);
+      own=observe(0);
+      constructor(){observe(this.own+0);}
+    }
+    const a=new A(),b=new A();
+    return a===b;
+  } catch(error){return error;}
+}`)
+
+export function lowerStaticClass(source){
+  const [first,reason,blockOffset,secondOffset,own,ctorOffset]=lowerClassSkeleton(source,staticAst,6)
+  return Object.freeze({format:staticFormat,first,reason,blockOffset,secondOffset,own,ctorOffset})
+}
+
+export function runStaticClass(artifact,fail){
+  const keys=['first','reason','blockOffset','secondOffset','own','ctorOffset']
+  const p=record(artifact,['format',...keys])
+  need(p.format===staticFormat&&keys.every(k=>integer(p[k])&&p[k]>=0&&p[k]<=999)&&typeof fail==='boolean')
+  const trace=[],heap=[]
+  const observe=value=>{trace.push(value);return value}
+  function define(){
+    const constructor={first:observe(p.first)}
+    // Static block is executed during definition, not per instance. Its
+    // abrupt language completion prevents publication of the binding.
+    if(fail)return {kind:'throw',value:p.reason}
+    observe(constructor.first+p.blockOffset)
+    constructor.second=observe(constructor.first+p.secondOffset)
+    return {kind:'normal',value:constructor}
+  }
+  const completion=define()
+  if(completion.kind==='throw')return {result:completion.value,trace,heap,classState:null}
+  function construct(){
+    const object={id:heap.length,own:observe(p.own)}
+    heap.push(object)
+    observe(object.own+p.ctorOffset)
+    return object.id
+  }
+  const a=construct(),b=construct()
+  return {result:a===b,trace,heap,classState:completion.value}
 }
