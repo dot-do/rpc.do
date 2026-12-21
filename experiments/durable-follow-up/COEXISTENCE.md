@@ -2374,3 +2374,7 @@ Exact `442cd493d4e5fcb41965a17fc0fd73a8bb13192b` preserves the first argument's 
 ### Owned prototype lookup with original receiver
 
 Exact `b2936ba07a0e1c36c164173167a6d4cfad29a94c` preserves the original receiver for a data-only inherited method. An own undefined hit shadows the base value while a sibling without the own property inherits it, and one child's method shadow does not affect the other. Native public results match local Cap’n Web; read-only model events distinguish the shared inherited target from each receiver. The extracted bare call still throws with no export. A self-cycle, unbound/foreign parent and forged/cross-artifact replay are refused, with no raw handle or caller prototype inputs. Earlier abrupt artifact/outcome/full replay evidence remains exactly the same in the mixed batch.
+
+### Owned getters: holder, receiver, and completion
+
+Exact `c6b136d317eb8abdc14cc414a1c2ee24d468f155` preserves one getter holder and three original receivers. Own undefined and missing properties do not call a getter. A later argument getter observes its receiver, then throws numeric 42; the earlier saved-member replacement remains installed, no function frame starts and no export initializes. An assignment to an inherited getter-only property throws without reading the getter. Native and mixed Cap’n Web outcomes agree, with independent native side-effect control for the abrupt case. Changed receiver or foreign replay and scope-invalid getter IR all refuse; no new caller capability. Data-only /8 artifact and complete replay bytes remain unchanged.

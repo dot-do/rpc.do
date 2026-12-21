@@ -21978,3 +21978,136 @@ test('owned /8 prototype lookup preserves the receiver and own undefined across 
     assert.deepEqual(reviews,[])
   }finally{globalThis.fetch=saved}
 })
+
+test('owned /9 getter distinguishes holder, receiver and abrupt completion on mixed wire',async()=>{
+  const {compileStaticGraph:compile}=await load('owned-getter-wire/static-esm-graph.mjs')
+  const reader=await load('owned-getter-wire/linked-module-envelope.mjs')
+  const oldCompiler=await load('owned-prototype-wire/static-esm-graph.mjs')
+  const oldReader=await load('owned-prototype-wire/linked-module-envelope.mjs')
+  const entry='./entry.mjs',dir='owned-getter-wire/lexical-callable-fixtures/owned-record'
+  const port={exportRead:{module:entry,export:'latest',cell:entry+':latest',type:'number'}}
+  const make=(text,ownedRecords='accessor')=>reader.lowerLinkedModuleEnvelope(compile({[entry]:text},entry,{ownedRecords}))
+  const request=envelope=>({envelope,descriptor:reader.describeLinkedModuleCapability(envelope)})
+  const collect=(runtime,envelope)=>{
+    const machine=runtime.createLinkedModuleStepper(envelope,port),prefix=[]
+    for(let step;(step=machine.step());)prefix.push(step)
+    return {result:machine.result(),witness:{format:runtime.linkedReplayWitnessFormat,envelope,prefix:copy(prefix)}}
+  }
+  const {execFileSync}=await import('node:child_process')
+  const expected=mode=>JSON.parse(execFileSync('node',['--max-old-space-size=32',resolve(root,dir,'native/accessor.mjs'),mode],
+    {timeout:2000,maxBuffer:8192,env:{PATH:process.env.PATH}}))
+  const rows=new Map(['success','abrupt','no-setter'].map(mode=>{
+    const source=readFileSync(resolve(root,dir,'accessor',mode+'.mjs'),'utf8'),plan=request(make(source))
+    assert.equal(plan.descriptor.capability,'portable-linked-module-owned-record/9')
+    const {result,witness}=collect(reader,plan.envelope),signals=witness.prefix.flatMap(record=>record.signals)
+    assert.deepEqual(reader.replayLinkedModulePrefix(plan.envelope,witness,port).result,result)
+    const native=expected(mode)
+    assert.deepEqual(native,mode==='success'?{trace:[7,8,11,12,{kind:'undefined'},9,{kind:'undefined'},5],latest:6}:
+      mode==='abrupt'?{trace:[7,8],error:42}:{trace:[],error:'TypeError'})
+    const thrown=signals.find(signal=>signal.kind==='owned-getter-throw')
+    assert.deepEqual({trace:result.trace.map(([,value])=>value),...(result.output?{latest:result.output.value}:
+      {error:thrown?.completion.value??signals.find(signal=>signal.kind==='owned-getter-write-throw')?.error})},native)
+    const enters=signals.filter(signal=>signal.kind==='owned-getter-enter')
+    const final=witness.prefix.at(-1).after
+    if(mode==='success'){
+      assert.equal(enters.length,3)
+      assert.equal(new Set(enters.map(signal=>signal.receiver)).size,3)
+      assert.equal(new Set(enters.map(signal=>signal.holder)).size,1)
+      assert.equal(enters[2].receiver,enters[2].holder)
+      const properties=name=>Object.fromEntries(final.cells.find(cell=>cell.id===entry+':'+name).contents.fields)
+      assert.deepEqual(properties('left').flag,{kind:'undefined'})
+      assert(!Object.hasOwn(properties('right'),'flag'))
+      assert(!Object.hasOwn(properties('left'),'missing'))
+      assert.deepEqual(properties('base').flag,{kind:'number',value:9})
+    }else{
+      assert.equal(result.status,'SourceThrow')
+      assert.equal(result.output,undefined)
+      assert.equal(final.cells.find(cell=>cell.id===port.exportRead.cell).contents.kind,'uninitialized')
+      if(mode==='abrupt'){
+        assert.deepEqual(thrown.completion,{kind:'throw',reason:'number',value:42})
+        const events=signals.filter(signal=>['owned-member-reference','owned-argument-install','owned-getter-enter',
+          'owned-getter-observe','owned-getter-throw','owned-ordinary-frame'].includes(signal.kind))
+        assert.deepEqual(events.map(signal=>signal.kind),
+          ['owned-member-reference','owned-argument-install','owned-getter-enter','owned-getter-observe','owned-getter-throw'])
+        assert.notEqual(events[0].target,events[1].target)
+        assert.equal(events[0].receiver,events[2].receiver)
+      }else {
+        assert.equal(enters.length,0)
+        assert(signals.some(signal=>signal.kind==='owned-getter-write-throw'))
+      }
+    }
+    return [mode,{plan,result,witness}]
+  }))
+  const earlier=readFileSync(resolve(root,'owned-prototype-wire/lexical-callable-fixtures/owned-record/prototype/success.mjs'),'utf8')
+  const old=oldReader.lowerLinkedModuleEnvelope(oldCompiler.compileStaticGraph({[entry]:earlier},entry,{ownedRecords:'prototype'}))
+  const prior=make(earlier,'prototype')
+  assert.equal(JSON.stringify(prior),JSON.stringify(old))
+  const priorRun=collect(reader,prior),oldRun=collect(oldReader,old)
+  assert.equal(JSON.stringify(priorRun.witness),JSON.stringify(oldRun.witness))
+  assert.deepEqual(priorRun.result,oldRun.result)
+  rows.set('prior-prototype',{plan:request(prior),...priorRun})
+  const success=rows.get('success'),abrupt=rows.get('abrupt')
+  const malformed=copy(success.plan.envelope)
+  malformed.modules[0].steps.find(step=>step[0]==='owned-accessor-install')[3][1]=['owned-read','raw']
+  assert.throws(()=>reader.createLinkedModuleStepper(malformed,port),/Invalid linked owned accessor installation/)
+  assert.throws(()=>make('const base={get x(){return other.x;}};'),/Expected bounded expression tree/)
+  const falseReceiver=copy(success.witness)
+  const refs=falseReceiver.prefix.flatMap(record=>record.signals).filter(signal=>signal.kind==='owned-getter-enter')
+  refs[0].receiver=refs[1].receiver
+  const nativeControl=()=>{
+    let count=0
+    const root={get fail(){throw 42}}
+    const obj=Object.create(root)
+    function current(){count++}
+    function next(){count++}
+    obj.run=current
+    let reason
+    try{obj.run((obj.run=next,1),obj.fail)}catch(error){reason=error}
+    return {reason,count,changed:obj.run===next}
+  }
+  assert.deepEqual(JSON.parse(execFileSync('node',['--max-old-space-size=32','--input-type=module','-e',
+    'console.log(JSON.stringify(('+nativeControl.toString()+')()));'],{timeout:2000,maxBuffer:8192,env:{PATH:process.env.PATH}})),
+    {reason:42,count:0,changed:true})
+  const ran=[],published=[],reviews=[]
+  function bind(name,plan){
+    const lane=rows.get(name)
+    assert(lane,'no registered getter lane')
+    assert.deepEqual(plan,lane.plan,'wrong registered owned getter artifact')
+    return lane
+  }
+  class Endpoint extends RpcTarget{
+    run(name,plan,options,...extra){
+      bind(name,plan)
+      assert.deepEqual(options,port,'no caller getter or raw handle')
+      assert.equal(extra.length,0,'no caller getter or receiver')
+      const result=reader.runLinkedModuleDispatch(plan,options)
+      ran.push(name)
+      if(result.output)published.push(name)
+      return result
+    }
+    review(name,plan,witness){
+      const lane=bind(name,plan)
+      const verdict=reader.replayLinkedModulePrefix(plan.envelope,witness,port).result
+      assert.deepEqual(verdict,lane.result)
+      reviews.push(name)
+      return verdict.status
+    }
+  }
+  const saved=globalThis.fetch,endpoint=new Endpoint();let requests=0
+  globalThis.fetch=(url,init)=>{requests++;return newHttpBatchRpcResponse(new Request(url,init),endpoint)}
+  try{
+    const rpc=RPC(http('https://fixture.invalid/owned-getter-lookup'))
+    const jobs=[...rows].map(([name,lane])=>rpc.run(name,lane.plan,port))
+    const denied=[
+      assert.rejects(async()=>rpc.run('success',{...success.plan,envelope:malformed},port),/wrong registered owned getter artifact/),
+      assert.rejects(async()=>rpc.run('success',success.plan,port,{getter:3}),/no caller getter/),
+      assert.rejects(async()=>rpc.review('success',success.plan,falseReceiver),/prefix mismatch/),
+      assert.rejects(async()=>rpc.review('abrupt',abrupt.plan,success.witness),/envelope mismatch/)]
+    const [results]=await Promise.all([Promise.all(jobs),Promise.all(denied)])
+    assert.equal(requests,1)
+    assert.deepEqual(copy(results),[...rows.values()].map(lane=>lane.result))
+    assert.deepEqual(ran,[...rows.keys()])
+    assert.deepEqual(published,['success','prior-prototype'])
+    assert.deepEqual(reviews,[])
+  }finally{globalThis.fetch=saved}
+})
