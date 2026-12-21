@@ -29120,3 +29120,86 @@ test('inductive async translation certificate cannot grant a wire receipt',async
     assert.deepEqual(published,['lt','ge','legacy'])
   }finally{globalThis.fetch=saved}
 })
+
+test('inline GraphDL normalized source certifies the same registered Cap’n Web artifact',async()=>{
+  const pin='inline-graphdl78-wire',prior='inductive-async77-wire'
+  const {deriveInlineOrdinaryDiagnostic:derive,verifyInlineOrdinaryDiagnostic:verify,inlineOrdinaryDiagnosticFormat}=
+    await load(pin+'/inline-graphdl-certificate.mjs')
+  const {compileNamespaceSourceMapping:compile}=await load(pin+'/linked-source-manifest.mjs')
+  const runtime=await load(pin+'/linked-module-envelope.mjs')
+  const {readSource}=await load(pin+'/contract.mjs')
+  const yamlRoot=process.env.COEXISTENCE_YAML_ROOT??resolve(import.meta.dirname,'../../node_modules/.pnpm/yaml@2.8.2/node_modules/yaml')
+  assert.equal(JSON.parse(readFileSync(resolve(yamlRoot,'package.json'),'utf8')).version,'2.8.2')
+  const {parse}=await import(pathToFileURL(resolve(yamlRoot,'dist/index.js')))
+  const parser={parse,readSource},entry='./entry.mjs',chosen={entry,functionName:'choose'}
+  const fixtures=pin+'/inline-ordinary-fixtures'
+  const yaml=readFileSync(resolve(root,fixtures,'choose.yaml'),'utf8')
+  const direct=readFileSync(resolve(root,fixtures,'entry.mjs'),'utf8')
+  const selected={exportRead:{module:entry,export:'latest',cell:entry+':latest',type:'number'}}
+  const old=await load(prior+'/async-translation-certificate.mjs'),current=await load(pin+'/async-translation-certificate.mjs')
+  const left='./left.mjs',previousSelector={module:left,factory:'make',closure:'work',result:'sequence'}
+  const source=Object.fromEntries([entry,left,'./right.mjs'].map(name=>[name,readFileSync(resolve(root,prior,'lexical-callable-fixtures/async-witness',name),'utf8')]))
+  const previous=compile(source,entry)
+  const previousExpected=old.createAsyncOwnedCertificate(source[left],previous.envelope,previousSelector)
+  assert.equal(JSON.stringify(current.createAsyncOwnedCertificate(source[left],previous.envelope,previousSelector)),JSON.stringify(previousExpected))
+  assert.deepEqual(current.verifyAsyncOwnedCertificate(source[left],previous.envelope,previousSelector,previousExpected),
+    old.verifyAsyncOwnedCertificate(source[left],previous.envelope,previousSelector,previousExpected))
+  const reference=compile({[entry]:direct},entry)
+  const terminal={trace:[[entry,7]],latest:12}
+  const expected={format:'portable-ordinary-pure-certificate/1',claim:'one-argument-f64-small-integer/1',checked:14}
+  const events=[]
+  const registry=createRegisteredArtifacts([{owner:'choose',artifact:reference.envelope,profile:reference.envelope.format,run(artifact){
+    events.push('run')
+    const value=runtime.runLinkedModuleEnvelope(artifact,selected)
+    return {trace:value.trace,latest:value.output.value}
+  }}])
+  class Endpoint extends RpcTarget{
+    run(owner,capability,artifact,...extra){
+      assert.equal(extra.length,0,'diagnostic is not wire authority')
+      assert.equal(capability,reference.manifest.capability,'wrong declaration capability')
+      return registry.run(owner,artifact.format,artifact)
+    }
+  }
+  const saved=globalThis.fetch,endpoint=new Endpoint();let requests=0
+  globalThis.fetch=(url,init)=>{requests++;events.push('wire');return newHttpBatchRpcResponse(new Request(url,init),endpoint)}
+  try{
+    const rpc=RPC(http('https://fixture.invalid/inline-graphdl-certificate'))
+    const original=copy(derive(yaml,chosen,parser))
+    assert.equal(original.format,inlineOrdinaryDiagnosticFormat)
+    assert.equal(original.normalizedSource,readSource(parse(yaml)))
+    assert.equal(JSON.stringify(original.envelope),JSON.stringify(reference.envelope))
+    const crlf=yaml.replaceAll('\n','\r\n')
+    assert.notEqual(crlf,yaml);assert.deepEqual(derive(crlf,chosen,parser),original)
+    const strip=yaml.replace('source: |','source: |-'),fresh=derive(strip,chosen,parser)
+    assert.equal(fresh.normalizedSource+'\n',original.normalizedSource)
+    assert.equal(JSON.stringify(fresh.envelope),JSON.stringify(original.envelope))
+    const alternate=yaml.replace('pivot + 7','pivot + 8'),changed=derive(alternate,chosen,parser)
+    assert.notDeepEqual(changed.envelope,reference.envelope)
+    const submitChecked=(text,diagnostic)=>{
+      assert.deepEqual(verify(text,chosen,parser,diagnostic),expected)
+      events.push('checked')
+      return rpc.run('choose',reference.manifest.capability,diagnostic.envelope)
+    }
+    for(const [text,hint] of [
+      [yaml.replace('name: choose','name: other'),/declaration/],
+      [yaml.replace('language: typescript','language: python'),/declaration/],
+      [yaml+'    language: javascript\n',/keys must be unique|duplicate/i],
+      [yaml.replace('pivot + 7','Object.keys({})'),/source expression grammar/],
+      [strip,/normalized source identity mismatch/],
+    ])assert.throws(()=>submitChecked(text,original),hint)
+    const malformed=copy(original);malformed.envelope.modules[0].steps[2][2][2]=0
+    assert.throws(()=>submitChecked(yaml,malformed),/caller harness/)
+    assert.equal(requests,0);assert.deepEqual(events,[])
+    const [checked,fromCrlf,fromStrip,unchecked]=await Promise.all([
+      submitChecked(yaml,original),
+      submitChecked(crlf,original),
+      submitChecked(strip,fresh),
+      rpc.run('choose',reference.manifest.capability,reference.envelope),
+      assert.rejects(async()=>submitChecked(alternate,changed),/artifact differs from receiver registration/),
+      assert.rejects(async()=>rpc.run('choose',reference.manifest.capability,reference.envelope,original),/not wire authority/),
+    ])
+    assert.equal(requests,1)
+    assert.deepEqual(events,['checked','checked','checked','checked','wire','run','run','run','run'])
+    assert.deepEqual(copy([checked,fromCrlf,fromStrip,unchecked]),Array(4).fill(terminal))
+  }finally{globalThis.fetch=saved}
+})
