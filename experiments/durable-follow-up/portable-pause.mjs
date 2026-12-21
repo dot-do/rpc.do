@@ -209,7 +209,7 @@ export function lowerPause(source, { functionPort = false, sync = false, settled
       need(settledIntrinsic(input, ['resolve','reject']))
       const start = instructions.length
       emit(instructions, input.arguments[0], depth + 1)
-      need(!instructions.slice(start).some(([op]) => op === 'await' || op === 'awaitBoolean' || op === 'callHelper' ||
+      need(!instructions.slice(start).some(([op]) => op === 'await' || op === 'awaitBoolean' || op === 'awaitScalar' || op === 'callHelper' ||
         op === 'awaitAllIndex' || op === 'awaitAllSettledField' || op === 'awaitRace' || op === 'awaitAny' || isSettledAwait(op)))
       kinds.push(input.expression.name.text)
     }
@@ -555,9 +555,9 @@ export function lowerPause(source, { functionPort = false, sync = false, settled
         }
       }
       if (settledAwait && ts.isCallExpression(call) && !call.questionDotToken && !call.typeArguments &&
-          ts.isIdentifier(call.expression) && call.expression.text === 'pauseBoolean') {
+          ts.isIdentifier(call.expression) && ['pauseBoolean','pauseScalar'].includes(call.expression.text)) {
         need(call.arguments.length === 1 && ts.isStringLiteral(call.arguments[0]) && validLabel(call.arguments[0].text))
-        instructions.push(['awaitBoolean',call.arguments[0].text])
+        instructions.push([call.expression.text === 'pauseBoolean' ? 'awaitBoolean' : 'awaitScalar',call.arguments[0].text])
         return
       }
       need(ts.isCallExpression(call) && !call.questionDotToken && !call.typeArguments &&
@@ -858,7 +858,7 @@ function validatePlan(plan, functionPort = false, settledAwait = false) {
       } else if (op.startsWith('heapComputed')) {
         need(functionPort && settledAwait && (op === 'heapComputedWrite' || op === 'heapComputedSelect' ? depth >= 1 : true))
         next(depth + (op === 'heapComputedSelect' ? -1 : op === 'heapComputedRead' ? 1 : 0))
-      } else if (op === 'awaitBoolean') {
+      } else if ((op === 'awaitBoolean' || op === 'awaitScalar')) {
         need(functionPort && settledAwait && row.length === 2 && validLabel(arg))
         next(depth+1)
       } else if (op === 'heapForward') {

@@ -10,6 +10,7 @@ import { admitAggregate, admitSettledAwait, isSettledAwait, makeAggregateReactio
 
 const tag = 'explicit-stack-state/4'
 export const booleanReplyFormat = 'portable-boolean-reply/1'
+export const scalarReplyFormat = 'portable-scalar-reply/1'
 const need = (ok) => { if (!ok) throw Error('Outside the explicit stack-state profile') }
 const exact = (v, keys) => v && typeof v === 'object' && Object.keys(v).sort().join() === keys
 const integer = (v) => Number.isSafeInteger(v) && Math.abs(v) <= 1_000_000 && !Object.is(v, -0)
@@ -55,7 +56,7 @@ function admit(plan) {
       need((!joinDepth.has(index) || joinDepth.get(index) === depth) && Array.isArray(row))
       depths.set(index, depth)
       const [op, arg] = row
-      if (op === 'push' || op === 'await' || op === 'awaitBoolean') {
+      if (op === 'push' || op === 'await' || op === 'awaitBoolean' || op === 'awaitScalar') {
         need(row.length === 2 && (op === 'push' ? integer(arg) || typeof arg === 'boolean' : validLabel(arg)))
         depth++
         continue
@@ -272,15 +273,20 @@ function resizeArray(array,length) {
   array.length=length
 }
 
-function admitBooleanReply(reply, step) {
+function admitTypedReply(reply, step, profile) {
   need(reply && typeof reply === 'object' && !types.isProxy(reply) &&
     (Object.getPrototypeOf(reply) === Object.prototype || Object.getPrototypeOf(reply) === null))
   const fields=Object.getOwnPropertyDescriptors(reply)
-  need(Reflect.ownKeys(fields).length === 4 && ['format','kind','step','value'].every((key) =>
+  const names=profile === booleanReplyFormat ? ['format','kind','step','value'] : ['format','kind','step','type','value']
+  need(Reflect.ownKeys(fields).length === names.length && names.every((key) =>
     Object.hasOwn(fields,key) && Object.hasOwn(fields[key],'value') && fields[key].enumerable))
-  const {format,kind,step:received,value}=Object.fromEntries(Object.entries(fields).map(([key,descriptor])=>[key,descriptor.value]))
-  need(format === booleanReplyFormat && kind === 'resolve' && received === step && typeof value === 'boolean')
-  return Object.freeze({format,kind,step,value})
+  const {format,kind,step:received,type,value}=Object.fromEntries(Object.entries(fields).map(([key,descriptor])=>[key,descriptor.value]))
+  need(format === profile && kind === 'resolve' && received === step)
+  if (profile === booleanReplyFormat) need(typeof value === 'boolean')
+  else need(type === 'null' && value === null || type === 'boolean' && typeof value === 'boolean' ||
+    type === 'string' && isBoundedArrayLengthString(value))
+  return Object.freeze({format,kind,step,...(profile === scalarReplyFormat ? {type} : {}),value})
+
 }
 
 function advance(plan, state, reply) {
@@ -386,11 +392,12 @@ function advance(plan, state, reply) {
     state.steps++
     return null
   }
-  if (op === 'await' || op === 'awaitBoolean') {
+  if (op === 'await' || op === 'awaitBoolean' || op === 'awaitScalar') {
     const step = pauseOccurrence(offset + pc, state.replies)
-    if (op === 'awaitBoolean') {
-      if (reply === undefined) return {kind:'pause',label:arg,step,replyFormat:booleanReplyFormat}
-      const accepted=admitBooleanReply(reply,step)
+    if (op === 'awaitBoolean' || op === 'awaitScalar') {
+      const profile=op === 'awaitBoolean' ? booleanReplyFormat : scalarReplyFormat
+      if (reply === undefined) return {kind:'pause',label:arg,step,replyFormat:profile}
+      const accepted=admitTypedReply(reply,step,profile)
       state.replies.push(accepted)
       operands.push(accepted.value)
       state.frame.pc++

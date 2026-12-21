@@ -2393,3 +2393,35 @@ test('array length canonical strings retain their assignment value and distingui
   for(const validButTooLarge of ['4','4294967295'])
     assert.throws(()=>startSteppedPauseFunction(lowerPause(source(validButTooLarge),options),4),/Outside/)
 })
+
+test('typed scalar owned reply distinguishes null from unsettled and preserves original RHS', async () => {
+  const {scalarReplyFormat,booleanReplyFormat,startSteppedPauseFunction,resumeSteppedPauseFunction}=await import('./portable-step-state.mjs')
+  const source="export async function run(cell){try{const a=[cell,null,8], b=a; cell=(b.length=await pauseScalar('rhs')); observe(a.length); await pause('check'); return cell;}finally{observe(cell);}}"
+  const plan=clone(lowerPause(source,{functionPort:true,settledAwait:true}))
+  for(const [type,value] of [['null',null],['string','2'],['string',''],['boolean',false]]){
+    const edge=startSteppedPauseFunction(plan,4)
+    assert.equal(edge.replyFormat,scalarReplyFormat)
+    assert.equal(stepExplicitState(plan,clone(edge.checkpoint)).kind,'pause')
+    assert.deepEqual(edge.checkpoint.replies,[])
+    const reply={format:scalarReplyFormat,kind:'resolve',step:edge.step,type,value}
+    let traps=0
+    const accessor={...reply};Object.defineProperty(accessor,'value',{enumerable:true,get(){traps++;return value}})
+    const proxy=new Proxy(reply,{ownKeys(){traps++;return Reflect.ownKeys(reply)}})
+    for(const invalid of [accessor,proxy,{...reply,value:undefined},{...reply,type:'int',value:0},
+      {...reply,type:'string',value:' 2 '},{...reply,type:'null',value:false},{...reply,format:booleanReplyFormat}]){
+      assert.throws(()=>resumeSteppedPauseFunction(plan,clone(edge.checkpoint),invalid),/Outside/)
+    }
+    assert.equal(traps,0)
+    const accepted=stepExplicitState(plan,clone(edge.checkpoint),reply).state.replies[0]
+    assert(Object.isFrozen(accepted))
+    const next=resumeSteppedPauseFunction(plan,clone(edge.checkpoint),reply)
+    assert.deepEqual(next.checkpoint.replies,[reply])
+    const native=[4,null,8];const rhs=await Promise.resolve(value)
+    const assigned=(native.length=rhs)
+    const done={kind:'resolve',step:next.step,value:1}
+    const forged=clone(next.checkpoint);forged.replies[0].value=undefined
+    assert.throws(()=>resumeSteppedPauseFunction(plan,forged,done),/Outside/)
+    assert.deepEqual(resumeSteppedPauseFunction(plan,clone(next.checkpoint),done),
+      {result:{kind:'return',value:assigned},observations:[native.length,assigned]})
+  }
+})

@@ -662,3 +662,12 @@ then replayed without number/string coercion. Wrong formats, legacy
 integer-shaped replies, accessor/proxy inputs, and typed replies to
 ordinary pauses are rejected. This is the local controlled step
 boundary; no RPC reader or typed rejection was added.
+
+`await pauseScalar('label')` uses a distinct
+`portable-scalar-reply/1` reply format. The same exact plain-data
+envelope adds a `type` discriminator: `null`, `boolean`, or `string`
+(with the canonical length-string bounds). A null payload is an
+accepted value, not an unanswered request. Its raw value is retained
+in the frozen reply journal and in the assignment result. Numeric
+legacy and Boolean-only reply formats are unchanged. No transport
+reader change is included here.
