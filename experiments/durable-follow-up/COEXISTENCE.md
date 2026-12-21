@@ -2646,3 +2646,17 @@ Cap’n Web batch also admits the prior v6 vector unchanged and refuses
 cross-owner substitutes or external receipts. Wire results withhold
 private cursor and queue details; this is not durable restoration or
 general iterator conformance.
+
+### Repeated visits to one owned await site
+
+Pin primitives `9d4a117ae02455cf0447f94d391b917f6481142e` and RPC
+`8753ed04204e55006a272249125ddd7e67ad863d`. Four unchanged,
+strict checked TypeScript 5.9.3 fixtures match native and both independent
+Program readers. The same static site opens fresh dynamic occurrences;
+the live cursor sees the mutation to 9. A break before awaiting opens
+no site and reads no next element; an awaited rejection never publishes
+a result. Exhaustion observes the third value. The actual socketless
+Cap’n Web batch also registers the earlier cursor vector unchanged, refuses
+other valid vectors and external receipts, and returns no private cursor
+or continuation state. The adapter shares the earlier staged linked-runtime
+files because both pinned repositories contain identical runtime blobs.

@@ -29869,3 +29869,96 @@ test('same private live cursor Program bytes agree independently before and afte
     assert(results.every(outcome=>['steps','cursor','array','queue'].every(key=>!Object.hasOwn(outcome,key))))
   }finally{globalThis.fetch=saved}
 })
+
+test('independent loop steps preserve one cursor and fresh occurrences at the same await site', async () => {
+  const pin='owned-loop57-wire',entry='./entry.mjs'
+  const fixtures=pathToFileURL(resolve(root,pin,'lexical-callable-fixtures/owned-record/array-for-of-resume')+'/')
+  const {fileURLToPath}=await import('node:url')
+  const {execFileSync}=await import('node:child_process')
+  const {default:ts}=await import('typescript')
+  const {compileStaticGraph:compile}=await load('owned-resume83-wire/static-esm-graph.mjs')
+  const {lowerLinkedModuleEnvelope}=await load('owned-resume83-wire/linked-module-envelope.mjs')
+  const {readLoopResumeProgramCut,encodeLoopResumeProgramCut,runLoopResumeProgramReference,
+    readCursorResumeProgramCut,encodeCursorResumeProgramCut}=await load(pin+'/cursor-resume-program-cut.mjs')
+  const {inspectLoopResumeProgramCutAdapter,inspectCursorResumeProgramCutAdapter}
+    =await load('owned-resume83-wire/loop-resume-program-cut-adapter.mjs')
+  function emitted(mode, fixtures) {
+    const code = readFileSync(new URL(mode + '/emitted/entry.mjs', fixtures), 'utf8')
+    const options = { strict: true, types: [], lib: ['lib.es2022.d.ts'], libReplacement: false, target: ts.ScriptTarget.ES2022,
+      module: ts.ModuleKind.ESNext, moduleResolution: ts.ModuleResolutionKind.Bundler, verbatimModuleSyntax: true, erasableSyntaxOnly: true,
+      isolatedModules: true, sourceMap: true, inlineSources: true, noEmitOnError: true }
+    const program = ts.createProgram([fileURLToPath(new URL(mode + '/typed/entry.mts', fixtures))], options)
+    assert.equal(ts.version, '5.9.3')
+    assert.deepEqual(ts.getPreEmitDiagnostics(program), [])
+    let js
+    assert.equal(program.emit(undefined, (file, data) => { if (file.endsWith('.mjs')) js = data }).emitSkipped, false)
+    assert.equal(js, code)
+    return code
+  }
+  const params = {readLoopResumeProgramCut}, cases = []
+  for (const [mode,read,visits] of [['success',[5,9],2],['reject',[5,9],2],['skip',[5],0],['every',[5,9,99],3]]) {
+    const code = emitted(mode,fixtures)
+    const program = lowerLinkedModuleEnvelope(compile({[entry]:code},entry,{ownedRecords:'array-for-of-resume'}))
+    const bytes = encodeLoopResumeProgramCut(program)
+    const actual = inspectLoopResumeProgramCutAdapter(bytes,params)
+    assert.deepEqual(actual,runLoopResumeProgramReference(bytes),mode)
+    const events = actual.steps.flatMap(step=>step.events)
+    assert.deepEqual(events.filter(e=>e[0] === 'loop-next').map(e=>e[3]),read)
+    assert.deepEqual(events.filter(e=>e[0] === 'open'),Array.from({length:visits},(_,i)=>[ 'open',entry,1,i+1,1]))
+    const native=JSON.parse(execFileSync('node',['--max-old-space-size=32',fileURLToPath(new URL('native.mjs',fixtures)),mode],
+      {timeout:2000,maxBuffer:8192,env:{PATH:process.env.PATH}}))
+    assert.deepEqual(actual.outcome.effects.map(e=>e[2]),native.trace.filter(v=>typeof v === 'number'))
+    assert.equal(actual.outcome.result,native.output)
+    assert.equal(actual.outcome.rejection,native.reason)
+    const bad=JSON.parse(new TextDecoder().decode(bytes))
+    bad.program.modules[0].steps[1][3]=4
+    assert.throws(()=>runLoopResumeProgramReference(new TextEncoder().encode(JSON.stringify(bad))),/Invalid cursor resume Program/)
+    cases.push({owner:mode,bytes,format:readLoopResumeProgramCut(bytes).format,outcome:actual.outcome,
+      run:raw=>inspectLoopResumeProgramCutAdapter(raw,params).outcome})
+  }
+  const cursorPin='owned-resume83-wire'
+  const {compileStaticGraph:compileCursor}=await load(cursorPin+'/static-esm-graph.mjs')
+  const {lowerLinkedModuleEnvelope:lowerCursor}=await load(cursorPin+'/linked-module-envelope.mjs')
+  const {encodeCursorResumeProgramCut:encodePrior,readCursorResumeProgramCut:readPrior}
+    =await load(cursorPin+'/cursor-resume-program-cut.mjs')
+  const {inspectCursorResumeProgramCutAdapter:inspectPrior}=await load(cursorPin+'/cursor-resume-program-cut-adapter.mjs')
+  const cursorSource=readFileSync(resolve(root,'owned-cursor56-wire/lexical-callable-fixtures/owned-record/array-cursor-resume/success/emitted/entry.mjs'),'utf8')
+  const cursorProgram=lowerCursor(compileCursor({[entry]:cursorSource},entry,{ownedRecords:'array-cursor-resume'}))
+  const priorBytes=encodePrior(cursorProgram)
+  assert.deepEqual(encodeCursorResumeProgramCut(cursorProgram),priorBytes)
+  const prior=inspectPrior(priorBytes,{readCursorResumeProgramCut:readPrior})
+  assert.deepEqual(inspectCursorResumeProgramCutAdapter(priorBytes,{readCursorResumeProgramCut}),prior)
+  cases.push({owner:'cursor',format:readPrior(priorBytes).format,bytes:priorBytes,outcome:prior.outcome,
+    run:raw=>inspectPrior(raw,{readCursorResumeProgramCut:readPrior}).outcome})
+  const seen=[], ran=[],pack=(format,bytes)=>({format,bytes})
+  const registry=createRegisteredArtifacts(cases.map(({owner,format,bytes,run})=>({
+    owner,profile:format,artifact:pack(format,bytes),run(artifact){
+      assert.deepEqual(artifact.bytes,bytes);ran.push(owner);return run(artifact.bytes)
+    },
+  })))
+  class Endpoint extends RpcTarget{
+    run(owner,format,bytes,...extra){
+      assert.equal(extra.length,0,'no external loop receipt')
+      assert(bytes instanceof Uint8Array);seen.push([owner,bytes])
+      return registry.run(owner,format,pack(format,bytes))
+    }
+  }
+  const saved=globalThis.fetch,endpoint=new Endpoint();let requests=0
+  globalThis.fetch=(url,init)=>{requests++;return newHttpBatchRpcResponse(new Request(url,init),endpoint)}
+  try{
+    const rpc=RPC(http('https://fixture.invalid/registered-repeated-loop-program'))
+    const [success,reject,skip,every,cursor]=cases
+    const [results]=await Promise.all([
+      Promise.all(cases.map(({owner,format,bytes})=>rpc.run(owner,format,bytes))),
+      assert.rejects(async()=>rpc.run(success.owner,success.format,reject.bytes),/artifact differs from receiver registration/),
+      assert.rejects(async()=>rpc.run(skip.owner,skip.format,every.bytes),/artifact differs from receiver registration/),
+      assert.rejects(async()=>rpc.run(cursor.owner,cursor.format,success.bytes),/artifact differs from receiver registration/),
+      assert.rejects(async()=>rpc.run(success.owner,success.format,success.bytes,{owner:entry,site:1,occurrence:2}),/no external loop receipt/),
+    ])
+    assert.equal(requests,1);assert.deepEqual(copy(results),cases.map(record=>record.outcome))
+    assert.deepEqual(ran,cases.map(record=>record.owner))
+    assert.deepEqual(seen,cases.map(record=>[record.owner,record.bytes])
+      .concat([[success.owner,reject.bytes],[skip.owner,every.bytes],[cursor.owner,success.bytes]]))
+    assert(results.every(outcome=>['steps','cursor','array','queue'].every(key=>!Object.hasOwn(outcome,key))))
+  }finally{globalThis.fetch=saved}
+})
