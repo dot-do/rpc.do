@@ -21060,3 +21060,132 @@ test('owned record wire preserves exact checked enum emission and a separate han
     assert.deepEqual(published,names)
   }finally{globalThis.fetch=saved}
 })
+
+test('private alias identity and exact checked flat namespace merge coexist on owned wire',async()=>{
+  const {compileStaticGraph:compile}=await load('owned-alias-wire/static-esm-graph.mjs')
+  const reader=await load('owned-alias-wire/linked-module-envelope.mjs')
+  const {emitTypeScriptModuleArtifact:emit,explicitEmitProfile}=await load('owned-alias-wire/portable-ts.mjs')
+  const oldCompiler=await load('owned-record-wire/static-esm-graph.mjs')
+  const oldReader=await load('owned-record-wire/linked-module-envelope.mjs')
+  const entry='./entry.mjs',state='./state.mjs',dir='owned-alias-wire/lexical-callable-fixtures/owned-record'
+  const read=(path,names)=>Object.fromEntries(names.map(name=>[name,readFileSync(resolve(root,path,name),'utf8')]))
+  const port={exportRead:{module:entry,export:'latest',cell:entry+':latest',type:'number'}}
+  const asRequest=(source,ownedRecords)=>{
+    const envelope=reader.lowerLinkedModuleEnvelope(compile(source,entry,{ownedRecords}))
+    return {envelope,descriptor:reader.describeLinkedModuleCapability(envelope)}
+  }
+  const source=read(dir+'/aliases',[entry]),alternateSource={[entry]:source[entry].replace(/\bsecond\b/g,'spare')}
+  const a=asRequest(source,'aliases'),b=asRequest(alternateSource,'aliases')
+  assert.equal(a.envelope.format,'portable-linked-module-owned-record/2')
+  assert.notDeepEqual(a.envelope,b.envelope)
+  assert.throws(()=>asRequest({...source,[entry]:source[entry].replace('const alias','export const alias')},'aliases'),/private owned record alias/)
+  const forged=copy(a.envelope)
+  forged.modules[0].steps.find(op=>op[0]==='owned-record-alias')[2]=entry+':latest'
+  assert.throws(()=>reader.createLinkedModuleStepper(forged),/Invalid linked owned alias source/)
+  const checked=emit(read(dir+'/merge/typed',['./entry.mts','./state.mts']),{emitProfile:explicitEmitProfile})
+  assert.equal(checked.checkerGraph.compiler,'typescript@5.9.3')
+  assert.equal(checked.checkerGraph.emitProfile,'ts-5.9.3-program-emit/1')
+  assert.deepEqual(checked.moduleArtifact.javascript,read(dir+'/merge/emitted',[entry,state]))
+  const merge=asRequest(checked.moduleArtifact.javascript,true)
+  const enumSource=read('owned-record-wire/lexical-callable-fixtures/owned-record/emitted',[entry,state])
+  const legacy=oldReader.lowerLinkedModuleEnvelope(oldCompiler.compileStaticGraph(enumSource,entry,{ownedRecords:true}))
+  const enumRequest=asRequest(enumSource,true)
+  assert.equal(JSON.stringify(legacy),JSON.stringify(enumRequest.envelope))
+  const routes=new Map([['alias',a],['renamed',b],['merge',merge],['enum',enumRequest]])
+  const local=new Map()
+  for(const [name,request] of routes){
+    const machine=reader.createLinkedModuleStepper(request.envelope,port),records=[]
+    for(let step;(step=machine.step());)records.push(step)
+    const result=machine.result()
+    const witness={format:reader.linkedReplayWitnessFormat,envelope:request.envelope,prefix:copy(records)}
+    assert.deepEqual(reader.replayLinkedModulePrefix(request.envelope,witness,port).result,result)
+    if(name==='alias'||name==='renamed'){
+      const final=records.at(-1).after.cells
+      const field=key=>final.find(cell=>cell.id===entry+':'+key).contents
+      assert.deepEqual(field('original'),field('alias'))
+      assert.deepEqual(field('original'),field(name==='alias'?'second':'spare'))
+      assert.deepEqual(field('original'),{kind:'owned-record',fields:[['flag',{kind:'number',value:11}]]})
+      assert.deepEqual(field('independent'),{kind:'owned-record',fields:[['flag',{kind:'number',value:7}]]})
+      const writes=records.flatMap(record=>record.signals.filter(signal=>signal.kind==='owned-record-write'))
+      assert.deepEqual(writes.map(signal=>[signal.cell,signal.key,signal.value.value]),
+        [['./entry.mjs:original','flag',7],['./entry.mjs:independent','flag',7],
+          ['./entry.mjs:'+(name==='alias'?'second':'spare'),'flag',11]])
+    }
+    if(name==='merge'){
+      assert.deepEqual(records.flatMap(record=>record.signals.filter(signal=>signal.kind==='owned-record-write'))
+        .map(signal=>[signal.cell,signal.key,signal.value.value]),[['./state.mjs:Shelf','left',7],['./state.mjs:Shelf','right',11]])
+    }
+    local.set(name,{result,witness})
+  }
+  assert.deepEqual(local.get('alias').result,local.get('renamed').result)
+  const {execFileSync}=await import('node:child_process')
+  const aliasNative=JSON.parse(execFileSync('node',['--max-old-space-size=32',resolve(root,dir,'native/aliases.mjs')],
+    {timeout:2000,maxBuffer:8192,env:{PATH:process.env.PATH}}))
+  const mergeControl=()=>{
+    const shelf={};shelf.left=7;shelf.right=11
+    return {observed:[shelf.left,shelf.right],latest:shelf.left}
+  }
+  const mergeNative=JSON.parse(execFileSync('node',['--max-old-space-size=32','--input-type=module','-e',
+    'console.log(JSON.stringify(('+mergeControl.toString()+')()))'],{timeout:2000,maxBuffer:8192,env:{PATH:process.env.PATH}}))
+  const visible=result=>({observed:result.trace.map(([,value])=>value),latest:result.output.value})
+  assert.deepEqual(visible(local.get('alias').result),aliasNative)
+  assert.deepEqual(visible(local.get('merge').result),mergeNative)
+  assert.deepEqual(local.get('enum').result,oldReader.runLinkedModuleEnvelope(legacy,port))
+  const leases=new Map(),published=[],inspections=[]
+  const bound=(name,request)=>{
+    assert(routes.has(name),'wrong owner')
+    assert.deepEqual(request,routes.get(name),'wrong registered owned record artifact')
+  }
+  class Endpoint extends RpcTarget{
+    prepare(name,request){
+      assert(['alias','renamed'].includes(name)&&!leases.has(name),'no alias fixture ticket')
+      bound(name,request)
+      const ticket={name,step:1}
+      leases.set(name,ticket)
+      return ticket
+    }
+    run(name,request,options,ticket,...extra){
+      bound(name,request)
+      assert.equal(extra.length,0,'no caller checker or heap')
+      assert.deepEqual(options,port,'no raw alias or record projection')
+      if(['alias','renamed'].includes(name)){
+        assert(leases.get(name),'no live alias ticket')
+        assert.deepEqual(ticket,leases.get(name),'stale or foreign alias ticket')
+        leases.delete(name)
+      }else assert.equal(ticket,undefined,'no ticket for ordinary record route')
+      const result=reader.runLinkedModuleDispatch(request,options)
+      published.push(name)
+      return result
+    }
+    inspect(name,request,witness){
+      bound(name,request)
+      const out=reader.replayLinkedModulePrefix(request.envelope,witness,port).result
+      inspections.push(name)
+      return visible(out)
+    }
+  }
+  const saved=globalThis.fetch,endpoint=new Endpoint();let requests=0
+  globalThis.fetch=(url,init)=>{requests++;return newHttpBatchRpcResponse(new Request(url,init),endpoint)}
+  try{
+    const rpc=RPC(http('https://fixture.invalid/owned-alias-and-merge'))
+    const names=[...routes.keys()]
+    const tickets=copy(await Promise.all([rpc.prepare('alias',a),rpc.prepare('renamed',b)]))
+    assert.equal(requests,1)
+    assert.deepEqual(published,[])
+    const denied=[
+      assert.rejects(async()=>rpc.run('renamed',b,port,tickets[0]),/stale or foreign alias ticket/),
+      assert.rejects(async()=>rpc.run('alias',a,{exportRead:{module:entry,export:'alias',cell:entry+':alias',type:'number'}},tickets[0]),
+        /no raw alias/),
+      assert.rejects(async()=>rpc.run('alias',{...a,envelope:forged},port,tickets[0]),/wrong registered owned record artifact/),
+      assert.rejects(async()=>rpc.inspect('renamed',b,local.get('alias').witness),/envelope mismatch/)]
+    await Promise.all(denied)
+    assert.deepEqual(published,[])
+    assert.deepEqual(inspections,[])
+    const before=requests
+    const results=copy(await Promise.all(names.map((name,index)=>rpc.run(name,routes.get(name),port,tickets[index]))))
+    assert.equal(requests-before,1)
+    assert.deepEqual(results,names.map(name=>local.get(name).result))
+    assert.deepEqual(published,names)
+    await assert.rejects(async()=>rpc.run('alias',a,port,tickets[0]),/no live alias ticket/)
+  }finally{globalThis.fetch=saved}
+})
