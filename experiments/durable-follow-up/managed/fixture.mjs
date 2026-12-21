@@ -54,7 +54,7 @@ export async function fixture(t, options = {}) {
   async function restart(offline) {
     await owner?.close()
     if (offline) await offline(join(dir, 'archive'))
-    owner = await startOwner(dir, ownerToken, auditor)
+    owner = await startOwner(dir, ownerToken, auditor, options)
     store = connectOwner(owner.url, ownerToken)
   }
   await restart()
@@ -78,7 +78,14 @@ export async function fixture(t, options = {}) {
       tx.put(type, id, { ...(await tx.get(type, id)), ...patch })
     })
 
-  async function boot({ now = start, fault, reader = true, executor = 'local', reuseEngine = false } = {}) {
+  async function boot({
+    now = start,
+    fault,
+    reader = true,
+    executor = 'local',
+    reuseEngine = false,
+    ownerWake = options.ownerWake,
+  } = {}) {
     if (!['local', 'workflow'].includes(executor)) throw Error('Unknown executor')
     const delivery = options.delivery ?? 'direct'
     if (!['direct', 'pipeline'].includes(delivery)) throw Error('Invalid delivery policy')
@@ -102,6 +109,7 @@ export async function fixture(t, options = {}) {
       reader,
       executor,
       delivery,
+      ownerWake: ownerWake === true,
       dir:
         delivery === 'pipeline'
           ? join(dir, 'pipeline')

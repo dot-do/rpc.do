@@ -6,6 +6,7 @@ import { RpcTarget, nodeHttpBatchRpcResponse } from 'capnweb'
 import { connectOwner } from './owner.mjs'
 import { ownerBatch } from './owner-batch.mjs'
 import { policy } from './computation.mjs'
+import { isOwnerWait } from './execution.mjs'
 import { actions } from './actions.mjs'
 import { scheduler, virtualClock } from './scheduler.mjs'
 
@@ -14,6 +15,8 @@ const { owner, provider, credential, fault, now, reader, executor, delivery, dir
 const clock = virtualClock(now)
 const stats = {
   ownerCalls: 0,
+  ownerMs: 0,
+  ownerWakes: 0,
   ownerBatches: 0,
   ownerReads: 0,
   reads: 0,
@@ -28,7 +31,12 @@ const store = connectOwner(owner.url, owner.token, async (url, init) => {
   if (url.pathname === '/v1/get-many') stats.ownerReads++
   if (url.pathname === '/v1/batch') stats.ownerBatches++
   if (url.pathname === '/v1/get' && JSON.parse(init.body).type === 'Opportunity') stats.reads++
-  return fetch(url, init)
+  const start = performance.now()
+  try {
+    return await fetch(url, init)
+  } finally {
+    stats.ownerMs += performance.now() - start
+  }
 })
 
 function crash() {
@@ -75,6 +83,19 @@ const timers = await schedule({
   dir,
   fault,
   stats,
+  ...(config.ownerWake &&
+    reader &&
+    delivery === 'pipeline' && {
+      isOwnerWait,
+      async wakeOwner(now) {
+        stats.ownerWakes++
+        const result = await store.wake(now)
+        stats.accepted += result.accepted
+        stats.deliveries += result.accepted
+        if (fault === 'after-commit') crash()
+        return result
+      },
+    }),
   async deliverGroup(items) {
     const batch = ownerBatch(store, 'Task')
     const accepted = await Promise.all(items.map((item) => service.deliver(item, batch)))

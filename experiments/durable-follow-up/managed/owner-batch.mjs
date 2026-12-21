@@ -35,12 +35,35 @@ function groupTransactions(store, insert) {
       ]
       const results = await store.transaction(
         async (tx) => {
+          if (insert === 'Action' && group.length > 1 && tx.prefetch) {
+            // Compute exact IDs behind the same admission and policy gates.
+            // The normal pass still arbitrates reservations in request order.
+            const ids = new Set()
+            for (const job of group) {
+              const preview = await job.apply(tx, true)
+              if (preview?.prefetch) ids.add(preview.prefetch)
+            }
+            if (ids.size > 1) await tx.prefetch([...ids].map((id) => ({ type: 'Computation', id })))
+          }
           const results = []
           for (const job of group) results.push(await job.apply(tx))
           return results
         },
         { keys, insert }
       )
+      // Provider responses often arrive in different event-loop turns. Keep
+      // one bounded confirmation batch outside the DO, after reservations
+      // commit. Provider timeouts count as arrivals and leave charges fenced.
+      const flights = results.filter((r) => r?.claim || r?.join || r?.lookup)
+      if (flights.length > 1) {
+        const ready = Promise.withResolvers()
+        let remaining = flights.length
+        const arrive = () => {
+          if (--remaining === 0) ready.resolve()
+          return ready.promise
+        }
+        for (const result of flights) result.arrive = arrive
+      }
       group.forEach(({ resolve }, i) => resolve(results[i]))
     } catch (error) {
       if (group.length > 1 && error instanceof OversizedGroup) {

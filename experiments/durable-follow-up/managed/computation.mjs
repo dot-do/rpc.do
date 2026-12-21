@@ -1,6 +1,5 @@
 import { createHash } from 'node:crypto'
 import { isDeepStrictEqual } from 'node:util'
-import { findComputation } from './find-computation.mjs'
 
 // The operator permits reuse for one Function revision in one owner. The
 // freshness epoch is supplied by the operator and pinned on first admission.
@@ -9,7 +8,7 @@ export const label = (value) => typeof value === 'string' && /^[a-z0-9][a-z0-9._
 export const intent = (c) =>
   c?.policy === policy && label(c.variant) && Object.keys(c).sort().join() === 'policy,variant'
 
-function identity(a) {
+export function identity(a) {
   const { policy, variant, freshness } = a.computation
   const { id, revision, note } = a.input
   const key = [a.principal, a.verb, policy, a.pin, a.model, id, revision, note, freshness, variant]
@@ -62,25 +61,4 @@ export function matches(a, record) {
         !record.judgment &&
         Number.isSafeInteger(record.checkAt))
   )
-}
-
-export async function join(tx, a, step, now, reserve) {
-  const c = a.computation
-  c.id = identity(a)
-  const { created, record } = await findComputation(tx, c.id, () => {
-    reserve()
-    return { id: c.id, state: 'reserved', payer: a.id, attempt: step, checkAt: now + 60_000 }
-  })
-  c.payer = record.payer
-  c.units = created ? 1 : 0
-  a.attempt = step
-  if (!matches(a, record)) throw Error('Conflicting computation')
-  if (record.state === 'confirmed') {
-    a.judgedAt = now
-    a.judgment = record.judgment
-    return a.judgment
-  }
-  // Each Action owns a durable continuation. Only the minting Action may
-  // dispatch. A concurrent join needn't poll a provider that's still busy.
-  a.wait = { key: a.key, wake: 'North/' + a.id + '/receipt', at: record.checkAt }
 }

@@ -1,3 +1,4 @@
+import { identity, matches } from './computation.mjs'
 // This local experiment uses the unpublished findOrCreate adapter without
 // replacing the workspace's primitives pin. Bundle only its two Git blobs,
 // once per worker on first use. No RPC input selects source or dependencies.
@@ -56,4 +57,25 @@ export async function findComputation(tx, id, create) {
     throw Error('Invalid computation record')
   if (created) tx.put(noun, id, record)
   return { created, record }
+}
+
+export async function join(tx, a, step, now, reserve) {
+  const c = a.computation
+  c.id = identity(a)
+  const { created, record } = await findComputation(tx, c.id, () => {
+    reserve()
+    return { id: c.id, state: 'reserved', payer: a.id, attempt: step, checkAt: now + 60_000 }
+  })
+  c.payer = record.payer
+  c.units = created ? 1 : 0
+  a.attempt = step
+  if (!matches(a, record)) throw Error('Conflicting computation')
+  if (record.state === 'confirmed') {
+    a.judgedAt = now
+    a.judgment = record.judgment
+    return a.judgment
+  }
+  // Each Action owns a durable continuation. Only the minting Action may
+  // dispatch. A concurrent join needn't poll a provider that's still busy.
+  a.wait = { key: a.key, wake: 'North/' + a.id + '/receipt', at: record.checkAt }
 }

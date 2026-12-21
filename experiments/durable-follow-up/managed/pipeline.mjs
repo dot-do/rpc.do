@@ -15,8 +15,19 @@ const notice = (through) => ({ payload: JSON.stringify({ v: 1, through }) })
 
 // The owner retains pending work through send failures or missing output.
 // Indexed delivery reads it here. A signaled owner decides when to claim.
-export function batchDelivery({ store, clock, deliver, deliverGroup, drain, bucket, stream, stats }) {
-  if (drain && (store || deliver)) throw Error('Use one delivery mode per private inbox')
+export function batchDelivery({
+  store,
+  clock,
+  deliver,
+  deliverGroup,
+  drain,
+  wakeOwner,
+  isOwnerWait,
+  bucket,
+  stream,
+  stats,
+}) {
+  if (drain && (store || deliver || wakeOwner)) throw Error('Use one delivery mode per private inbox')
 
   // A known owner already has a durable retry alarm. Its private nudge
   // coalesces behind the same marker used for indexed delivery. It supplies
@@ -105,6 +116,39 @@ export function batchDelivery({ store, clock, deliver, deliverGroup, drain, buck
         if (!delivered && now >= through + 5 * minute) {
           stats.fallbacks++
           await wake()
+        }
+        return
+      }
+      if (wakeOwner) {
+        // One bounded decision per accepted window, including duplicate files.
+        // The roll only unlocks delivery. The private clock supplies "now".
+        let delivered = false,
+          more = false
+        const wake = async () => {
+          if (delivered) return
+          const result = await wakeOwner(now)
+          more = result.more
+          if (!result.accepted && more) {
+            // Only the executor can start an Action or consult the provider.
+            // Never reinterpret a failed local decision as a new paid attempt.
+            const external = []
+            for (const item of await due(now)) {
+              if (external.length === 16 || isOwnerWait(item)) break
+              external.push(item)
+            }
+            await dispatch(external)
+            more = (await due(now)).length > 0
+          }
+          delivered = true
+        }
+        for (const { key } of files.objects) await consume(key, through, wake)
+        if (!delivered && now >= through + 5 * minute) {
+          stats.fallbacks++
+          await wake()
+        }
+        if (delivered) {
+          await bucket.delete(marker)
+          if (more) await notify()
         }
         return
       }
