@@ -658,3 +658,10 @@ after just the first catch job or even the second; downstream starts in
 the join job. Native controls confirm both success and rejection identity.
 Wrong reader, target, invocation, and transition are refused. Fixture
 delivery stays scoped and server-owned; no host authority is inferred.
+
+The exact `f4574ff3` reader keeps two independent static importers with
+the same local alias separate while evaluating one deferred module. The
+fulfilled and rejected operations coexist with the caught, joined, and
+prior linked readers. After only the first caller settles, the other
+binding is still uninitialized and the entry is waiting. Swapped importer
+registrations fail exact replay; the wire will not accept them as authority.

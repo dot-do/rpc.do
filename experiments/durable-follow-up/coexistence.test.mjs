@@ -4284,7 +4284,7 @@ test('caught bundle evaluation preserves failure and namespace identity in a mix
   const {execFileSync}=await import('node:child_process')
   const {compileStaticGraph:compile}=await load('open-linked/static-esm-graph.mjs')
   const {linkedDynamicCatchFormat:caught,requiredLinkedEnvelopeCapability:required,lowerLinkedModuleEnvelope:lower,
-    createLinkedModuleStepper:stepper}=await load('open-linked/linked-module-envelope.mjs')
+    createLinkedModuleStepper:stepper,replayLinkedModulePrefix:replay,linkedReplayWitnessFormat:witness}=await load('open-linked/linked-module-envelope.mjs')
   const sources=Object.fromEntries(['entry','bad','other','good'].map((n)=>['./'+n+'.mjs',
     readFileSync(resolve(root,'open-linked/dynamic-esm-fixtures/evaluation-cache',n+'.mjs'),'utf8')]))
   const plan=lower(compile(sources,'./entry.mjs',{dynamic:'caught'}))
@@ -4295,12 +4295,23 @@ test('caught bundle evaluation preserves failure and namespace identity in a mix
   const joinedPlan=lower(compile(joinedSource,'./entry.mjs',{dynamic:'joined'}))
   const joined='portable-linked-module-joined-import/1'
   const options=(fulfilled)=>({fixtureReply:{module:'./target.mjs',fulfilled}})
+  const branches='portable-linked-module-two-importers/1'
+  const branchesSource=Object.fromEntries(['entry','target','left','right'].map((n)=>['./'+n+'.mjs',
+    readFileSync(resolve(root,'open-linked/dynamic-esm-fixtures/two-importers',n+'.mjs'),'utf8')]))
+  const branchesPlan=lower(compile(branchesSource,'./entry.mjs',{dynamic:'branches'}))
+  const authenticRegistration=stepper(branchesPlan,options(true)).step()
+  const swapped=copy(authenticRegistration)
+  const [left,right]=swapped.after.importerContinuations
+  ;[left.url,right.url]=[right.url,left.url]
+  assert.throws(()=>replay(branchesPlan,{format:witness,envelope:branchesPlan,prefix:[swapped]},options(true)))
+
   const entries={catchA:{plan,profile:caught},catchB:{plan,profile:caught},plain:{plan:ordinary,profile:plain},
-    joinA:{plan:joinedPlan,profile:joined,options:options(true)},joinB:{plan:joinedPlan,profile:joined,options:options(false)}}
+    joinA:{plan:joinedPlan,profile:joined,options:options(true)},joinB:{plan:joinedPlan,profile:joined,options:options(false)},
+    branchA:{plan:branchesPlan,profile:branches,options:options(true)},branchB:{plan:branchesPlan,profile:branches,options:options(false)}}
   const running=new Map(),published=[]
   let requests=0
   class Endpoint extends RpcTarget{
-    capabilities(){return [plain,caught,joined]}
+    capabilities(){return [plain,caught,joined,branches]}
     start(owner,reader,submitted,...extras){
       assert.equal(extras.length,0,'no caller fixture target')
       const assigned=entries[owner]
@@ -4320,6 +4331,10 @@ test('caught bundle evaluation preserves failure and namespace identity in a mix
       if(transition){
         // Inspection returns only public job class; neither receiver nor Error objects cross the wire.
         return {ticket:{owner,cursor:++scoped.cursor},kind:transition.job.kind,
+          ...(entries[owner].profile===branches?{registrations:transition.after.importerContinuations,
+            entry:transition.after.modules.find(({url})=>url==='./entry.mjs').status,
+            right:transition.after.cells.find(({id})=>id==='./right.mjs:val').contents.kind,
+            observations:transition.signals.filter(({kind})=>kind==='observe').map(({value})=>value.value)}:{}),
           ...(entries[owner].profile===joined?{states:transition.after.joinedImports.requests.map(({state})=>state),
             count:transition.after.observationCount,
             ...(transition.job.kind==='start'?{pending:transition.signals.filter(({kind})=>kind==='observe').map(({value})=>value.value)}:{})}:{})}
@@ -4337,7 +4352,7 @@ test('caught bundle evaluation preserves failure and namespace identity in a mix
   globalThis.fetch=(url,init)=>{requests++;return newHttpBatchRpcResponse(new Request(url,init),endpoint)}
   try{
     const rpc=RPC(http('https://fixture.invalid/caught-import'))
-    assert.deepEqual(await rpc.capabilities(),[plain,caught,joined])
+    assert.deepEqual(await rpc.capabilities(),[plain,caught,joined,branches])
     await assert.rejects(async()=>rpc.start('catchA',plain,plan),/wrong reader/)
     await assert.rejects(async()=>rpc.start('catchA',caught,ordinary))
     const forged=copy(plan)
@@ -4351,8 +4366,8 @@ test('caught bundle evaluation preserves failure and namespace identity in a mix
     await assert.rejects(async()=>rpc.start('joinA',joined,joinedPlan,wrongTarget),/no caller fixture target/)
     await assert.rejects(async()=>rpc.start('joinA',caught,joinedPlan),/wrong reader/)
     const before=requests
-    const [a,b,p,j,k]=await Promise.all([rpc.start('catchA',caught,plan),rpc.start('catchB',caught,plan),rpc.start('plain',plain,ordinary),
-      rpc.start('joinA',joined,joinedPlan),rpc.start('joinB',joined,joinedPlan)])
+    const [a,b,p,j,k,l,r]=await Promise.all([rpc.start('catchA',caught,plan),rpc.start('catchB',caught,plan),rpc.start('plain',plain,ordinary),
+      rpc.start('joinA',joined,joinedPlan),rpc.start('joinB',joined,joinedPlan),rpc.start('branchA',branches,branchesPlan),rpc.start('branchB',branches,branchesPlan)])
     assert.equal(requests-before,1)
     await assert.rejects(async()=>rpc.advance('catchA',b),/wrong operation ticket/)
     await assert.rejects(async()=>rpc.advance('catchA',a,{kind:'ReferenceError',id:1}),/no external outcome token/)
@@ -4361,7 +4376,10 @@ test('caught bundle evaluation preserves failure and namespace identity in a mix
     await assert.rejects(async()=>rpc.advance('joinA',k),/wrong operation ticket/)
     await assert.rejects(async()=>rpc.advance('joinA',{owner:'joinA',cursor:5}),/wrong operation ticket/)
     assert.deepEqual(published,[])
-    const states=[a,b,p,j,k].map((ticket)=>({ticket,jobs:[],edges:[]}))
+    await assert.rejects(async()=>rpc.advance('branchA',r),/wrong operation ticket/)
+    await assert.rejects(async()=>rpc.advance('branchA',l,swapped),/no external outcome token/)
+    assert.deepEqual(published,[])
+    const states=[a,b,p,j,k,l,r].map((ticket)=>({ticket,jobs:[],edges:[]}))
     for(let tick=0;tick<32&&states.some((x)=>!x.result);tick++){
       const active=states.filter((x)=>!x.result)
       const replies=await Promise.all(active.map(({ticket})=>rpc.advance(ticket.owner,ticket)))
@@ -4378,7 +4396,7 @@ test('caught bundle evaluation preserves failure and namespace identity in a mix
       assert.equal(state.jobs.filter((kind)=>kind==='import-catch').length,5)
     }
     assert.deepEqual(states[2].result,{status:'ok',trace:[['./entry.mjs',40]]})
-    for(const [i,state] of states.slice(3).entries()){
+    for(const [i,state] of states.slice(3,5).entries()){
       assert.deepEqual(state.jobs,['start','fixture-delivery','pause','import-complete','import-complete',
         'import-catch','import-catch','import-join-complete'])
       assert.deepEqual(state.edges[0].states,['pending','pending'])
@@ -4392,6 +4410,21 @@ test('caught bundle evaluation preserves failure and namespace identity in a mix
         {timeout:2000,maxBuffer:8192,env:{PATH:process.env.PATH}}))
       assert.deepEqual({pending:state.edges[0].pending,trace:state.result.trace.map(([,value])=>value)},expected)
     }
-    assert.deepEqual(published.sort(),['catchA','catchB','joinA','joinB','plain'])
+    for(const [i,state] of states.slice(5).entries()){
+      assert.deepEqual(state.jobs,['start','import-start','fixture-delivery','pause','import-complete','import-complete','import-catch','import-catch'])
+      assert.deepEqual(state.edges[0].registrations.map(({url,alias,state})=>[url,alias,state]),
+        [['./left.mjs','same','pending'],['./right.mjs','same','pending']])
+      assert.equal(state.edges[6].entry,'waiting')
+      assert.equal(state.edges[6].right,'uninitialized')
+      assert.deepEqual(state.edges[6].registrations.map(({url,state})=>[url,state]),
+        [['./left.mjs','settled'],['./right.mjs','queued']])
+      assert.deepEqual(state.edges[7].registrations.map(({state})=>state),['settled','settled'])
+      assert.equal(state.result.trace.filter(([url])=>url==='./target.mjs').length,i===0?2:1)
+      const expected=JSON.parse(execFileSync('node',['--max-old-space-size=32',
+        resolve(root,'open-linked/dynamic-esm-fixtures/native-joined.mjs'),i===0?'resolve':'reject','branches'],
+        {timeout:2000,maxBuffer:8192,env:{PATH:process.env.PATH}}))
+      assert.deepEqual({pending:state.edges.slice(0,2).flatMap(({observations})=>observations),trace:state.result.trace.map(([,v])=>v)},expected)
+    }
+    assert.deepEqual(published.sort(),['branchA','branchB','catchA','catchB','joinA','joinB','plain'])
   }finally{globalThis.fetch=saved}
 })
