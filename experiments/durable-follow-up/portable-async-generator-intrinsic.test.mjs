@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import {test} from 'node:test'
-import {eventFormat, intrinsicAsyncGeneratorFormat, completingAsyncGeneratorFormat, startAsyncGenerator, stepAsyncGenerator} from './portable-async-generator.mjs'
+import {eventFormat, intrinsicAsyncGeneratorFormat, completingAsyncGeneratorFormat, queuedIntrinsicAsyncGeneratorFormat, startAsyncGenerator, stepAsyncGenerator} from './portable-async-generator.mjs'
 
 test('intrinsic async generator requires no receipt and derives its only await payload from lowered plan data',()=>{
   const plan={format:intrinsicAsyncGeneratorFormat,code:[['intrinsic-await',4],['yield',['cell'],false],['return',['cell']]]}
@@ -39,5 +39,26 @@ test('natural async return has its own await reaction and settles only after one
   assert.deepEqual(state.results[2],{id:2,done:true,value:8})
   next(3);apply('tick')
   assert.deepEqual(state.results[3],{id:3,done:true,value:{kind:'undefined'}})
+  assert.deepEqual(state.observations,[4])
+})
+
+test('queued intrinsic kernel separates three pending controls from ordered settlements and closes once',()=>{
+  const plan={format:queuedIntrinsicAsyncGeneratorFormat,code:[
+    ['intrinsic-await',4],['yield',['cell'],false],['yield',['+', ['cell'], ['value',1]],false],['return',['value',8]],
+  ]}
+  let state=startAsyncGenerator(plan,9)
+  const apply=(kind,fields={})=>{state=stepAsyncGenerator(plan,state,{format:eventFormat,kind,...fields}).state}
+  apply('next',{id:0,value:90});apply('tick')
+  apply('return',{id:1,value:23});apply('next',{id:2,value:88})
+  assert.equal(state.queue.length,3)
+  assert.deepEqual(state.results,[])
+  assert.equal(state.frame.status,'await')
+  assert.throws(()=>apply('next',{id:3,value:0}),/Outside/)
+  apply('intrinsic-reaction');apply('tick');apply('tick');apply('tick')
+  assert.deepEqual(state.results,[{id:0,done:false,value:4}])
+  apply('tick');apply('tick')
+  assert.deepEqual(state.results[1],{id:1,done:true,value:23})
+  apply('tick');apply('tick')
+  assert.deepEqual(state.results[2],{id:2,done:true,value:{kind:'undefined'}})
   assert.deepEqual(state.observations,[4])
 })

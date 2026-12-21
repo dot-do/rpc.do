@@ -1,14 +1,14 @@
-import { eventFormat, intrinsicAsyncGeneratorFormat, completingAsyncGeneratorFormat, startAsyncGenerator, stepAsyncGenerator } from './portable-async-generator.mjs'
+import { eventFormat, intrinsicAsyncGeneratorFormat, completingAsyncGeneratorFormat, queuedIntrinsicAsyncGeneratorFormat, startAsyncGenerator, stepAsyncGenerator } from './portable-async-generator.mjs'
 import { normalCompletion } from './language-completion.mjs'
 
 const n = v => Number.isInteger(v) && v >= 0 && v <= 999
 const tuple = (v,k) => Array.isArray(v) && v.length===k &&
   Array.from({length:k},(_,i)=>Object.hasOwn(v,i)).every(Boolean)
-export function validOwnedAsyncGenerator(plan, completing=false) {
+export function validOwnedAsyncGenerator(plan, completing=false, queued=false) {
   const term = (x,d=0) => d<=4 && (tuple(x,1)&&x[0]==='cell' ||
     tuple(x,2)&&x[0]==='value'&&n(x[1]) || tuple(x,3)&&x[0]==='+'&&term(x[1],d+1)&&term(x[2],d+1))
   return plan && Object.keys(plan).sort().join()==='code,format' &&
-    plan.format===(completing?completingAsyncGeneratorFormat:intrinsicAsyncGeneratorFormat) && tuple(plan.code,4) && plan.code.every((row,i) => {
+    plan.format===(queued?queuedIntrinsicAsyncGeneratorFormat:completing?completingAsyncGeneratorFormat:intrinsicAsyncGeneratorFormat) && tuple(plan.code,4) && plan.code.every((row,i) => {
       if(!tuple(row,i===0||i===3?2:3))return false
       const [op,a,b]=row
       return i===0 ? op==='intrinsic-await' && n(a) : i===3 ? op==='return'&&term(a) : op==='yield'&&term(a)&&b===false
@@ -25,8 +25,9 @@ export const validOwnedEarlyAsyncBody = (body, general, completing=false) => gen
 // that merely settle or accept an already granted intrinsic dependency are
 // bookkeeping inside the current turn, not additional Promise reactions.
 export function createOwnedAsyncLoop(plan,input,{ enqueue, observe, signal, body, complete }) {
-  const completing=plan?.format===completingAsyncGeneratorFormat
-  if (!validOwnedAsyncGenerator(plan,completing) || !n(input)) throw Error('Invalid owned async generator')
+  const queued=plan?.format===queuedIntrinsicAsyncGeneratorFormat
+  const completing=queued||plan?.format===completingAsyncGeneratorFormat
+  if (!validOwnedAsyncGenerator(plan,completing,queued) || !n(input)) throw Error('Invalid owned async generator')
   let state=startAsyncGenerator(plan,input), pending=null, expected=null, requestId=0
   const schedule=kind => {
     if(expected) throw Error('An owned generator job is already queued')
@@ -81,6 +82,73 @@ export function createOwnedAsyncLoop(plan,input,{ enqueue, observe, signal, body
         event('tick')
         settle()
       } else throw Error('Unknown owned generator turn')
+    },
+  }
+}
+
+// This is a source-derived admission automaton, not a queue grant.
+// The receiver independently replays it over the decoded instructions.
+const directKinds=['next','return','next']
+export function checkOwnedAsyncDirect(){
+  let instance, awaitCount=0
+  const tickets=[]
+  return {
+    instance(id,input){if(instance!==undefined||!n(input))return false;instance=id;return true},
+    request(id,source,kind,value){
+      if(tickets.length===3||!n(value)||instance===undefined||source!==instance||kind!==directKinds[tickets.length])return false
+      tickets.push(id);return true
+    },
+    await(ticket){
+      if(tickets.length!==3||awaitCount===3||tickets[awaitCount]!==ticket)return false
+      awaitCount++;return true
+    },
+    complete(){return awaitCount===3},
+  }
+}
+
+export function createOwnedQueuedAsyncGenerator(plan,input,{enqueue,observe,signal,settled}){
+  if(!validOwnedAsyncGenerator(plan,true,true)||!n(input))throw Error('Invalid queued async generator')
+  let state=startAsyncGenerator(plan,input), expected=null
+  const tickets=[]
+  function schedule(kind){
+    if(expected)throw Error('A queued async generator reaction already exists')
+    expected=kind;enqueue(kind)
+  }
+  function event(kind,fields={}){
+    const before=state.observations.length
+    state=stepAsyncGenerator(plan,state,{format:eventFormat,kind,...fields}).state
+    for(const observation of state.observations.slice(before))observe(observation)
+  }
+  function settle(){
+    event('tick')
+    const result=state.results.at(-1)
+    settled(tickets[result.id],{done:result.done,value:result.value?.kind==='undefined'?undefined:result.value})
+  }
+  return {
+    submit(ticket,kind,value){
+      const id=tickets.length
+      if(id>=3||kind!==directKinds[id]||!n(value))throw Error('Invalid direct async generator request')
+      tickets.push(ticket)
+      event(kind,{id,value})
+      signal('queued',state.frame.status,kind,state.queue.length)
+      if(id===0){event('tick');schedule('intrinsic')}
+    },
+    turn(kind){
+      if(kind!==expected)throw Error('Stale queued async generator turn')
+      expected=null;signal(kind,state.frame.status,null,state.queue.length)
+      if(kind==='intrinsic'){
+        event('intrinsic-reaction');event('tick');schedule('yield')
+      }else if(kind==='yield'){
+        event('tick');settle()
+        if(state.jobs[0]?.kind!=='run-return')throw Error('Missing queued return')
+        schedule('return-await')
+      }else if(kind==='return-await'){
+        event('tick');settle()
+        // When the queued return settles, DrainQueue finishes the already
+        // submitted next of the completed generator in the same reaction.
+        if(state.jobs[0]?.kind!=='run-next'||state.frame.status!=='done')throw Error('Missing queued closed next')
+        event('tick');settle()
+      }else throw Error('Unknown queued async generator turn')
     },
   }
 }

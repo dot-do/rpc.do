@@ -5,8 +5,9 @@ import { applyEagerOperator } from './portable-operators.mjs'
 const planFormat='portable-async-generator/1'
 export const intrinsicAsyncGeneratorFormat='portable-async-generator/2'
 export const completingAsyncGeneratorFormat='portable-async-generator/3'
+export const queuedIntrinsicAsyncGeneratorFormat='portable-async-generator/4'
 const stateFormat='portable-async-generator-state/1'
-const stateFormatFor=plan=>plan.format===completingAsyncGeneratorFormat?'portable-async-generator-state/3':
+const stateFormatFor=plan=>plan.format===queuedIntrinsicAsyncGeneratorFormat?'portable-async-generator-state/4':plan.format===completingAsyncGeneratorFormat?'portable-async-generator-state/3':
   plan.format===intrinsicAsyncGeneratorFormat?'portable-async-generator-state/2':stateFormat
 export const eventFormat='portable-async-generator-event/1'
 const need=(ok)=>{if(!ok)throw Error('Outside the portable async-generator profile')}
@@ -75,7 +76,7 @@ export function lowerAsyncGenerator(source){
 }
 
 function admit(plan){
-  need((exact(plan,'code,format')||exact(plan,'code,format,handler'))&&(plan.format===planFormat||plan.format===intrinsicAsyncGeneratorFormat||plan.format===completingAsyncGeneratorFormat))
+  need((exact(plan,'code,format')||exact(plan,'code,format,handler'))&&(plan.format===planFormat||plan.format===intrinsicAsyncGeneratorFormat||plan.format===completingAsyncGeneratorFormat||plan.format===queuedIntrinsicAsyncGeneratorFormat))
   function term(row,depth=0,isHandler=false){
     need(Array.isArray(row)&&depth<=4)
     if(row[0]==='cell'||isHandler&&row[0]==='error')need(row.length===1)
@@ -124,7 +125,7 @@ function transition(plan,state,event){
   const current=()=>state.queue[0]
   const schedule=()=>{if(current())state.jobs.push({kind:current().kind==='return'?'run-return':current().kind==='throw'?'run-throw':'run-next',id:current().id})}
   if(['next','return','throw'].includes(event.kind)){
-    need(event.id===state.nextId&&state.nextId<5&&state.queue.length<2)
+    need(event.id===state.nextId&&state.nextId<5&&state.queue.length<(plan.format===queuedIntrinsicAsyncGeneratorFormat?3:2))
     state.nextId++
     state.queue.push({id:event.id,value:event.value,...(event.kind==='next'?{}:{kind:event.kind})})
     if(state.queue.length===1)schedule()
@@ -152,7 +153,7 @@ function transition(plan,state,event){
     const advance=()=>{
       const [op,operand]=code[frame.pc]
       const value=evaluate(operand)
-      if(op==='return'&&plan.format===completingAsyncGeneratorFormat){
+      if(op==='return'&&(plan.format===completingAsyncGeneratorFormat||plan.format===queuedIntrinsicAsyncGeneratorFormat)){
         frame.status='return-pending'
         state.jobs.push({kind:'natural-return-reaction',id:job.id,value})
       } else if(op==='return'){
@@ -197,7 +198,7 @@ function transition(plan,state,event){
       if(job.abrupt)fail(job.value)
       else {frame.cell=job.value;frame.pc++;advance()}
     } else if(job.kind==='natural-return-reaction'){
-      need(plan.format===completingAsyncGeneratorFormat&&frame.status==='return-pending')
+      need((plan.format===completingAsyncGeneratorFormat||plan.format===queuedIntrinsicAsyncGeneratorFormat)&&frame.status==='return-pending')
       // ReturnStatement awaits its value before unwinding the finally.
       state.observations.push(frame.cell)
       frame.status='done'

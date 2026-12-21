@@ -1312,3 +1312,23 @@ the prior awaited-return path. The existing kernel and linked /29
 readers keep their early-close behavior. No host promises or receipts,
 external callbacks, concurrent requests, general async loops, or
 additional modules are admitted.
+
+The `ownedRecords:'owned-async-generator-direct'` capability (`/31`)
+admits one private actual `async function*` instance with source
+`next(number)`, `return(number)`, and a following `next(number)`
+submitted before awaiting their distinct results. A shared source/receiver
+admission automaton checks that exact request and await order. Private
+awaited result cells expose only scalar `.done` and `.value`;
+publication waits for authored awaits and handles never leave the module.
+The Values v4 dialect admits three simultaneously pending requests.
+The linked FIFO handles literal intrinsic resume, first yield settlement,
+queued return's await/cleanup, and closed next settlement. Consuming even
+an already settled result creates a distinct queued reaction. The closed
+next cannot resume the abandoned second yield. Its undefined result is
+tagged separately from the numeric return result. Native Promise pulse
+controls distinguish all three settlements from consumer delivery:
+`1,10,11,12,4,false,4,13,23,true,14,undefined,true,50,15`.
+Both Node and the portable path run cleanup exactly once.
+No arbitrary number/order of controls, thenables, external receipts,
+runtime host promises, new RPC commands or multi-module grants follow
+from this admission.
