@@ -1,3 +1,4 @@
+import { lowerLinkedModuleEnvelope, requiredLinkedEnvelopeCapability, linkedDefaultCallableFormat, createLinkedModuleStepper, runLinkedModuleEnvelope, replayLinkedModulePrefix, linkedReplayWitnessFormat, linkedEnvelopeFormat } from './linked-module-envelope.mjs'
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
 import { readFileSync } from 'node:fs'
@@ -31,7 +32,25 @@ test('an indirect default function is callable during cyclic instantiation, whil
       const plan = compile(src)
       assert.equal(plan.format, defaultCallableGraphFormat)
       assert.deepEqual(runStaticGraph(plan), expected)
-      plans.push({ plan, expected })
+      const envelope = lowerLinkedModuleEnvelope(plan)
+      assert.equal(requiredLinkedEnvelopeCapability(envelope), linkedDefaultCallableFormat)
+      assert.deepEqual(runLinkedModuleEnvelope(envelope), expected)
+      const machine = createLinkedModuleStepper(envelope)
+      const initial = machine.snapshot()
+      const owner = variant === 'late' ? './callable.mjs' : './entry.mjs'
+      assert.equal(initial.modules.find(({ url }) => url === owner).status, 'unstarted')
+      assert.equal(initial.cells.find(({ id }) => id === owner + ':default').contents.kind,
+        variant === 'hoisted' ? 'default-callable' : 'uninitialized')
+      const first = machine.step()
+      assert.deepEqual(replayLinkedModulePrefix(envelope, { format: linkedReplayWitnessFormat, envelope, prefix: [] }).next, first)
+      assert.deepEqual(machine.result(), expected)
+      if (variant === 'hoisted') {
+        assert.throws(() => createLinkedModuleStepper(envelope, { exportRead: {
+          module: './entry.mjs', export: 'default', cell: './entry.mjs:default', type: 'number',
+        } }), /cell provenance mismatch/)
+        assert.throws(() => createLinkedModuleStepper({ ...envelope, format: linkedEnvelopeFormat }))
+      }
+      plans.push({ plan, envelope, expected })
       if (variant === 'hoisted') {
         assert.throws(() => compile({ ...src, './consumer.mjs': src['./consumer.mjs'].replace('callable()', 'callable') }), /Invalid module operand/)
         assert.throws(() => compile({ ...src, './consumer.mjs': src['./consumer.mjs'].replace('callable()', 'callable(1)') }), /nullary/)
@@ -42,11 +61,16 @@ test('an indirect default function is callable during cyclic instantiation, whil
   const forged = structuredClone(plans[0].plan)
   const barrel = forged.modules.find(({ url }) => url === './barrel.mjs')
   barrel.exports.push([...barrel.exports[0]])
+  const forgedLinked = structuredClone(plans[0].envelope)
+  const entry = forgedLinked.modules.find(({ url }) => url === './entry.mjs')
+  const callable = entry.steps.find(([tag]) => tag === 'hoist-default-callable')
+  entry.steps.push([...callable])
+  assert.throws(() => createLinkedModuleStepper(forgedLinked), /Invalid linked defining callable declaration/)
   const published = []
   class Endpoint extends RpcTarget {
-    capabilities() { return [defaultCallableGraphFormat] }
+    capabilities() { return [defaultCallableGraphFormat, linkedDefaultCallableFormat] }
     run(plan) {
-      const result = runStaticGraph(plan)
+      const result = plan.format === linkedDefaultCallableFormat ? runLinkedModuleEnvelope(plan) : runStaticGraph(plan)
       published.push(...result.trace)
       return result
     }
@@ -58,9 +82,13 @@ test('an indirect default function is callable during cyclic instantiation, whil
   }
   try {
     const rpc = RPC(http('https://fixture.invalid/default-callable'))
-    assert.deepEqual(await rpc.capabilities(), [defaultCallableGraphFormat])
+    assert.deepEqual(await rpc.capabilities(), [defaultCallableGraphFormat, linkedDefaultCallableFormat])
     await assert.rejects(async () => rpc.run(forged), /Duplicate explicit export/)
+    await assert.rejects(async () => rpc.run(forgedLinked), /Invalid linked defining callable declaration/)
     assert.deepEqual(published, [])
-    for (const { plan, expected } of plans) assert.deepEqual(await rpc.run(plan), expected)
+    for (const { plan, envelope, expected } of plans) {
+      assert.deepEqual(await rpc.run(plan), expected)
+      assert.deepEqual(await rpc.run(envelope), expected)
+    }
   } finally { globalThis.fetch = saved }
 })
