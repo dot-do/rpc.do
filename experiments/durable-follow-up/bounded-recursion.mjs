@@ -58,6 +58,7 @@ const choose = (threshold, yes, no) => ['choose', ['less', arg, numeric(threshol
 
 // The old records remain wire encodings. This typed AST is the only thing
 // evaluated; even the new record is recursively checked before normalization.
+const withParameterDefaults = body => body[3] ? ['default-parameter', body[3], body[1], body[4]] : body[1]
 export function normalizeOrdinaryBody(b) {
   if (isBoundedOrdinaryLeaf(b)) {
     const result = add(arg, numeric(b[1]))
@@ -73,7 +74,7 @@ export function normalizeOrdinaryBody(b) {
   }
   if (isBoundedOrdinaryPair(b)) return add(call(b[1], b[2]), call(b[3], b[4]))
   if (isBoundedOrdinaryChoice(b)) return choose(b[1], call(b[2], b[3]), call(b[4], b[5]))
-  if (isBoundedExpressionBody(b)) return b[3] ? ['default-parameter', b[3], b[1], b[4]] : b[1]
+  if (isBoundedExpressionBody(b)) return withParameterDefaults(b)
   return null
 }
 
@@ -93,15 +94,16 @@ function isCountedLoopBody(node, guards = 0) {
   return Array.isArray(node) && (node[0] === 'set' || guards < 2 && node[0] === 'choose' &&
     Array.isArray(node[2]) && node[2][0] === 'loop-control' && isCountedLoopBody(node[3], guards + 1))
 }
-export function isBoundedExpressionBody(b, ownedCondition = null, ownedAccessor = false, ownedSuper = null) {
+export function isBoundedExpressionBody(b, ownedCondition = null, ownedAccessor = false, ownedSuper = null, ownedDefaultPair = false) {
   if (!Array.isArray(b) || b[0] !== 'bounded-ordinary-expression') return false
-  const strictTuple = b[2] === 'strict-arguments-tuple', strictArguments = b[2] === 'strict-arguments-number' || strictTuple, rest = restResultHeader(b)
+  const pair = ownedDefaultPair && b[2] === 'owned-default-pair'
+  const strictTuple = b[2] === 'strict-arguments-tuple', strictArguments = b[2] === 'strict-arguments-number' || strictTuple || pair, rest = restResultHeader(b)
   const nullable = b[2] === 'nullable-second', resultType = expressionResultType(b)
-  if (strictTuple ? b.length !== 4 || !isPriorParameterDefault(b[3]) : rest || strictArguments ? b.length !== 3 : nullable ? b.length !== 4 || !isTypedScalar(b[3]) || typeof b[3][1] !== 'boolean' :
+  if (pair ? b.length !== 5 || !isPriorParameterDefault(b[3]) || !isNumericLiteral(b[4]) : strictTuple ? b.length !== 4 || !isPriorParameterDefault(b[3]) : rest || strictArguments ? b.length !== 3 : nullable ? b.length !== 4 || !isTypedScalar(b[3]) || typeof b[3][1] !== 'boolean' :
     resultType !== 'number' ? b.length !== 3 :
     (b.length !== 2 && !([3, 4, 5].includes(b.length) && b[2] === 2)) ||
     b.length >= 4 && !isPriorParameterDefault(b[3]) || b.length === 5 && !isLaterParameterRead(b[4])) return false
-  const arity = nullable || strictTuple || b[2] === 2 ? 2 : 1
+  const arity = pair || nullable || strictTuple || b[2] === 2 ? 2 : 1
   let count = 0, writes = 0, maximum = 24
   const check = (node, depth, locals = new Map(), tdz = null, caught = false, loop = false, caseScope = null) => {
     if (!Array.isArray(node) || depth > (loop ? 10 : 6) || ++count > maximum) return null
@@ -439,6 +441,10 @@ export function runBoundedOrdinaryCall(id, body, resolveEarlier, argument, deriv
     throw Error('Invalid bounded ordinary call')
   const omittedActual = Symbol('omitted numeric actual'), explicitUndefined = Symbol('explicit undefined actual')
   const publicActual = argument => Array.isArray(argument) ? Object.freeze(argument.map(v => v === omittedActual ? null : v === explicitUndefined ? { kind: 'undefined' } : v)) : argument
+  // A spread produces a dense raw vector, including present undefined.
+  // Keep the private undefined marker distinct from the existing omission marker.
+  const ownedPair = owned?.defaultPair && body[2] === 'owned-default-pair'
+  if (ownedPair) argument = Object.freeze(argument.map(v => v === undefined ? explicitUndefined : v))
   const events = [], frames = [], active = new Set(), completions = new WeakSet()
   const record = event => { events.push(event); owned?.onEvent?.(event) }
   function abrupt(reason, value, origin) {
@@ -450,15 +456,15 @@ export function runBoundedOrdinaryCall(id, body, resolveEarlier, argument, deriv
     completions.has(value) && value.kind === 'throw' && value.reason === reason
   let fuel = derivedBudget
   function invoke(id, body, argument, capture) {
-    const tree = owned && isBoundedExpressionBody(body, owned.validKey, owned.accessor === true || owned.arity === 0, owned.validSuper) ? body[1] : normalizeOrdinaryBody(body)
-    const { arity, nullable, rawRest, strictTuple, firstDefault, secondDefault } = owned ? { arity: owned.arity } : ordinaryParameterProfile(body)
+    const tree = owned && isBoundedExpressionBody(body, owned.validKey, owned.accessor === true || owned.arity === 0, owned.validSuper, ownedPair) ? (ownedPair ? withParameterDefaults(body) : body[1]) : normalizeOrdinaryBody(body)
+    const { arity, nullable, rawRest, strictTuple, firstDefault, secondDefault } = owned ? { arity: owned.arity, strictTuple: ownedPair, firstDefault: ownedPair, secondDefault: ownedPair } : ordinaryParameterProfile(body)
     const validArgs = arity === 0 ? Array.isArray(argument) && argument.length === 0 : rawRest ? Array.isArray(argument) && argument.length >= 1 && argument.length <= 3 &&
       Number.isSafeInteger(argument[0]) && argument.slice(1).every(v => v === explicitUndefined || Number.isSafeInteger(v)) : arity === 1 ?
       Number.isSafeInteger(argument) : Array.isArray(argument) &&
       (argument.length === 2 && (strictTuple && argument[1] === explicitUndefined ||
         (nullable ? nullableScalar(argument[1]) : Number.isSafeInteger(argument[1]))) ||
         argument.length < 2 && secondDefault) &&
-      (Number.isSafeInteger(argument[0]) || (argument.length === 0 || argument[0] === omittedActual) && firstDefault)
+      (Number.isSafeInteger(argument[0]) || (argument.length === 0 || argument[0] === omittedActual || ownedPair && argument[0] === explicitUndefined) && firstDefault)
     if (!fuel-- || active.has(id) || frames.length >= 4 || !tree || !validArgs) throw Error('Invalid bounded ordinary call graph')
     active.add(id)
     record(['enter', id, capture?.cell.uninitialized ? { kind: 'uninitialized-capture', binding: capture.name } : publicActual(argument)])

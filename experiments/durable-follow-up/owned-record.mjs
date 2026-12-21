@@ -7,6 +7,7 @@ import { ownedExpressionValue, reduceOwnedMemberCall } from './owned-member-call
 import { addOrdinaryNumbers, isBoundedExpressionBody, runBoundedOrdinaryCall } from './bounded-recursion.mjs'
 
 export const ownedRecordGraphFormat = 'portable-esm-owned-record/1'
+export const ownedRecordArrayDefaultsGraphFormat = 'portable-esm-owned-record/23'
 export const ownedRecordArraySpreadGraphFormat = 'portable-esm-owned-record/22'
 export const ownedRecordArrayGraphFormat = 'portable-esm-owned-record/21'
 export const ownedRecordIntegrityGraphFormat = 'portable-esm-owned-record/20'
@@ -44,12 +45,17 @@ export function addOwnedNumbers(left, right) {
 }
 export const validOwnedActuals = args => Array.isArray(args) && args.length >= 1 && args.length <= 2 &&
   Array.from(args).every(validNumber)
-export function validOwnedOrdinary(body, method = false, superTarget = null, privateName = null) {
-  if (!Array.isArray(body) || !(body.length === 2 || body.length === 3 && body[2] === 2)) return false
+export const hasOwnedArrayDefaults = body => body?.[2] === 'owned-default-pair'
+export const validOwnedDefaultActuals = args => Array.isArray(args) && args.length <= 2 &&
+  Array.from({length: args.length}, (_, i) => Object.hasOwn(args, i) && (args[i] === undefined || validNumber(args[i]))).every(Boolean)
+export function validOwnedOrdinary(body, method = false, superTarget = null, privateName = null, defaults = false) {
+  const pair = defaults && hasOwnedArrayDefaults(body)
+  if (!Array.isArray(body) || !(pair || body.length === 2 || body.length === 3 && body[2] === 2)) return false
   let count = 0
   function permitted(node, depth = 0, inSuperActual = false) {
     if (!Array.isArray(node) || depth > 6 || ++count > 24) return false
     const [tag, a, b, c] = node
+    if (tag === 'arguments-length') return pair && node.length === 1
     if (tag === 'argument') return node.length === 1
     if (tag === 'parameter' || tag === 'number') return node.length === 2 && validNumber(a)
     if (tag === 'owned-read' || method && tag === 'receiver-read') return node.length === 2 && ownedRecordKey(a)
@@ -61,7 +67,7 @@ export function validOwnedOrdinary(body, method = false, superTarget = null, pri
     if (tag === 'choose') return node.length === 4 && [a, b, c].every(child => permitted(child, depth + 1, inSuperActual))
     return false
   }
-  return permitted(body[1]) && isBoundedExpressionBody(body, (key, op) => op === 'private-read' ? privateName !== null && key === privateName : (op === 'owned-read' || method) && ownedRecordKey(key), false, superTarget)
+  return permitted(body[1]) && isBoundedExpressionBody(body, (key, op) => op === 'private-read' ? privateName !== null && key === privateName : (op === 'owned-read' || method) && ownedRecordKey(key), false, superTarget, pair)
 }
 export function validOwnedGetter(body) {
   if (!tuple(body, 2) || body[0] !== 'bounded-ordinary-expression') return false
@@ -218,7 +224,7 @@ export function executeOwnedArgumentTree([tag, a, b, c], scope) {
   const left = executeOwnedArgumentTree(a, scope)
   return left.kind === 'throw' ? left : executeOwnedArgumentTree(b, scope)
 }
-export const ownedArity = body => body?.[2] === 2 ? 2 : 1
+export const ownedArity = body => body?.[2] === 2 || hasOwnedArrayDefaults(body) ? 2 : 1
 const check = (ok, reason = 'Unsupported owned record syntax') => { if (!ok) throw Error(reason) }
 const tuple = (a, n) => Array.isArray(a) && a.length === n &&
   Array.from({ length: n }, (_, i) => i).every(i => Object.hasOwn(a, i))
@@ -622,7 +628,7 @@ function lowerOwnedClass(node, name, lowerOrdinary, derived = false, superTarget
 }
 
 export function compileOwnedRecordGraph(sources, entry, mode = false, lowerOrdinary = null) {
-  const spread = mode === 'array-spread', arrays = spread ? 'spread' : mode === 'array-exotic', integrity = mode === 'integrity', descriptors = arrays || integrity || mode === 'descriptor', ownKeys = descriptors || mode === 'own-keys', keyed = ownKeys || mode === 'property-key', derivedPrivate = mode === 'derived-private', privateClasses = derivedPrivate || mode === 'private-class', superMethods = derivedPrivate || mode === 'super-method', derivedClasses = superMethods || mode === 'derived-class', classes = privateClasses || derivedClasses || mode === 'class', updates = mode === 'compound', setters = keyed || classes || updates || mode === 'setter', accessors = setters || mode === 'accessor', prototypes = accessors || mode === 'prototype', argumentTree = prototypes || mode === 'reference-arguments', method = argumentTree || mode === 'method', ordinary = method || mode === 'ordinary', callable = ordinary || mode === 'callable', nested = callable || mode === 'nested', aliases = nested || mode === 'aliases'
+  const defaults = mode === 'array-spread-defaults', spread = defaults || mode === 'array-spread', arrays = spread ? 'spread' : mode === 'array-exotic', integrity = mode === 'integrity', descriptors = arrays || integrity || mode === 'descriptor', ownKeys = descriptors || mode === 'own-keys', keyed = ownKeys || mode === 'property-key', derivedPrivate = mode === 'derived-private', privateClasses = derivedPrivate || mode === 'private-class', superMethods = derivedPrivate || mode === 'super-method', derivedClasses = superMethods || mode === 'derived-class', classes = privateClasses || derivedClasses || mode === 'class', updates = mode === 'compound', setters = keyed || classes || updates || mode === 'setter', accessors = setters || mode === 'accessor', prototypes = accessors || mode === 'prototype', argumentTree = prototypes || mode === 'reference-arguments', method = argumentTree || mode === 'method', ordinary = method || mode === 'ordinary', callable = ordinary || mode === 'callable', nested = callable || mode === 'nested', aliases = nested || mode === 'aliases'
   const entries = Object.entries(sources)
   check(path(entry) && entries.length > 0 && entries.length <= 8, 'Invalid owned record modules')
   const modules = entries.map(([url, source]) => {
@@ -672,10 +678,11 @@ export function compileOwnedRecordGraph(sources, entry, mode = false, lowerOrdin
             ['owned-class-def', name, constructor, entries])
       } else if (callable && ts.isFunctionDeclaration(stmt)) {
         const fn = identifier(stmt.name), mods = stmt.modifiers ?? [], params = stmt.parameters
+        const pair = defaults && params.length === 2 && params.every(p => p.initializer)
         check(mods.length === 0 || mods.length === 1 && mods[0].kind === ts.SyntaxKind.ExportKeyword)
         check(!stmt.asteriskToken && !stmt.typeParameters && !stmt.type &&
           (params.length === 1 || ordinary && params.length === 2) && params.every(param =>
-            !param.dotDotDotToken && !param.initializer && !param.questionToken && !param.type && !param.modifiers?.length) &&
+            !param.dotDotDotToken && (pair || !param.initializer) && !param.questionToken && !param.type && !param.modifiers?.length) &&
           stmt.body?.statements.length === 1 && ts.isReturnStatement(stmt.body.statements[0]) && stmt.body.statements[0].expression,
           'Expected bounded ordinary declaration')
         const names = params.map(p => identifier(p.name)), result = stmt.body.statements[0].expression
@@ -683,6 +690,8 @@ export function compileOwnedRecordGraph(sources, entry, mode = false, lowerOrdin
         let descriptor
         if (ordinary) {
           const property = node => {
+            if (pair && ts.isPropertyAccessExpression(node) && !node.questionDotToken &&
+              named(node.expression, 'arguments') && named(node.name, 'length')) return ['arguments-length']
             if (!(ts.isPropertyAccessExpression(node) || ts.isElementAccessExpression(node)) || node.questionDotToken) return null
             const receiver = method && node.expression.kind === ts.SyntaxKind.ThisKeyword
             if (!receiver && !named(node.expression, fn)) return null
@@ -690,8 +699,10 @@ export function compileOwnedRecordGraph(sources, entry, mode = false, lowerOrdin
             check(ownedRecordKey(literalKey), 'Invalid lexical callable data reference')
             return [receiver ? 'receiver-read' : 'owned-read', literalKey]
           }
-          descriptor = ['bounded-ordinary-expression', lowerOrdinary(result, names, fn, property), ...(names.length === 2 ? [2] : [])]
-          check(validOwnedOrdinary(descriptor, method), 'Unsupported ordinary owned function operations')
+          descriptor = ['bounded-ordinary-expression', lowerOrdinary(result, names, fn, property), ...(pair ?
+            ['owned-default-pair', lowerOrdinary(params[1].initializer, names, fn, null),
+              lowerOrdinary(params[0].initializer, names, fn, null)] : names.length === 2 ? [2] : [])]
+          check(validOwnedOrdinary(descriptor, method, null, null, pair), 'Unsupported ordinary owned function operations')
         } else check(named(result, names[0]), 'Expected bounded ordinary identity declaration')
         bindings.push([fn, true, mods.length === 1])
         steps.push(['owned-record-def', fn, ordinary ? 'ordinary' : 'callable', ...(ordinary ? [descriptor] : [])])
@@ -845,7 +856,7 @@ export function compileOwnedRecordGraph(sources, entry, mode = false, lowerOrdin
     }
     return { url, imports, bindings, steps, exports, requests, namespaceImports, effectImports }
   })
-  return { format: spread ? ownedRecordArraySpreadGraphFormat : arrays ? ownedRecordArrayGraphFormat : integrity ? ownedRecordIntegrityGraphFormat : descriptors ? ownedRecordDescriptorGraphFormat : ownKeys ? ownedRecordOwnKeysGraphFormat : keyed ? ownedRecordKeyGraphFormat : derivedPrivate ? ownedRecordDerivedPrivateGraphFormat : privateClasses ? ownedRecordPrivateGraphFormat : superMethods ? ownedRecordSuperGraphFormat : derivedClasses ? ownedRecordDerivedGraphFormat : classes ? ownedRecordClassGraphFormat : updates ? ownedRecordUpdateGraphFormat : setters ? ownedRecordSetterGraphFormat : accessors ? ownedRecordAccessorGraphFormat : prototypes ? ownedRecordPrototypeGraphFormat : argumentTree ? ownedRecordArgumentGraphFormat : method ? ownedRecordMethodGraphFormat : ordinary ? ownedRecordOrdinaryGraphFormat : callable ? ownedRecordCallableGraphFormat : nested ? ownedRecordNestedGraphFormat : aliases ? ownedRecordAliasGraphFormat : ownedRecordGraphFormat, entry, modules }
+  return { format: defaults ? ownedRecordArrayDefaultsGraphFormat : spread ? ownedRecordArraySpreadGraphFormat : arrays ? ownedRecordArrayGraphFormat : integrity ? ownedRecordIntegrityGraphFormat : descriptors ? ownedRecordDescriptorGraphFormat : ownKeys ? ownedRecordOwnKeysGraphFormat : keyed ? ownedRecordKeyGraphFormat : derivedPrivate ? ownedRecordDerivedPrivateGraphFormat : privateClasses ? ownedRecordPrivateGraphFormat : superMethods ? ownedRecordSuperGraphFormat : derivedClasses ? ownedRecordDerivedGraphFormat : classes ? ownedRecordClassGraphFormat : updates ? ownedRecordUpdateGraphFormat : setters ? ownedRecordSetterGraphFormat : accessors ? ownedRecordAccessorGraphFormat : prototypes ? ownedRecordPrototypeGraphFormat : argumentTree ? ownedRecordArgumentGraphFormat : method ? ownedRecordMethodGraphFormat : ordinary ? ownedRecordOrdinaryGraphFormat : callable ? ownedRecordCallableGraphFormat : nested ? ownedRecordNestedGraphFormat : aliases ? ownedRecordAliasGraphFormat : ownedRecordGraphFormat, entry, modules }
 }
 
 export function createOwnedRecordHeap(invokeGetter = null, invokeSetter = null, journalPrivate = null, propertyKeys = createOwnedPropertyKeys()) {
@@ -895,12 +906,15 @@ export function createOwnedRecordHeap(invokeGetter = null, invokeSetter = null, 
   function call(ref, argument, journal, receiver = undefined, method = false, superJournal = null) {
     const { body, id, home, brand } = callTargets.get(ref) ?? {}
     if (body === 'numeric-identity' && validNumber(argument)) return argument
+    const defaultPair = hasOwnedArrayDefaults(body)
+    const actualsFit = defaultPair ? validOwnedDefaultActuals : a => validOwnedActuals(a) && ownedArity(body) === a.length
     const validSuper = home && superJournal ? (key, count) => ownedRecordKey(key) && [1, 2].includes(count) : null
-    if (!validOwnedOrdinary(body, method, validSuper, brandName(brand)) || !validOwnedActuals(argument) || ownedArity(body) !== argument.length)
+    if (!validOwnedOrdinary(body, method, validSuper, brandName(brand), defaultPair) || !actualsFit(argument))
       throw new TypeError('Invalid owned call target or argument')
     const run = runBoundedOrdinaryCall(id, body, () => { throw Error('External call outside owned ordinary profile') },
-      argument.length === 1 ? argument[0] : argument, 1, {
-        validActuals: a => Array.isArray(a) ? validOwnedActuals(a) : validNumber(a),
+      argument.length === 1 && !defaultPair ? argument[0] : argument, 1, {
+        defaultPair,
+        validActuals: a => Array.isArray(a) ? actualsFit(a) : validNumber(a),
         arity: ownedArity(body), validKey: (key, op) => op === 'private-read' ? brand !== undefined && key === brandName(brand) :
           (op === 'owned-read' || method) && ownedRecordKey(key),
         validSuper, onEvent: superJournal ? journal : undefined,

@@ -1351,3 +1351,54 @@ test('one owned Array cursor serves dense literal spread and ordered lexical cal
     }, port), abortStepper.result())
   } finally { globalThis.fetch = saved }
 })
+
+test('spread keeps raw argument count and presence while the shared frame initializes two defaults', async () => {
+  const base = new URL('./lexical-callable-fixtures/owned-record/', import.meta.url), entry = './entry.mjs'
+  const port = { exportRead: { module: entry, export: 'latest', type: 'number', cell: entry + ':latest' } }
+  const source = readFileSync(new URL('array-spread-defaults/entry.mjs', base), 'utf8')
+  const envelope = lowerLinkedModuleEnvelope(compileStaticGraph({ [entry]: source }, entry, { ownedRecords: 'array-spread-defaults' }))
+  const descriptor = describeLinkedModuleCapability(envelope)
+  assert.equal(descriptor.capability, 'portable-linked-module-owned-record/23')
+  const stepper = createLinkedModuleStepper(envelope, port), records = []
+  for (let step; (step = stepper.step());) records.push(step)
+  const actual = stepper.result(), signals = records.flatMap(r => r.signals)
+  const native = JSON.parse(execFileSync('node', ['--max-old-space-size=32', fileURLToPath(new URL('native/array-spread-defaults.mjs', base))],
+    { timeout: 2000, maxBuffer: 8192, env: { PATH: process.env.PATH } }))
+  assert.deepEqual(native, { trace: [18,18,16,15,2,0,10], latest: 16 })
+  assert.deepEqual({ trace: actual.trace.map(([,n]) => n), latest: actual.output.value }, native)
+  const u = { kind: 'undefined' }
+  const frames = signals.filter(s => s.kind === 'owned-ordinary-frame').map(s => s.event)
+  assert.deepEqual(frames.filter(([op]) => op === 'enter').map(([, , raw]) => raw), [[u,8],[u,8],[4],[],[0,0],[4,0],[4]])
+  assert.deepEqual(frames.filter(([op]) => op === 'default-parameter').map(([, , ...event]) => event),
+    [[0,4],[0,4],[1,7],[0,4],[1,7],[1,7]])
+  assert.deepEqual(replayLinkedModulePrefix(envelope, { format: linkedReplayWitnessFormat, envelope,
+    prefix: JSON.parse(JSON.stringify(records)) }, port).result, actual)
+  const wrong = structuredClone(envelope)
+  wrong.format = 'portable-linked-module-owned-record/22'
+  assert.throws(() => createLinkedModuleStepper(wrong, port), /Invalid linked owned record declaration/)
+  class Endpoint extends RpcTarget { run(request, options) { return runLinkedModuleDispatch(request, options) } }
+  const saved = globalThis.fetch
+  globalThis.fetch = (url, init) => {
+    assert.equal(String(url), 'https://fixture.invalid/owned-record')
+    return newHttpBatchRpcResponse(new Request(url, init), new Endpoint())
+  }
+  try {
+    assert.deepEqual(await RPC(http('https://fixture.invalid/owned-record')).run({ descriptor, envelope }, port), actual)
+  } finally { globalThis.fetch = saved }
+})
+
+test('unchanged checked TypeScript tuple-spread emit reaches the same raw default frame', () => {
+  const entry = './entry.mjs', root = new URL('./lexical-callable-fixtures/owned-record/', import.meta.url)
+  const sources = Object.fromEntries([entry,'./state.mjs'].map(id =>
+    [id,readFileSync(new URL('array-spread-defaults/emitted/' + id.slice(2), root), 'utf8')]))
+  const envelope = lowerLinkedModuleEnvelope(compileStaticGraph(sources, entry, { ownedRecords: 'array-spread-defaults' }))
+  const native = JSON.parse(execFileSync('node', ['--max-old-space-size=32',
+    fileURLToPath(new URL('native/array-spread-defaults.mjs',root)), 'typed'],
+    { timeout: 2000, maxBuffer: 8192, env: { PATH: process.env.PATH } }))
+  assert.deepEqual(native, {explicitResult:18,sparseResult:18,missingResult:15,latest:2})
+  for (const [name,expected] of Object.entries(native)) {
+    const stepper = createLinkedModuleStepper(envelope, {exportRead:{module:entry,export:name,type:'number',cell:entry+':'+name}})
+    while(stepper.step()) {}
+    assert.equal(stepper.result().output.value, expected)
+  }
+})

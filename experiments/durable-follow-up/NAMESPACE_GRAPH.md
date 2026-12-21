@@ -1146,3 +1146,19 @@ and local Cap’n Web dispatch consume the same artifact. This is a bounded
 integration of ECMA-262 procedures, not proof of general iterator semantics.
 See [Array Iterator Objects](https://tc39.es/ecma262/2026/multipage/indexed-collections.html#sec-array-iterator-objects)
 and [ArgumentListEvaluation](https://tc39.es/ecma262/2026/multipage/ecmascript-language-expressions.html#sec-runtime-semantics-argumentlistevaluation).
+
+The opt-in `ownedRecords: 'array-spread-defaults'` profile (`/23`)
+connects the same cursor to the ordinary parameter initializer. Its
+checked named functions have exactly two numeric parameter defaults:
+first a literal, second a literal or first formal plus a literal. A
+present spread hole is an undefined actual, not a missing argument.
+The VM keeps raw argc and dense actuals unchanged while initializing
+formals; a real source `arguments.length` can observe that distinction.
+Zero is present and never gets defaulted. Earlier argument observations
+precede frame entry. Real undefined is internally mapped to the ordinary
+frame's existing tag and no private marker is serialized. The TypeScript
+fixture uses unchanged checked ES2022 ESM emit (5.9.3, pinned explicit emit
+profile from `f0eec2223fef24ecba4c4e7d729d17e9a365402b`) plus native
+comparison. Older profiles do not start accepting this descriptor. No new
+transport command, host authority, arbitrary default expression, rest
+behavior or parameter object is implied.
