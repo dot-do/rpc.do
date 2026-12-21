@@ -784,3 +784,66 @@ test('typed authored iterator closes early and preserves the original abrupt ini
     assert.throws(() => lowerPause(unadmitted, options), /Outside/)
   })
 })
+
+test('unchanged typed for-of preserves close rules across loop body pauses', async () => {
+  await withBackend('c58ed3f84d384a1cbd17c604f26924958988c3ee', async ({
+    lowerPause, startSteppedPauseFunction, resumeSteppedPauseFunction,
+  }) => {
+    const typed = (jump, throws, rhs = 'iter as unknown as Iterable<Count>') => `
+      import type { Count, Next } from "./types.js";
+      declare function observe(value: Count): void;
+      declare function pause(label: "body"): Promise<Count>;
+      export async function run(cell: Count): Promise<Count> {
+        try {
+          let i: Count = 0;
+          const iter = {
+            [Symbol.iterator]() { return this; },
+            next(): Next { return i++ < 2 ? { done: false, value: 3 } : { done: true }; },
+            return() { observe(42); ${throws ? 'throw 7;' : 'return {};'} }
+          };
+          for (const v of ${rhs}) { observe(v); cell = await pause("body"); ${jump}; }
+          return cell;
+        } finally { observe(cell); }
+      }`;
+    const emit = (source) => {
+      const { entry, javascript } = clone(emitTypeScriptModuleArtifact({
+        ...fixture, './entry.ts': source,
+        './types.ts': 'export type Count = number; export type Next = { done: false; value: Count } | { done: true };',
+      }).moduleArtifact)
+      assert.deepEqual(Object.keys(javascript), ['./entry.js'])
+      assert.doesNotMatch(javascript[entry], /import|declare|Count|Next| as /)
+      return javascript[entry]
+    }
+    const options = { functionPort: true, settledAwait: true }
+    for (const [jump, throws, pauses, result, observations] of [
+      ['break', false, 1, { kind: 'return', value: 8 }, [3, 42, 8]],
+      ['break', true, 1, { kind: 'throw', value: 7 }, [3, 42, 8]],
+      ['continue', true, 2, { kind: 'return', value: 8 }, [3, 3, 8]],
+      ['throw cell', true, 1, { kind: 'throw', value: 8 }, [3, 42, 8]],
+    ]) {
+      const js = emit(typed(jump, throws))
+      assert.match(js, /for \(const v of iter\)/)
+      const plan = clone(lowerPause(js, options))
+      let edge = startSteppedPauseFunction(plan, 4)
+      let previous
+      for (let i = 1; i <= pauses; i++) {
+        assert.equal(edge.label, 'body')
+        const { index, done, closed } = edge.checkpoint.frame.customIterator
+        assert.deepEqual({ index, done, closed }, { index: i, done: false, closed: false })
+        const reply = { kind: 'resolve', value: 8, step: edge.step }
+        if (previous !== undefined) assert.throws(() => resumeSteppedPauseFunction(plan,
+          clone(edge.checkpoint), { ...reply, step: previous }), /Outside/)
+        previous = edge.step
+        const bad = clone(edge.checkpoint)
+        bad.frame.customIterator.closed = true
+        assert.throws(() => resumeSteppedPauseFunction(plan, bad, reply), /Outside/)
+        edge = resumeSteppedPauseFunction(plan, clone(edge.checkpoint), reply)
+      }
+      assert.deepEqual(edge, { result, observations })
+    }
+    assert.throws(() => emit(typed('break', false, '42')),
+      error => error.phase === 'typecheck' && error.codes.includes(2488))
+    const unadmitted = emit(typed('break', true).replace('observe(42);', 'observe(42); observe(43);'))
+    assert.throws(() => lowerPause(unadmitted, options), /Outside/)
+  })
+})
