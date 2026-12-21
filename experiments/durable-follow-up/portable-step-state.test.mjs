@@ -2366,3 +2366,30 @@ test('versioned Boolean reply enters array length directly and replays without c
     assert.deepEqual(resumeSteppedPauseFunction(plan,clone(after.checkpoint),done),expected)
   }
 })
+
+test('array length canonical strings retain their assignment value and distinguish range from capacity', async () => {
+  const {startSteppedPauseFunction,resumeSteppedPauseFunction}=await import('./portable-step-state.mjs')
+  const options={functionPort:true,settledAwait:true}
+  const source=(text)=>"export async function run(cell){try{const a=[cell,null,8], b=a; cell=(b.length="+JSON.stringify(text)+
+    "); observe(a.length); return cell;}finally{observe(await pause('cleanup'));}}"
+  for(const text of ['', '0','1','3','4294967296']){
+    const arr=[4,null,8]
+    const tape=[]
+    let expected
+    try{const output=(arr.length=text);tape.push(arr.length);expected={kind:'return',value:output}}
+    catch(e){assert(e instanceof RangeError);expected={kind:'throw',value:null,error:e.name}}
+    const plan=clone(lowerPause(source(text),options))
+    const edge=startSteppedPauseFunction(plan,4)
+    assert.deepEqual(edge.checkpoint.pending,expected)
+    assert.deepEqual(edge.checkpoint.heap.objects[0].slots.map(({value})=>value),arr)
+    const forged=clone(edge.checkpoint)
+    forged.pending.value='1'
+    if(text!=='1') assert.throws(()=>resumeSteppedPauseFunction(plan,forged,{step:edge.step,kind:'resolve',value:8}),/Outside/)
+    assert.deepEqual(resumeSteppedPauseFunction(plan,clone(edge.checkpoint),{step:edge.step,kind:'resolve',value:8}),
+      {result:expected,observations:[...tape,8]})
+  }
+  for(const excluded of [' 1 ', '01', '0x1', '+1', '1.0', 'oops'])
+    assert.throws(()=>lowerPause(source(excluded),options),/Outside/)
+  for(const validButTooLarge of ['4','4294967295'])
+    assert.throws(()=>startSteppedPauseFunction(lowerPause(source(validButTooLarge),options),4),/Outside/)
+})

@@ -5,7 +5,7 @@ import { admitRestRead, bindHelperParameters, helperCallShape, helperDefaultPref
 import { afterCleanup, completion } from './portable-completion.mjs'
 import { observeScalar, finishFunction } from './portable-function-port.mjs'
 import { applyEagerOperator } from './portable-operators.mjs'
-import { isOwnHeapField, pauseFunctionFormat } from './portable-pause.mjs'
+import { isBoundedArrayLengthString, isOwnHeapField, pauseFunctionFormat } from './portable-pause.mjs'
 import { admitAggregate, admitSettledAwait, isSettledAwait, makeAggregateReaction, makeAwaitReaction, runAggregateReaction, runThenReaction } from './portable-promise-reaction.mjs'
 
 const tag = 'explicit-stack-state/4'
@@ -70,6 +70,7 @@ function admit(plan) {
         } else {
           need(arrayLength > 0)
           if (op === 'heapArrayLength' || op === 'heapArrayResizeDynamic') need(arg === 0 || arg === 1)
+          else if (op === 'heapArrayLengthString') need(isBoundedArrayLengthString(arg) && rows[index+1]?.[0] === 'heapArrayResizeDynamic')
           else if (op === 'heapArrayLengthNumber') need(typeof arg === 'number' && Number.isFinite(arg) &&
             Math.abs(arg) <= 4294967296 && !Object.is(arg,-0) && rows[index+1]?.[0] === 'heapArrayResizeDynamic')
           else need(['heapArrayRead','heapArrayWrite','heapArrayHas','heapArrayDelete','heapArrayResize'].includes(op) &&
@@ -427,13 +428,13 @@ function advance(plan, state, reply) {
       need(values.every((value) => value === null || typeof value === 'boolean' || integer(value)))
       state.heap = {bindings:[0,0],objects:[{id:0,kind:'array',length:arg,slots:values.map(value=>({present:true,value}))}]}
     } else if (op === 'heapArrayLength') operands.push(state.heap.objects[objectId(arg)].length)
-    else if (op === 'heapArrayLengthNumber') operands.push(arg)
+    else if (op === 'heapArrayLengthNumber' || op === 'heapArrayLengthString') operands.push(arg)
     else if (op === 'heapArrayResizeDynamic') {
       const array=state.heap.objects[objectId(arg)]
       const rhs=operands.at(-1)
-      need(rhs === null || typeof rhs === 'boolean' || typeof rhs === 'number')
+      need(rhs === null || typeof rhs === 'boolean' || typeof rhs === 'number' || isBoundedArrayLengthString(rhs))
       // Assignment evaluates to the original RHS, not the numeric key.
-      const length=rhs === null ? 0 : typeof rhs === 'boolean' ? (rhs ? 1 : 0) : rhs
+      const length=rhs === null ? 0 : typeof rhs === 'boolean' ? (rhs ? 1 : 0) : typeof rhs === 'string' ? Number(rhs) : rhs
       if (!Number.isInteger(length) || length < 0 || length > 0xffffffff) {
         leave(plan,state,{...completion('throw',null),error:'RangeError'})
         state.steps++

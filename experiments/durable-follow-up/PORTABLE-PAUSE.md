@@ -646,7 +646,13 @@ RangeError before any length or slot mutation. A valid ECMAScript
 length above the profile cap is instead an out-of-profile abort.
 The accepted primitive domain also converts true to one and false or
 null to zero. Assignment expressions still return the original RHS.
-String, undefined, and object coercions are not modeled.
+A string RHS can be empty or canonical unsigned ASCII decimal (zero
+or at most ten digits without leading zeros). Conversion preserves
+the string as the assignment result. In this admitted grammar,
+an out-of-uint32 result is a RangeError, but a valid value above
+the fixture cap is a profile abort. Whitespace, signs, prefixes,
+noncanonical digits, undefined, objects, and string ingress are not
+admitted; this is not full StringNumericLiteral conformance.
 
 The opt-in stepped fixture `await pauseBoolean('label')` advertises
 `replyFormat: 'portable-boolean-reply/1'`. The matching reply is a

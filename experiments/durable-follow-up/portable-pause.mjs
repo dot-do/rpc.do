@@ -14,6 +14,8 @@ const numeric = (v) => Number.isSafeInteger(v) && Math.abs(v) <= 1_000_000 && !O
 const validLabel = (v) => typeof v === 'string' && /^[a-z][a-z0-9-]{0,15}$/.test(v)
 const unary = new Set(['push', 'await'])
 const isBinary = (op, functionPort) => functionPort ? isEagerOperator(op) : op === '+' || op === '-'
+export const isBoundedArrayLengthString = (value) => typeof value === 'string' &&
+  (value === '' || /^(?:0|[1-9][0-9]{0,9})(?![\s\S])/.test(value))
 export const isOwnHeapField = (name) => typeof name === 'string' &&
   /^[a-z][a-z0-9]{0,15}$/.test(name) && !['constructor','prototype'].includes(name)
 const shortCircuit = new Set(['&&', '||'])
@@ -359,7 +361,10 @@ export function lowerPause(source, { functionPort = false, sync = false, settled
         if (ts.isNumericLiteral(n.right) && /^[0-3]$/.test(text))
           instructions.push(['heapArrayResize',[binding,Number(text)]])
         else {
-          if (/^-?(?:0|[1-9][0-9]{0,9})(?:\.[0-9]{1,6})?$/.test(text)) {
+          if (ts.isStringLiteral(n.right)) {
+            need(isBoundedArrayLengthString(n.right.text))
+            instructions.push(['heapArrayLengthString',n.right.text])
+          } else if (/^-?(?:0|[1-9][0-9]{0,9})(?:\.[0-9]{1,6})?$/.test(text)) {
             const value=Number(text)
             need(Number.isFinite(value) && Math.abs(value) <= 4294967296 && !Object.is(value,-0))
             instructions.push(['heapArrayLengthNumber',value])
