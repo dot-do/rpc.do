@@ -3,6 +3,7 @@ import { readFileSync } from 'node:fs'
 import { fileURLToPath } from 'node:url'
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
+import { stepClosureAddition } from './closure-transition.mjs'
 import { RpcTarget, newHttpBatchRpcResponse } from 'capnweb'
 import { RPC } from '../../src/index.ts'
 import { http } from '../../src/transports.ts'
@@ -276,4 +277,48 @@ test('one host turn stages both deliveries before FIFO body and caller microtask
   // A delivery batch cannot pregrant an owner whose async dependency has not completed.
   const serial = compileNamespaceSourceMapping(serialSources, './entry.mjs').envelope
   assert.throws(() => createLinkedModuleStepper(serial, { fixtureReplyBatch: batch(false) }), /independent async closure owners/)
+})
+
+test('one lowering carries distinct scalar operands through suspended call frames to a shared pure transition', () => {
+  const files = new URL('./lexical-callable-fixtures/argument/', import.meta.url)
+  const sources = Object.fromEntries(['entry', 'left', 'right'].map(name => ['./' + name + '.mjs',
+    readFileSync(new URL(name + '.mjs', files), 'utf8')]))
+  const entry = './entry.mjs', paired = compileNamespaceSourceMapping(sources, entry), { envelope } = paired
+  assert.match(requiredLinkedEnvelopeCapability(envelope), /\+scalar-call-frame$/)
+  const manifest = verifyNamespaceSourceMapping(sources, entry, paired)
+  assert.deepEqual(manifest.sites.filter(({ kind }) => kind === 'async-closure-call').map(({ argument }) => argument), [2, 5])
+  assert.deepEqual(manifest.sites.filter(({ kind }) => kind === 'factory-create').map(({ captureWrite }) => captureWrite),
+    Array(2).fill({ operation: 'add', fromArgument: 'delta' }))
+  const exportRead = { module: entry, export: 'latest', type: 'number', cell: entry + ':latest' }
+  for (const reject of [false, true]) {
+    const options = { exportRead, fixtureReplyBatch: ['./right.mjs', './left.mjs'].map(owner => ({
+      owner, occurrence: 1, fulfilled: owner !== './right.mjs' || !reject,
+    })) }
+    const machine = createLinkedModuleStepper(envelope, options), start = machine.step()
+    assert.deepEqual(start.after.asyncClosureFrames.map(({ argument }) => argument), [2, 5])
+    const prefix = [start]
+    for (let record; (record = machine.step());) prefix.push(record)
+    const result = machine.result()
+    const native = JSON.parse(execFileSync('node', ['--max-old-space-size=32',
+      fileURLToPath(new URL('native.mjs', files)), reject ? 'reject-right' : 'reverse', 'same-turn'],
+    { timeout: 2000, maxBuffer: 8192, env: { PATH: process.env.PATH } }))
+    assert.deepEqual({ trace: result.trace.map(([, value]) => value),
+      ...(result.output ? { latest: result.output.value } : { reason: 'fixture' }) },
+    { trace: native.trace, ...(native.latest !== undefined ? { latest: native.latest } : { reason: native.reason }) })
+    const changed = prefix.flatMap(({ signals }) => signals).filter(({ kind }) => kind === 'write-parameter-cell')
+    const expected = (reject ? [[7, 2]] : [[11, 5], [7, 2]]).map(([before, argument]) =>
+      stepClosureAddition(['argument', 'delta'], before, argument, 'fulfill').write)
+    assert.deepEqual(changed.map(({ before, after }) => ({ before, after })), expected)
+    const witness = { format: linkedReplayWitnessFormat, envelope, prefix: prefix.slice(0, 1) }
+    assert.deepEqual(replayLinkedModulePrefix(envelope, witness, options).next, prefix[1])
+    const forged = structuredClone(witness)
+    forged.prefix[0].after.asyncClosureFrames[0].argument = 5
+    assert.throws(() => replayLinkedModulePrefix(envelope, forged, options), /prefix mismatch/)
+  }
+  assert.deepEqual(stepClosureAddition(['argument', 'delta'], 7, 2, 'reject'), { kind: 'reject' })
+  assert.throws(() => compileNamespaceSourceMapping({ ...sources,
+    './left.mjs': sources['./left.mjs'].replace('work(2)', 'work()') }, entry), /owned awaited closure/)
+  const malformed = structuredClone(envelope)
+  malformed.modules.find(({ url }) => url === './left.mjs').steps.find(([tag]) => tag === 'async-closure-write')[3] = -1
+  assert.throws(() => createLinkedModuleStepper(malformed), /linked awaited closure/)
 })

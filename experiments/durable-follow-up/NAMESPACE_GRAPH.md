@@ -121,3 +121,17 @@ syntax or plan authority is added. A native `queueMicrotask` checkpoint
 after the two resolutions and before either caller resumes distinguishes
 these routes. The batch option is deliberately unavailable to the serial
 dependency profile or any source path without two independent owners.
+
+The same async closure lowering accepts one explicit bounded numeric
+argument when the closure body declares one plain parameter and adds
+that parameter to its capture after the fixture await. The derived
+`+scalar-call-frame` flag distinguishes this additional semantics.
+The linked invocation retains its argument in its owned frame, and
+the source map ties the argument and capture-write operand to distinct
+source statements. `stepClosureAddition` is a pure transition for
+literal and argument-driven additions, shared by existing closure forms.
+A candidate preservation statement for this slice: on fulfillment of
+an admitted frame the transition changes only its resolved capture by
+the selected delta and returns the new scalar; rejection returns no
+write. Receiver-side ownership/commit and replay are separate. Native
+comparisons are conformance evidence, not a mechanized proof.

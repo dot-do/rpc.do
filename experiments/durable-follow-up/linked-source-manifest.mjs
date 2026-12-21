@@ -25,11 +25,11 @@ export function compileNamespaceSourceMapping(sources, entry) {
     }
     if (kind === 'async-closure-call') {
       check(op?.[0] === 'async-closure-write', 'Source site lost linked async closure call')
-      return { ...site, cell: op[1], closure: op[2] }
+      return { ...site, cell: op[1], closure: op[2], ...(op.length === 4 ? { argument: op[3] } : {}) }
     }
     if (kind === 'factory-create' || kind === 'factory-call') {
       check(op?.[0] === 'eval-default-callable' && op[2]?.[0] === kind, 'Source site lost linked factory operation')
-      return { ...site, cell: op[1], ...(kind === 'factory-create' ? { parameter: op[2][1], ...(op[2].length >= 3 ? { captureWrite: { operation: 'add', delta: op[2][2] } } : {}), ...(op[2].length === 4 ? { awaitedFixture: op[2][3] } : {}) } : { factory: op[2][1] }) }
+      return { ...site, cell: op[1], ...(kind === 'factory-create' ? { parameter: op[2][1], ...(op[2].length >= 3 ? { captureWrite: { operation: 'add', ...(Array.isArray(op[2][2]) ? { fromArgument: op[2][2][1] } : { delta: op[2][2] }) } } : {}), ...(op[2].length === 4 ? { awaitedFixture: op[2][3] } : {}) } : { factory: op[2][1] }) }
     }
     if (kind === 'callable-capture') {
       check(op?.[0] === 'eval-default-callable' && op[2]?.[0] === 'capture', 'Source site lost linked lexical capture')
