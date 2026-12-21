@@ -1857,3 +1857,32 @@ test('source rethrow creates a new origin while normal outer finally preserves t
   tree[3][1][3][1] = 1
   assert.throws(() => createLinkedModuleStepper(forged, options), /linked defining callable declaration/)
 })
+
+test('a two-scalar frame receives both arguments left to right and never enters after an argument throws', () => {
+  const files = new URL('./lexical-callable-fixtures/tuple-call/', import.meta.url), entry = './entry.mjs'
+  const sources = Object.fromEntries(['entry', 'side'].map(name => ['./' + name + '.mjs',
+    readFileSync(new URL(name + '.mjs', files), 'utf8')]))
+  const paired = compileNamespaceSourceMapping(sources, entry), { envelope } = paired
+  assert.match(verifyNamespaceSourceMapping(sources, entry, paired).capability, /\+bounded-tuple-call\+/)
+  const options = { exportRead: { module: entry, export: 'latest', type: 'number', cell: entry + ':latest' } }
+  const machine = createLinkedModuleStepper(envelope, options), records = []
+  for (let r; (r = machine.step());) records.push(r)
+  const result = machine.result(), trace = result.trace.map(([, value]) => value), signals = records.flatMap(r => r.signals)
+  const native = JSON.parse(execFileSync('node', ['--max-old-space-size=32', fileURLToPath(new URL('native.mjs', files))],
+    { timeout: 2000, maxBuffer: 8192, env: { PATH: process.env.PATH } }))
+  assert.deepEqual({ trace, latest: result.output.value }, native)
+  assert.deepEqual(trace, [9, 3, 4, 21, 22, 8, 14, 23, 3, 9, 15, 24, 2, 3, 19])
+  const [success, failedFirst, failedSecond] = signals.filter(s => s.kind === 'bounded-ordinary-call')
+  assert.deepEqual(success.events.filter(([kind]) => kind === 'argument' || kind === 'argument-tuple'),
+    [['argument', entry + ':g', 3], ['argument', entry + ':h', 4], ['argument-tuple', entry + ':pair', [8, 13]]])
+  assert.deepEqual(failedFirst.events.filter(([kind]) => kind === 'enter').map(([, id]) => id.split(':')[1]),
+    ['first', 'fail', 'g', 'h'])
+  assert.deepEqual(failedSecond.events.filter(([kind]) => kind === 'enter').map(([, id]) => id.split(':')[1]),
+    ['second', 'g', 'fail', 'g', 'h'])
+  const forged = structuredClone(envelope)
+  const f = forged.modules.find(({ url }) => url === entry).steps.find(op => op[1] === entry + ':f')[2][1]
+  f[3][1] = entry + ':g'
+  assert.throws(() => createLinkedModuleStepper(forged, options), /linked ordinary callee within depth 4/)
+  assert.throws(() => compileNamespaceSourceMapping({ ...sources,
+    [entry]: sources[entry].replace('pair(g(value + 1), h(value + 2))', 'pair(g(value + 1))') }, entry), /ordinary callee within depth 4/)
+})

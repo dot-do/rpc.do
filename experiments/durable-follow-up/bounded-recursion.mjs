@@ -78,13 +78,15 @@ export function normalizeOrdinaryBody(b) {
 }
 
 export function isBoundedExpressionBody(b) {
-  if (!Array.isArray(b) || b.length !== 2 || b[0] !== 'bounded-ordinary-expression') return false
+  if (!Array.isArray(b) || (b.length !== 2 && !(b.length === 3 && b[2] === 2)) || b[0] !== 'bounded-ordinary-expression') return false
+  const arity = b[2] ?? 1
   let count = 0, writes = 0
   const check = (node, depth, locals = new Map(), tdz = null, caught = false) => {
     if (!Array.isArray(node) || depth > 6 || ++count > 24) return null
     const [op, a, c, d] = node
     const child = n => check(n, depth + 1, locals, tdz, caught)
-    if (op === 'argument' && node.length === 1 || op === 'number' && node.length === 2 && closureNumber(a)) return 'number'
+    if (op === 'argument' && node.length === 1 && arity === 1 || op === 'number' && node.length === 2 && closureNumber(a)) return 'number'
+    if (op === 'parameter' && node.length === 2 && arity === 2 && (a === 0 || a === 1)) return 'number'
     if (op === 'local' && node.length === 2 && typeof a === 'string' && locals.has(a) && a !== tdz) return 'number'
     if (['let', 'let-mutable'].includes(op) && node.length === 4 && closureArgumentName(a) && !locals.has(a) && child(c) === 'number')
       return check(d, depth + 1, new Map([...locals, [a, op === 'let-mutable']]), tdz, caught)
@@ -92,7 +94,7 @@ export function isBoundedExpressionBody(b) {
     if (op === 'let-shadow' && node.length === 4 && locals.has(a) &&
         check(c, depth + 1, locals, a, caught) === 'number' && !containsLocalRead(c, a))
       return check(d, depth + 1, new Map([...locals, [a, false]]), tdz, caught)
-    if (op === 'observe-value' && node.length === 2 && caught && child(a) === 'number') return 'number'
+    if (op === 'observe-value' && node.length === 2 && (caught || arity === 2) && child(a) === 'number') return 'number'
     if (op === 'catch-tdz' && node.length === 3 && !caught &&
         check(a, depth + 1, locals, null, 'tdz') === 'number' && containsTdzRead(a) &&
         check(c, depth + 1, locals, null, 'tdz') === 'number') return 'number'
@@ -106,7 +108,7 @@ export function isBoundedExpressionBody(b) {
     if (op === 'throw-number-at' && node.length === 3 &&
         (a === 1 && caught === 'number' || a === 2 && caught === 'rethrow') && child(c) === 'number') return 'number'
     if (op === 'catch-number' && node.length === 4 && (!caught || caught === 'finally') && closureArgumentName(a) && !locals.has(a) &&
-        Array.isArray(c) && ['throw-number', 'throw-number-at', 'add', 'call'].includes(c[0]) &&
+        Array.isArray(c) && ['throw-number', 'throw-number-at', 'add', 'call', 'call-tuple'].includes(c[0]) &&
         check(c, depth + 1, locals, null, 'number') === 'number') {
       const rethrow = Array.isArray(d) && d[0] === 'throw-number-at'
       if (rethrow && (c[0] !== 'throw-number-at' || !Array.isArray(d[2]) || d[2].length !== 2 || d[2][0] !== 'local' || d[2][1] !== a))
@@ -120,6 +122,8 @@ export function isBoundedExpressionBody(b) {
     if (op === 'set' && node.length === 4 && ++writes === 1 && a !== tdz && locals.get(a) === true &&
         child(c) === 'number' && !containsLocalRead(c, a)) return child(d)
     if (node.length === 3 && op === 'call' && typeof a === 'string' && a.length > 0 && a.length <= 64 && child(c) === 'number') return 'number'
+    if (node.length === 3 && op === 'call-tuple' && typeof a === 'string' && a.length > 0 && a.length <= 64 &&
+        Array.isArray(c) && c.length === 2 && child(c[0]) === 'number' && child(c[1]) === 'number') return 'number'
     if (node.length === 3 && ['add', 'less'].includes(op) && child(a) === 'number' && child(c) === 'number') return op === 'less' ? 'boolean' : 'number'
     if (node.length === 4 && op === 'choose' && child(a) === 'boolean' && child(c) === 'number' && child(d) === 'number') return 'number'
     return null
@@ -131,6 +135,8 @@ function containsLocalRead(node, name) {
   return Array.isArray(node) && (node[0] === 'local' && node[1] === name || node.slice(1).some(n => containsLocalRead(n, name)))
 }
 const containsTdzRead = node => hasLocalOp(node, 'tdz-local')
+export const ordinaryArity = body => isBoundedExpressionBody(body) && body[2] === 2 ? 2 : 1
+export const usesOrdinaryTuple = body => isBoundedExpressionBody(body) && (body[2] === 2 || hasLocalOp(body[1], 'call-tuple'))
 export const usesOrdinaryRethrow = body => isBoundedExpressionBody(body) && hasLocalOp(body[1], 'throw-number-at')
 export const usesOrdinaryNormalFinally = body => isBoundedExpressionBody(body) && hasLocalOp(body[1], 'finally-normal')
 export const usesOrdinaryFinally = body => isBoundedExpressionBody(body) && (hasLocalOp(body[1], 'finally-return') || hasLocalOp(body[1], 'finally-normal'))
@@ -154,8 +160,12 @@ function ordinarySummary(tree, callWeight, choice) {
   if (!tree) return null
   const [op, a, b, c] = tree
   if (op === 'call') {
-    const weight = callWeight(a)
+    const weight = callWeight(a, 1)
     return ordinarySummary(b, callWeight, choice) + weight
+  }
+  if (op === 'call-tuple') {
+    const weight = callWeight(a, 2)
+    return ordinarySummary(b[0], callWeight, choice) + ordinarySummary(b[1], callWeight, choice) + weight
   }
   if (['let', 'let-mutable', 'let-shadow', 'set', 'catch-number'].includes(op)) return ordinarySummary(b, callWeight, choice) + ordinarySummary(c, callWeight, choice)
   if (op === 'choose') return ordinarySummary(a, callWeight, choice) +
@@ -166,11 +176,12 @@ function ordinarySummary(tree, callWeight, choice) {
   if (['add', 'less', 'sequence', 'block', 'catch-tdz', 'catch-const-write', 'finally-return', 'finally-normal'].includes(op)) return ordinarySummary(a, callWeight, choice) + ordinarySummary(b, callWeight, choice)
   return 0
 }
-export function ordinaryCallees(body) {
+export function ordinaryCallSites(body) {
   const targets = []
-  ordinarySummary(normalizeOrdinaryBody(body), id => { targets.push(id); return 0 }, Math.max)
+  ordinarySummary(normalizeOrdinaryBody(body), (id, arity) => { targets.push([id, arity]); return 0 }, Math.max)
   return targets
 }
+export const ordinaryCallees = body => ordinaryCallSites(body).map(([id]) => id)
 
 export const ordinaryCallDepth = (body, earlierDepths = []) => {
   if (!isBoundedOrdinaryBody(body) || earlierDepths.length !== ordinaryCallees(body).length ||
@@ -200,7 +211,10 @@ export function runBoundedOrdinaryCall(id, body, resolveEarlier, argument, deriv
   let fuel = derivedBudget
   function invoke(id, body, argument) {
     const tree = normalizeOrdinaryBody(body)
-    if (!fuel-- || active.has(id) || frames.length >= 4 || !tree) throw Error('Invalid bounded ordinary call graph')
+    const arity = ordinaryArity(body)
+    const validArgs = arity === 1 ? Number.isSafeInteger(argument) :
+      Array.isArray(argument) && argument.length === 2 && Number.isSafeInteger(argument[0]) && Number.isSafeInteger(argument[1])
+    if (!fuel-- || active.has(id) || frames.length >= 4 || !tree || !validArgs) throw Error('Invalid bounded ordinary call graph')
     active.add(id)
     events.push(['enter', id, argument])
     const frame = { id, argument, locals: new Map() }
@@ -209,6 +223,7 @@ export function runBoundedOrdinaryCall(id, body, resolveEarlier, argument, deriv
     function evaluate([op, a, b, c]) {
       switch (op) {
         case 'argument': return argument
+        case 'parameter': return argument[a]
         case 'local':
           if (!locals.has(a) || locals.get(a).uninitialized) throw Error('Uninitialized bounded local')
           return locals.get(a).value
@@ -313,6 +328,13 @@ export function runBoundedOrdinaryCall(id, body, resolveEarlier, argument, deriv
           const selected = evaluate(a)
           events.push(['branch', id, selected])
           return evaluate(selected ? b : c)
+        }
+        case 'call-tuple': {
+          const first = evaluate(b[0])
+          const second = evaluate(b[1])
+          const actual = Object.freeze([first, second])
+          events.push(['argument-tuple', a, actual])
+          return invoke(a, resolveEarlier(a), actual)
         }
         case 'call': {
           const actual = evaluate(b)

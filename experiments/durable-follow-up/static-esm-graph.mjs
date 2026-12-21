@@ -1,4 +1,4 @@
-import { isBoundedRecursiveBody, boundedRecursiveArgument, isBoundedOrdinaryLeaf, isBoundedOrdinaryCaller, boundedNumericCallable, ordinaryCallDepth, isBoundedOrdinaryPair, isBoundedOrdinaryChoice, isBoundedExpressionBody, ordinaryCallBudget, ordinaryCallees } from './bounded-recursion.mjs'
+import { isBoundedRecursiveBody, boundedRecursiveArgument, isBoundedOrdinaryLeaf, isBoundedOrdinaryCaller, boundedNumericCallable, ordinaryCallDepth, isBoundedOrdinaryPair, isBoundedOrdinaryChoice, isBoundedExpressionBody, ordinaryCallBudget, ordinaryCallees, ordinaryArity, ordinaryCallSites } from './bounded-recursion.mjs'
 import { isClosureDelta, closureArgumentName, closureNumber, closureStageBindings } from './closure-transition.mjs'
 import { jsonModuleId, hasExactJsonAttribute, linkedJsonNamespacePolicy, prepareNamespaceJsonHost } from './json-import.mjs'
 import { createImportMetaRegistry } from './import-meta.mjs'
@@ -406,18 +406,23 @@ function boundedCallTree(node, parameter, enclosing, depth = 0, localNames = new
   check(depth <= 6, 'Expected bounded expression tree')
   const recurse = n => boundedCallTree(n, parameter, enclosing, depth + 1, localNames)
   if (ts.isParenthesizedExpression(node)) return recurse(node.expression)
-  if (ts.isIdentifier(node) && node.text === parameter) return ['argument']
+  const parameters = Array.isArray(parameter) ? parameter : [parameter]
+  if (ts.isIdentifier(node) && parameters.includes(node.text))
+    return parameters.length === 1 ? ['argument'] : ['parameter', parameters.indexOf(node.text)]
   if (ts.isIdentifier(node) && localNames.has(node.text)) return ['local', node.text]
   if (ts.isNumericLiteral(node)) return ['number', value(node)[1]]
   if (ts.isBinaryExpression(node) && [ts.SyntaxKind.PlusToken, ts.SyntaxKind.LessThanToken].includes(node.operatorToken.kind))
     return [node.operatorToken.kind === ts.SyntaxKind.PlusToken ? 'add' : 'less', recurse(node.left), recurse(node.right)]
   if (ts.isCallExpression(node) && !node.questionDotToken && !node.typeArguments && ts.isIdentifier(node.expression) &&
-      ![parameter, enclosing, 'observe', 'pause'].includes(node.expression.text) && !localNames.has(node.expression.text) && node.arguments.length === 1)
-    return ['call', id(node.expression), recurse(node.arguments[0])]
+      ![...parameters, enclosing, 'observe', 'pause'].includes(node.expression.text) && !localNames.has(node.expression.text)) {
+    if (node.arguments.length === 1) return ['call', id(node.expression), recurse(node.arguments[0])]
+    if (node.arguments.length === 2) return ['call-tuple', id(node.expression), node.arguments.map(recurse)]
+  }
   check(false, 'Expected bounded expression tree')
 }
 function lowerOrdinaryTree([op, a, b, c], map) {
   if (op === 'call') return [op, map(a), lowerOrdinaryTree(b, map)]
+  if (op === 'call-tuple') return [op, map(a), b.map(node => lowerOrdinaryTree(node, map))]
   if (['let', 'let-mutable', 'let-shadow', 'set', 'catch-number'].includes(op)) return [op, a, lowerOrdinaryTree(b, map), lowerOrdinaryTree(c, map)]
   if (op === 'choose') return [op, lowerOrdinaryTree(a, map), lowerOrdinaryTree(b, map), lowerOrdinaryTree(c, map)]
   if (op === 'observe-value' || op === 'throw-number') return [op, lowerOrdinaryTree(a, map)]
@@ -752,6 +757,31 @@ export function compileStaticGraph(sources, entry, { asyncDag = false, reexports
             emit([dynamic === 'caught' || dynamic === 'branches' ? 'dynamic-import-catch' : 'dynamic-import', n, call.arguments[0].text])
           } else {
             if (namespaceGraph && lexical === ts.NodeFlags.Const && ts.isArrowFunction(initializer) &&
+                initializer.parameters.length === 2) {
+              check(!initializer.modifiers?.length && !initializer.type && !initializer.typeParameters &&
+                initializer.parameters.every(p => ts.isIdentifier(p.name) && closureArgumentName(p.name.text) &&
+                  !p.dotDotDotToken && !p.initializer && !p.type && !p.questionToken && !p.modifiers?.length),
+              'Expected two typed scalar parameters')
+              const params = initializer.parameters.map(p => p.name.text)
+              check(new Set(params).size === 2 && !params.includes(n), 'Expected distinct scalar parameters')
+              const lower = expr => boundedCallTree(expr, params, n)
+              let tree
+              if (ts.isBlock(initializer.body)) {
+                const [first, last] = initializer.body.statements
+                const call = first && ts.isExpressionStatement(first) && first.expression
+                check(initializer.body.statements.length === 2 && call && ts.isCallExpression(call) &&
+                  !call.questionDotToken && !call.typeArguments && ts.isIdentifier(call.expression) &&
+                  call.expression.text === 'observe' && call.arguments.length === 1 &&
+                  ts.isReturnStatement(last) && last.expression, 'Expected a bounded observation and scalar return')
+                tree = ['block', ['observe-value', lower(call.arguments[0])], lower(last.expression)]
+              } else tree = lower(initializer.body)
+              const descriptor = ['bounded-ordinary-expression', tree, 2]
+              check(isBoundedExpressionBody(descriptor), 'Expected bounded tuple callable')
+              bindings.push([n, false, modifiers.length !== 0])
+              emit(['eval-default-callable', descriptor, n])
+              continue
+            }
+            if (namespaceGraph && lexical === ts.NodeFlags.Const && ts.isArrowFunction(initializer) &&
                 initializer.parameters.length === 1 && ts.isBlock(initializer.body) && !initializer.modifiers?.length) {
               const parameter = initializer.parameters[0], [first, last] = initializer.body.statements
               if (first && ts.isThrowStatement(first)) {
@@ -815,6 +845,7 @@ export function compileStaticGraph(sources, entry, { asyncDag = false, reexports
                       check(a !== forbidden, effect === 'shadow' ? 'Shadowed local used before initialization' : 'Self-read outside the bounded assignment subset')
                     }
                     if (op === 'call') return [op, a, validate(b)]
+                    if (op === 'call-tuple') return [op, a, b.map(validate)]
                     if (op === 'add' || op === 'less') return [op, validate(a), validate(b)]
                     if (op === 'choose') return [op, validate(a), validate(b), validate(c)]
                     return op === 'argument' ? [op] : [op, a]
@@ -909,7 +940,7 @@ export function compileStaticGraph(sources, entry, { asyncDag = false, reexports
                   'Expected bounded numeric throw and scoped catch return')
                   const attempt = lower(tryStmt.expression)
                   const tryTree = ts.isThrowStatement(tryStmt) ? ['throw-number', attempt] : attempt
-                  check(['throw-number', 'add', 'call'].includes(tryTree[0]), 'Expected bounded throw or ordinary call expression')
+                  check(['throw-number', 'add', 'call', 'call-tuple'].includes(tryTree[0]), 'Expected bounded throw or ordinary call expression')
                   const caught = binding.name.text
                   names.set(caught, false)
                   live.add(caught)
@@ -1398,6 +1429,7 @@ function link(plan) {
           tuple(item, 3) && item[0] === 'local' && item[1] === 'default' && item[2] === target) : def.exported && !def.mutable),
         'Invalid defining callable declaration')
       def.callable = step[0]
+      def.ordinaryArity = ordinaryArity(step[1])
       def.factory = factory ? step[1][0] === 'closure-choice' ? 'factory-call' : step[1][0] : null
       const asyncFactory = factory && step[1][0] === 'factory-call' && m.steps.find(([tag, descriptor, name]) =>
         tag === 'eval-default-callable' && name === step[1][1] && descriptor?.[0] === 'factory-create' && descriptor.length === 4)
@@ -1571,7 +1603,7 @@ function link(plan) {
         return
       }
       if (namespaceGraph && v?.[0] === 'call-recursive') {
-        check(tuple(v, 3) && local.get(v[1])?.own && boundedNumericCallable(local.get(v[1]).cell.factory) &&
+        check(tuple(v, 3) && local.get(v[1])?.own && boundedNumericCallable(local.get(v[1]).cell.factory) && local.get(v[1]).cell.ordinaryArity === 1 &&
           boundedRecursiveArgument(v[2]), 'Expected bounded named recursive call')
         return
       }
@@ -1635,7 +1667,8 @@ function link(plan) {
         if (op[1]?.[0] === 'factory-call') {
           check(local.get(op[1][1])?.own && local.get(op[1][1]).cell.factory === 'factory-create' && init.has(op[1][1]), 'Expected previously initialized owned factory')
         } else if (ordinaryCallees(op[1]).length) {
-          const depths = ordinaryCallees(op[1]).map(n => init.has(n) && local.get(n)?.own ? local.get(n).cell.ordinaryDepth : null)
+          const depths = ordinaryCallSites(op[1]).map(([n, arity]) => init.has(n) && local.get(n)?.own &&
+            local.get(n).cell.ordinaryArity === arity ? local.get(n).cell.ordinaryDepth : null)
           const depth = ordinaryCallDepth(op[1], depths)
           const budget = ordinaryCallBudget(op[1], ordinaryCallees(op[1]).map(n => local.get(n)?.cell.ordinaryBudget))
           check(depth && budget, 'Expected previously initialized ordinary callee within depth 4')
@@ -2097,7 +2130,7 @@ export function describeLinkedModuleOverlap(plan, { syncOpen = false } = {}) {
       }
       if (tag === 'hoist-default-callable' || tag === 'eval-default-callable') return [tag, ids.get(local.get(b ?? 'default').cell), a?.[0] === 'capture' ? ['capture', ids.get(local.get(a[1]).cell)] :
         a?.[0] === 'factory-call' ? ['factory-call', ids.get(local.get(a[1]).cell), a[2]] :
-        a?.[0] === 'bounded-ordinary-expression' ? [a[0], lowerOrdinaryTree(a[1], n => ids.get(local.get(n).cell))] :
+        a?.[0] === 'bounded-ordinary-expression' ? [a[0], lowerOrdinaryTree(a[1], n => ids.get(local.get(n).cell)), ...a.slice(2)] :
         a?.[0] === 'bounded-ordinary-choice' ? [a[0], a[1], ids.get(local.get(a[2]).cell), a[3], ids.get(local.get(a[4]).cell), a[5]] :
         a?.[0] === 'bounded-ordinary-pair' ? [a[0], ids.get(local.get(a[1]).cell), a[2], ids.get(local.get(a[3]).cell), a[4]] :
         a?.[0] === 'bounded-ordinary-caller' ? [a[0], ids.get(local.get(a[1]).cell), ...a.slice(2)] :
