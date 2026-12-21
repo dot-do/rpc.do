@@ -134,7 +134,41 @@ test('bounded yield-star forwards next and return through a replayed delegate fr
       if(next.state.frame.delegate){
         const bad=clone(next.state);bad.frame.delegate.frame.cell++
         assert.throws(()=>stepGenerator(plan,bad,control('next',0,next.state)),/Outside/)
-        assert.throws(()=>stepGenerator(plan,clone(next.state),control('throw',9,next.state)),/Outside/)
+        assert.throws(()=>stepGenerator(plan,clone(next.state),{...control('throw',9,next.state),step:-1}),/Outside/)
+      }
+      state=next.state
+    }
+  }
+})
+
+test('delegated throw yields in the inner catch or escapes to outer cleanup and catch',()=>{
+  for(const [innerCatch,outerCatch,controls] of [
+    [true,false,[['next',0],['throw',6],['next',9]]],
+    [true,false,[['next',0],['throw',6],['throw',9]]],
+    [false,false,[['next',0],['throw',6],['next',9]]],
+    [false,true,[['next',0],['throw',6],['next',9]]],
+  ]){
+    const handler='catch(error){cell=yield error;return cell+2;}'
+    const plan=clone(lowerGenerator('export function* run(cell){function* inner(cell){try{yield cell;return cell;}'+(innerCatch?handler:'')+
+      'finally{observe(cell);}}try{cell=yield* inner(cell);return cell+1;}'+(outerCatch?handler:'')+'finally{observe(cell);}}'))
+    const tape=[]
+    function* caught(cell){try{yield cell;return cell}catch(error){cell=yield error;return cell+2}finally{tape.push(cell)}}
+    function* plain(cell){try{yield cell;return cell}finally{tape.push(cell)}}
+    function* outerCaught(cell){try{cell=yield* inner(cell);return cell+1}catch(error){cell=yield error;return cell+2}finally{tape.push(cell)}}
+    function* outerPlain(cell){try{cell=yield* inner(cell);return cell+1}finally{tape.push(cell)}}
+    const inner=innerCatch?caught:plain
+    const native=(outerCatch?outerCaught:outerPlain)(4)
+    let state=startGenerator(plan,4)
+    for(const [kind,value] of controls){
+      let expected
+      try{expected=native[kind](value);if(expected.value===undefined)expected.value={kind:'undefined'}}
+      catch(error){expected={done:true,throw:error}}
+      const next=stepGenerator(plan,clone(state),control(kind,value,state))
+      assert.deepEqual(next.result,expected)
+      assert.deepEqual(next.state.observations,tape)
+      if(kind==='throw'&&next.state.frame.delegate){
+        const forged=clone(next.state);forged.frame.delegate.frame.error=17
+        assert.throws(()=>stepGenerator(plan,forged,control('next',0,next.state)),/Outside/)
       }
       state=next.state
     }

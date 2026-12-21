@@ -160,18 +160,25 @@ function transition(plan,state,control){
   }
   if(control.kind==='return' && frame.status!=='delegate')return finish(control.value)
   let code=Object.hasOwn(frame,'error')?plan.handler:plan.code
-  if(frame.status==='delegate'){
-    need(control.kind!=='throw')
-    const received=forward(control.kind,control.value)
-    if(!received.done)return received
-    if(control.kind==='return')return finish(received.value)
-    if(code[frame.pc][2])frame.cell=received.value
-    frame.pc++
-  } else if(control.kind==='throw'){
-    if(frame.status==='start'||Object.hasOwn(frame,'error')||!plan.handler)return finish(control.value,true)
-    frame.error=control.value
+  function enterCatch(value){
+    if(frame.status==='start'||Object.hasOwn(frame,'error')||!plan.handler)return false
+    frame.error=value
     frame.pc=0
     code=plan.handler
+    return true
+  }
+  if(frame.status==='delegate'){
+    const received=forward(control.kind,control.value)
+    if(!received.done)return received
+    if(Object.hasOwn(received,'throw')){
+      if(!enterCatch(received.throw))return finish(received.throw,true)
+    } else {
+      if(control.kind==='return')return finish(received.value)
+      if(code[frame.pc][2])frame.cell=received.value
+      frame.pc++
+    }
+  } else if(control.kind==='throw'){
+    if(!enterCatch(control.value))return finish(control.value,true)
   } else if(frame.status==='yield'){
     if(code[frame.pc][2])frame.cell=control.value
     frame.pc++

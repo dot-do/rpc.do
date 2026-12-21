@@ -824,5 +824,8 @@ the yield-star expression result; a forced delegate return that
 finishes also returns from the outer generator. If the delegate's
 finally yields, a forced return can instead suspend, and a subsequent
 next can continue the outer body. Native controls cover each path
-and cleanup order. Delegated throw, foreign iterators, recursive
-delegation, and dynamic method dispatch are unsupported.
+and cleanup order. An injected throw forwards to the known delegate:
+its catch may yield, and a throw escaping the delegate flows through
+outer catch/finally after inner cleanup. Missing iterator methods,
+foreign iterators, recursive delegation, and dynamic method dispatch
+are outside the profile.
