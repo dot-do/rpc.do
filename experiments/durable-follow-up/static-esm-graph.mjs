@@ -57,6 +57,7 @@ export const intrinsicAllSettledGraphFormat = 'portable-esm-intrinsic-all-settle
 export const intrinsicRaceGraphFormat = 'portable-esm-intrinsic-race-scc/1'
 export const intrinsicAllGraphFormat = 'portable-esm-intrinsic-all-scc/1'
 export const intrinsicFinallyGraphFormat = 'portable-esm-intrinsic-finally-scc/1'
+export const ownedNestedThenableGraphFormat = 'portable-esm-owned-thenable-dag/3'
 export const ownedThenPropertyGraphFormat = 'portable-esm-owned-thenable-dag/2'
 export const ownedThenableGraphFormat = 'portable-esm-owned-thenable-dag/1'
 export const intrinsicCondensationGraphFormat = 'portable-esm-intrinsic-condensation/1'
@@ -141,18 +142,20 @@ function thenOperand(arg){
   check(own||ts.isNumericLiteral(arg),'Expected scalar or owned this.value')
   return own?'this-value':Number(arg.text)
 }
-function ownedThenCall(stmt, allowed){
+function ownedThenCall(stmt, allowed, nestedResolver){
   check(ts.isExpressionStatement(stmt),'Unsupported owned then statement')
   const expr=stmt.expression
   check(ts.isCallExpression(expr)&&!expr.questionDotToken&&!expr.typeArguments&&ts.isIdentifier(expr.expression)&&
     allowed.includes(expr.expression.text)&&expr.arguments.length===1,'Invalid owned then call')
+  if(nestedResolver===expr.expression.text&&ts.isObjectLiteralExpression(expr.arguments[0]))
+    return ['resolve-nested',lowerOwnedThenableObject(expr.arguments[0],true,false,false,true)]
   return [expr.expression.text,thenOperand(expr.arguments[0])]
 }
 function ownedThenThrow(stmt){
   check(stmt.expression&&ts.isNumericLiteral(stmt.expression),'Expected scalar owned then throw')
   return ['throw',Number(stmt.expression.text)]
 }
-function ownedThenMethod(method){
+function ownedThenMethod(method,nested=false){
   check(!method.modifiers?.length&&!method.asteriskToken&&!method.questionToken&&!method.type&&!method.typeParameters?.length&&
     method.parameters.length===2&&method.body,'Expected ordinary then method')
   const params=method.parameters.map(p=>{
@@ -162,11 +165,11 @@ function ownedThenMethod(method){
   check(params[0]!==params[1]&&!params.includes('observe'),'Invalid private resolver scope')
   return method.body.statements.map(stmt=>{
     if(ts.isThrowStatement(stmt))return ownedThenThrow(stmt)
-    const [name,arg]=ownedThenCall(stmt,[...params,'observe'])
-    return [name==='observe'?'observe':name===params[0]?'resolve':'reject',arg]
+    const [name,arg]=ownedThenCall(stmt,[...params,'observe'],nested?params[0]:undefined)
+    return [name==='resolve-nested'?name:name==='observe'?'observe':name===params[0]?'resolve':'reject',arg]
   })
 }
-function lowerOwnedThenable(initializer,propertyVariants){
+function lowerOwnedThenable(initializer,propertyVariants,nested){
   const projection=ts.isPropertyAccessExpression(initializer)&&!initializer.questionDotToken&&initializer.name.text==='value'&&
     ts.isParenthesizedExpression(initializer.expression)
   const awaited=projection?initializer.expression.expression:initializer
@@ -176,12 +179,15 @@ function lowerOwnedThenable(initializer,propertyVariants){
       !ts.isIdentifier(node.expression.expression)||node.expression.expression.text!=='Promise'||
       node.expression.name.text!=='resolve'||node.arguments.length!==1||!ts.isObjectLiteralExpression(node.arguments[0]))return null
   check(!node.questionDotToken&&!node.expression.questionDotToken&&!node.typeArguments,'Invalid owned thenable resolve')
-  const [data,property,...extra]=node.arguments[0].properties
+  return lowerOwnedThenableObject(node.arguments[0],propertyVariants,nested,projection)
+}
+function lowerOwnedThenableObject(object,propertyVariants,nested,projection,allowOrdinary=false){
+  const [data,property,...extra]=object.properties
   check(!extra.length&&data&&property&&ts.isPropertyAssignment(data)&&ts.isIdentifier(data.name)&&data.name.text==='value'&&
     ts.isNumericLiteral(data.initializer)&&property.name&&ts.isIdentifier(property.name)&&property.name.text==='then',
     'Expected own value and then property')
   let slot
-  if(!propertyVariants&&ts.isMethodDeclaration(property)&&!projection)slot=ownedThenMethod(property)
+  if((!propertyVariants||nested||allowOrdinary)&&ts.isMethodDeclaration(property)&&!projection)slot=ownedThenMethod(property,nested)
   else if(propertyVariants&&ts.isPropertyAssignment(property)&&projection){
     check(ts.isNumericLiteral(property.initializer),'Expected noncallable numeric then')
     slot=['noncallable',Number(property.initializer.text)]
@@ -197,7 +203,7 @@ function lowerOwnedThenable(initializer,propertyVariants){
     })]
   }else check(false,'Invalid owned then property or projection')
   const plan=[Number(data.initializer.text),slot]
-  check(validOwnedThenable(plan,propertyVariants),'Invalid owned thenable program')
+  check(validOwnedThenable(plan,propertyVariants,nested),'Invalid owned thenable program')
   return plan
 }
 
@@ -832,7 +838,8 @@ export function compileStaticGraph(sources, entry, { asyncDag = false, reexports
   const competingSiblings = asyncDag === 'intrinsic-competing-siblings-dag'
   const intrinsicCondensation = asyncDag === 'intrinsic-condensation'
   const ownedThenProperty=asyncDag==='owned-then-property-dag'
-  const ownedThenable=ownedThenProperty||asyncDag==='owned-thenable-dag'
+  const ownedNestedThenable=asyncDag==='owned-nested-thenable-dag'
+  const ownedThenable=ownedNestedThenable||ownedThenProperty||asyncDag==='owned-thenable-dag'
   const intrinsicDependencyDag = ownedThenable || intrinsicCondensation || asyncDag === 'intrinsic-dependency-dag'
   const intrinsicSiblings = intrinsicDependencyDag || competingSiblings || asyncDag === 'intrinsic-siblings-dag'
   if (intrinsicSiblings) sourceRequests = true
@@ -1041,7 +1048,7 @@ export function compileStaticGraph(sources, entry, { asyncDag = false, reexports
               'Expected indexed pending group markers')
             emit(['pending-group-open', n, callee.name.text, 2])
           } else if(ownedThenable&&(ts.isAwaitExpression(initializer)||ts.isPropertyAccessExpression(initializer))){
-            const plan=lowerOwnedThenable(initializer,ownedThenProperty)
+            const plan=lowerOwnedThenable(initializer,ownedThenProperty,ownedNestedThenable)
             check(plan,'Expected bounded owned thenable initializer')
             bindings.push([n,lexical===ts.NodeFlags.Let,modifiers.length!==0])
             emit(['promise-owned-thenable-await',n,plan])
@@ -2273,7 +2280,7 @@ export function compileStaticGraph(sources, entry, { asyncDag = false, reexports
     }
     return { url, imports, bindings, steps, ...(reexports ? { exports, requests } : {}), ...(namespaces ? { namespaceImports } : {}), ...(sourceRequests ? { effectImports } : {}) }
   })
-  const format = ownedThenProperty ? ownedThenPropertyGraphFormat : ownedThenable ? ownedThenableGraphFormat : intrinsicCondensation ? intrinsicCondensationGraphFormat : intrinsicDependencyDag ? intrinsicDependencyDagGraphFormat : competingSiblings ? intrinsicCompetingSiblingsGraphFormat : intrinsicSiblings ? intrinsicSiblingsGraphFormat : namespaceGraph ? namespaceGraphFormatV2 : namespaceAsync ? namespaceAsyncGraphFormat : namespaceCallable ? namespaceCallableGraphFormat : defaultCallable ? defaultCallableGraphFormat : importMeta ? importMetaGraphFormat : namespaceReflection ? namespaceReflectionGraphFormat : quotedNamespaceExports === 'unicode' ? unicodeNamespaceExportsGraphFormat : quotedNamespaceExports ? quotedNamespaceExportsGraphFormat : namespaceExports ? namespaceExportsGraphFormat : dynamic === 'blocked' ? dynamicBlockedGraphFormat : eagerDeferredIntrinsic ? dynamicEagerDeferredIntrinsicGraphFormat : deferredCondensation ? dynamicIntrinsicCondensationGraphFormat : sharedIntrinsicDag ? dynamicSharedIntrinsicDagGraphFormat : intrinsicDeferredDag ? dynamicIntrinsicDagGraphFormat : dynamic === 'intrinsic-branches' ? dynamicIntrinsicBranchesGraphFormat : dynamic === 'branches' ? dynamicBranchGraphFormat : dynamic === 'joined' ? dynamicJoinGraphFormat : dynamic === 'caught' ? dynamicCatchGraphFormat : dynamic ? dynamicGraphFormat : sourceRequests ? explicitRequestsGraphFormat : namespaces
+  const format = ownedNestedThenable ? ownedNestedThenableGraphFormat : ownedThenProperty ? ownedThenPropertyGraphFormat : ownedThenable ? ownedThenableGraphFormat : intrinsicCondensation ? intrinsicCondensationGraphFormat : intrinsicDependencyDag ? intrinsicDependencyDagGraphFormat : competingSiblings ? intrinsicCompetingSiblingsGraphFormat : intrinsicSiblings ? intrinsicSiblingsGraphFormat : namespaceGraph ? namespaceGraphFormatV2 : namespaceAsync ? namespaceAsyncGraphFormat : namespaceCallable ? namespaceCallableGraphFormat : defaultCallable ? defaultCallableGraphFormat : importMeta ? importMetaGraphFormat : namespaceReflection ? namespaceReflectionGraphFormat : quotedNamespaceExports === 'unicode' ? unicodeNamespaceExportsGraphFormat : quotedNamespaceExports ? quotedNamespaceExportsGraphFormat : namespaceExports ? namespaceExportsGraphFormat : dynamic === 'blocked' ? dynamicBlockedGraphFormat : eagerDeferredIntrinsic ? dynamicEagerDeferredIntrinsicGraphFormat : deferredCondensation ? dynamicIntrinsicCondensationGraphFormat : sharedIntrinsicDag ? dynamicSharedIntrinsicDagGraphFormat : intrinsicDeferredDag ? dynamicIntrinsicDagGraphFormat : dynamic === 'intrinsic-branches' ? dynamicIntrinsicBranchesGraphFormat : dynamic === 'branches' ? dynamicBranchGraphFormat : dynamic === 'joined' ? dynamicJoinGraphFormat : dynamic === 'caught' ? dynamicCatchGraphFormat : dynamic ? dynamicGraphFormat : sourceRequests ? explicitRequestsGraphFormat : namespaces
     ? (asyncDag === 'fixture-pending-overlap-rejection-scc' ? pendingOverlapRejectionGraphFormat : asyncDag === 'fixture-pending-groups-scc' ? pendingGroupsGraphFormat : asyncDag === 'fixture-pending-sequence-scc' ? pendingSequenceGraphFormat : asyncDag === 'fixture-pending-bounded-scc' ? pendingBoundedGraphFormat : asyncDag === 'fixture-pending-all-settled-scc' ? pendingAllSettledGraphFormat : asyncDag === 'fixture-pending-all-scc' ? pendingAllGraphFormat : asyncDag === 'fixture-pending-any-scc' ? pendingAnyGraphFormat : asyncDag === 'fixture-pending-race-scc' ? pendingRaceGraphFormat : asyncDag === 'intrinsic-any-scc' ? intrinsicAnyGraphFormat : asyncDag === 'intrinsic-all-settled-scc' ? intrinsicAllSettledGraphFormat : asyncDag === 'intrinsic-race-scc' ? intrinsicRaceGraphFormat : asyncDag === 'intrinsic-all-scc' ? intrinsicAllGraphFormat : asyncDag === 'intrinsic-finally-scc' ? intrinsicFinallyGraphFormat : asyncDag === 'intrinsic-adoption-outcome-scc' ? adoptingOutcomeGraphFormat : asyncDag === 'intrinsic-adoption-scc' ? adoptingChainGraphFormat : asyncDag === 'intrinsic-bounded-chain-scc' ? boundedChainGraphFormat : asyncDag === 'intrinsic-chain-scc' ? intrinsicChainGraphFormat : asyncDag === 'intrinsic-branch-scc' ? intrinsicBranchGraphFormat : asyncDag === 'intrinsic-then-scc' ? intrinsicThenGraphFormat : asyncDag === 'intrinsic-bind-status-scc' ? intrinsicBindStatusGraphFormat : asyncDag === 'intrinsic-bind-projection-scc' ? intrinsicBindProjectionGraphFormat : asyncDag === 'intrinsic-bind-adoption-scc' ? intrinsicBindAdoptionGraphFormat : asyncDag === 'intrinsic-bind-chain-scc' ? intrinsicBindChainGraphFormat : asyncDag === 'intrinsic-bind-null-scc' ? intrinsicBindNullGraphFormat : asyncDag === 'intrinsic-bind-scc' ? intrinsicBindGraphFormat : asyncDag === 'intrinsic-promise-scc' ? intrinsicPromiseGraphFormat : asyncDag === 'async-open-dependent-scc' ? asyncOpenDependentSccGraphFormat : asyncDag === 'async-open-dag-scc' ? asyncOpenDagSccGraphFormat : asyncDag === 'async-open-sibling-scc' ? asyncOpenSiblingSccGraphFormat : asyncDag === 'async-open-two-scc' ? asyncOpenTwoSccGraphFormat : asyncDag === 'async-open-scc' ? asyncOpenSccGraphFormat : asyncDag === 'closed-scc' ? structuralSccGraphFormat : asyncDag === 'figure-eight-cycle' ? figureEightGraphFormat : asyncDag === 'two-chord-cycle' ? twoChordGraphFormat : asyncDag === 'parallel-chord-cycle' ? parallelChordGraphFormat : asyncDag === 'chord-cycle' ? chordGraphFormat : asyncDag === 'ring-cycle' ? ringCycleGraphFormat : asyncDag === 'paired-cycle' ? pairedCycleGraphFormat : asyncDag ? asyncNamespaceGraphFormat : namespaceGraphFormat)
     : reexports ? reexportGraphFormat
       : asyncDag === 'queued' ? queuedGraphFormat
@@ -2324,7 +2331,8 @@ function link(plan) {
   const competingSiblings = plan?.format === intrinsicCompetingSiblingsGraphFormat
   const intrinsicCondensation = plan?.format === intrinsicCondensationGraphFormat
   const ownedThenProperty=plan?.format===ownedThenPropertyGraphFormat
-  const ownedThenable=ownedThenProperty||plan?.format===ownedThenableGraphFormat
+  const ownedNestedThenable=plan?.format===ownedNestedThenableGraphFormat
+  const ownedThenable=ownedNestedThenable||ownedThenProperty||plan?.format===ownedThenableGraphFormat
   const intrinsicDependencyDag = ownedThenable || intrinsicCondensation || plan?.format === intrinsicDependencyDagGraphFormat
   const intrinsicSiblings = intrinsicDependencyDag || competingSiblings || plan?.format === intrinsicSiblingsGraphFormat
   const namespaceGraph = plan?.format === namespaceGraphFormatV2
@@ -3071,7 +3079,7 @@ function link(plan) {
         check(plan.format === intrinsicFinallyGraphFormat && tuple(op, 4) && typeof op[1] === 'boolean' &&
           number(op[2]) && isScalarFinalizer(op[3]) && ++pauses === 1, 'Invalid intrinsic finally await')
       } else if(op[0]==='promise-owned-thenable-await'){
-        check(ownedThenable&&tuple(op,3)&&local.get(op[1])?.own&&!init.has(op[1])&&validOwnedThenable(op[2],ownedThenProperty)&&(!ownedThenProperty||ownedThenableKind(op[2])!=='method')&&++pauses<=2,
+        check(ownedThenable&&tuple(op,3)&&local.get(op[1])?.own&&!init.has(op[1])&&validOwnedThenable(op[2],ownedThenProperty,ownedNestedThenable)&&(!ownedThenProperty||ownedThenableKind(op[2])!=='method')&&++pauses<=2,
           'Invalid owned thenable binding')
         init.add(op[1])
       } else if (op[0] === 'promise-chain-await') {
@@ -3158,7 +3166,7 @@ function link(plan) {
       'Expected two independent and one late importer of one intrinsically awaited bundle target')
   }
   if (intrinsicSiblings) check(pauses === 2 && (intrinsicDependencyDag ?
-    describeIntrinsicDependencyGraph(plan.entry, plan.modules, { closedPair: intrinsicCondensation, ownedThenable, ownedThenProperty }) : intrinsicSiblingTopology(plan.entry, plan.modules, competingSiblings)),
+    describeIntrinsicDependencyGraph(plan.entry, plan.modules, { closedPair: intrinsicCondensation, ownedThenable, ownedThenProperty, ownedNestedThenable }) : intrinsicSiblingTopology(plan.entry, plan.modules, competingSiblings)),
     intrinsicCondensation ? 'Invalid intrinsic condensation topology' : intrinsicDependencyDag ? 'Invalid intrinsic dependency DAG topology' : 'Invalid intrinsic sibling DAG topology')
   if (paired || ring) cycleDependencies(graph, plan.entry, pauses, ring ? 3 : 2, ring ? 8 : 2)
   else if (!chord && !intrinsicCondensation && (ownedRecords || asynchronous || dynamic)) {
@@ -3478,7 +3486,7 @@ export function runDynamicGraph(plan) {
 // exposing the mutable cells themselves. Only overlapping queued profiles
 // are admitted; non-overlapping profiles cannot silently change semantics.
 export function describeLinkedModuleOverlap(plan, { syncOpen = false } = {}) {
-  check((syncOpen && plan?.format === namespaceGraphFormat) || !syncOpen && ([ownedRecordGraphFormat, ownedRecordAliasGraphFormat, ownedRecordNestedGraphFormat, ownedRecordCallableGraphFormat, ownedRecordOrdinaryGraphFormat, ownedRecordMethodGraphFormat, ownedRecordArgumentGraphFormat, ownedRecordPrototypeGraphFormat, ownedRecordAccessorGraphFormat, ownedRecordSetterGraphFormat, ownedRecordUpdateGraphFormat, ownedRecordClassGraphFormat, ownedRecordDerivedGraphFormat, ownedRecordSuperGraphFormat, ownedRecordPrivateGraphFormat, ownedRecordDerivedPrivateGraphFormat, ownedRecordKeyGraphFormat, ownedRecordOwnKeysGraphFormat, ownedRecordDescriptorGraphFormat, ownedRecordIntegrityGraphFormat, ownedRecordArrayGraphFormat, ownedRecordArraySpreadGraphFormat, ownedRecordArrayDefaultsGraphFormat, ownedRecordArrayBindingGraphFormat, ownedArrayForOfGraphFormat, ownedIteratorGraphFormat, ownedGeneratorIteratorGraphFormat, ownedGeneratorDirectGraphFormat, ownedAsyncGeneratorGraphFormat, ownedAsyncCompletionGraphFormat, ownedQueuedAsyncGraphFormat, ownedQueuedAsyncTapesGraphFormat].includes(plan?.format) || plan?.format === intrinsicCondensationGraphFormat || plan?.format === ownedThenableGraphFormat || plan?.format === ownedThenPropertyGraphFormat || plan?.format === intrinsicDependencyDagGraphFormat || plan?.format === intrinsicCompetingSiblingsGraphFormat || plan?.format === intrinsicSiblingsGraphFormat || plan?.format === namespaceGraphFormatV2 || plan?.format === namespaceAsyncGraphFormat || plan?.format === unicodeNamespaceExportsGraphFormat || plan?.format === quotedNamespaceExportsGraphFormat || plan?.format === namespaceExportsGraphFormat || isDefaultCallableFormat(plan?.format) || plan?.format === importMetaGraphFormat || plan?.format === asyncNamespaceGraphFormat || plan?.format === queuedGraphFormat || plan?.format === dynamicGraphFormat || plan?.format === dynamicCatchGraphFormat || plan?.format === dynamicJoinGraphFormat || plan?.format === dynamicBranchGraphFormat || plan?.format === dynamicIntrinsicBranchesGraphFormat || plan?.format === dynamicIntrinsicDagGraphFormat || plan?.format === dynamicSharedIntrinsicDagGraphFormat || plan?.format === dynamicIntrinsicCondensationGraphFormat || plan?.format === dynamicEagerDeferredIntrinsicGraphFormat || plan?.format === dynamicBlockedGraphFormat || plan?.format === pairedCycleGraphFormat || plan?.format === ringCycleGraphFormat || plan?.format === chordGraphFormat || plan?.format === parallelChordGraphFormat || plan?.format === twoChordGraphFormat || plan?.format === figureEightGraphFormat || plan?.format === structuralSccGraphFormat || plan?.format === asyncOpenSccGraphFormat || plan?.format === asyncOpenTwoSccGraphFormat || plan?.format === asyncOpenSiblingSccGraphFormat || plan?.format === asyncOpenDagSccGraphFormat || plan?.format === asyncOpenDependentSccGraphFormat || plan?.format === intrinsicPromiseGraphFormat || plan?.format === intrinsicBindNullGraphFormat || plan?.format === intrinsicBindGraphFormat || plan?.format === intrinsicBindChainGraphFormat || plan?.format === intrinsicBindAdoptionGraphFormat || plan?.format === intrinsicBindStatusGraphFormat || plan?.format === intrinsicBindProjectionGraphFormat || plan?.format === intrinsicThenGraphFormat || plan?.format === intrinsicBranchGraphFormat || plan?.format === intrinsicChainGraphFormat || plan?.format === boundedChainGraphFormat || plan?.format === adoptingChainGraphFormat || plan?.format === adoptingOutcomeGraphFormat || plan?.format === intrinsicFinallyGraphFormat || plan?.format === intrinsicAllGraphFormat || plan?.format === intrinsicRaceGraphFormat || plan?.format === intrinsicAllSettledGraphFormat || plan?.format === intrinsicAnyGraphFormat || plan?.format === pendingRaceGraphFormat || plan?.format === pendingAnyGraphFormat || plan?.format === pendingAllGraphFormat || plan?.format === pendingAllSettledGraphFormat || plan?.format === pendingBoundedGraphFormat || plan?.format === pendingSequenceGraphFormat || plan?.format === pendingGroupsGraphFormat || plan?.format === pendingOverlapRejectionGraphFormat), 'No linked successor adapter for this source profile')
+  check((syncOpen && plan?.format === namespaceGraphFormat) || !syncOpen && ([ownedRecordGraphFormat, ownedRecordAliasGraphFormat, ownedRecordNestedGraphFormat, ownedRecordCallableGraphFormat, ownedRecordOrdinaryGraphFormat, ownedRecordMethodGraphFormat, ownedRecordArgumentGraphFormat, ownedRecordPrototypeGraphFormat, ownedRecordAccessorGraphFormat, ownedRecordSetterGraphFormat, ownedRecordUpdateGraphFormat, ownedRecordClassGraphFormat, ownedRecordDerivedGraphFormat, ownedRecordSuperGraphFormat, ownedRecordPrivateGraphFormat, ownedRecordDerivedPrivateGraphFormat, ownedRecordKeyGraphFormat, ownedRecordOwnKeysGraphFormat, ownedRecordDescriptorGraphFormat, ownedRecordIntegrityGraphFormat, ownedRecordArrayGraphFormat, ownedRecordArraySpreadGraphFormat, ownedRecordArrayDefaultsGraphFormat, ownedRecordArrayBindingGraphFormat, ownedArrayForOfGraphFormat, ownedIteratorGraphFormat, ownedGeneratorIteratorGraphFormat, ownedGeneratorDirectGraphFormat, ownedAsyncGeneratorGraphFormat, ownedAsyncCompletionGraphFormat, ownedQueuedAsyncGraphFormat, ownedQueuedAsyncTapesGraphFormat].includes(plan?.format) || plan?.format === intrinsicCondensationGraphFormat || plan?.format === ownedThenableGraphFormat || plan?.format === ownedThenPropertyGraphFormat || plan?.format === ownedNestedThenableGraphFormat || plan?.format === intrinsicDependencyDagGraphFormat || plan?.format === intrinsicCompetingSiblingsGraphFormat || plan?.format === intrinsicSiblingsGraphFormat || plan?.format === namespaceGraphFormatV2 || plan?.format === namespaceAsyncGraphFormat || plan?.format === unicodeNamespaceExportsGraphFormat || plan?.format === quotedNamespaceExportsGraphFormat || plan?.format === namespaceExportsGraphFormat || isDefaultCallableFormat(plan?.format) || plan?.format === importMetaGraphFormat || plan?.format === asyncNamespaceGraphFormat || plan?.format === queuedGraphFormat || plan?.format === dynamicGraphFormat || plan?.format === dynamicCatchGraphFormat || plan?.format === dynamicJoinGraphFormat || plan?.format === dynamicBranchGraphFormat || plan?.format === dynamicIntrinsicBranchesGraphFormat || plan?.format === dynamicIntrinsicDagGraphFormat || plan?.format === dynamicSharedIntrinsicDagGraphFormat || plan?.format === dynamicIntrinsicCondensationGraphFormat || plan?.format === dynamicEagerDeferredIntrinsicGraphFormat || plan?.format === dynamicBlockedGraphFormat || plan?.format === pairedCycleGraphFormat || plan?.format === ringCycleGraphFormat || plan?.format === chordGraphFormat || plan?.format === parallelChordGraphFormat || plan?.format === twoChordGraphFormat || plan?.format === figureEightGraphFormat || plan?.format === structuralSccGraphFormat || plan?.format === asyncOpenSccGraphFormat || plan?.format === asyncOpenTwoSccGraphFormat || plan?.format === asyncOpenSiblingSccGraphFormat || plan?.format === asyncOpenDagSccGraphFormat || plan?.format === asyncOpenDependentSccGraphFormat || plan?.format === intrinsicPromiseGraphFormat || plan?.format === intrinsicBindNullGraphFormat || plan?.format === intrinsicBindGraphFormat || plan?.format === intrinsicBindChainGraphFormat || plan?.format === intrinsicBindAdoptionGraphFormat || plan?.format === intrinsicBindStatusGraphFormat || plan?.format === intrinsicBindProjectionGraphFormat || plan?.format === intrinsicThenGraphFormat || plan?.format === intrinsicBranchGraphFormat || plan?.format === intrinsicChainGraphFormat || plan?.format === boundedChainGraphFormat || plan?.format === adoptingChainGraphFormat || plan?.format === adoptingOutcomeGraphFormat || plan?.format === intrinsicFinallyGraphFormat || plan?.format === intrinsicAllGraphFormat || plan?.format === intrinsicRaceGraphFormat || plan?.format === intrinsicAllSettledGraphFormat || plan?.format === intrinsicAnyGraphFormat || plan?.format === pendingRaceGraphFormat || plan?.format === pendingAnyGraphFormat || plan?.format === pendingAllGraphFormat || plan?.format === pendingAllSettledGraphFormat || plan?.format === pendingBoundedGraphFormat || plan?.format === pendingSequenceGraphFormat || plan?.format === pendingGroupsGraphFormat || plan?.format === pendingOverlapRejectionGraphFormat), 'No linked successor adapter for this source profile')
   const { graph, namespaceBindings } = link(plan)
   const ids = new Map()
   for (const [url, { local }] of graph) {

@@ -61,7 +61,7 @@ export function transitionIntrinsicPromiseJob({ kind, fulfilled, scalar, handler
 // Derive a transport-neutral readiness shape from bounded static
 // dependencies and admitted Promise chain instructions. This does not run
 // the modules, predict job ordering, or accept a sender's ready set.
-export function describeIntrinsicDependencyGraph(entry, modules, { closedPair = false, ownedThenable = false, ownedThenProperty = false } = {}) {
+export function describeIntrinsicDependencyGraph(entry, modules, { closedPair = false, ownedThenable = false, ownedThenProperty = false, ownedNestedThenable=false } = {}) {
   if (!Array.isArray(modules) || modules.length < 3 || modules.length > 5) return null
   const byId = new Map(modules.map(m => [m?.url, m]))
   if (byId.size !== modules.length || !byId.has(entry)) return null
@@ -114,7 +114,7 @@ export function describeIntrinsicDependencyGraph(entry, modules, { closedPair = 
     if (chains.length) {
       const [op] = chains, [, fulfilled, seed, stages] = op
       if(op[0]==='promise-owned-thenable-await'){
-        if(op.length!==3||!validOwnedThenable(seed,ownedThenProperty))return null
+        if(op.length!==3||!validOwnedThenable(seed,ownedThenProperty,ownedNestedThenable))return null
         thenableCount++
         if(ownedThenableRejection(seed))rejections++
       }else{

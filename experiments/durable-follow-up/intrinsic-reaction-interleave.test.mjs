@@ -382,3 +382,50 @@ test('Promise resolution reads own then synchronously; throwing lookup and nonca
     }
   }finally{globalThis.fetch=saved}
 })
+
+test('nested owned resolution locks outer resolver, runs inner Get synchronously and queues a separate owned adoption',async()=>{
+  const base=new URL('./lexical-callable-fixtures/owned-nested-thenable/',import.meta.url), entry='./entry.mjs'
+  const port={exportRead:{module:entry,export:'latest',type:'number',cell:entry+':latest'}}
+  const compile=source=>lowerLinkedModuleEnvelope(compileStaticGraph(source,entry,{asyncDag:'owned-nested-thenable-dag'}))
+  class Endpoint extends RpcTarget {run(request,options){return runLinkedModuleDispatch(request,options)}}
+  const saved=globalThis.fetch
+  globalThis.fetch=(url,init)=>{
+    assert.equal(String(url),'https://fixture.invalid/owned-nested-thenable')
+    return newHttpBatchRpcResponse(new Request(url,init),new Endpoint())
+  }
+  try{
+    for(const [mode,value] of [['resolved',7],['innerreject',33],['getterthrow',34]]){
+      const source=Object.fromEntries(['entry','owner','sibling'].map(id=>['./'+id+'.mjs',readFileSync(new URL(mode+'/'+id+'.mjs',base),'utf8')]))
+      const envelope=compile(source),descriptor=describeLinkedModuleCapability(envelope)
+      assert.equal(descriptor.capability,'portable-linked-module-owned-thenable-dag/3')
+      const machine=createLinkedModuleStepper(envelope,port),steps=[]
+      for(let step;(step=machine.step());)steps.push(step)
+      const invocations=steps.filter(s=>s.job.kind==='resolve-owned-thenable')
+      assert.equal(invocations.length,mode==='getterthrow'?1:2)
+      const outer=invocations[0]
+      assert.deepEqual(outer.signals.map(s=>s.value.value),[5,10,9])
+      assert.ok(outer.transitions.some(row=>row[0]==='get-owned-nested-then'))
+      assert.equal(outer.after.cells.find(c=>c.id==='./owner.mjs:result').contents.kind,'uninitialized')
+      if(mode!=='getterthrow'){
+        assert.deepEqual(outer.after.queue.map(job=>job.kind),['then','resolve-owned-thenable'])
+        assert.equal(invocations[1].job.occurrence,2)
+        assert.deepEqual(invocations[1].signals.map(s=>s.value.value),[7])
+        assert.ok(!outer.transitions.some(row=>row[0]==='settle-owned-thenable'))
+      }
+      const result=machine.result()
+      const native=JSON.parse(execFileSync('node',['--max-old-space-size=32',fileURLToPath(new URL('native.mjs',base)),mode],
+        {timeout:2000,maxBuffer:8192,env:{PATH:process.env.PATH}}))
+      assert.deepEqual({trace:result.trace.map(([,v])=>v),...(result.output?{latest:result.output.value}:{reason:result.rejection})},native)
+      assert.equal(result.output?.value??result.rejection,value)
+      assert.equal(result.status,mode==='resolved'?'ok':'PromiseRejection')
+      if(mode!=='resolved')assert.equal(result.rejectionOrigin,'./owner.mjs')
+      assert.deepEqual(await RPC(http('https://fixture.invalid/owned-nested-thenable')).run({descriptor,envelope},port),result)
+      assert.deepEqual(replayLinkedModulePrefix(envelope,{format:linkedReplayWitnessFormat,envelope,
+        prefix:JSON.parse(JSON.stringify(steps))},port).result,result)
+      const forged=structuredClone(envelope)
+      const recipe=forged.modules.find(m=>m.url==='./owner.mjs').steps.find(op=>op[0]==='promise-owned-thenable-await')[2]
+      recipe[1].push(['resolve-nested',[11,[['resolve',11]]]])
+      assert.throws(()=>createLinkedModuleStepper(forged),/Invalid linked owned thenable binding/)
+    }
+  }finally{globalThis.fetch=saved}
+})

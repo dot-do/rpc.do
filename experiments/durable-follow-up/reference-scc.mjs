@@ -1,4 +1,4 @@
-import { validOwnedThenable, resolveOwnedThenable, invokeOwnedThenable } from './owned-thenable.mjs'
+import { validOwnedThenable, resolveOwnedThenable, invokeOwnedThenable, hasOwnedNestedResolution } from './owned-thenable.mjs'
 import { reduceSettledAggregate, reducePendingAggregate, pendingAggregateSpec, pendingGroupSites, settledAggregateMode } from './settled-aggregate.mjs'
 import { boundedPromiseInteger, isScalarReaction, isBoundedScalarChain, isAdoptingScalarChain, isScalarFinalizer, isTwoSettledScalarInputs, transitionIntrinsicPromiseJob } from './promise-reaction.mjs'
 
@@ -55,7 +55,7 @@ export function createSccTransitionStepper(entry, records, execute, splitReactio
         continue
       }
       if(Array.isArray(op)&&op[0]==='promise-owned-thenable-await'&&op.length===3&&execute&&splitReactions&&
-          !manualReplies&&validOwnedThenable(op[1],true)&&Number.isInteger(op[2])&&op[2]>=0&&op[2]<body.length){
+          !manualReplies&&validOwnedThenable(op[1],true,hasOwnedNestedResolution(op[1]))&&Number.isInteger(op[2])&&op[2]>=0&&op[2]<body.length){
         awaits++
         continue
       }
@@ -149,7 +149,7 @@ export function createSccTransitionStepper(entry, records, execute, splitReactio
         return
       } else if(op==='promise-owned-thenable-await'){
         transitions.push(['get-owned-then',m.id,m.pc-1])
-        const outcome=resolveOwnedThenable(value,n=>execute(m.id,null,n,'thenable-observe'),true)
+        const outcome=resolveOwnedThenable(value,n=>execute(m.id,null,n,'thenable-observe'),true,hasOwnedNestedResolution(value))
         if(outcome.kind==='invoke'){
           m.ownedThenReference=outcome.reference
           jobs.push([m,true,'resolve-owned-thenable',undefined,undefined,scalar])
@@ -280,7 +280,7 @@ export function createSccTransitionStepper(entry, records, execute, splitReactio
     ...(['aggregate-input', 'pending-input-reaction'].includes(kind) ? { inputIndex: increment } :
       (kind === 'resume' || kind === 'resolve-owned-thenable') && increment !== undefined ? { bindingInstruction: increment } :
       increment !== undefined ? { increment: structuredClone(increment) } : {}),
-    ...(kind === 'pending-input-reaction' ? { occurrence } : {}),
+    ...(kind === 'pending-input-reaction' || kind==='resolve-owned-thenable'&&occurrence!==undefined ? { occurrence } : {}),
     ...(handlers ? { handlers: structuredClone(handlers) } : {}),
     ...(chain ? { stage: stage + 1 } : {}),
     ...(binding !== undefined ? { bindingInstruction: binding } : {}),
@@ -367,9 +367,22 @@ export function createSccTransitionStepper(entry, records, execute, splitReactio
         const reference=m.ownedThenReference
         if(!reference)throw Error('Owned thenable job lost its reference')
         delete m.ownedThenReference
-        const outcome=invokeOwnedThenable(reference,value=>execute(m.id,null,value,'thenable-observe'))
-        transitions.push(['settle-owned-thenable',m.id,outcome.fulfilled,outcome.scalar])
-        jobs.push([m,outcome.fulfilled,'resume',++m.occurrences,outcome.scalar,increment])
+        const observe=value=>execute(m.id,null,value,'thenable-observe')
+        const outcome=invokeOwnedThenable(reference,observe,job.occurrence===2?undefined:plan=>{
+          transitions.push(['get-owned-nested-then',m.id])
+          const inner=resolveOwnedThenable(plan,observe,true)
+          if(inner.kind==='invoke'){
+            m.ownedThenReference=inner.reference
+            jobs.push([m,true,'resolve-owned-thenable',2,undefined,increment])
+            return {kind:'adopting'}
+          }
+          if(inner.kind!=='reject')throw Error('Nested resolver requires callable then or abrupt Get')
+          return {fulfilled:false,scalar:inner.scalar}
+        })
+        if(outcome.kind!=='adopting'){
+          transitions.push(['settle-owned-thenable',m.id,outcome.fulfilled,outcome.scalar])
+          jobs.push([m,outcome.fulfilled,'resume',++m.occurrences,outcome.scalar,increment])
+        }
       } else if (job.kind === 'finally') {
         const [action, value] = increment
         if (action === 'throw') downstream(false, value)

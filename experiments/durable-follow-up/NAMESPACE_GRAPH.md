@@ -1490,3 +1490,16 @@ receiver remains machine-local until that scalar projection at resume;
 neither it nor the callable/resolvers are wire-visible. The old own-data
 method reader and its step history are unchanged. No general lookup,
 prototype mutation, getter body, host object, or object export is admitted.
+
+`asyncDag: 'owned-nested-thenable-dag'` admits one level of owned thenable
+adoption in the same resolution engine. The initial method's first
+resolver invocation takes the latch, then performs the inner Get("then")
+synchronously inside the callback. If callable, the saved inner method
+queues a new internal job at the FIFO tail. The outer callback may
+continue observing values, but its late reject or throw cannot settle
+the owner. A throwing inner Get rejects without enqueueing a call; an
+inner callback may resolve or reject the original awaiting module.
+Neither private receiver nor resolver crosses the wire. Scope is a
+fresh inline acyclic literal, one nesting edge, an inner scalar
+completion or numeric throw, and no generalized Promise adoption,
+self-resolution, escaping callbacks, or host thenables.
