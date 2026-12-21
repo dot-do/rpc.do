@@ -290,3 +290,31 @@ test('frozen computed accessor retains receiver across awaited compound write',a
  assert.throws(()=>finishFrozenAccessor(plan,{...pre,captured:6},{id:0,value:8}),/Outside/)
  assert.throws(()=>finishFrozenAccessor(plan,{...pre,reference:{receiver:1,key:'q'}},{id:0,value:8}),/Outside/)
 })
+
+test('nonconfigurable data redefinition uses SameValue and can lock but cannot unlock',async()=>{
+ const {lowerRedefinition,runRedefinition}=await import('./portable-accessor.mjs')
+ const source=(first,next,writable)=>`export function run(){
+   const o={};
+   Object.defineProperty(o,'p',{value:${first},writable:${writable},configurable:false});
+   let threw=false;
+   try{Object.defineProperty(o,'p',{value:${next}});}catch(error){threw=error instanceof TypeError;}
+   const locked=Reflect.defineProperty(o,'p',{writable:false});
+   const unlocked=Reflect.defineProperty(o,'p',{writable:true});
+   const d=Object.getOwnPropertyDescriptor(o,'p');
+   return [threw,locked,unlocked,Object.is(d.value,NaN),Object.is(d.value,-0),d.writable];
+ }`
+ for(const [first,next,a,b,writable] of [['NaN','NaN',NaN,NaN,false],['0','-0',0,-0,false],
+  ['-0','0',-0,0,false],['0','-0',0,-0,true],['-0','-0',-0,-0,false]]){
+  const o={}
+  Object.defineProperty(o,'p',{value:a,writable,configurable:false})
+  let threw=false
+  try{Object.defineProperty(o,'p',{value:b})}catch(error){threw=error instanceof TypeError}
+  const locked=Reflect.defineProperty(o,'p',{writable:false})
+  const unlocked=Reflect.defineProperty(o,'p',{writable:true})
+  const d=Object.getOwnPropertyDescriptor(o,'p')
+  const artifact=JSON.parse(JSON.stringify(lowerRedefinition(source(first,next,writable))))
+  assert.deepEqual(runRedefinition(artifact),[threw,locked,unlocked,Object.is(d.value,NaN),Object.is(d.value,-0),d.writable])
+  assert.throws(()=>runRedefinition({...artifact,initial:NaN}),/Outside/)
+ }
+ assert.throws(()=>lowerRedefinition(source('undefined','-0',true)),/Outside/)
+})

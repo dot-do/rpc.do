@@ -280,6 +280,14 @@ function ownTransition(object,[op,key,value]){
     own.set(key,{...value})
     return normalCompletion
   }
+  if(op==='redefine'){
+    const d=own.get(key)
+    need(d?.kind==='data'&&!d.configurable)
+    if(!d.writable&&(value.writable===true||
+      Object.hasOwn(value,'value')&&!Object.is(value.value,d.value)))return false
+    own.set(key,{...d,...value})
+    return true
+  }
   if(op==='write')return writeOwn(object,key,value)
   if(op==='read'){
     const d=own.get(key)
@@ -517,4 +525,61 @@ export function finishFrozenAccessor(artifact,checkpoint,delivery){
     machine.write(state.reference,state.prior+event.value)
   }
   return {format:frozenFrame,plan:p,trace:state.trace,request:null,result:[...machine.result(),error]}
+}
+
+const redefineFormat='portable-own-same-value/1'
+const redefineGrammar=parse(`export function run(){
+  const o={};
+  Object.defineProperty(o,'p',{value:0,writable:false,configurable:false});
+  let threw=false;
+  try{Object.defineProperty(o,'p',{value:0});}catch(error){threw=error instanceof TypeError;}
+  const locked=Reflect.defineProperty(o,'p',{writable:false});
+  const unlocked=Reflect.defineProperty(o,'p',{writable:true});
+  const d=Object.getOwnPropertyDescriptor(o,'p');
+  return [threw,locked,unlocked,Object.is(d.value,NaN),Object.is(d.value,-0),d.writable];
+}`)
+
+export function lowerRedefinition(source){
+  need(typeof source==='string'&&source.length<=900)
+  const file=parse(source),values=[]
+  let writable
+  function compare(want,got){
+    const key=want.parent&&ts.isPropertyAssignment(want.parent)?want.parent.name.getText(redefineGrammar):null
+    if(ts.isNumericLiteral(want)&&key==='value'){
+      const spelling=got.getText(file)
+      need(['NaN','0','-0'].includes(spelling))
+      values.push(spelling)
+      return
+    }
+    if(want.kind===ts.SyntaxKind.FalseKeyword&&key==='writable'&&want.parent.parent.properties.length===3){
+      need([ts.SyntaxKind.TrueKeyword,ts.SyntaxKind.FalseKeyword].includes(got.kind))
+      writable=got.kind===ts.SyntaxKind.TrueKeyword
+      return
+    }
+    need(want.kind===got.kind)
+    if(ts.isIdentifier(want)||ts.isStringLiteral(want)||ts.isNumericLiteral(want))need(want.text===got.text)
+    const a=want.getChildren(redefineGrammar),b=got.getChildren(file)
+    need(a.length===b.length)
+    for(let i=0;i<a.length;i++)compare(a[i],b[i])
+  }
+  compare(redefineGrammar,file)
+  return Object.freeze({format:redefineFormat,initial:values[0],next:values[1],writable})
+}
+
+export function runRedefinition(artifact){
+  const p=copy(artifact)
+  need(exact(p,'format,initial,next,writable')&&p.format===redefineFormat&&typeof p.writable==='boolean'&&
+    [p.initial,p.next].every(x=>['NaN','0','-0'].includes(x)))
+  const decode=x=>x==='NaN'?NaN:x==='-0'?-0:0
+  const step=ownMachine()
+  step('define','p',{kind:'data',value:decode(p.initial),writable:p.writable,configurable:false,enumerable:false})
+  // DefinePropertyOrThrow and Reflect.defineProperty consume the same
+  // success Boolean; their source-visible completion policies differ.
+  const redefine=step('redefine','p',{value:decode(p.next)})
+  const completion=redefine?normalCompletion:strictTypeError
+  const locked=step('redefine','p',{writable:false})
+  const unlocked=step('redefine','p',{writable:true})
+  const descriptor=step('inspect','p')
+  return [caughtTypeError(completion),locked,unlocked,Object.is(descriptor.value,NaN),
+    Object.is(descriptor.value,-0),descriptor.writable]
 }
