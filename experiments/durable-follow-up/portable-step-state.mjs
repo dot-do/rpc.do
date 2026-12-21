@@ -52,6 +52,8 @@ function admit(plan) {
     let depth = 0
     const joinDepth = new Map()
     const depths = new Map()
+    let optionalEnd = 0
+    const optionalRegions = rows.flatMap((row,index) => row?.[0] === 'optionalComputedStart' ? [[index,row[2]]] : [])
     if (admitLoops(rows, need)) { need(!helper); loops = true }
     const prefix = helper ? helperDefaultPrefix(rows, parameterCount, need).pc : 0
     for (const [index, row] of rows.entries()) {
@@ -62,6 +64,24 @@ function admit(plan) {
       if (op === 'push' || op === 'await' || op === 'awaitBoolean' || op === 'awaitScalar') {
         need(row.length === 2 && (op === 'push' ? integer(arg) || typeof arg === 'boolean' : validLabel(arg)))
         depth++
+        continue
+      }
+      if (op === 'optionalComputedStart') {
+        optionalOps=true
+        need(optionalEnd === 0 && !helper && row.length === 3 && Array.isArray(arg) && arg.length === 2 &&
+          (arg[0] === 'heap' ? heap && heap !== 3 && binding(arg[1]) :
+            ['null','cell'].includes(arg[0]) && arg[1] === null) &&
+          Number.isInteger(row[2]) && row[2] > index+2 && row[2] < rows.length &&
+          rows[row[2]-1]?.[0] === 'optionalComputedSelect' &&
+          (!joinDepth.has(row[2]) || joinDepth.get(row[2]) === depth+1))
+        joinDepth.set(row[2],depth+1)
+        optionalEnd=row[2]-1
+        continue
+      }
+      if (op === 'optionalComputedSelect') {
+        need(optionalEnd === index && depth >= 1 && row.length === 2 && Array.isArray(arg) && arg.length === 2 &&
+          Array.from(arg).every(field))
+        optionalEnd=0
         continue
       }
       if (op === 'optionalOwn' || op === 'optionalIsUndefined') {
@@ -183,6 +203,7 @@ function admit(plan) {
         continue
       }
       if (shortCircuit.has(op)) {
+        need(optionalRegions.every(([start,end]) => (index > start && index < end) === (arg > start && arg < end)))
         need(row.length === 2 && depth >= 1 && Number.isInteger(arg) && arg > index + 1 && arg < rows.length &&
           (!joinDepth.has(arg) || joinDepth.get(arg) === depth))
         joinDepth.set(arg, depth)
@@ -218,7 +239,7 @@ function admit(plan) {
         depth--
       }
     }
-    need(depth === 0 && (['return', 'throw'].includes(rows.at(-1)[0]) ||
+    need(optionalEnd === 0 && depth === 0 && (['return', 'throw'].includes(rows.at(-1)[0]) ||
       cleanup && ['drop', 'observe'].includes(rows.at(-1)[0])))
   }
   block(plan.instructions, false)
@@ -444,7 +465,20 @@ function advance(plan, state, reply) {
       for(let i=0;i<depth;i++) id = state.heap.objects[id].reference.target
       return id
     }
-    if (op === 'optionalOwn') {
+    if (op === 'optionalComputedStart') {
+      if (arg[0] === 'heap') state.frame.optionalTarget=objectId(arg[1])
+      else {
+        need(arg[0] === 'null' || state.cells.entry === null)
+        operands.push(undefinedScalar)
+        state.frame.pc=rows[pc][2]-1
+      }
+    } else if (op === 'optionalComputedSelect') {
+      const object=state.heap.objects[state.frame.optionalTarget]
+      const key=arg[operands.pop() ? 0 : 1]
+      need(object && object.reference?.field !== key)
+      delete state.frame.optionalTarget
+      operands.push(object.field === key && object.present !== false ? object.value : undefinedScalar)
+    } else if (op === 'optionalOwn') {
       const [receiver,ref,key] = arg
       if (receiver === 'heap') {
         const object=state.heap.objects[objectId(ref)]

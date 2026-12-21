@@ -143,6 +143,7 @@ export function lowerPause(source, { functionPort = false, sync = false, settled
     const offset = instructions.length
     for (const row of fragment) {
       const [op, target] = row
+      if (op === 'optionalComputedStart') { instructions.push([op,target,offset+row[2]]); continue }
       instructions.push(shortCircuit.has(op) || op === 'ifFalse' || op === 'jump'
         ? [op, offset + target] : row)
     }
@@ -271,6 +272,13 @@ export function lowerPause(source, { functionPort = false, sync = false, settled
     } else instructions.push(['heapComputedKey',literal(key)])
   }
 
+  let optionalComputing = false
+  function optionalReceiver(expression) {
+    const ref = heapReference(expression)
+    return ref !== null ? ['heap',ref] : expression.kind === ts.SyntaxKind.NullKeyword ? ['null',null] :
+      ts.isIdentifier(expression) && expression.text === cellName && !loweringHelper ? ['cell',null] : null
+  }
+
   function emit(instructions, n, depth) {
     need(n && depth <= 16 && instructions.length < 40)
     if (ts.isParenthesizedExpression(n)) return emit(instructions, n.expression, depth + 1)
@@ -290,12 +298,24 @@ export function lowerPause(source, { functionPort = false, sync = false, settled
       }
       need(ref !== null)
       instructions.push(['heapDelete',ref])
+    } else if (settledAwait && ts.isElementAccessExpression(n) && n.questionDotToken) {
+      need(!optionalComputing && !heapArrayLength && !loweringHelper)
+      let key = n.argumentExpression
+      while (ts.isParenthesizedExpression(key)) key=key.expression
+      const receiver = optionalReceiver(n.expression)
+      need(receiver && ts.isConditionalExpression(key) && [key.whenTrue,key.whenFalse].every((arm) =>
+        ts.isStringLiteral(arm) && isOwnHeapField(arm.text) && arm.text !== heapLink))
+      const open = ['optionalComputedStart',receiver,-1]
+      instructions.push(open)
+      optionalComputing=true
+      emit(instructions,key.condition,depth+1)
+      optionalComputing=false
+      instructions.push(['optionalComputedSelect',[key.whenTrue.text,key.whenFalse.text]])
+      open[2]=instructions.length
     } else if (settledAwait && ts.isPropertyAccessExpression(n) && n.questionDotToken) {
       const name = n.name.text
       need(isOwnHeapField(name) && name !== heapLink && !heapArrayLength)
-      const ref = heapReference(n.expression)
-      const receiver = ref !== null ? ['heap',ref] : n.expression.kind === ts.SyntaxKind.NullKeyword ? ['null',null] :
-        ts.isIdentifier(n.expression) && n.expression.text === cellName && !loweringHelper ? ['cell',null] : null
+      const receiver = optionalReceiver(n.expression)
       need(receiver)
       instructions.push(['optionalOwn',[...receiver,name]])
     } else if (heapArrayElement(n)) {
@@ -820,7 +840,7 @@ function validatePlan(plan, functionPort = false, settledAwait = false) {
     }
     for (const [i, row] of rows.entries()) {
       if (i < prefix) continue
-      need(depths.has(i) && Array.isArray(row) && (row.length === 1 || row.length === 2 || row.length === 3 && ['loopFalse', 'loopBreak', 'loopContinue', 'callHelper', 'awaitThenSettled', 'awaitSettledChain', 'awaitAllIndex', 'awaitAllRequests','awaitAllSettledRequests'].includes(row[0]) || row[0] === 'loopProtect' && (row.length === 4 || row.length === 5) || row[0] === 'callHelper' && (row.length === 4 || row.length === 5) || ['awaitThenSettled','awaitAllSettledField'].includes(row[0]) && row.length === 4))
+      need(depths.has(i) && Array.isArray(row) && (row.length === 1 || row.length === 2 || row.length === 3 && ['loopFalse', 'loopBreak', 'loopContinue', 'callHelper', 'awaitThenSettled', 'awaitSettledChain', 'awaitAllIndex', 'awaitAllRequests','awaitAllSettledRequests','optionalComputedStart'].includes(row[0]) || row[0] === 'loopProtect' && (row.length === 4 || row.length === 5) || row[0] === 'callHelper' && (row.length === 4 || row.length === 5) || ['awaitThenSettled','awaitAllSettledField'].includes(row[0]) && row.length === 4))
       const depth = depths.get(i)
       const [op, arg] = row
       const next = (d) => edge(i + 1, d)
@@ -871,6 +891,14 @@ function validatePlan(plan, functionPort = false, settledAwait = false) {
         next(depth + 1)
       } else if (op === 'setCell') {
         need(row.length === 1 && (functionPort || plan.initial !== null) && depth >= 1)
+        next(depth)
+      } else if (op === 'optionalComputedStart') {
+        need(functionPort && settledAwait && row.length === 3 && Number.isInteger(row[2]) &&
+          row[2] > i+2 && row[2] < rows.length && rows[row[2]-1][0] === 'optionalComputedSelect')
+        edge(row[2],depth+1)
+        next(depth)
+      } else if (op === 'optionalComputedSelect') {
+        need(functionPort && settledAwait && row.length === 2 && depth >= 1)
         next(depth)
       } else if (op === 'optionalOwn' || op === 'optionalIsUndefined') {
         need(functionPort && settledAwait && (op === 'optionalOwn' ? row.length === 2 : row.length === 1 && depth >= 1))

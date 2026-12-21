@@ -2490,3 +2490,41 @@ test('optional own access distinguishes modeled undefined from defined null on r
   for(const bad of ["a?.[await pause('dynamic')]",'a?.constructor','a?.score.deep'])
     assert.throws(()=>lowerPause(source.replace('a?.missing ??',bad+' ??'),options),/Outside/)
 })
+
+test('computed optional key awaits only for a present modeled receiver', async () => {
+  const {startSteppedPauseFunction,resumeSteppedPauseFunction}=await import('./portable-step-state.mjs')
+  const options={functionPort:true,settledAwait:true}
+  for(const present of [false,true]){
+    const source="export async function run(cell){try{const a={score:cell},b=a; return "+
+      (present?'b':'null')+"?.[(cell = cell + await pause('key')) < 10 ? 'score' : 'missing'] ?? 99;}finally{observe(cell);}}"
+    const plan=clone(lowerPause(source,options))
+    const tape=[],labels=[]
+    const pause=async label=>{labels.push(label);return 3}
+    const observe=v=>tape.push(v)
+    const native=async(cell)=>{
+      try{const a={score:cell},b=present?a:null
+        return b?.[(cell=cell+await pause('key'))<10?'score':'missing']??99}
+      finally{observe(cell)}
+    }
+    const value=await native(4)
+    let edge=startSteppedPauseFunction(plan,4)
+    if(present){
+      assert.deepEqual([edge.label],labels)
+      assert.equal(edge.checkpoint.frame.optionalTarget,0)
+      assert.deepEqual(edge.checkpoint.frame.operands,[4])
+      const bad=clone(edge.checkpoint);bad.frame.optionalTarget=1
+      const reply={kind:'resolve',step:edge.step,value:3}
+      assert.throws(()=>resumeSteppedPauseFunction(plan,bad,reply),/Outside/)
+      edge=resumeSteppedPauseFunction(plan,clone(edge.checkpoint),reply)
+    } else {
+      assert.deepEqual(labels,[])
+      const initial=startExplicitState(plan,4)
+      const forged=clone(initial);forged.replies=[{step:1,kind:'resolve',value:3}]
+      assert.throws(()=>stepExplicitState(plan,forged),/Outside/)
+      const changed=clone(plan)
+      changed.instructions.find(([op])=>op==='optionalComputedStart')[2]--
+      assert.throws(()=>startSteppedPauseFunction(changed,4),/Outside/)
+    }
+    assert.deepEqual(edge,{result:{kind:'return',value},observations:tape})
+  }
+})

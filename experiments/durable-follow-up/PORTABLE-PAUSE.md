@@ -684,5 +684,9 @@ null receivers produce an internal serializable undefined marker;
 an existing null field stays null. Strict comparison to undefined
 and coalescing can observe that difference, and replay rejects
 substitution. The marker cannot become an external result or a
-general cell/heap value. Computed optional keys, chained accesses,
-prototype lookup, accessors, and loop combinations are unsupported.
+general cell/heap value. One computed optional form selects between
+two static own names with an ordinary scalar condition. The receiver
+is captured before evaluating the condition, which can suspend. A
+null receiver bypasses that entire key region and its fixture request.
+Nested computed keys, longer chains, prototype lookup, accessors,
+and loop combinations remain unsupported.
