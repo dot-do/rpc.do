@@ -167,3 +167,87 @@ export function runDataView(artifact){
   const readFailed=read(p.checkedRead).kind==='throw',writeFailed=write(p.checkedWrite).kind==='throw'
   return {bytes,result:[first,second,...p.reads.map(key=>get(whole,key)),readFailed,writeFailed,view.offset,view.length]}
 }
+
+const resizableFormat='portable-resizable-view/1'
+const resizableGrammar=parse(`export function run(){
+  const buffer=new ArrayBuffer(0,{maxByteLength:0});
+  const whole=new Uint8Array(buffer),fixed=new Uint8Array(buffer,0,0),tracking=new Uint8Array(buffer,0);
+  whole[0]=0;whole[0]=0;
+  const before=[fixed.length,fixed.byteOffset,fixed[0],tracking.length,tracking[0]];
+  buffer.resize(0);
+  const shrunk=[fixed.length,fixed.byteOffset,fixed[0],tracking.length,tracking[0]];
+  fixed[0]=0;tracking[0]=0;
+  buffer.resize(0);
+  return [before,shrunk,[fixed.length,fixed.byteOffset,fixed[0],fixed[0],tracking.length,tracking[0],tracking[0]]];
+}`)
+
+export function lowerResizableView(source){
+  need(typeof source==='string'&&source.length<=1100)
+  const file=parse(source),numbers=[]
+  function compare(want,got){
+    if(ts.isNumericLiteral(want)){
+      const token=got.getText(file)
+      need(/^-?(0|[1-9][0-9]{0,3})$/.test(token)&&token!=='-0')
+      numbers.push(Number(token))
+      return
+    }
+    need(want.kind===got.kind)
+    if(ts.isIdentifier(want))need(want.text===got.text)
+    const a=want.getChildren(resizableGrammar),b=got.getChildren(file)
+    need(a.length===b.length)
+    for(let i=0;i<a.length;i++)compare(a[i],b[i])
+  }
+  compare(resizableGrammar,file)
+  const [length,max,offset,size,tracking,a,av,b,bv,f0,t0,shrink,f1,t1,x,xv,y,yv,grow,f2,f3,t2,t3]=numbers
+  return admitResizable({format:resizableFormat,length,max,offset,size,tracking,shrink,grow,
+    initialWrites:[[a,av],[b,bv]],middleWrites:[[x,xv],[y,yv]],reads:[[f0,t0],[f1,t1],[f2,f3,t2,t3]]})
+}
+
+function admitResizable(artifact){
+  need(artifact&&typeof artifact==='object'&&!types.isProxy(artifact)&&
+    [Object.prototype,null].includes(Object.getPrototypeOf(artifact)))
+  const [version,length,max,offset,size,tracking,shrink,grow,initialWrites,middleWrites,reads]=fields(artifact,
+    ['format','length','max','offset','size','tracking','shrink','grow','initialWrites','middleWrites','reads'])
+  need(version===resizableFormat&&[length,max,offset,size,tracking,shrink,grow].every(index)&&max<=32&&length<=max&&
+    offset+size<=length&&tracking<=length&&shrink<=length&&grow>=shrink&&grow<=max)
+  const writes=rows=>array(rows,2).map(row=>{
+    const [key,value]=array(row,2)
+    need(index(key)&&number(value))
+    return [key,value]
+  })
+  const samples=array(reads,3).map((row,i)=>{
+    const keys=array(row,i===2?4:2)
+    need(keys.every(index))
+    return keys
+  })
+  return {format:resizableFormat,length,max,offset,size,tracking,shrink,grow,initialWrites:writes(initialWrites),
+    middleWrites:writes(middleWrites),reads:samples}
+}
+
+export function runResizableView(artifact){
+  const p=admitResizable(artifact)
+  const {bytes,put,get}=backing(p)
+  const whole=()=>({offset:0,length:bytes.length})
+  const fixed=()=>p.offset+p.size<=bytes.length?{offset:p.offset,length:p.size}:{offset:0,length:0}
+  const tracking=()=>p.tracking<=bytes.length?{offset:p.tracking,length:bytes.length-p.tracking}:{offset:0,length:0}
+  function resize(size){
+    const old=bytes.length
+    bytes.length=size
+    if(size>old)bytes.fill(0,old)
+  }
+  function sample([f,t]){
+    const a=fixed(),b=tracking()
+    return [a.length,a.offset,get(a,f),b.length,get(b,t)]
+  }
+  for(const [key,value] of p.initialWrites)put(whole(),key,value)
+  const before=sample(p.reads[0])
+  resize(p.shrink)
+  const shrunk=sample(p.reads[1])
+  const [[fixedKey,fixedValue],[trackingKey,trackingValue]]=p.middleWrites
+  put(fixed(),fixedKey,fixedValue)
+  put(tracking(),trackingKey,trackingValue)
+  resize(p.grow)
+  const [f0,f1,t0,t1]=p.reads[2],a=fixed(),b=tracking()
+  const grown=[a.length,a.offset,get(a,f0),get(a,f1),b.length,get(b,t0),get(b,t1)]
+  return {bytes,result:[before,shrunk,grown]}
+}

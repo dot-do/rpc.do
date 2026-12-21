@@ -51,3 +51,33 @@ test('DataView byte order shares backing with Uint8Array and bounds failures are
  assert.throws(()=>lowerDataView(source.replace('true);','Boolean(1));')),/Outside/)
  assert.throws(()=>runDataView({...artifact,write:[0,10,1]}),/Outside/)
 })
+
+test('fixed and length-tracking views differ on shrink; regrowth never restores discarded bytes',async()=>{
+ const {lowerResizableView,runResizableView}=await import('./portable-byte-view.mjs')
+ const source=`export function run(){
+   const buffer=new ArrayBuffer(4,{maxByteLength:8});
+   const whole=new Uint8Array(buffer),fixed=new Uint8Array(buffer,1,3),tracking=new Uint8Array(buffer,1);
+   whole[1]=7;whole[3]=99;
+   const before=[fixed.length,fixed.byteOffset,fixed[0],tracking.length,tracking[0]];
+   buffer.resize(2);
+   const shrunk=[fixed.length,fixed.byteOffset,fixed[0],tracking.length,tracking[0]];
+   fixed[0]=9;tracking[0]=8;
+   buffer.resize(4);
+   return [before,shrunk,[fixed.length,fixed.byteOffset,fixed[0],fixed[2],tracking.length,tracking[0],tracking[2]]];
+ }`
+ const buffer=new ArrayBuffer(4,{maxByteLength:8})
+ const whole=new Uint8Array(buffer),fixed=new Uint8Array(buffer,1,3),tracking=new Uint8Array(buffer,1)
+ whole[1]=7;whole[3]=99
+ const before=[fixed.length,fixed.byteOffset,fixed[0],tracking.length,tracking[0]]
+ buffer.resize(2)
+ const shrunk=[fixed.length,fixed.byteOffset,fixed[0],tracking.length,tracking[0]]
+ fixed[0]=9;tracking[0]=8
+ buffer.resize(4)
+ const grown=[fixed.length,fixed.byteOffset,fixed[0],fixed[2],tracking.length,tracking[0],tracking[2]]
+ const plan=JSON.parse(JSON.stringify(lowerResizableView(source)))
+ const encode=arr=>arr.map(x=>x===undefined?{kind:'undefined'}:x)
+ assert.deepEqual(runResizableView(plan),{bytes:Array.from(whole),result:[encode(before),encode(shrunk),encode(grown)]})
+ assert.throws(()=>lowerResizableView(source.replace('resize(4)','resize(9)')),/Outside/)
+ assert.throws(()=>runResizableView({...plan,max:2}),/Outside/)
+ assert.throws(()=>lowerResizableView(source.replace('buffer.resize(2)','buffer.transfer(2)')),/Outside/)
+})
