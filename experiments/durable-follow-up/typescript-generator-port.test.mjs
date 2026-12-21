@@ -3171,3 +3171,55 @@ test('typed Object.entries and values snapshot keys but consult later own descri
     assert.throws(() => runObjectEnumeration(plan, 0), /Outside/)
   }, 'portable-accessor.mjs', ['portable-scalar-identity.mjs', 'portable-array-cursor.mjs'])
 })
+
+test('typed ordinary coercion observes hint order and rejects two nonprimitive results', async () => {
+  await withGenerator('64473a119b8204fa468c9af74fbf3fc7b59c9f19', ({
+    lowerOrdinaryCoercion, runOrdinaryCoercion,
+  }) => {
+    const typed = `
+      import type { Outcome } from "./types.js";
+      declare function observe(label: "valueOf" | "toString"): void;
+      export function run(stringHint: boolean, valueUseful: boolean, textUseful: boolean): Outcome {
+        const o = {
+          n: 4,
+          valueOf(): number | object { observe("valueOf"); return valueUseful ? this.n : {}; },
+          toString(): string | object { observe("toString"); return textUseful ? "12" : {}; }
+        };
+        try { return stringHint ? String(o) : Number(o); }
+        catch (error: unknown) { return error instanceof TypeError; }
+      }`
+    const emit = source => {
+      const { entry, javascript } = clone(emitTypeScriptModuleArtifact({
+        './state.ts': 'export {};', './types.ts': 'export type Outcome = number | string | boolean;',
+        './entry.ts': source,
+      }).moduleArtifact)
+      assert.deepEqual(Object.keys(javascript), ['./entry.js'])
+      assert.match(javascript[entry], /stringHint \? String\(o\) : Number\(o\)/)
+      assert.doesNotMatch(javascript[entry], /import|declare|Outcome|: unknown|: boolean/)
+      return javascript[entry]
+    }
+    const plan = clone(lowerOrdinaryCoercion(emit(typed)))
+    for (const stringHint of [false, true]) for (const valueUseful of [false, true]) for (const textUseful of [false, true]) {
+      const trace = []
+      const o = {
+        n: 4,
+        valueOf() { trace.push('valueOf'); return valueUseful ? this.n : {} },
+        toString() { trace.push('toString'); return textUseful ? '12' : {} },
+      }
+      let result
+      try { result = stringHint ? String(o) : Number(o) }
+      catch (error) { result = error instanceof TypeError }
+      const actual = runOrdinaryCoercion(plan, stringHint, valueUseful, textUseful)
+      assert.deepEqual(actual, { result, trace })
+      assert.deepEqual(trace, stringHint ? (textUseful ? ['toString'] : ['toString', 'valueOf'])
+        : (valueUseful ? ['valueOf'] : ['valueOf', 'toString']))
+      assert.equal(result, stringHint ? (textUseful ? '12' : valueUseful ? '4' : true)
+        : valueUseful ? 4 : textUseful ? 12 : true)
+    }
+    assert.throws(() => emit(typed.replace('valueOf(): number | object', 'valueOf(): number')),
+      error => error.phase === 'typecheck' && error.codes.includes(2322))
+    const outside = emit(typed.replace('valueUseful ? this.n : {}', 'valueUseful ? this.n + 1 : {}'))
+    assert.throws(() => lowerOrdinaryCoercion(outside), /Outside/)
+    assert.throws(() => runOrdinaryCoercion(plan, 'string', true, true), /Outside/)
+  }, 'portable-accessor.mjs', ['portable-scalar-identity.mjs', 'portable-array-cursor.mjs'])
+})
