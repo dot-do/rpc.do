@@ -13847,3 +13847,87 @@ test('lexical shadow restores the outer cell and rejects unsupported TDZ before 
     assert.deepEqual(published,['original','modified','local-set','local-call','expression-call'])
   }finally{globalThis.fetch=save}
 })
+
+test('caught TDZ preserves earlier effects and resumes with the outer binding over wire',async()=>{
+  const {execFileSync}=await import('node:child_process')
+  const {compileNamespaceSourceMapping:compile}=await load('caught-tdz-wire/linked-source-manifest.mjs')
+  const reader=await load('caught-tdz-wire/linked-module-envelope.mjs')
+  const entry='./entry.mjs',exportRead={module:entry,export:'latest',cell:entry+':latest',type:'number'}
+  const read=(prefix,fixture)=>Object.fromEntries(['entry','side'].map(name=>['./'+name+'.mjs',
+    readFileSync(resolve(root,prefix,'lexical-callable-fixtures',fixture,name+'.mjs'),'utf8')]))
+  const original=read('caught-tdz-wire','caught-tdz')
+  const modified={...original,[entry]:original[entry].replaceAll(/\bvalue\b/g,'held')}
+  const lanes=new Map([['original',compile(original,entry).envelope],['modified',compile(modified,entry).envelope]])
+  assert.notDeepEqual(lanes.get('original'),lanes.get('modified'))
+  const capability=reader.requiredLinkedEnvelopeCapability(lanes.get('original'))
+  assert.match(capability,/\+bounded-caught-tdz\+bounded-lexical-shadow\+/)
+  assert.equal(reader.requiredLinkedEnvelopeCapability(lanes.get('modified')),capability)
+  const forged=structuredClone(lanes.get('original'))
+  const body=forged.modules.find(({url})=>url===entry).steps.find(op=>op[1]===entry+':f')[2][1]
+  body[3][1][1][2][2][1][1]='absent'
+  assert.throws(()=>reader.createLinkedModuleStepper(forged,{exportRead}),/linked defining callable declaration/)
+  const tdzSource=readFileSync(resolve(root,'local-shadow-wire/lexical-callable-fixtures/local-shadow/tdz.mjs'),'utf8')
+  const {compileNamespaceSourceMapping:oldCompile}=await load('local-shadow-wire/linked-source-manifest.mjs')
+  assert.throws(()=>oldCompile({...original,[entry]:tdzSource},entry),/Shadowed local used before initialization/)
+  const legacy=new Map()
+  for(const [prefix,fixture] of [['local-shadow-wire','local-shadow'],['local-set-wire','local-set'],['expression-call-wire','expression-call']]){
+    const old=await load(prefix+'/linked-module-envelope.mjs')
+    const {compileNamespaceSourceMapping:oldCompile}=await load(prefix+'/linked-source-manifest.mjs')
+    const source=read(prefix,fixture),compiled=oldCompile(source,entry)
+    assert.equal(JSON.stringify(compile(source,entry)),JSON.stringify(compiled))
+    legacy.set(fixture,{artifact:compiled.envelope,capability:old.requiredLinkedEnvelopeCapability(compiled.envelope),
+      expected:old.runLinkedModuleEnvelope(compiled.envelope,{exportRead})})
+  }
+  const published=[]
+  class Endpoint extends RpcTarget{
+    run(owner,requested,artifact,...extra){
+      assert.equal(extra.length,0,'no caller callable or mode')
+      const lane=legacy.get(owner)??{artifact:lanes.get(owner),capability}
+      assert(lane.artifact&&requested===lane.capability,'wrong caught-tdz reader or owner')
+      assert.deepEqual(artifact,lane.artifact,'wrong registered caught-tdz artifact')
+      const machine=reader.createLinkedModuleStepper(lane.artifact,{exportRead}),ordered=[]
+      for(let step;(step=machine.step());)
+        for(const signal of step.signals)if(signal.kind==='bounded-ordinary-call')
+          ordered.push(signal.events.filter(([kind])=>kind==='argument'||kind.includes('reference-error')))
+      if(lanes.has(owner)){
+        const chosen=owner==='original'?'value':'held'
+        assert.deepEqual(ordered,[1,2,0].map(n=>[
+          ['argument',entry+':g',n+1],['throw-reference-error',entry+':f',chosen],
+          ['catch-reference-error',entry+':f'],['argument',entry+':h',n+6],
+        ]))
+      }
+      const output=machine.result()
+      published.push(owner)
+      return {trace:output.trace.map(([,value])=>value),latest:output.output.value}
+    }
+  }
+  const opts={timeout:2000,maxBuffer:8192,env:{PATH:process.env.PATH}},endpoint=new Endpoint()
+  const nativeRun=mode=>JSON.parse(execFileSync('node',['--max-old-space-size=32',
+    resolve(root,'caught-tdz-wire/lexical-callable-fixtures/caught-tdz/native.mjs'),mode],opts))
+  const native=nativeRun('ok')
+
+  const alternate=JSON.parse(execFileSync('node',['--max-old-space-size=32','-e',
+    'const trace=[9],observe=x=>trace.push(x),g=n=>{observe(n);return n+5},h=n=>{observe(n);return n+9},f=n=>{let held=g(n+1);try{let held=h(held+2)}catch(error){if(!(error instanceof ReferenceError))throw error;observe(70)}return h(held+0)};observe(f(1));observe(f(2));console.log(JSON.stringify({trace,latest:f(0)}))'],opts))
+  assert.equal(native.latest,alternate.latest)
+  assert.deepEqual(native,alternate)
+  const save=globalThis.fetch;let requests=0
+  globalThis.fetch=(url,init)=>{requests++;return newHttpBatchRpcResponse(new Request(url,init),endpoint)}
+  try{
+    const rpc=RPC(http('https://fixture.invalid/typed-caught-tdz'))
+    await assert.rejects(async()=>rpc.run('original',capability,forged),/wrong registered caught-tdz artifact/)
+    await assert.rejects(async()=>rpc.run('original',capability,lanes.get('modified')),/wrong registered caught-tdz artifact/)
+    await assert.rejects(async()=>rpc.run('original',legacy.get('expression-call').capability,lanes.get('original')),/wrong caught-tdz reader/)
+    await assert.rejects(async()=>rpc.run('original',capability,lanes.get('original'),{order:'reverse'}),/no caller callable or mode/)
+    assert.deepEqual(published,[])
+    const before=requests
+    const received=copy(await Promise.all([...lanes].map(([name,plan])=>rpc.run(name,capability,plan))
+      .concat([...legacy].map(([name,lane])=>rpc.run(name,lane.capability,lane.artifact)))))
+    assert.equal(requests-before,1)
+    assert.deepEqual(received,[native,alternate,...[...legacy.values()].map(({expected})=>({
+      trace:expected.trace.map(([,value])=>value),latest:expected.output.value,
+    }))])
+    assert.deepEqual(received[0].trace,[9,2,70,7,16,3,70,8,17,1,70,6])
+    assert.deepEqual(received[1].trace,[9,2,70,7,16,3,70,8,17,1,70,6])
+    assert.deepEqual(published,['original','modified','local-shadow','local-set','expression-call'])
+  }finally{globalThis.fetch=save}
+})

@@ -1771,3 +1771,13 @@ registered wire runs. Native self-reference throws ReferenceError after
 earlier effects; the bounded compiler instead rejects it before any
 execution. A malformed attempt on the wire publishes nothing. Earlier
 call and mutation readers coexist and retain exact artifacts.
+
+### Caught lexical TDZ
+
+Pin `619bd35cb147caf984c1d41422af900a078049c3`. The opt-in profile
+retains earlier observations, raises a modeled ReferenceError before
+starting the failing argument's callee, enters catch, then uses the
+unchanged outer binding. Ground outputs agree with separately authored
+native controls; malformed binding references remain admission errors,
+not language exceptions. The older profile continues to reject its
+uncaught TDZ at compile time. Older success artifacts coexist unchanged.

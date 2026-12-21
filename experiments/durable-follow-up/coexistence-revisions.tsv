@@ -1770,3 +1770,17 @@ rpc	18dfc2a105f9f0515d733d5db090f0de2a5a7424	experiments/durable-follow-up/lexic
 rpc	18dfc2a105f9f0515d733d5db090f0de2a5a7424	experiments/durable-follow-up/lexical-callable-fixtures/local-shadow/side.mjs	local-shadow-wire/lexical-callable-fixtures/local-shadow/side.mjs
 rpc	18dfc2a105f9f0515d733d5db090f0de2a5a7424	experiments/durable-follow-up/lexical-callable-fixtures/local-shadow/native.mjs	local-shadow-wire/lexical-callable-fixtures/local-shadow/native.mjs
 rpc	18dfc2a105f9f0515d733d5db090f0de2a5a7424	experiments/durable-follow-up/lexical-callable-fixtures/local-shadow/tdz.mjs	local-shadow-wire/lexical-callable-fixtures/local-shadow/tdz.mjs
+rpc	619bd35cb147caf984c1d41422af900a078049c3	experiments/durable-follow-up/import-meta.mjs	caught-tdz-wire/import-meta.mjs
+rpc	619bd35cb147caf984c1d41422af900a078049c3	experiments/durable-follow-up/json-import.mjs	caught-tdz-wire/json-import.mjs
+rpc	619bd35cb147caf984c1d41422af900a078049c3	experiments/durable-follow-up/static-esm-graph.mjs	caught-tdz-wire/static-esm-graph.mjs
+rpc	619bd35cb147caf984c1d41422af900a078049c3	experiments/durable-follow-up/linked-module-envelope.mjs	caught-tdz-wire/linked-module-envelope.mjs
+rpc	619bd35cb147caf984c1d41422af900a078049c3	experiments/durable-follow-up/linked-source-manifest.mjs	caught-tdz-wire/linked-source-manifest.mjs
+rpc	619bd35cb147caf984c1d41422af900a078049c3	experiments/durable-follow-up/module-scalar.mjs	caught-tdz-wire/module-scalar.mjs
+rpc	619bd35cb147caf984c1d41422af900a078049c3	experiments/durable-follow-up/promise-reaction.mjs	caught-tdz-wire/promise-reaction.mjs
+rpc	619bd35cb147caf984c1d41422af900a078049c3	experiments/durable-follow-up/settled-aggregate.mjs	caught-tdz-wire/settled-aggregate.mjs
+rpc	619bd35cb147caf984c1d41422af900a078049c3	experiments/durable-follow-up/reference-scc.mjs	caught-tdz-wire/reference-scc.mjs
+rpc	619bd35cb147caf984c1d41422af900a078049c3	experiments/durable-follow-up/closure-transition.mjs	caught-tdz-wire/closure-transition.mjs
+rpc	619bd35cb147caf984c1d41422af900a078049c3	experiments/durable-follow-up/bounded-recursion.mjs	caught-tdz-wire/bounded-recursion.mjs
+rpc	619bd35cb147caf984c1d41422af900a078049c3	experiments/durable-follow-up/lexical-callable-fixtures/caught-tdz/entry.mjs	caught-tdz-wire/lexical-callable-fixtures/caught-tdz/entry.mjs
+rpc	619bd35cb147caf984c1d41422af900a078049c3	experiments/durable-follow-up/lexical-callable-fixtures/caught-tdz/side.mjs	caught-tdz-wire/lexical-callable-fixtures/caught-tdz/side.mjs
+rpc	619bd35cb147caf984c1d41422af900a078049c3	experiments/durable-follow-up/lexical-callable-fixtures/caught-tdz/native.mjs	caught-tdz-wire/lexical-callable-fixtures/caught-tdz/native.mjs
