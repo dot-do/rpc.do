@@ -2290,3 +2290,7 @@ Exact `e7bee8a1eb0c7569e9d9dafb17f46c1939e51fea` and checked emit `99b10e2e80ffb
 ### Nested function declaration hoisting
 
 Exact `47a12895721e25e8e5e663cc1e4aab5e99a48d42` keeps a private helper callable before its declaration statement, capturing the already initialized argument. The lexical sibling throws before entering the helper and does not publish. Native trace, local Cap’n Web results, internal events and replay match. Only scalar values cross the wire. The earlier module-level hoisted declaration and local `var` initialization artifacts remain exact and run in the same mixed batch.
+
+### Hoisted helper reads a live outer cell
+
+Exact `46a1863e94d880d5979a834e0c9fc443ff6b6623` proves the private helper observes the same live cell before and after the outer write, for both admitted argument cases. The native observable trace and output match local Cap’n Web; model call/write events and replay agree separately. No helper or cell handle escapes. The earlier nested declaration/lexical TDZ and module-level default-declaration plans remain exact in the mixed batch.
