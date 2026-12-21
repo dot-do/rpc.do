@@ -477,3 +477,9 @@ reactions retain input order; the first queued rejection wins. On
 fulfillment, the literal projection exposes only the indexed scalar,
 not the internal aggregate array. No live promises, generic iterables,
 pending inputs, array identity, or escaped array are modeled.
+
+The same fixed settled-input lowering supports `await Promise.race`.
+Its first queued input records the winner immediately; the owned
+loser job still drains but cannot resettle it. With both inputs already
+settled, both jobs were enqueued before await resumes. This is not a
+race over delays, external pauses, arbitrary iterables, or live promises.

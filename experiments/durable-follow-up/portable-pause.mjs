@@ -5,7 +5,7 @@ import { lowerEagerTerm } from './portable-eager-lowering.mjs'
 import { isEagerOperator, applyEagerOperator } from './portable-operators.mjs'
 import { completion, handlerAccepts, afterCleanup } from './portable-completion.mjs'
 import { observeScalar, finishFunction } from './portable-function-port.mjs'
-import { admitAllIndex, admitSettledAwait, isSettledAwait, settledChainLimit } from './portable-promise-reaction.mjs'
+import { admitAggregate, admitSettledAwait, isSettledAwait, settledChainLimit } from './portable-promise-reaction.mjs'
 
 export const pauseFormat = 'portable-await-fixture/4'
 export const pauseFunctionFormat = 'portable-await-function/1'
@@ -173,6 +173,26 @@ export function lowerPause(source, { functionPort = false, sync = false, settled
     return result
   }
 
+  const settledIntrinsic = (node, names) => ts.isCallExpression(node) && !node.questionDotToken && !node.typeArguments &&
+    ts.isPropertyAccessExpression(node.expression) && !node.expression.questionDotToken &&
+    ts.isIdentifier(node.expression.expression) && node.expression.expression.text === 'Promise' &&
+    names.includes(node.expression.name.text) && node.arguments.length === 1
+
+  function emitAggregate(instructions, call, depth, index = null) {
+    const [array] = call.arguments
+    need(ts.isArrayLiteralExpression(array) && array.elements.length === 2)
+    const kinds = []
+    for (const input of array.elements) {
+      need(settledIntrinsic(input, ['resolve','reject']))
+      const start = instructions.length
+      emit(instructions, input.arguments[0], depth + 1)
+      need(!instructions.slice(start).some(([op]) => op === 'await' || op === 'callHelper' ||
+        op === 'awaitAllIndex' || op === 'awaitRace' || isSettledAwait(op)))
+      kinds.push(input.expression.name.text)
+    }
+    instructions.push(index === null ? ['awaitRace', kinds] : ['awaitAllIndex', kinds, index])
+  }
+
   function emit(instructions, n, depth) {
     need(n && depth <= 16 && instructions.length < 40)
     if (ts.isParenthesizedExpression(n)) return emit(instructions, n.expression, depth + 1)
@@ -184,24 +204,9 @@ export function lowerPause(source, { functionPort = false, sync = false, settled
     } else if (settledAwait && ts.isElementAccessExpression(n) &&
         ts.isParenthesizedExpression(n.expression) && ts.isAwaitExpression(n.expression.expression)) {
       const call = n.expression.expression.expression
-      const intrinsic = (node, names) => ts.isCallExpression(node) && !node.questionDotToken && !node.typeArguments &&
-        ts.isPropertyAccessExpression(node.expression) && !node.expression.questionDotToken &&
-        ts.isIdentifier(node.expression.expression) && node.expression.expression.text === 'Promise' &&
-        names.includes(node.expression.name.text) && node.arguments.length === 1
       need(!n.questionDotToken && ts.isNumericLiteral(n.argumentExpression) && /^[01]$/.test(n.argumentExpression.getText()) &&
-        intrinsic(call, ['all']))
-      const [array] = call.arguments
-      need(ts.isArrayLiteralExpression(array) && array.elements.length === 2)
-      const kinds = []
-      for (const input of array.elements) {
-        need(intrinsic(input, ['resolve','reject']))
-        const start = instructions.length
-        emit(instructions, input.arguments[0], depth + 1)
-        need(!instructions.slice(start).some(([op]) => op === 'await' || op === 'callHelper' ||
-          op === 'awaitAllIndex' || isSettledAwait(op)))
-        kinds.push(input.expression.name.text)
-      }
-      instructions.push(['awaitAllIndex', kinds, Number(n.argumentExpression.text)])
+        settledIntrinsic(call, ['all']))
+      emitAggregate(instructions, call, depth, Number(n.argumentExpression.text))
     } else if (ts.isPropertyAccessExpression(n) && isRestName(n.expression)) {
       need(!n.questionDotToken && n.name.text === 'length')
       instructions.push(['getRestLength'])
@@ -290,6 +295,10 @@ export function lowerPause(source, { functionPort = false, sync = false, settled
           instructions.push(['callHelper', arity, supplied, rest.length, ...(undefinedMask ? [undefinedMask] : [])])
         } else instructions.push(arity === 0 ? ['callHelper'] :
           supplied === full ? ['callHelper', arity] : ['callHelper', arity, supplied])
+        return
+      }
+      if (settledAwait && settledIntrinsic(call, ['race'])) {
+        emitAggregate(instructions, call, depth)
         return
       }
       if (settledAwait && ts.isCallExpression(call) && !call.questionDotToken && !call.typeArguments) {
@@ -582,9 +591,9 @@ function validatePlan(plan, functionPort = false, settledAwait = false) {
       } else if (op === 'setCell') {
         need(row.length === 1 && (functionPort || plan.initial !== null) && depth >= 1)
         next(depth)
-      } else if (op === 'awaitAllIndex') {
+      } else if ((op === 'awaitAllIndex' || op === 'awaitRace')) {
         need(functionPort && settledAwait && depth >= 2)
-        admitAllIndex(row, need)
+        admitAggregate(row, need)
         next(depth - 1)
       } else if (isSettledAwait(op)) {
         need(functionPort && settledAwait && depth >= 1)

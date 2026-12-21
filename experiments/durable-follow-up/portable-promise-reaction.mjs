@@ -99,21 +99,26 @@ function runRecipe({ pc, settled, callback, onRejected }, need) {
 }
 
 
-export function admitAllIndex(row, need) {
+export function admitAggregate(row, need) {
   const [, kinds, index] = row
-  need(row.length === 3 && Array.isArray(kinds) && kinds.length === 2 &&
-    ['resolve','reject'].includes(kinds[0]) && ['resolve','reject'].includes(kinds[1]) && (index === 0 || index === 1))
+  need(Array.isArray(kinds) && kinds.length === 2 &&
+    ['resolve','reject'].includes(kinds[0]) && ['resolve','reject'].includes(kinds[1]))
+  need(row[0] === 'awaitRace' ? row.length === 2 : row.length === 3 && (index === 0 || index === 1))
 }
 
-export function makeAllReaction([, kinds, index], pc, values, site, sequence, need) {
+export function makeAggregateReaction([op, kinds, index = null], pc, values, site, sequence, need) {
   need(values.every((v) => v === null || typeof v === 'boolean' || integer(v)))
-  return {kind:'all-input', pc, site, sequence, phase:0, id:`${site}:${sequence}:0`, index,
-    inputs:values.map((value,i) => ({kind:kinds[i],value})), rejected:null}
+  return {kind:op === 'awaitRace' ? 'race-input' : 'all-input', pc, site, sequence, phase:0, id:`${site}:${sequence}:0`, index,
+    inputs:values.map((value,i) => ({kind:kinds[i],value})), ...(op === 'awaitRace' ? {winner:null} : {rejected:null})}
 }
 
-export function runAllReaction(job) {
+export function runAggregateReaction(job) {
   const {pc, phase, site, sequence, index, inputs} = job
   const current = inputs[phase]
+  if (job.kind === 'race-input') {
+    if (phase === 0) return {...job, phase:1, id:`${site}:${sequence}:1`, winner:current}
+    return {kind:'resume-await',pc,site,sequence,phase:2,id:`${site}:${sequence}:2`,settled:job.winner}
+  }
   const rejected = job.rejected ?? (current.kind === 'reject' ? current : null)
   const id = `${site}:${sequence}:${phase+1}`
   if (phase === 0) return {...job, phase:1,id,rejected}

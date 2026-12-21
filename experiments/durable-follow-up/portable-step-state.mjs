@@ -5,7 +5,7 @@ import { afterCleanup, completion } from './portable-completion.mjs'
 import { observeScalar, finishFunction } from './portable-function-port.mjs'
 import { applyEagerOperator } from './portable-operators.mjs'
 import { pauseFunctionFormat } from './portable-pause.mjs'
-import { admitAllIndex, admitSettledAwait, isSettledAwait, makeAllReaction, makeAwaitReaction, runAllReaction, runThenReaction } from './portable-promise-reaction.mjs'
+import { admitAggregate, admitSettledAwait, isSettledAwait, makeAggregateReaction, makeAwaitReaction, runAggregateReaction, runThenReaction } from './portable-promise-reaction.mjs'
 
 const tag = 'explicit-stack-state/4'
 const need = (ok) => { if (!ok) throw Error('Outside the explicit stack-state profile') }
@@ -44,9 +44,9 @@ function admit(plan) {
         depth++
         continue
       }
-      if (op === 'awaitAllIndex') {
+      if ((op === 'awaitAllIndex' || op === 'awaitRace')) {
         need(depth >= 2)
-        admitAllIndex(row, need)
+        admitAggregate(row, need)
         depth--
         continue
       }
@@ -168,7 +168,7 @@ function advance(plan, state, reply) {
     // An internal reaction is a separate deterministic step. A caller
     // cannot see it as a host pause or supply its result.
     need(reply === undefined && reaction.pc === pc)
-    if (reaction.kind === 'all-input') state.frame.reaction = runAllReaction(reaction)
+    if (reaction.kind === 'all-input' || reaction.kind === 'race-input') state.frame.reaction = runAggregateReaction(reaction)
     else if (['then', 'finally-frontier', 'adopt-promise', 'forward-adoption'].includes(reaction.kind)) state.frame.reaction = runThenReaction(reaction, need)
     else {
       need(reaction.kind === 'resume-await')
@@ -198,8 +198,8 @@ function advance(plan, state, reply) {
     else { operands.push(reply.value); state.frame.pc++ }
   } else {
     need(reply === undefined)
-    if (op === 'awaitAllIndex') {
-      state.frame.reaction = makeAllReaction(rows[pc], pc, operands.splice(-2), offset + pc, state.steps, need)
+    if ((op === 'awaitAllIndex' || op === 'awaitRace')) {
+      state.frame.reaction = makeAggregateReaction(rows[pc], pc, operands.splice(-2), offset + pc, state.steps, need)
       state.steps++
       return null
     }

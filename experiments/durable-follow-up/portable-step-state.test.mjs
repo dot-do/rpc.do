@@ -1534,3 +1534,37 @@ test('fixed Promise.all input jobs retain position and first queued rejection', 
     }
   }
 })
+
+test('fixed Promise.race records winner before the loser job and retains it', async () => {
+  const {resumeSteppedPauseFunction} = await import('./portable-step-state.mjs')
+  const options={functionPort:true,settledAwait:true}
+  for(const [left,right] of [['resolve','reject'],['reject','resolve'],['resolve','resolve']]){
+    const native = Promise.race([Promise[left](3),Promise[right](6)])
+      .then(value=>({kind:'return',value}),value=>({kind:'throw',value}))
+    const all = Promise.all([Promise[left](3),Promise[right](6)])
+      .then(values=>({kind:'return',value:values[1]}),value=>({kind:'throw',value}))
+    const plan=clone(lowerPause("export async function run(cell){try{return await Promise.race([Promise."+left+
+      "(cell = cell + 1),Promise."+right+"(cell = cell * 2)]);}finally{observe(cell);observe(await pause('cleanup'));}}",options))
+    let state=startExplicitState(plan,2)
+    const jobs=[]
+    let edge
+    for(let i=0;i<50;i++){
+      if(state.frame.reaction) {
+        jobs.push(state.frame.reaction)
+        assert.throws(()=>stepExplicitState(plan,clone(state),{kind:'resolve',value:0,step:0}),/Outside/)
+      }
+      const next=stepExplicitState(plan,clone(state))
+      if(next.kind==='pause'){edge=next;break}
+      state=next.state
+    }
+    assert.deepEqual(jobs.map(({kind})=>kind),['race-input','race-input','resume-await'])
+    assert.equal(jobs[0].winner,null)
+    assert.deepEqual(jobs[1].winner,{kind:left,value:3})
+    assert.deepEqual(jobs[2].settled,jobs[1].winner)
+    assert.equal(edge?.label,'cleanup')
+    const expected=await native
+    assert.deepEqual(resumeSteppedPauseFunction(plan,clone(edge.state),{kind:'resolve',value:8,step:edge.step}),
+      {result:expected,observations:[6,8]})
+    if(left==='resolve') assert.notDeepEqual(expected,await all)
+  }
+})
