@@ -14,6 +14,8 @@ const numeric = (v) => Number.isSafeInteger(v) && Math.abs(v) <= 1_000_000 && !O
 const validLabel = (v) => typeof v === 'string' && /^[a-z][a-z0-9-]{0,15}$/.test(v)
 const unary = new Set(['push', 'await'])
 const isBinary = (op, functionPort) => functionPort ? isEagerOperator(op) : op === '+' || op === '-'
+export const isOwnHeapField = (name) => typeof name === 'string' &&
+  /^[a-z][a-z0-9]{0,15}$/.test(name) && !['constructor','prototype'].includes(name)
 const shortCircuit = new Set(['&&', '||'])
 
 export function lowerPause(source, { functionPort = false, sync = false, settledAwait = false } = {}) {
@@ -243,7 +245,7 @@ export function lowerPause(source, { functionPort = false, sync = false, settled
     need(!computingHeapKey)
     computingHeapKey = true
     const literal = (node) => {
-      need(ts.isStringLiteral(node) && /^[a-z][a-z0-9]{0,15}$/.test(node.text))
+      need(ts.isStringLiteral(node) && isOwnHeapField(node.text))
       return node.text
     }
     instructions.push(['heapComputedTarget',ref])
@@ -262,6 +264,15 @@ export function lowerPause(source, { functionPort = false, sync = false, settled
       instructions.push(['push', Number(n.text)])
     } else if (n.kind === ts.SyntaxKind.TrueKeyword || n.kind === ts.SyntaxKind.FalseKeyword) {
       instructions.push(['push', n.kind === ts.SyntaxKind.TrueKeyword])
+    } else if (ts.isDeleteExpression(n)) {
+      let ref = heapMember(n.expression)
+      if (ref === null && ts.isElementAccessExpression(n.expression)) {
+        ref = computedHeap(n.expression)
+        need(ref !== null && ts.isStringLiteral(n.expression.argumentExpression) &&
+          n.expression.argumentExpression.text === heapField)
+      }
+      need(ref !== null)
+      instructions.push(['heapDelete',ref])
     } else if (computedHeap(n) !== null) {
       emitComputedTarget(instructions,computedHeap(n),n.argumentExpression,depth)
       instructions.push(['heapComputedRead'])
@@ -330,6 +341,11 @@ export function lowerPause(source, { functionPort = false, sync = false, settled
       if (op === '=' && heapMember(n.left) !== null) {
         emit(instructions,n.right,depth+1)
         instructions.push(['heapWrite',heapMember(n.left)])
+        return
+      }
+      if (op === 'in' && rhsObject !== null) {
+        need(ts.isStringLiteral(n.left) && n.left.text === heapField)
+        instructions.push(['heapHas',rhsObject])
         return
       }
       if (op === 'in' && isRestName(n.right)) {
@@ -600,7 +616,7 @@ export function lowerPause(source, { functionPort = false, sync = false, settled
           const [left] = first.initializer.properties
           const [right, link] = second.initializer.properties
           for (const property of [left,right,link]) need(ts.isPropertyAssignment(property) && ts.isIdentifier(property.name) &&
-            /^[a-z][a-z0-9]{0,15}$/.test(property.name.text))
+            isOwnHeapField(property.name.text))
           need(left.name.text === right.name.text && link.name.text !== left.name.text &&
             ts.isIdentifier(link.initializer) && link.initializer.text === names[0])
           emit(code,left.initializer,0)
@@ -618,7 +634,7 @@ export function lowerPause(source, { functionPort = false, sync = false, settled
           need(first.name.text !== second.name.text && second.initializer && ts.isIdentifier(second.initializer) &&
             second.initializer.text === first.name.text && first.initializer.properties.length === 1)
           const [prop] = first.initializer.properties
-          need(ts.isPropertyAssignment(prop) && ts.isIdentifier(prop.name) && /^[a-z][a-z0-9]{0,15}$/.test(prop.name.text))
+          need(ts.isPropertyAssignment(prop) && ts.isIdentifier(prop.name) && isOwnHeapField(prop.name.text))
           emit(code,prop.initializer,0)
           need(code.every(([op]) => op === 'push' || op === 'pushNull' || op === 'getCell'))
           heapField = prop.name.text
@@ -767,7 +783,7 @@ function validatePlan(plan, functionPort = false, settledAwait = false) {
       } else if (op === 'heapForward') {
         need(functionPort && settledAwait && row.length === 1 && depth === 0)
         next(0)
-      } else if (['heapGraphAlloc','heapAlloc','heapRead','heapWrite','heapSame'].includes(op)) {
+      } else if (['heapGraphAlloc','heapAlloc','heapRead','heapWrite','heapSame','heapDelete','heapHas'].includes(op)) {
         need(functionPort && settledAwait && row.length === 2 &&
           (op === 'heapGraphAlloc' ? depth >= 2 : ['heapAlloc','heapWrite'].includes(op) ? depth >= 1 : true))
         next(depth + (op === 'heapGraphAlloc' ? -2 : op === 'heapAlloc' ? -1 : op === 'heapWrite' ? 0 : 1))

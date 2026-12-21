@@ -613,3 +613,10 @@ retains that exact target across replay. Unknown selected fields are
 out-of-profile aborts, not undefined, inherited lookup, or new
 property creation. Nested computed access and prototype names are
 not admitted.
+
+One bounded delete can remove the configurable own scalar field.
+Literal `in` reports its presence without consulting any prototype;
+aliases share the absence marker, which is distinct from a field
+whose value is null. Direct reads and writes of a deleted field abort
+outside the profile rather than returning undefined or recreating it.
+Reference fields cannot be deleted.

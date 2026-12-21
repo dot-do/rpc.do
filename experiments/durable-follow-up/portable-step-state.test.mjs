@@ -2143,3 +2143,29 @@ test('computed heap target and conditional key resolve before a paused write RHS
   assert.throws(()=>startSteppedPauseFunction(plan,10),/Outside/)
   assert.throws(()=>lowerPause(source.replace("a['score']","a['__proto__']"),options),/Outside/)
 })
+
+test('deleting an own scalar field is visible through aliases and is not present null', async () => {
+  const {startSteppedPauseFunction,resumeSteppedPauseFunction}=await import('./portable-step-state.mjs')
+  const options={functionPort:true,settledAwait:true}
+  const source="export async function run(cell){try{const a={score:null}, b=a; observe('score' in a); observe(delete b['score']); await pause('edge'); return 'score' in a;}finally{observe(cell);}}"
+  const plan=clone(lowerPause(source,options))
+  const tape=[]
+  const observe=v=>tape.push(v)
+  const pause=async()=>1
+  const native=async(cell)=>{
+    try{const a={score:null},b=a;observe('score' in a);observe(delete b['score']);await pause();return 'score' in a}
+    finally{observe(cell)}
+  }
+  const expected={result:{kind:'return',value:await native(4)},observations:tape}
+  const edge=startSteppedPauseFunction(plan,4)
+  assert.deepEqual(edge.checkpoint.heap.objects[0],{id:0,field:'score',present:false})
+  const reply={step:edge.step,kind:'resolve',value:1}
+  const falseNull=clone(edge.checkpoint)
+  falseNull.heap.objects[0]={id:0,field:'score',value:null}
+  assert.throws(()=>resumeSteppedPauseFunction(plan,falseNull,reply),/Outside/)
+  assert.deepEqual(resumeSteppedPauseFunction(plan,clone(edge.checkpoint),reply),expected)
+  const read=lowerPause(source.replace("return 'score' in a","return a.score"),options)
+  assert.throws(()=>resumeSteppedPauseFunction(read,startSteppedPauseFunction(read,4).checkpoint,reply),/Outside/)
+  for(const key of ['constructor','prototype','__proto__','toString'])
+    assert.throws(()=>lowerPause(source.replaceAll('score',key),options),/Outside/)
+})

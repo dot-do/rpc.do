@@ -5,7 +5,7 @@ import { admitRestRead, bindHelperParameters, helperCallShape, helperDefaultPref
 import { afterCleanup, completion } from './portable-completion.mjs'
 import { observeScalar, finishFunction } from './portable-function-port.mjs'
 import { applyEagerOperator } from './portable-operators.mjs'
-import { pauseFunctionFormat } from './portable-pause.mjs'
+import { isOwnHeapField, pauseFunctionFormat } from './portable-pause.mjs'
 import { admitAggregate, admitSettledAwait, isSettledAwait, makeAggregateReaction, makeAwaitReaction, runAggregateReaction, runThenReaction } from './portable-promise-reaction.mjs'
 
 const tag = 'explicit-stack-state/4'
@@ -36,7 +36,8 @@ function admit(plan) {
   let heapForwarded = false
   let heapComputed = false
   let heapPending = 0
-  const field = (name) => typeof name === 'string' && /^[a-z][a-z0-9]{0,15}$/.test(name)
+  let heapDeletes = 0
+  const field = isOwnHeapField
   const binding = (i) => i === 0 || i === 1 || heap === 2 &&
     (i === 2 || Array.isArray(i) && i.length === 2 && [0,1,2].includes(i[0]) && [1,2].includes(i[1]) &&
       (heapForwarded || i[0] > 0 && i[1] === 1))
@@ -83,7 +84,7 @@ function admit(plan) {
         heapForwarded = true
         continue
       }
-      if (['heapGraphAlloc','heapAlloc','heapRead','heapWrite','heapSame'].includes(op)) {
+      if (['heapGraphAlloc','heapAlloc','heapRead','heapWrite','heapSame','heapDelete','heapHas'].includes(op)) {
         need(row.length === 2 && rows === plan.instructions)
         if (op === 'heapAlloc' || op === 'heapGraphAlloc') {
           const count = op === 'heapAlloc' ? 1 : 2
@@ -93,6 +94,7 @@ function admit(plan) {
           depth -= count
         } else {
           need(heap && (op === 'heapSame' ? Array.isArray(arg) && arg.length === 2 && Array.from(arg).every(binding) : binding(arg)))
+          if (op === 'heapDelete') need(++heapDeletes === 1)
           if (op === 'heapWrite') need(depth >= 1)
           else depth++
         }
@@ -376,7 +378,8 @@ function advance(plan, state, reply) {
       state.frame.heapTarget = {id:objectId(arg)}
     } else if (op === 'heapComputedSelect' || op === 'heapComputedKey') {
       const key = op === 'heapComputedKey' ? arg : arg[operands.pop() ? 0 : 1]
-      need(state.heap.objects[state.frame.heapTarget.id].field === key)
+      const object = state.heap.objects[state.frame.heapTarget.id]
+      need(object.field === key && object.present !== false)
       state.frame.heapTarget.key = key
     } else if (op === 'heapComputedRead' || op === 'heapComputedWrite') {
       const object = state.heap.objects[state.frame.heapTarget.id]
@@ -402,11 +405,21 @@ function advance(plan, state, reply) {
       need(value === null || typeof value === 'boolean' || integer(value))
       state.heap = { bindings:[0,0], objects:[{id:0, field:arg, value}] }
     } else if (op === 'heapSame') operands.push(objectId(arg[0]) === objectId(arg[1]))
-    else if (op === 'heapRead') operands.push(state.heap.objects[objectId(arg)].value)
-    else if (op === 'heapWrite') {
+    else if (op === 'heapDelete') {
+      const object = state.heap.objects[objectId(arg)]
+      delete object.value
+      object.present = false
+      operands.push(true)
+    } else if (op === 'heapHas') operands.push(state.heap.objects[objectId(arg)].present !== false)
+    else if (op === 'heapRead') {
+      const object = state.heap.objects[objectId(arg)]
+      need(object.present !== false)
+      operands.push(object.value)
+    } else if (op === 'heapWrite') {
       const value = operands.at(-1)
-      need(value === null || typeof value === 'boolean' || integer(value))
-      state.heap.objects[objectId(arg)].value = value
+      const object = state.heap.objects[objectId(arg)]
+      need(object.present !== false && (value === null || typeof value === 'boolean' || integer(value)))
+      object.value = value
     } else if (op === 'push') operands.push(arg)
     else if (op === 'pushNull') operands.push(null)
     else if (op === 'getCell') operands.push(state.cells.entry)
