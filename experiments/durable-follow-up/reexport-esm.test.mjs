@@ -68,3 +68,62 @@ test('static ESM re-exports: shared-binding diamond, ambiguity and explicit prec
     assert.equal(requests - before, 1)
   } finally { globalThis.fetch = saved }
 })
+
+
+test('cyclic re-export preserves explicit precedence and defining-cell identity through evaluation', async () => {
+  function fixture(name) {
+    const root = new URL('./reexport-esm-fixtures/' + name + '/', import.meta.url)
+    return Object.fromEntries(readdirSync(root).sort().map((filename) => [
+      './' + filename, readFileSync(new URL(filename, root), 'utf8'),
+    ]))
+  }
+  const cases = {
+    'cycle-precedence': { status: 'ok', trace: [['./left.js', 5], ['./right.js', 7], ['./entry.js', 8]] },
+    'cycle-missing': { status: 'SyntaxError', trace: [] },
+    'cycle-tdz': { status: 'ReferenceError', trace: [] },
+  }
+  const compile = (src) => compileStaticGraph(src, './entry.js', { reexports: true })
+  const successful = [], rejected = [], effects = []
+  for (const [name, expected] of Object.entries(cases)) {
+    const native = JSON.parse(execFileSync('node',
+      ['--max-old-space-size=32', fileURLToPath(new URL('./reexport-esm-fixtures/native.mjs', import.meta.url)), name],
+      { timeout: 2000, maxBuffer: 8192, env: { PATH: process.env.PATH } }))
+    assert.deepEqual(native, { status: expected.status, observed: expected.trace.map(([, n]) => n) })
+    const src = fixture(name)
+    if (name === 'cycle-missing') {
+      // An explicit but unresolved cyclic export does not fall back to a star.
+      // Both source compilation and receiver-side portable source admission
+      // reject before any module can evaluate, even when a star has that name.
+      assert.throws(() => compile(src), /Missing named export/)
+      const admitted = compile(fixture('cycle-precedence'))
+      const forged = structuredClone(admitted)
+      forged.modules.find(({ url }) => url === './barrel.js').exports.find(([kind]) => kind === 'indirect')[2] = './barrel.js'
+      forged.modules.find(({ url }) => url === './barrel.js').requests.push('./barrel.js')
+      assert.throws(() => runStaticGraph(forged), /Missing named export/)
+      rejected.push(forged)
+    } else {
+      const plan = compile(src)
+      assert.deepEqual(runStaticGraph(plan), expected)
+      assert.deepEqual(runStaticGraph(JSON.parse(JSON.stringify(plan))), expected)
+      successful.push({ plan, expected })
+    }
+  }
+  class Endpoint extends RpcTarget {
+    run(plan) {
+      const result = runStaticGraph(plan)
+      effects.push(...result.trace)
+      return result
+    }
+  }
+  const fetch = globalThis.fetch, endpoint = new Endpoint()
+  globalThis.fetch = (url, init) => {
+    assert.equal(String(url), 'https://fixture.invalid/cyclic-reexport')
+    return newHttpBatchRpcResponse(new Request(url, init), endpoint)
+  }
+  try {
+    const rpc = RPC(http('https://fixture.invalid/cyclic-reexport'))
+    for (const bad of rejected) await assert.rejects(async () => rpc.run(bad), /Missing named export/)
+    assert.deepEqual(effects, [])
+    for (const { plan, expected } of successful) assert.deepEqual(await rpc.run(plan), expected)
+  } finally { globalThis.fetch = fetch }
+})
