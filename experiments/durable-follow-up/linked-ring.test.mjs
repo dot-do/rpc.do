@@ -7,7 +7,7 @@ import { RpcTarget, newHttpBatchRpcResponse } from 'capnweb'
 import { RPC } from '../../src/index.ts'
 import { http } from '../../src/transports.ts'
 import { compileStaticGraph, runAsyncGraph } from './static-esm-graph.mjs'
-import { linkedEnvelopeFormat, linkedEnvelopeRingCapability, linkedEnvelopeBoundedRingCapability, linkedChordFormat, linkedChordTwoAwaitFormat, linkedChordParallelFormat, linkedTwoChordFormat, linkedFigureEightFormat, linkedStructuralSccFormat, linkedStructuralTwoAwaitFormat, linkedStructuralSequentialAwaitFormat, linkedStructuralTwoAwaitUnifiedFormat, linkedIntrinsicPromiseFormat, linkedIntrinsicThenFormat, linkedIntrinsicBranchFormat, linkedIntrinsicChainFormat, linkedBoundedChainFormat, linkedAdoptingChainFormat, linkedAdoptingOutcomeFormat, linkedIntrinsicFinallyFormat, linkedIntrinsicAllFormat, linkedIntrinsicRaceFormat, linkedIntrinsicAllSettledFormat, linkedIntrinsicAnyFormat, linkedPendingRaceFormat, linkedPendingAnyFormat, linkedPendingAllFormat, linkedPendingAllSettledFormat, linkedPendingBoundedFormat, linkedPendingSequenceFormat, describeLinkedModuleCapability, runLinkedModuleDispatch, lowerLinkedModuleEnvelope,
+import { linkedEnvelopeFormat, linkedEnvelopeRingCapability, linkedEnvelopeBoundedRingCapability, linkedChordFormat, linkedChordTwoAwaitFormat, linkedChordParallelFormat, linkedTwoChordFormat, linkedFigureEightFormat, linkedStructuralSccFormat, linkedStructuralTwoAwaitFormat, linkedStructuralSequentialAwaitFormat, linkedStructuralTwoAwaitUnifiedFormat, linkedIntrinsicPromiseFormat, linkedIntrinsicThenFormat, linkedIntrinsicBranchFormat, linkedIntrinsicChainFormat, linkedBoundedChainFormat, linkedAdoptingChainFormat, linkedAdoptingOutcomeFormat, linkedIntrinsicFinallyFormat, linkedIntrinsicAllFormat, linkedIntrinsicRaceFormat, linkedIntrinsicAllSettledFormat, linkedIntrinsicAnyFormat, linkedPendingRaceFormat, linkedPendingAnyFormat, linkedPendingAllFormat, linkedPendingAllSettledFormat, linkedPendingBoundedFormat, linkedPendingSequenceFormat, linkedPendingGroupsFormat, describeLinkedModuleCapability, runLinkedModuleDispatch, lowerLinkedModuleEnvelope,
   requiredLinkedEnvelopeCapability, runLinkedModuleEnvelope, createLinkedModuleStepper,
   replayLinkedModulePrefix, linkedReplayWitnessFormat } from './linked-module-envelope.mjs'
 
@@ -1359,4 +1359,54 @@ test('two sequential pending aggregates retain separate occurrences and a single
   const forged = structuredClone(prefix.slice(0, 7))
   forged[6].job.occurrence = 1
   assert.throws(() => replayLinkedModulePrefix(plan, { format: linkedReplayWitnessFormat, envelope: plan, prefix: forged }, options), /prefix mismatch/)
+})
+
+test('two activated groups can settle B while the module remains awaiting A', () => {
+  const sources = Object.fromEntries(['c', 'watch', 'sibling', 'm0', 'm1', 'm2', 'm3'].map((m) => [
+    './' + m + '.js', readFileSync(new URL('./ring-esm-fixtures/pending-groups/' + m + '.js', import.meta.url), 'utf8'),
+  ]))
+  const compile = (src) => lowerLinkedModuleEnvelope(compileStaticGraph(src, './c.js',
+    { asyncDag: 'fixture-pending-groups-scc', namespaces: true }))
+  const plan = compile(sources)
+  assert.equal(requiredLinkedEnvelopeCapability(plan), linkedPendingGroupsFormat)
+  assert.deepEqual(describeLinkedModuleCapability(plan).pendingSites.map(({ label, occurrence }) => [label, occurrence]), [['a', 1], ['b', 2]])
+  const pendingReplies = [[2, 1, 13], [2, 0, 99], [1, 1, 7], [1, 0, 42]].map(([occurrence, inputIndex, value]) =>
+    ({ owner: './m1.js', occurrence, inputIndex, value, fulfilled: true }))
+  const port = { module: './c.js', export: 'latest', cell: './m1.js:val', type: 'number' }
+  const options = { pendingReplies, exportRead: port }, prefix = [], machine = createLinkedModuleStepper(plan, options)
+  for (const kind of ['start', 'fixture-input', 'pending-input-reaction', 'fixture-input', 'pending-input-reaction',
+    'fixture-input', 'pending-input-reaction', 'fixture-input', 'pending-input-reaction', 'resume', 'resume', 'settle']) {
+    const step = machine.step()
+    assert.equal(step.job.kind, kind)
+    assert.deepEqual(replayLinkedModulePrefix(plan, { format: linkedReplayWitnessFormat, envelope: plan, prefix }, options).next, step)
+    prefix.push(step)
+  }
+  const groups = (i) => prefix[i].after.records.find(({ id }) => id === './m1.js').pendingSequence
+  assert.deepEqual(groups(0).map(({ label, waiting }) => [label, waiting]), [['a', true], ['b', false]])
+  assert.deepEqual(groups(4).map(({ aggregate, waiting }) => [aggregate.settled, waiting]), [[false, true], [true, false]])
+  assert.deepEqual(prefix[4].after.queue, [])
+  assert.deepEqual(prefix[9].job.payload, [42, 7])
+  assert.deepEqual(prefix[10].job.payload, [99, 13])
+  assert.equal(prefix[9].after.cells.find(({ id }) => id === './m1.js:val').contents.value, 8)
+  for (const step of prefix.slice(0,-1)) assert.equal(step.after.records.find(({ id }) => id === './m0.js').pending, 1)
+  const { trace, output } = machine.result()
+  const observed = trace.map(([, v]) => v), until = (i) => observed.slice(0, prefix[i].after.observationCount)
+  const native = JSON.parse(execFileSync('node', ['--max-old-space-size=32',
+    fileURLToPath(new URL('./ring-esm-fixtures/native-pending-groups.mjs', import.meta.url))],
+  { timeout: 2000, maxBuffer: 8192, env: { PATH: process.env.PATH } }))
+  assert.deepEqual({ before: until(0), afterB: until(4), halfA: until(6), observed, latest: output.value }, native)
+  assert.equal(output.value, 10)
+  const mixed = compile({ ...sources, './m1.js': sources['./m1.js'].replace('const a = Promise.all', 'const a = Promise.race') })
+  assert.deepEqual(describeLinkedModuleCapability(mixed).pendingSites.map(({ label, mode }) => [label, mode]),
+    [['a', 'race'], ['b', 'all']])
+  const mixedMachine = createLinkedModuleStepper(mixed, options)
+  const resumed = []
+  for (let step; (step = mixedMachine.step()); ) {
+    if (step.job.kind === 'resume') resumed.push(step.job.payload ?? step.job.scalar)
+  }
+  assert.deepEqual(resumed, [7, [99, 13]])
+  assert.throws(() => compile({ ...sources, './m1.js': sources['./m1.js'].replace('await a;', 'await b;') }), /sequential awaits/)
+  assert.throws(() => compile({ ...sources, './m1.js': sources['./m1.js'].replace('const b', 'const a') }), /group declaration/)
+  assert.throws(() => createLinkedModuleStepper(plan, { pendingReplies: [{ ...pendingReplies[0], fulfilled: false }, ...pendingReplies.slice(1)] }),
+    /only fulfillment fixtures/)
 })

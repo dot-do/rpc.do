@@ -1,4 +1,4 @@
-import { reduceSettledAggregate, reducePendingAggregate, pendingAggregateSpec, settledAggregateMode } from './settled-aggregate.mjs'
+import { reduceSettledAggregate, reducePendingAggregate, pendingAggregateSpec, pendingGroupSites, settledAggregateMode } from './settled-aggregate.mjs'
 import { boundedPromiseInteger, isScalarReaction, isBoundedScalarChain, isAdoptingScalarChain, isScalarFinalizer, isTwoSettledScalarInputs, runScalarReaction } from './promise-reaction.mjs'
 
 // Experimental scheduler oracle, not a wire admission/execution path.
@@ -21,6 +21,7 @@ export function createSccTransitionStepper(entry, records, execute, splitReactio
   for (const { id, requests, body } of records) {
     if (typeof id !== 'string' || map.has(id) || !Array.isArray(requests) || requests.length > 16 ||
         new Set(requests).size !== requests.length || !Array.isArray(body) || body.length > 16) throw Error('Invalid reference module')
+    const groups = pendingGroupSites(body)
     for (const op of body) {
       if (Array.isArray(op) && op[0] === 'promise-await' && op.length === 3 &&
         splitReactions && !manualReplies && typeof op[1] === 'boolean' && Number.isSafeInteger(op[2])) {
@@ -56,6 +57,10 @@ export function createSccTransitionStepper(entry, records, execute, splitReactio
         awaits++
         continue
       }
+      if (groups.length && splitReactions && !manualReplies && (op[0] === 'pending-group-open' || op[0] === 'pending-group-await')) {
+        if (op[0] === 'pending-group-await') awaits++
+        continue
+      }
       if (pendingAggregateSpec(op) && splitReactions && !manualReplies) {
         awaits++
         continue
@@ -64,9 +69,9 @@ export function createSccTransitionStepper(entry, records, execute, splitReactio
       if (op[0] === 'await' && typeof op[1] === 'boolean') awaits++
       else if (!(execute && op[0] === 'step' && Number.isSafeInteger(op[1])) && !(op[0] === 'observe' && Number.isSafeInteger(op[1]))) throw Error('Invalid reference operation')
     }
-    map.set(id, { id, requests: [...requests], body: structuredClone(body), hasTla: body.some(([op]) => op === 'promise-pending-bounded-await' || op === 'await' || op === 'promise-await' || op === 'promise-then-await' || op === 'promise-branch-await' || op === 'promise-chain-await' || op === 'promise-finally-await' || op === 'promise-all-await' || op === 'promise-race-await' || op === 'promise-all-settled-await' || op === 'promise-any-await' || op === 'promise-pending-race-await' || op === 'promise-pending-any-await' || op === 'promise-pending-all-await' || op === 'promise-pending-all-settled-await'),
+    map.set(id, { id, requests: [...requests], body: structuredClone(body), hasTla: body.some(([op]) => op === 'pending-group-await' || op === 'promise-pending-bounded-await' || op === 'await' || op === 'promise-await' || op === 'promise-then-await' || op === 'promise-branch-await' || op === 'promise-chain-await' || op === 'promise-finally-await' || op === 'promise-all-await' || op === 'promise-race-await' || op === 'promise-all-settled-await' || op === 'promise-any-await' || op === 'promise-pending-race-await' || op === 'promise-pending-any-await' || op === 'promise-pending-all-await' || op === 'promise-pending-all-settled-await'),
       phase: 'new', occurrences: 0,
-      ...(body.filter(pendingAggregateSpec).length === 2 ? { pendingSequence: [] } : {}), index: null, low: null, root: null, pending: 0, parents: [], order: null, pc: 0 })
+      ...((groups.length || body.filter(pendingAggregateSpec).length === 2) ? { pendingSequence: [] } : {}), index: null, low: null, root: null, pending: 0, parents: [], order: null, pc: 0 })
   }
   if (awaits > 2 || !map.has(entry) || [...map.values()].some((m) => m.requests.some((id) => !map.has(id)))) {
     throw Error('Invalid reference graph')
@@ -78,7 +83,19 @@ export function createSccTransitionStepper(entry, records, execute, splitReactio
       const instruction = m.body[m.pc++]
       const [op, value, scalar, increment, onRejected] = instruction
       if (op === 'observe') trace.push([m.id, value])
-      else if (pendingAggregateSpec(instruction)) {
+      else if (op === 'pending-group-open') {
+        const group = { label: value, mode: scalar, count: increment, occurrence: m.pendingSequence.length + 1,
+          delivered: [], reactions: [], waiting: false, completion: null, aggregate: reducePendingAggregate(scalar, [], increment).state }
+        m.pendingSequence.push(group)
+        transitions.push(['open-group', m.id, group.label, group.occurrence])
+      } else if (op === 'pending-group-await') {
+        const group = m.pendingSequence.find(({ label }) => label === value)
+        if (!group || group.waiting) throw Error('Pending group await lost binding')
+        group.waiting = true
+        transitions.push(['await-group', m.id, group.label, group.occurrence])
+        if (group.completion) jobs.push([m, group.completion.fulfilled, 'resume', ++m.occurrences, group.completion.payload])
+        return
+      } else if (pendingAggregateSpec(instruction)) {
         const { mode, count } = pendingAggregateSpec(instruction)
         const pending = { occurrence: m.pendingSequence ? m.pendingSequence.length + 1 : ++m.occurrences,
           delivered: [], reactions: [], ...(mode === 'race' ? {} : { mode }),
@@ -266,7 +283,10 @@ export function createSccTransitionStepper(entry, records, execute, splitReactio
         const { state, completion } = reducePendingAggregate(race.mode ?? 'race', reactions, race.count ?? 2)
         race.reactions = reactions
         race.aggregate = state
-        if (completion) downstream(completion.fulfilled, completion.payload)
+        if (completion && race.label) {
+          race.completion = completion
+          if (race.waiting) downstream(completion.fulfilled, completion.payload)
+        } else if (completion) downstream(completion.fulfilled, completion.payload)
       } else if (job.kind === 'aggregate-input') {
         const consumed = 2 - m.aggregate.remaining
         const input = m.aggregateDescriptor.inputs[consumed]

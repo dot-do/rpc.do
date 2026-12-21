@@ -589,3 +589,13 @@ keeps its actual PC, cells and single owned module evaluation. A first-site
 loser can arrive while the second site is pending but cannot fill its
 slots. Native controls compare the visible write between sites and after
 the loser, and final export appears only after the second settlement.
+
+The activated pending-groups fixture profile narrowly admits two distinct
+unexported const aggregate labels before sequential awaits of those labels.
+They are explicit internal group bindings, not general Promise-valued cells
+or portable handles. All four input replies are fulfillment fixtures;
+unhandled-rejection timing for groups settled before attachment is out of
+scope. B may finish while A is awaited, storing B's own completion without
+resuming A. When execution reaches await B it queues a separate body
+reaction even if already settled. Both groups preserve their command and
+input identities, while there is still one module evaluation settlement.

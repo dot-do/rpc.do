@@ -86,3 +86,25 @@ export function pendingAggregateSpec(op) {
     'promise-pending-all-await': 'all', 'promise-pending-all-settled-await': 'allSettled' }
   return Object.hasOwn(legacy, op[0]) ? { mode: legacy[op[0]], count: 2 } : null
 }
+
+export function pendingGroupSites(steps) {
+  const groups = [], waits = []
+  for (const op of steps) {
+    if (op?.[0] === 'pending-group-open') {
+      const [, label, mode, count] = op
+      if (waits.length || groups.length >= 2 || op.length !== 4 || typeof label !== 'string' ||
+          !/^[a-z][a-z0-9]{0,23}$/.test(label) || groups.some((g) => g.label === label) ||
+          !settledAggregateOpcode(mode) || count !== 2) throw Error('Invalid pending group declaration')
+      groups.push({ label, mode, count, occurrence: groups.length + 1 })
+    } else if (op?.[0] === 'pending-group-await') {
+      if (op.length !== 2 || groups.length !== 2 || waits.length >= 2 || groups[waits.length].label !== op[1]) {
+        throw Error('Expected sequential awaits of both declared pending groups')
+      }
+      waits.push(op[1])
+    }
+  }
+  if (groups.length || waits.length) {
+    if (groups.length !== 2 || waits.length !== 2) throw Error('Expected two activated and awaited pending groups')
+  }
+  return groups
+}
