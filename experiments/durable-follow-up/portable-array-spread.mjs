@@ -160,3 +160,69 @@ export function finishLiveArrayIterator(artifact,checkpoint,reply){
   next()
   return output
 }
+
+const argumentFormat='portable-array-argument-spread/1'
+const argumentFrame='portable-array-argument-spread-frame/1'
+const argumentGrammar=parse(`export async function run(){
+  const collect=(...args)=>args;
+  const source=[,null,6],alias=source;
+  const result=collect((alias[2]=await pause('lead')),...source,(alias.push(8),9));
+  return [result.length,result[0],1 in result,result[1]===undefined,result[2]===null,
+    result[3],result[4],source.length,source[3]];
+}`)
+
+export function lowerArgumentSpread(source){
+  need(typeof source==='string'&&source.length<=800)
+  const file=parse(source),values=[]
+  let label
+  function compare(want,got){
+    need(want.kind===got.kind)
+    if(ts.isNumericLiteral(want)){
+      const token=want.getText(argumentGrammar)
+      if(['6','8','9'].includes(token)){
+        need(/^(0|[1-9][0-9]{0,2})$/.test(got.getText()))
+        values.push(Number(got.text))
+      }else need(token===got.getText())
+      return
+    }
+    if(ts.isStringLiteral(want)){need(requestLabel(got.text));label=got.text;return}
+    if(ts.isIdentifier(want))need(want.text===got.text)
+    const a=want.getChildren(argumentGrammar),b=got.getChildren(file)
+    need(a.length===b.length)
+    for(let i=0;i<a.length;i++)compare(a[i],b[i])
+  }
+  compare(argumentGrammar,file)
+  const [initialThird,pushed,trailing]=values
+  return Object.freeze({format:argumentFormat,initialThird,pushed,trailing,label})
+}
+
+function argumentPlan(artifact){
+  const [format,initialThird,pushed,trailing,label]=fields(artifact,['format','initialThird','pushed','trailing','label'])
+  need(format===argumentFormat&&[initialThird,pushed,trailing].every(integer)&&requestLabel(label))
+  return {format,initialThird,pushed,trailing,label}
+}
+
+export function beginArgumentSpread(artifact){
+  const p=argumentPlan(artifact)
+  return {format:argumentFrame,plan:JSON.stringify(p),initialThird:p.initialThird,request:{id:0,label:p.label}}
+}
+
+export function finishArgumentSpread(artifact,checkpoint,reply){
+  const p=argumentPlan(artifact)
+  const [version,pin,initial,request]=fields(checkpoint,['format','plan','initialThird','request'])
+  const [requestId,label]=fields(request,['id','label'])
+  need(version===argumentFrame&&pin===JSON.stringify(p)&&initial===p.initialThird&&requestId===0&&label===p.label)
+  const [id,leading]=fields(reply,['id','value'])
+  need(id===0&&integer(leading))
+  const source={length:3,slots:[{present:false},present(null),present(initial)]}
+  const alias=source
+  // Complete the paused leading assignment, then iterate the spread argument,
+  // then perform the trailing comma expression before invoking the fixed callee.
+  alias.slots[2]=present(leading)
+  const spread=drainArrayCursor(source,{index:0,done:false},undefinedValue)
+  alias.slots.push(present(p.pushed));alias.length++
+  const collect=args=>args.map(present)
+  const result=collect([leading,...spread,p.trailing])
+  return [result.length,result[0].value,result[1].present,result[1].value===undefinedValue,result[2].value===null,
+    result[3].value,result[4].value,source.length,source.slots[3].value]
+}

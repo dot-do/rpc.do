@@ -58,3 +58,29 @@ test('built-in Array.values reads current length and holes, with sticky done aft
  assert.throws(()=>finishLiveArrayIterator(plan,frame,{id:0,value:5}),/Outside/)
  assert.throws(()=>lowerLiveArrayIterator(source.replace('source.values()','source.keys()')),/Outside/)
 })
+
+test('argument spread drains between awaited leading mutation and trailing push',async()=>{
+ const {lowerArgumentSpread,beginArgumentSpread,finishArgumentSpread}=await import('./portable-array-spread.mjs')
+ const input=`export async function run(){
+   const collect=(...args)=>args;
+   const source=[,null,6],alias=source;
+   const result=collect((alias[2]=await pause('lead')),...source,(alias.push(8),9));
+   return [result.length,result[0],1 in result,result[1]===undefined,result[2]===null,
+     result[3],result[4],source.length,source[3]];
+ }`
+ const plan=JSON.parse(JSON.stringify(lowerArgumentSpread(input)))
+ const frame=beginArgumentSpread(plan)
+ assert.deepEqual(frame.request,{id:0,label:'lead'})
+ assert.equal(frame.initialThird,6)
+ for(const value of [0,15]){
+  const collect=(...args)=>args
+  const source=[,null,6],alias=source
+  const result=collect((alias[2]=await Promise.resolve(value)),...source,(alias.push(8),9))
+  assert.deepEqual(finishArgumentSpread(plan,JSON.parse(JSON.stringify(frame)),{id:0,value}),
+   [result.length,result[0],1 in result,result[1]===undefined,result[2]===null,
+    result[3],result[4],source.length,source[3]])
+ }
+ assert.throws(()=>finishArgumentSpread(plan,{...frame,initialThird:15},{id:0,value:15}),/Outside/)
+ assert.throws(()=>finishArgumentSpread(plan,frame,{id:1,value:0}),/Outside/)
+ assert.throws(()=>lowerArgumentSpread(input.replace('...source','...foreign')),/Outside/)
+})
