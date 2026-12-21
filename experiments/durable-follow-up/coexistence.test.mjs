@@ -12754,3 +12754,89 @@ test('registered Symbol spread emits distinct local labels and registered alias 
     assert.deepEqual(observed,['shared','different'])
   }finally{globalThis.fetch=saved}
 })
+
+test('bounded recursive wire calls report native scalars and separate modeled frame order',async()=>{
+  const {execFileSync}=await import('node:child_process')
+  const {compileNamespaceSourceMapping:compile}=await load('recursion-wire/linked-source-manifest.mjs')
+  const {createLinkedModuleStepper:stepper,requiredLinkedEnvelopeCapability:required}=await load('recursion-wire/linked-module-envelope.mjs')
+  const dir='recursion-wire/lexical-callable-fixtures/recursive',entry='./entry.mjs'
+  const exportRead={module:entry,export:'latest',type:'number',cell:entry+':latest'}
+  const sources=(path,names)=>Object.fromEntries(names.map(name=>['./'+name+'.mjs',readFileSync(resolve(root,path,name+'.mjs'),'utf8')]))
+  const original=sources(dir,['entry','side']),{envelope:artifact,manifest}=compile(original,entry),profile=required(artifact)
+  assert.equal(manifest.capability,profile)
+  assert.match(profile,/\+bounded-recursion\+/)
+  const alternate=compile({...original,[entry]:original[entry].replace('left(3)','left(2)')},entry).envelope
+  assert.notDeepEqual(artifact,alternate);assert.equal(required(alternate),profile)
+  assert.throws(()=>compile({...original,[entry]:original[entry].replace('left(3)','left(4)')},entry),/bounded named recursive call/)
+  assert.throws(()=>compile({...original,[entry]:original[entry].replace('left(n - 1)','left(n - 0)')},entry),/unit recursive decrease/)
+  const forged=structuredClone(artifact)
+  forged.modules.find(module=>module.url===entry).steps.find(op=>op[1]?.[0]==='call-recursive')[1][2]=4
+  assert.throws(()=>stepper(forged,{exportRead}),/Invalid linked recursive argument/)
+  const previous=[]
+  for(const [prefix,example,parts] of [
+    ['mixed-graph-wire','mixed-graph',['entry','producer','barrel','side']],
+    ['nested-reply-wire','nested-reply',['entry','left','right']],
+  ]){
+    const earlierCompiler=await load(prefix+'/linked-source-manifest.mjs')
+    const earlierReader=await load(prefix+'/linked-module-envelope.mjs')
+    const source=sources(prefix+'/lexical-callable-fixtures/'+example,parts)
+    const old=earlierCompiler.compileNamespaceSourceMapping(source,entry)
+    assert.equal(JSON.stringify(compile(source,entry)),JSON.stringify(old))
+    const options={exportRead,...(example==='nested-reply'?{fixtureReplyBatch:[
+      {owner:'./right.mjs',occurrence:1,fulfilled:true,value:9},{owner:'./left.mjs',occurrence:1,fulfilled:true,value:4},
+    ]}:{})}
+    previous.push({old:old.envelope,options,reader:earlierReader.requiredLinkedEnvelopeCapability(old.envelope),earlierReader})
+  }
+  let requests=0
+  const recorded=[]
+  class Endpoint extends RpcTarget{
+    run(owner,reader,submitted,...args){
+      assert.equal(args.length,0,'no caller recursion budget, callable or argument')
+      assert(['depth3','depth2'].includes(owner)&&reader===profile,'wrong recursive reader or owner')
+      const allowed=owner==='depth3'?artifact:alternate
+      assert.deepEqual(submitted,allowed,'wrong authored recursive artifact')
+      const machine=stepper(allowed,{exportRead}),frames=[]
+      for(let record;(record=machine.step());)
+        for(const {kind,closure,events} of record.signals)if(kind==='bounded-recursive-call')frames.push({closure,events})
+      const result=machine.result()
+      recorded.push(owner)
+      return {trace:result.trace.map(([,value])=>value),latest:result.output.value,frames}
+    }
+    older(index,reader,plan){
+      const {old,options,reader:expected,earlierReader}=previous[index]
+      assert.equal(reader,expected);assert.deepEqual(plan,old)
+      const active=stepper(plan,options);while(active.step()){}
+      return {old:earlierReader.runLinkedModuleEnvelope(plan,options),current:active.result()}
+    }
+  }
+  const saved=globalThis.fetch,endpoint=new Endpoint()
+  globalThis.fetch=(url,init)=>{requests++;return newHttpBatchRpcResponse(new Request(url,init),endpoint)}
+  try{
+    const rpc=RPC(http('https://fixture.invalid/bounded-recursive-calls'))
+    await assert.rejects(async()=>rpc.run('depth3',profile,forged),/wrong authored recursive artifact/)
+    await assert.rejects(async()=>rpc.run('depth3',profile,alternate),/wrong authored recursive artifact/)
+    await assert.rejects(async()=>rpc.run('depth3',previous[0].reader,artifact),/wrong recursive reader or owner/)
+    await assert.rejects(async()=>rpc.run('depth3',profile,artifact,{limit:4,n:4}),/no caller recursion budget, callable or argument/)
+    assert.deepEqual(recorded,[])
+    const before=requests
+    const [full,short,...prior]=await Promise.all([rpc.run('depth3',profile,artifact),rpc.run('depth2',profile,alternate)]
+      .concat(previous.map(({old,reader},i)=>rpc.older(i,reader,old))))
+    assert.equal(requests-before,1)
+    for(const [i,value] of prior.entries()){
+      assert.deepEqual(copy(value.old),copy(value.current));assert.equal(value.current.output.value,[16,20][i])
+    }
+    const opts={timeout:2000,maxBuffer:8192,env:{PATH:process.env.PATH}}
+    const native=JSON.parse(execFileSync('node',['--max-old-space-size=32',resolve(root,dir,'native.mjs')],opts))
+    const otherNative=JSON.parse(execFileSync('node',['--max-old-space-size=32','--input-type=module','-e',
+      "const left=n=>n===0?2:3+left(n-1),right=n=>n===0?5:right(n-1)+2;console.log(JSON.stringify({trace:[9,left(2),right(1)],latest:right(3)}))"],opts))
+    assert.deepEqual(copy({trace:full.trace,latest:full.latest}),native)
+    assert.deepEqual(copy({trace:short.trace,latest:short.latest}),otherNative)
+    assert.deepEqual(full.frames.map(({closure})=>closure),[entry+':left',entry+':right',entry+':right'])
+    assert.deepEqual(copy(full.frames[0].events),[['enter',3],['literal',3,3],['enter',2],['literal',2,3],
+      ['enter',1],['literal',1,3],['enter',0],['return',0,2],['return',1,5],['return',2,8],['return',3,11]])
+    assert.deepEqual(copy(full.frames[1].events),[['enter',1],['enter',0],['return',0,5],['literal',1,2],['return',1,7]])
+    assert.deepEqual(copy(short.frames[0].events),[['enter',2],['literal',2,3],['enter',1],['literal',1,3],['enter',0],
+      ['return',0,2],['return',1,5],['return',2,8]])
+    assert.deepEqual(recorded,['depth3','depth2'])
+  }finally{globalThis.fetch=saved}
+})

@@ -1618,3 +1618,15 @@ Flags, scalar values and three safe labels match native Node.
 Raw key projection and caller-supplied symbol or registry state fail
 admission; alternate valid artifact cannot be substituted. The prior
 ordinary object-spread reader remains in the opening batch.
+
+### Bounded self-recursive closure frames
+
+Exact `0ac8696e` registers authored depth-2 and depth-3 calls
+and checks decreasing recursion before any frame is entered.
+Native Node verifies emitted public scalars, while the model's
+separate frame ledger checks left literal-before-call and right
+literal-after-return order and fresh arguments. Depth 4,
+nondecreasing source, forged depth, caller fuel/argument, and
+valid other registration cannot authorize a run. The prior
+mixed callable and nested reply callback readers coexist as
+byte-identical predecessor artifacts.

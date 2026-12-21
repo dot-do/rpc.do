@@ -1614,3 +1614,17 @@ rpc	2425f5ce03072c41a113ad98b867ab679f1e7f17	experiments/durable-follow-up/lexic
 rpc	04ce3e812d4765a1c42b46dbf9e3522131419d3b	experiments/durable-follow-up/portable-accessor.mjs	symbol-spread-wire/portable-accessor.mjs
 rpc	c4e46249bf70de17f84d937ee7c11e9c28378e6a	experiments/durable-follow-up/portable-ts.mjs	symbol-spread-wire/portable-ts.mjs
 rpc	c4e46249bf70de17f84d937ee7c11e9c28378e6a	experiments/durable-follow-up/portable-esm.mjs	symbol-spread-wire/portable-esm.mjs
+rpc	0ac8696e8a507b224285cb9d560156a4a5207e19	experiments/durable-follow-up/import-meta.mjs	recursion-wire/import-meta.mjs
+rpc	0ac8696e8a507b224285cb9d560156a4a5207e19	experiments/durable-follow-up/json-import.mjs	recursion-wire/json-import.mjs
+rpc	0ac8696e8a507b224285cb9d560156a4a5207e19	experiments/durable-follow-up/static-esm-graph.mjs	recursion-wire/static-esm-graph.mjs
+rpc	0ac8696e8a507b224285cb9d560156a4a5207e19	experiments/durable-follow-up/linked-module-envelope.mjs	recursion-wire/linked-module-envelope.mjs
+rpc	0ac8696e8a507b224285cb9d560156a4a5207e19	experiments/durable-follow-up/linked-source-manifest.mjs	recursion-wire/linked-source-manifest.mjs
+rpc	0ac8696e8a507b224285cb9d560156a4a5207e19	experiments/durable-follow-up/module-scalar.mjs	recursion-wire/module-scalar.mjs
+rpc	0ac8696e8a507b224285cb9d560156a4a5207e19	experiments/durable-follow-up/promise-reaction.mjs	recursion-wire/promise-reaction.mjs
+rpc	0ac8696e8a507b224285cb9d560156a4a5207e19	experiments/durable-follow-up/settled-aggregate.mjs	recursion-wire/settled-aggregate.mjs
+rpc	0ac8696e8a507b224285cb9d560156a4a5207e19	experiments/durable-follow-up/reference-scc.mjs	recursion-wire/reference-scc.mjs
+rpc	0ac8696e8a507b224285cb9d560156a4a5207e19	experiments/durable-follow-up/closure-transition.mjs	recursion-wire/closure-transition.mjs
+rpc	0ac8696e8a507b224285cb9d560156a4a5207e19	experiments/durable-follow-up/bounded-recursion.mjs	recursion-wire/bounded-recursion.mjs
+rpc	0ac8696e8a507b224285cb9d560156a4a5207e19	experiments/durable-follow-up/lexical-callable-fixtures/recursive/entry.mjs	recursion-wire/lexical-callable-fixtures/recursive/entry.mjs
+rpc	0ac8696e8a507b224285cb9d560156a4a5207e19	experiments/durable-follow-up/lexical-callable-fixtures/recursive/side.mjs	recursion-wire/lexical-callable-fixtures/recursive/side.mjs
+rpc	0ac8696e8a507b224285cb9d560156a4a5207e19	experiments/durable-follow-up/lexical-callable-fixtures/recursive/native.mjs	recursion-wire/lexical-callable-fixtures/recursive/native.mjs
