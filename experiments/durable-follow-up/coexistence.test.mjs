@@ -25595,3 +25595,90 @@ test('computed finally preserves or overrides pending completion with exact FIFO
     assert.deepEqual(ran,[...lanes.keys()])
   }finally{globalThis.fetch=saved}
 })
+
+test('computed executor runs synchronously and preserves first settlement over mixed wire',async()=>{
+  const reader=await load('intrinsic-executor46-wire/linked-module-envelope.mjs')
+  const {compileStaticGraph:compile}=await load('intrinsic-executor46-wire/static-esm-graph.mjs')
+  const oldReader=await load('intrinsic-finally45-wire/linked-module-envelope.mjs')
+  const {compileStaticGraph:compileOld}=await load('intrinsic-finally45-wire/static-esm-graph.mjs')
+  const entry='./entry.mjs',target='./entry.mjs',dir='intrinsic-executor46-wire/lexical-callable-fixtures/computed-executor'
+  const op=id=>({exportRead:{module:id,export:'latest',cell:id+':latest',type:'number'}})
+  const read=(path,names)=>Object.fromEntries(names.map(name=>['./'+name+'.mjs',readFileSync(resolve(root,path,name+'.mjs'),'utf8')]))
+  const options={asyncDag:'computed-aggregate-dag'}
+  const capture=(runtime,compiler,source,entry,options,port)=>{
+    const envelope=runtime.lowerLinkedModuleEnvelope(compiler(source,entry,options))
+    const machine=runtime.createLinkedModuleStepper(envelope,port),prefix=[]
+    for(let step;(step=machine.step());)prefix.push(step)
+    return {plan:{descriptor:runtime.describeLinkedModuleCapability(envelope),envelope},result:machine.result(),port,
+      witness:{format:runtime.linkedReplayWitnessFormat,envelope,prefix:copy(prefix)}}
+  }
+  const priorSource=read('intrinsic-finally45-wire/lexical-callable-fixtures/computed-finally/rejected',['entry','owner','sibling'])
+  const priorOptions={asyncDag:'computed-aggregate-dag'}
+  const prior=capture(reader,compile,priorSource,target,priorOptions,op(target))
+  assert.equal(JSON.stringify(prior),JSON.stringify(capture(oldReader,compileOld,priorSource,target,priorOptions,op(target))))
+  const {execFileSync}=await import('node:child_process')
+  const lanes=new Map()
+  const sources=new Map()
+  for(const [fixture,value] of [['fulfilled',8],['before',42],['reject',43],['any',21]]){
+    const source=read(dir+'/'+fixture,['entry','owner','sibling'])
+    sources.set(fixture,source)
+    const lane=capture(reader,compile,source,entry,options,op(entry)),initial=lane.witness.prefix[0]
+    assert.deepEqual(initial.signals.map(signal=>signal.value.value),
+      fixture==='fulfilled'||fixture==='reject'?[1,3,4,5,2]:[1,3,5,2])
+    assert.deepEqual(initial.transitions.filter(row=>row[0]==='computed-executor-settle').map(row=>row.slice(2)),
+      [[0,fixture==='fulfilled',fixture==='fulfilled'?7:fixture==='reject'?43:42],[1,true,20]])
+    assert.deepEqual(initial.after.queue.map(job=>job.kind),['computed-aggregate-then','computed-aggregate-then','then'])
+    assert.equal(initial.after.cells.find(cell=>cell.id==='./owner.mjs:result').contents.kind,'uninitialized')
+    const native=JSON.parse(execFileSync('node',['--max-old-space-size=32',resolve(root,dir,'native.mjs'),fixture],
+      {timeout:2000,maxBuffer:8192,env:{PATH:process.env.PATH}}))
+    assert.deepEqual({trace:lane.result.trace.map(([,v])=>v),latest:lane.result.output.value},native)
+    assert.equal(lane.result.output.value,value)
+    lanes.set(fixture,lane)
+  }
+  const src=sources.get('reject')
+  const twin=capture(reader,compile,{...src,'./owner.mjs':src['./owner.mjs'].replace('reject(43)','reject(42)').replace('throw 42','throw 44')},
+    entry,options,op(entry))
+  assert.equal(twin.result.output.value,42)
+  lanes.set('same-result',twin)
+  lanes.set('prior',prior)
+  const success=lanes.get('before'),right=lanes.get('fulfilled'),failed=lanes.get('reject')
+  assert.equal(success.result.output.value,twin.result.output.value)
+  assert.notDeepEqual(success.result.trace,twin.result.trace)
+  const wrong=copy(success.plan)
+  wrong.envelope.modules.find(module=>module.url==='./owner.mjs').steps.find(step=>step[0]==='promise-computed-aggregate-bind')[2][0][1]=[['observe',3]]
+  assert.throws(()=>reader.createLinkedModuleStepper(wrong.envelope),/Invalid linked computed aggregate binding/)
+  const changed=copy(success.witness);changed.prefix=copy(twin.witness.prefix)
+  const host={fixtureReplies:[]}
+  assert.throws(()=>reader.createLinkedModuleStepper(success.plan.envelope,host),/does not admit fixture replies/)
+  const ran=[]
+  function bind(name,plan){
+    const lane=lanes.get(name);assert(lane)
+    assert.deepEqual(plan,lane.plan,'wrong registered computed executor artifact');return lane
+  }
+  class Endpoint extends RpcTarget{
+    run(name,plan,port){
+      const lane=bind(name,plan);assert.deepEqual(port,lane.port,'no external executor reply')
+      const value=reader.runLinkedModuleDispatch(plan,port);ran.push(name);return value
+    }
+    inspect(name,plan,witness){
+      const lane=bind(name,plan),accepted=reader.replayLinkedModulePrefix(plan.envelope,witness,lane.port)
+      return accepted.snapshot.queue.length
+    }
+  }
+  const saved=globalThis.fetch,endpoint=new Endpoint();let requests=0
+  globalThis.fetch=(url,init)=>{requests++;return newHttpBatchRpcResponse(new Request(url,init),endpoint)}
+  try{
+    const rpc=RPC(http('https://fixture.invalid/computed-executor-mixed'))
+    const [results,remaining]=await Promise.all([
+      Promise.all([...lanes].map(([name,lane])=>rpc.run(name,lane.plan,lane.port))),
+      rpc.inspect('before',success.plan,success.witness),
+      assert.rejects(async()=>rpc.inspect('before',success.plan,failed.witness),/envelope mismatch/),
+      assert.rejects(async()=>rpc.inspect('before',success.plan,changed),/prefix mismatch/),
+      assert.rejects(async()=>rpc.run('before',wrong,success.port),/wrong registered computed executor artifact/),
+      assert.rejects(async()=>rpc.run('fulfilled',right.plan,host),/no external executor reply/),
+    ])
+    assert.equal(requests,1);assert.deepEqual(copy(results),[...lanes.values()].map(lane=>lane.result))
+    assert.equal(remaining,success.witness.prefix.at(-1).after.queue.length)
+    assert.deepEqual(ran,[...lanes.keys()])
+  }finally{globalThis.fetch=saved}
+})

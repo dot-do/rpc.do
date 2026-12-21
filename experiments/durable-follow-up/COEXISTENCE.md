@@ -2490,3 +2490,6 @@ Exact `f08521253d626794cfb53f0402e314cb085f939a` coexists with byte-identical co
 
 ### Computed intrinsic finally
 Exact `a57566a1b568c7b4d8299336653829741dff704e` coexists with byte-identical computed any in one socketless Cap’n Web batch. Native and modeled successful cleanup preserve fulfillment 13 or rejection 43; rejected cleanup overrides with 42 via thunk/adopt/forward, whereas synchronous cleanup throw 44 needs none of those jobs. Only the any arm gets its guarded catch; selecting its same scalar 42 does not let its distinct history validate as ordinary rejected cleanup. External cleanup replies, invalid computation and foreign proof are refused.
+
+### Computed intrinsic Promise executor
+Exact `7e79cfafa27efaa5a3a7996bb3e34d6242980ef5` coexists with byte-identical computed finally in one socketless Cap’n Web batch. Native and modeled effects of private executors run before sibling observation and any queued reactions, while the eventual result cell remains uninitialized. The first settlement wins, including pre-callback throw vs post-rejection throw. An alternate rejection-then-throw plan yields the same scalar 42 as the native pre-callback throw fixture, but cannot substitute its history. Invalid executor recipe and external receipt are refused.
