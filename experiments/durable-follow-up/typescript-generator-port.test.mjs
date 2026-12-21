@@ -1235,3 +1235,75 @@ test('typed compound accessor pins the getter read before await and sets only on
       error => error.phase === 'typecheck' && error.codes.includes(2322))
   }, 'portable-accessor.mjs')
 })
+
+test('typed logical assignment uses real nullable scalars and preserves single getter evaluation', async () => {
+  await withGenerator('c814cc79aaea24fdced856e4f80ba1f60f33bdc1', async ({
+    lowerAccessor, beginAccessor, finishAccessor,
+  }) => {
+    const typed = (op, value) => `
+      import type { Cell } from "./types.js";
+      declare function pause(label: "rhs"): Promise<Cell>;
+      export async function run(fail: boolean): Promise<Cell> {
+        const target = {
+          v: ${value} as Cell,
+          get p(): Cell { if (fail) throw 12; return this.v; },
+          set p(n: Cell) { this.v = n; }
+        };
+        try { target.p ${op} await pause("rhs"); return target.v; }
+        catch (error: unknown) { return error as Cell; }
+      }`
+    const emit = source => {
+      const { entry, javascript } = clone(emitTypeScriptModuleArtifact({
+        './state.ts': 'export {};', './types.ts': 'export type Cell = number | boolean | null;',
+        './entry.ts': source,
+      }).moduleArtifact)
+      assert.deepEqual(Object.keys(javascript), ['./entry.js'])
+      assert.doesNotMatch(javascript[entry], /import|declare|Cell|unknown| as /)
+      return javascript[entry]
+    }
+    const reference = async (op, value, replacement) => {
+      const trace = []
+      const target = {
+        v: value,
+        get p() { trace.push('get'); return this.v },
+        set p(value) { trace.push('set'); this.v = value },
+      }
+      const pause = async () => { trace.push('rhs'); return replacement }
+      if (op === '??=') target.p ??= await pause()
+      else if (op === '||=') target.p ||= await pause()
+      else target.p &&= await pause()
+      return { result: target.v, trace }
+    }
+    for (const [op, value, replacement, requests] of [
+      ['??=', false, 7, false], ['??=', 0, 7, false], ['??=', null, false, true],
+      ['||=', false, null, true], ['||=', 7, false, false], ['&&=', false, null, false],
+      ['&&=', 7, null, true],
+    ]) {
+      const js = emit(typed(op, value))
+      assert.ok(js.includes(`target.p ${op} await pause("rhs");`))
+      const plan = clone(lowerAccessor(js))
+      const initial = beginAccessor(plan, false)
+      assert.deepEqual(initial.trace, requests ? ['get', 'rhs'] : ['get'])
+      assert.equal(initial.heap[0].v, value)
+      assert.deepEqual(initial.request, requests ? { id: 0, label: 'rhs' } : null)
+      const finished = requests ? finishAccessor(plan, clone(initial), { id: 0, value: replacement }) : initial
+      const { result, trace } = finished
+      assert.deepEqual({ result, trace }, await reference(op, value, replacement))
+      assert.deepEqual(trace, requests ? ['get', 'rhs', 'set'] : ['get'])
+      assert.equal(result, requests ? replacement : value)
+      if (requests) {
+        const rejected = finishAccessor(plan, clone(initial), { id: 0, reject: 42 })
+        assert.equal(rejected.result, 42)
+        assert.equal(rejected.heap[0].v, value)
+        assert.deepEqual(rejected.trace, ['get', 'rhs'])
+        assert.throws(() => finishAccessor(plan, clone(initial), {
+          id: 0, value: { kind: String(replacement) },
+        }), /Outside/)
+      } else {
+        assert.throws(() => finishAccessor(plan, clone(initial), { id: 0, value: replacement }), /Outside/)
+      }
+    }
+    assert.throws(() => emit(typed('??=', null).replace('pause("rhs")', 'pause("wrong")')),
+      error => error.phase === 'typecheck' && error.codes.includes(2345))
+  }, 'portable-accessor.mjs')
+})
