@@ -1,0 +1,9 @@
+Function:
+  name: choose
+  implementation:
+    language: typescript
+    source: |
+      const choose = (n) => {
+        const pivot = n + 2
+        try { throw pivot + 10 } finally { return n < 3 ? pivot + 5 : pivot + 7 }
+      }

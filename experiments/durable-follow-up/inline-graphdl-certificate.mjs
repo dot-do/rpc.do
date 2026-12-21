@@ -2,9 +2,10 @@ import ts from 'typescript'
 import { groundTagFields } from './ground-scalar-tag.mjs'
 import { compileNamespaceSourceMapping } from './linked-source-manifest.mjs'
 import { projectOrdinaryTranslationSource } from './ordinary-translation-witness.mjs'
-import { createOrdinaryPureCertificate, verifyOrdinaryPureCertificate } from './ordinary-translation-certificate.mjs'
+import { createOrdinaryPureCertificate, verifyOrdinaryPureCertificate, createOrdinaryAbruptCertificate, verifyOrdinaryAbruptCertificate } from './ordinary-translation-certificate.mjs'
 
 export const inlineOrdinaryDiagnosticFormat = 'inline-graphdl-ordinary-diagnostic/1'
+export const inlineAbruptDiagnosticFormat = 'inline-graphdl-abrupt-diagnostic/1'
 const entry = './entry.mjs', binding = 'choose', choose = entry + ':' + binding, latest = entry + ':latest'
 const selector = Object.freeze({ module: entry, binding })
 const harness = '\nobserve(choose(0))\nexport const latest = choose(3)\n'
@@ -66,20 +67,25 @@ function checkHarness(envelope) {
     exact(write, ['init', latest, ['call-recursive', choose, 3]]), 'unexpected linked caller harness')
 }
 
-export function deriveInlineOrdinaryDiagnostic(yaml, chosen, reader) {
+function derive(yaml, chosen, reader, abrupt) {
   const { normalizedSource, source } = extract(yaml, chosen, reader)
   const { envelope } = compileNamespaceSourceMapping({ [entry]: source }, entry)
   checkHarness(envelope)
-  return { format: inlineOrdinaryDiagnosticFormat, normalizedSource, envelope,
-    certificate: createOrdinaryPureCertificate(source, envelope, selector) }
+  return { format: abrupt ? inlineAbruptDiagnosticFormat : inlineOrdinaryDiagnosticFormat, normalizedSource, envelope,
+    certificate: (abrupt ? createOrdinaryAbruptCertificate : createOrdinaryPureCertificate)(source, envelope, selector) }
 }
 
-export function verifyInlineOrdinaryDiagnostic(yaml, chosen, reader, diagnostic) {
+function verify(yaml, chosen, reader, diagnostic, abrupt) {
   const { normalizedSource, source } = extract(yaml, chosen, reader)
   const saved = fields(diagnostic, ['format', 'normalizedSource', 'envelope', 'certificate'])
-  check(saved.format === inlineOrdinaryDiagnosticFormat && saved.normalizedSource === normalizedSource, 'normalized source identity mismatch')
+  check(saved.format === (abrupt ? inlineAbruptDiagnosticFormat : inlineOrdinaryDiagnosticFormat) && saved.normalizedSource === normalizedSource, 'normalized source identity mismatch')
   checkHarness(saved.envelope)
   // Verify the supplied exact artifact, without compiling another plan or
   // executing either body. The caller may separately exercise the local runner.
-  return verifyOrdinaryPureCertificate(source, saved.envelope, selector, saved.certificate)
+  return (abrupt ? verifyOrdinaryAbruptCertificate : verifyOrdinaryPureCertificate)(source, saved.envelope, selector, saved.certificate)
 }
+
+export const deriveInlineOrdinaryDiagnostic = (yaml, chosen, reader) => derive(yaml, chosen, reader, false)
+export const verifyInlineOrdinaryDiagnostic = (yaml, chosen, reader, diagnostic) => verify(yaml, chosen, reader, diagnostic, false)
+export const deriveInlineAbruptDiagnostic = (yaml, chosen, reader) => derive(yaml, chosen, reader, true)
+export const verifyInlineAbruptDiagnostic = (yaml, chosen, reader, diagnostic) => verify(yaml, chosen, reader, diagnostic, true)

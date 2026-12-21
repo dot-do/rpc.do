@@ -7,15 +7,15 @@ import { RpcTarget, newHttpBatchRpcResponse } from 'capnweb'
 import { RPC } from '../../src/index.ts'
 import { http } from '../../src/transports.ts'
 import { compileProgram, runPlan } from './plan.mjs'
-import { deriveInlineOrdinaryDiagnostic, verifyInlineOrdinaryDiagnostic } from './inline-graphdl-certificate.mjs'
-import { runOrdinaryProgramCut } from './ordinary-program-cut-adapter.mjs'
+import { deriveInlineAbruptDiagnostic, verifyInlineAbruptDiagnostic, deriveInlineOrdinaryDiagnostic, verifyInlineOrdinaryDiagnostic } from './inline-graphdl-certificate.mjs'
+import { inspectOrdinaryProgramCutAdapter, runOrdinaryProgramCut } from './ordinary-program-cut-adapter.mjs'
 
 if (!process.env.ORDINARY_PROGRAM_CUT_ROOT || !process.env.INLINE_PROGRAM_YAML)
   throw Error('Provide the paired primitives Program cut and YAML parser described in INLINE-GRAPHDL.md')
 const primitives = name => import(pathToFileURL(resolve(process.env.ORDINARY_PROGRAM_CUT_ROOT, name)))
 const { parse } = await import(pathToFileURL(resolve(process.env.INLINE_PROGRAM_YAML)))
 const { format, readSource, admit, reference } = await primitives('contract.mjs')
-const { readOrdinaryProgramCut, encodeOrdinaryProgramCut, interpretOrdinaryProgramCut } = await primitives('ordinary-program-cut.mjs')
+const { abruptProgramCutFormat, inspectOrdinaryProgramCut, readOrdinaryProgramCut, encodeOrdinaryProgramCut, interpretOrdinaryProgramCut } = await primitives('ordinary-program-cut.mjs')
 
 test('pinned original branch Program has one byte vector and two independent effect traces', async () => {
   const root = process.env.ORDINARY_PROGRAM_CUT_ROOT
@@ -94,5 +94,80 @@ test('same certified GraphDL Program bytes run through independent primitives an
     const endpoint = RPC(http('https://fixture.invalid/ordinary-program-cut'))
     assert.deepEqual(await Promise.all([endpoint.run(bytes), endpoint.run(variant)]), [expected, variantOutcome])
     assert.deepEqual(received, [bytes, variant])
+  } finally { globalThis.fetch = previous }
+})
+
+test('same-return certified GraphDL abrupt Programs preserve distinct pending throws in local inspection only', async () => {
+  const selected = { entry: './entry.mjs', functionName: 'choose' }, reader = { parse, readSource }
+  const choose = selected.entry + ':choose', latest = selected.entry + ':latest'
+  const expected = { result: 12, effects: [['observe', 7]] }
+  const controls = []
+  for (const [name, increment] of [['a', 10], ['b', 20]]) {
+    const yaml = readFileSync(new URL('./inline-ordinary-fixtures/abrupt-' + name + '.yaml', import.meta.url), 'utf8')
+    const diagnostic = deriveInlineAbruptDiagnostic(yaml, selected, reader)
+    verifyInlineAbruptDiagnostic(yaml, selected, reader, diagnostic)
+    const bytes = encodeOrdinaryProgramCut(diagnostic.envelope, abruptProgramCutFormat)
+    const artifact = readOrdinaryProgramCut(bytes)
+    assert.equal(artifact.format, abruptProgramCutFormat)
+    assert.deepEqual(artifact.program, diagnostic.envelope)
+    assert.deepEqual(Object.keys(artifact).sort(), ['dependencies', 'effects', 'format', 'limits', 'program', 'result'])
+    const ref = inspectOrdinaryProgramCut(bytes), rpc = inspectOrdinaryProgramCutAdapter(bytes, { readOrdinaryProgramCut })
+    assert.deepEqual(ref, rpc)
+    assert.deepEqual(ref.outcome, expected)
+    assert.deepEqual(rpc.internal, [
+      ['enter', choose, 0],
+      ['initialize-local', choose, 'pivot', 2],
+      ['throw-number', choose, 2 + increment],
+      ['enter-finally', choose, { kind: 'throw', reason: 'number', value: 2 + increment }],
+      ['branch', choose, true],
+      ['return-finally', choose, 7],
+      ['return', choose, 7],
+      ['caller-observe', selected.entry, 7],
+      ['enter', choose, 3],
+      ['initialize-local', choose, 'pivot', 5],
+      ['throw-number', choose, 5 + increment],
+      ['enter-finally', choose, { kind: 'throw', reason: 'number', value: 5 + increment }],
+      ['branch', choose, false],
+      ['return-finally', choose, 12],
+      ['return', choose, 12],
+      ['caller-publish', latest, 12],
+    ])
+    controls.push({ bytes, diagnostic, yaml, ref })
+    assert.throws(() => encodeOrdinaryProgramCut(diagnostic.envelope), /Invalid closed ordinary Program/)
+    for (const edit of [
+      a => { a.effects.push(['throw-number', 'number', 1]) },
+      a => { a.program.modules[0].steps[0][2][1][3][0] = 'finally-normal' },
+      a => { const rest = a.program.modules[0].steps[0][2][1][3]; [rest[1], rest[2]] = [rest[2], rest[1]] },
+      a => { a.program.modules[0].steps[0][2][1][3][1][1] = ['number', -1] },
+    ]) {
+      const forged = readOrdinaryProgramCut(bytes)
+      edit(forged)
+      const changed = new TextEncoder().encode(JSON.stringify(forged))
+      assert.throws(() => inspectOrdinaryProgramCut(changed), /Invalid closed ordinary Program/)
+      assert.throws(() => runOrdinaryProgramCut(changed, { readOrdinaryProgramCut }), /Invalid closed ordinary Program/)
+    }
+  }
+  const [a, b] = controls
+  assert.notDeepEqual(a.bytes, b.bytes)
+  assert.notDeepEqual(a.ref.internal, b.ref.internal)
+  const stale = { ...b.diagnostic, certificate: a.diagnostic.certificate }
+  assert.throws(() => verifyInlineAbruptDiagnostic(b.yaml, selected, reader, stale), /certificate/)
+
+  const received = []
+  class Endpoint extends RpcTarget {
+    run(payload) {
+      received.push(payload)
+      return runOrdinaryProgramCut(payload, { readOrdinaryProgramCut })
+    }
+  }
+  const previous = globalThis.fetch
+  globalThis.fetch = (url, init) => {
+    assert.equal(String(url), 'https://fixture.invalid/ordinary-program-cut')
+    return newHttpBatchRpcResponse(new Request(url, init), new Endpoint())
+  }
+  try {
+    const endpoint = RPC(http('https://fixture.invalid/ordinary-program-cut'))
+    assert.deepEqual(await Promise.all(controls.map(({ bytes }) => endpoint.run(bytes))), [expected, expected])
+    assert.deepEqual(received, controls.map(({ bytes }) => bytes))
   } finally { globalThis.fetch = previous }
 })

@@ -84,3 +84,26 @@ definition identity, installation, registration, an authorization grant,
 or execution receipts. No new wire command, provider call, billing,
 durability, general linked-IR conformance, or production deployment is
 asserted.
+
+### Protected throw and cleanup cut
+
+Primitives local `40f43107af55164c326368862309f96e60da24c7` adds a
+separate `portable-program/closed-linked-ordinary-abrupt/1` reader for
+one existing typed protected numeric throw with a cleanup return.
+`deriveInlineAbruptDiagnostic` is opt-in and uses the existing independent
+abrupt certificate. The original pure authoring diagnostic and
+`closed-linked-ordinary/1` Program bytes are unchanged. Both Programs keep
+the same public contract: Number result, one ordered observation, and no
+external capabilities. Only local verification compares the extra
+runtime events. The observation/output menu therefore does not include
+throw reason, protected frame, or cleanup event. The RPC `run` fixture
+returns the public shape and does not return inspection data.
+
+Both authored YAML bodies return `12` and emit `7`; one enters cleanup with
+throws `12,15`, the other with `22,25`. The primitives interpreter evaluates
+the actual protected operand; rpc.do inspects the existing linked stepper
+events instead of inferring them from the eventual return. Ordered local
+scope initialization, pending throw, lazy cleanup result, and caller
+observation/publication agree on identical bytes. The original capability
+is not silently widened; changing a cleanup operation or exposing a
+protected event through the menu rejects before execution.
