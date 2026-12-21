@@ -13204,3 +13204,117 @@ test('four-frame call DAG projects native scalar order and rejects a fifth frame
     assert.deepEqual(recorded,['ordinary','alternate'])
   }finally{globalThis.fetch=saved}
 })
+
+test('owned argument spread takes its snapshot between leading mutation and trailing push',async()=>{
+  const reader=await load('argument-spread-wire/portable-array-spread.mjs')
+  const legacy=await load('live-array-wire/portable-array-spread.mjs')
+  const {emitTypeScriptModuleArtifact}=await load('argument-spread-wire/portable-ts.mjs')
+  const typed=`import type { Slot } from "./types.js";
+    declare function pause(label: "lead"): Promise<number>;
+    export async function run(): Promise<unknown[]> {
+      const collect = (...args: Slot[]): Slot[] => args;
+      const source: Slot[] = [, null, 6], alias: Slot[] = source;
+      const result = collect((alias[2] = await pause("lead")), ...source, (alias.push(8), 9));
+      return [result.length, result[0], 1 in result, result[1] === undefined, result[2] === null,
+        result[3], result[4], source.length, source[3]];
+    }`
+  const emit=source=>{
+    const {entry,javascript}=emitTypeScriptModuleArtifact({
+      './state.ts':'export {};','./types.ts':'export type Slot = number | null | undefined;','./entry.ts':source,
+    }).moduleArtifact
+    assert.deepEqual(Object.keys(javascript),['./entry.js'])
+    return javascript[entry]
+  }
+  const artifact=reader.lowerArgumentSpread(emit(typed))
+  const substitute=reader.lowerArgumentSpread(emit(typed.replace('alias.push(8)','alias.push(7)')))
+  assert.equal(substitute.format,artifact.format)
+  assert.notDeepEqual(substitute,artifact)
+  assert.throws(()=>reader.lowerArgumentSpread(emit(typed.replace('...source,','...source.values(),'))),/Outside/)
+  const priorSource=`export async function run(){
+    const source = [4,,6], alias = source;
+    const it = source.values();
+    const first = it.next().value;
+    const length = await pause("length");
+    alias.length = length;
+    alias.push(9);
+    const a = it.next(), b = it.next(), c = it.next();
+    alias.push(8);
+    const later = it.next();
+    return [first, a.value, a.done, b.value, b.done, c.value, c.done, later.value, later.done];
+  }`
+  const old=legacy.lowerLiveArrayIterator(priorSource)
+  assert.deepEqual(reader.lowerLiveArrayIterator(priorSource),old)
+  const held=new Map(),published=[],lanes=new Map([['zero',0],['fifteen',15]])
+  let requests=0
+  class Endpoint extends RpcTarget{
+    open(owner,format,plan,...extra){
+      assert.equal(extra.length,0,'no caller source or iterator state')
+      assert(lanes.has(owner)&&format===artifact.format&&!held.has(owner),'wrong argument spread reader or owner')
+      assert.deepEqual(plan,artifact,'wrong registered argument spread artifact')
+      const frame=reader.beginArgumentSpread(artifact),receipt={owner,format,...frame.request}
+      held.set(owner,{frame,receipt})
+      return {receipt,initialThird:frame.initialThird}
+    }
+    resume(owner,receipt,...extra){
+      assert.equal(extra.length,0,'no caller checkpoint or reply value')
+      const active=held.get(owner)
+      assert(active?.receipt,'no owned argument spread request')
+      assert.deepEqual(receipt,active.receipt,'wrong argument spread receipt')
+      const out=reader.finishArgumentSpread(artifact,active.frame,{id:receipt.id,value:lanes.get(owner)})
+      active.receipt=null
+      published.push(owner)
+      return out
+    }
+    prior(format,plan){
+      assert.equal(format,old.format)
+      assert.deepEqual(plan,old)
+      const frame=reader.beginLiveArrayIterator(old),reply={id:frame.request.id,value:2}
+      const out=reader.finishLiveArrayIterator(old,frame,reply)
+      assert.deepEqual(out,legacy.finishLiveArrayIterator(old,legacy.beginLiveArrayIterator(old),reply))
+      return out
+    }
+  }
+  const native=async value=>{
+    let release
+    const trace=[], source=[,null,6],alias=source
+    const collect=(...args)=>{trace.push('collect');return args}
+    const pause=()=>{trace.push('lead');return new Promise(resolve=>{release=resolve})}
+    const pending=(async()=>collect((alias[2]=await pause()),...source,(trace.push('trailing'),alias.push(8),9)))()
+    if(trace.join()!=='lead'||source.length!==3||source[2]!==6||0 in source)throw Error('effect before reply')
+    release(value)
+    const result=await pending
+    return {trace,public:[result.length,result[0],1 in result,result[1]===undefined,result[2]===null,
+      result[3],result[4],source.length,source[3]]}
+  }
+  const {execFileSync}=await import('node:child_process')
+  const expected=JSON.parse(execFileSync('node',['--max-old-space-size=32','--input-type=module','-e',
+    'console.log(JSON.stringify(await Promise.all([0,15].map('+native.toString()+'))))'],
+    {timeout:2000,maxBuffer:8192,encoding:'utf8',env:{PATH:process.env.PATH}}))
+  for(const entry of expected)assert.deepEqual(entry.trace,['lead','trailing','collect'])
+  const saved=globalThis.fetch, endpoint=new Endpoint()
+  globalThis.fetch=(url,init)=>{requests++;return newHttpBatchRpcResponse(new Request(url,init),endpoint)}
+  try{
+    const rpc=RPC(http('https://fixture.invalid/owned-argument-spread'))
+    await assert.rejects(async()=>rpc.open('zero',old.format,artifact),/wrong argument spread reader or owner/)
+    await assert.rejects(async()=>rpc.open('zero',artifact.format,substitute),/wrong registered argument spread artifact/)
+    assert.equal(held.size,0)
+    const before=requests
+    const [zero,fifteen,prior]=await Promise.all([rpc.open('zero',artifact.format,artifact),
+      rpc.open('fifteen',artifact.format,artifact),rpc.prior(old.format,old)])
+    assert.equal(requests-before,1)
+    assert.deepEqual(copy(prior),[4,{kind:'undefined'},false,9,false,{kind:'undefined'},true,{kind:'undefined'},true])
+    for(const edge of [zero,fifteen]){
+      assert.deepEqual(Object.keys(edge).sort(),['initialThird','receipt'])
+      assert.equal(edge.initialThird,6)
+      assert.equal(edge.receipt.label,'lead')
+    }
+    await assert.rejects(async()=>rpc.resume('zero',fifteen.receipt),/wrong argument spread receipt/)
+    await assert.rejects(async()=>rpc.resume('zero',zero.receipt,{value:15}),/no caller checkpoint or reply value/)
+    assert.deepEqual(published,[])
+    const results=copy(await Promise.all([rpc.resume('zero',zero.receipt),rpc.resume('fifteen',fifteen.receipt)]))
+    assert.deepEqual(results,expected.map(entry=>entry.public))
+    assert.deepEqual(results,[[5,0,true,true,true,0,9,4,8],[5,15,true,true,true,15,9,4,8]])
+    await assert.rejects(async()=>rpc.resume('zero',zero.receipt),/no owned argument spread request/)
+    assert.deepEqual(published,['zero','fifteen'])
+  }finally{globalThis.fetch=saved}
+})

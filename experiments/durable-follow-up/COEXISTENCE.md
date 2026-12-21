@@ -1680,3 +1680,20 @@ crossed reader, or valid alternate artifact cannot authorize a
 run; the caller cannot supply observations. Earlier ordinary and
 observable-call reader contracts remain byte-identical and run
 unchanged in the same batch.
+
+### Owned argument spread across a leading await
+
+Pins: Values `abce727a49f083bee9044a6482308f5b68a088c2`, TypeScript
+`b4b6511103ae8111f4dceebc671a64413b99af22`. The unchanged TypeScript
+emission is lowered but never evaluated as source. The registered local
+Cap’n Web batch holds two distinct receiver-owned replies (0 and 15),
+alongside the previous live Array.values reader. Before the reply, only
+the leading request and initial third scalar are visible. The leading
+assignment completes before argument collection; the hole becomes a
+present undefined argument, the explicit null stays null, and the trailing
+push grows the source without contributing another spread argument.
+A separately authored native control observes lead, trailing, then call.
+Foreign/spent receipts, caller-supplied reply state, and valid alternative
+unregistered artifacts are refused. Results are ground observations only;
+the receiver never exports an array identity, callable, or iterator.
+This does not test generic iterable argument spread or production custody.

@@ -1674,3 +1674,7 @@ rpc	29fbf9bce81f900c58d17396442a5318696556fd	experiments/durable-follow-up/bound
 rpc	29fbf9bce81f900c58d17396442a5318696556fd	experiments/durable-follow-up/lexical-callable-fixtures/call-dag/entry.mjs	call-dag-wire/lexical-callable-fixtures/call-dag/entry.mjs
 rpc	29fbf9bce81f900c58d17396442a5318696556fd	experiments/durable-follow-up/lexical-callable-fixtures/call-dag/side.mjs	call-dag-wire/lexical-callable-fixtures/call-dag/side.mjs
 rpc	29fbf9bce81f900c58d17396442a5318696556fd	experiments/durable-follow-up/lexical-callable-fixtures/call-dag/native.mjs	call-dag-wire/lexical-callable-fixtures/call-dag/native.mjs
+rpc	abce727a49f083bee9044a6482308f5b68a088c2	experiments/durable-follow-up/portable-array-spread.mjs	argument-spread-wire/portable-array-spread.mjs
+rpc	abce727a49f083bee9044a6482308f5b68a088c2	experiments/durable-follow-up/portable-array-cursor.mjs	argument-spread-wire/portable-array-cursor.mjs
+rpc	b4b6511103ae8111f4dceebc671a64413b99af22	experiments/durable-follow-up/portable-ts.mjs	argument-spread-wire/portable-ts.mjs
+rpc	b4b6511103ae8111f4dceebc671a64413b99af22	experiments/durable-follow-up/portable-esm.mjs	argument-spread-wire/portable-esm.mjs
