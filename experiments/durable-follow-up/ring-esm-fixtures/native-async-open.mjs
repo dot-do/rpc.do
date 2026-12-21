@@ -1,4 +1,7 @@
 const cases = {
+  'async-open-two-ok': () => import('./async-open-two-ok/c.js'),
+  'async-open-two-tailreject': () => import('./async-open-two-tailreject/c.js'),
+  'async-open-two-rootreject': () => import('./async-open-two-rootreject/c.js'),
   'async-open-ok': () => import('./async-open-ok/c.js'),
   'async-open-reject': () => import('./async-open-reject/c.js'),
 }
@@ -12,7 +15,14 @@ let settled = false
 result.then(() => { settled = true }, () => { settled = true })
 for (let i = 0; !jobs.length && !settled && i < 64; i++) await new Promise(setImmediate)
 if (jobs.length !== 1 || settled) throw Error('Missing controlled initial await')
-const paused = [...trace]
-jobs[0]()
-try { process.stdout.write(JSON.stringify({ paused, trace, latest: (await result).latest })) }
-catch (reason) { process.stdout.write(JSON.stringify({ paused, trace, reason })) }
+const paused = [...trace], waits = [paused]
+jobs.shift()()
+if (fixture.includes('-two-') && !fixture.endsWith('tailreject')) {
+  for (let i = 0; !jobs.length && !settled && i < 64; i++) await new Promise(setImmediate)
+  if (jobs.length !== 1 || settled) throw Error('Missing controlled second await')
+  waits.push([...trace])
+  jobs.shift()()
+}
+const snapshots = fixture.includes('-two-') ? { waits } : { paused }
+try { process.stdout.write(JSON.stringify({ ...snapshots, trace, latest: (await result).latest })) }
+catch (reason) { process.stdout.write(JSON.stringify({ ...snapshots, trace, reason })) }

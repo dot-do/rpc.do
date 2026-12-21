@@ -1731,3 +1731,43 @@ test('one-await open SCC waits for its DFS-tail body before releasing the cyclic
     }
   } finally { globalThis.fetch = saved }
 })
+
+test('two open SCC await owners suspend serially while the unrelated branch proceeds', () => {
+  for (const outcome of ['ok', 'tailreject', 'rootreject']) {
+    const fixture = 'async-open-two-' + outcome
+    const sources = Object.fromEntries(['c', 'root', 'tail', 'leaf', 'sibling'].map((m) => [
+      './' + m + '.js', readFileSync(new URL('./ring-esm-fixtures/' + fixture + '/' + m + '.js', import.meta.url), 'utf8'),
+    ]))
+    const plan = lowerLinkedModuleEnvelope(compileStaticGraph(sources, './c.js',
+      { namespaces: true, asyncDag: 'async-open-two-scc' }))
+    const options = { exportRead: { module: './c.js', export: 'latest', cell: './tail.js:val', type: 'number' } }
+    const machine = createLinkedModuleStepper(plan, options), prefix = [], waits = [], observations = []
+    const owners = []
+    assert.equal(requiredLinkedEnvelopeCapability(plan), 'portable-linked-module-two-await-open-scc/1')
+    for (let step; (step = machine.step()); prefix.push(step)) {
+      assert.deepEqual(replayLinkedModulePrefix(plan, { envelope: plan, format: linkedReplayWitnessFormat, prefix }, options).next, step)
+      observations.push(...step.signals.filter(({ kind }) => kind === 'observe').map(({ value }) => value.value))
+      const nextResume = step.after.queue.find(({ kind }) => kind === 'resume')
+      if (nextResume && !owners.includes(nextResume.url)) {
+        owners.push(nextResume.url)
+        waits.push([...observations])
+        assert.equal(step.after.cells.find(({ id }) => id === './root.js:val').contents.kind,
+          nextResume.url === './tail.js' ? 'uninitialized' : 'number')
+      }
+    }
+    assert.deepEqual(owners, outcome === 'tailreject' ? ['./tail.js'] : ['./tail.js', './root.js'])
+    const { status, output, trace } = machine.result()
+    const native = JSON.parse(execFileSync('node', ['--max-old-space-size=32',
+      fileURLToPath(new URL('./ring-esm-fixtures/native-async-open.mjs', import.meta.url)), fixture],
+    { timeout: 2000, maxBuffer: 8192, env: { PATH: process.env.PATH } }))
+    assert.deepEqual({ waits, trace: trace.map(([, value]) => value),
+      ...(status === 'ok' ? { latest: output.value } : { reason: status === 'FixtureRejection' ? 'fixture' : status }) }, native)
+    assert.deepEqual(runLinkedModuleEnvelope(plan, options), machine.result())
+    assert.throws(() => createLinkedModuleStepper({ ...plan, format: 'portable-linked-module-one-await-open-scc/1' }), /requires one await/)
+    const wrong = structuredClone(plan)
+    const root = wrong.modules.find(({ url }) => url === './root.js')
+    const [pause] = root.steps.splice(root.steps.findIndex(([tag]) => tag === 'pause'), 1)
+    wrong.modules.find(({ url }) => url === './sibling.js').steps.push(pause)
+    assert.throws(() => createLinkedModuleStepper(wrong), /distinct DFS tail and root/)
+  }
+})
