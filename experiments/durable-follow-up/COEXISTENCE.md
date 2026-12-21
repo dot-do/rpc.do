@@ -682,3 +682,10 @@ comparisons match native control without exporting the JSON object.
 Metadata exports only logical bundle URL strings and identity comparisons,
 not a resolver, ambient path, or metadata object. The caller cannot supply
 extra bundle authority. These are distinct bounded profiles.
+
+The canonical JSON linked runner at exact `5bb0b100` now shares the batch
+with the standalone generation, logical metadata, and previous namespace
+reader. Its ordinary start/terminal step computes observations directly
+from owned JSON bytes: unchanged source code observes 37 instead of 8
+when only the fixture bytes change. Closed host policy, attribute shape,
+and scalar operands are all validated before any result reaches the ledger.

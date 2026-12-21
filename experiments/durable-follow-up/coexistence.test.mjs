@@ -4487,9 +4487,26 @@ test('owned JSON bytes and import metadata negotiate separate readers in one loc
   const js=fixture(jsonDir,['entry.mjs','data.json','other.json'])
   const metadata=lower(compile(fixture(metaDir,['entry.mjs','dep.mjs']),'./entry.mjs',{importMeta:true}))
   const data=compileJson(js,'./entry.mjs')
+  const {linkedJsonHostFormat:linkedJson,linkedJsonPolicy,describeLinkedModuleCapability:describeJson,
+    lowerLinkedModuleEnvelope:lowerJson,createLinkedModuleStepper:stepJson}=await load('linked-json/linked-module-envelope.mjs')
+  const {compileJsonImportBundle:compileCurrentJson}=await load('linked-json/json-import.mjs')
+  const linked=lowerJson(compileCurrentJson(js,'./entry.mjs'))
+  const alternate=lowerJson(compileCurrentJson({...js,'./data.json':'{"count":37}'},'./entry.mjs'))
+  assert.equal(describeJson(linked).hostPolicy,linkedJsonPolicy)
+  assert.equal(describeJson(linked).deferredImports,0)
+  const runLinkedJson=(plan)=>{
+    const machine=stepJson(plan)
+    const first=machine.step()
+    assert.equal(first.job.kind,'start')
+    assert.equal(machine.step(),null)
+    const result=machine.result()
+    assert.deepEqual(first.signals.filter(({kind})=>kind==='observe').map(({value})=>value.value),
+      result.trace.map(([,value])=>value))
+    return result
+  }
   const prior=compile({'./entry.mjs':"import * as n from './src.mjs'; observe(n.count);",
     './src.mjs':'export const count = 2;'},'./entry.mjs',{namespaces:true})
-  const policies=new Map([[json,runJson],[meta,runMeta],[plain,run]])
+  const policies=new Map([[json,runJson],[linkedJson,runLinkedJson],[meta,runMeta],[plain,run]])
   const published=[]
   let requests=0
   class Endpoint extends RpcTarget{
@@ -4514,6 +4531,13 @@ test('owned JSON bytes and import metadata negotiate separate readers in one loc
     const rpc=RPC(http('https://fixture.invalid/bundle-policy'))
     const attr=copy(data);attr.imports[1][1]='javascript'
     const outside=copy(data);outside.imports[1][0]='../data.json'
+    const badPolicy=copy(linked);badPolicy.host.policy='ambient-loader'
+    const misplaced=copy(linked);misplaced.host.imports[0][1]='javascript'
+    const misplacedOperand=copy(linked);misplacedOperand.modules[0].steps[0][1][1]=['count','foreign']
+    await assert.rejects(async()=>rpc.check(linkedJson,badPolicy),/closed JSON host policy/)
+    await assert.rejects(async()=>rpc.check(linkedJson,misplaced),/JSON import\/attribute/)
+    await assert.rejects(async()=>rpc.check(linkedJson,misplacedOperand),/JSON scalar observation/)
+    await assert.rejects(async()=>rpc.check(json,linked),/wrong bundle reader/)
     const forgedMeta=copy(metadata);forgedMeta.modules[0].steps[0][1].push('file:///outside.mjs')
     await assert.rejects(async()=>rpc.check(json,attr),/JSON import\/attribute/)
     await assert.rejects(async()=>rpc.check(json,outside))
@@ -4523,14 +4547,17 @@ test('owned JSON bytes and import metadata negotiate separate readers in one loc
     await assert.rejects(async()=>rpc.check(json,{...metadata,format:json}))
     assert.deepEqual(published,[])
     const before=requests
-    const [d,m,p]=await Promise.all([rpc.check(json,data),rpc.check(meta,metadata),rpc.check(plain,prior)])
+    const [d,l,a,m,p]=await Promise.all([rpc.check(json,data),rpc.check(linkedJson,linked),rpc.check(linkedJson,alternate),
+      rpc.check(meta,metadata),rpc.check(plain,prior)])
     assert.equal(requests-before,1)
     assert.deepEqual(d,{status:'ok',trace:[8,true,true,true,false,false].map((v)=>['./entry.mjs',v])})
+    assert.deepEqual(l,d)
+    assert.deepEqual(a,{status:'ok',trace:[37,true,true,true,false,false].map((v)=>['./entry.mjs',v])})
     assert.deepEqual({status:d.status,trace:d.trace.map(([,v])=>v)},native(jsonDir,'valid'))
     assert.deepEqual(m,{status:'ok',trace:[['./dep.mjs','bundle:/dep.mjs'],['./dep.mjs',true],['./entry.mjs','bundle:/entry.mjs'],
       ['./entry.mjs',true],['./entry.mjs','bundle:/entry.mjs']]})
     assert.deepEqual(m.trace.map(([,v])=>v),native(metaDir))
     assert.deepEqual(p,{status:'ok',trace:[['./entry.mjs',2]]})
-    assert.deepEqual(published.sort(),[json,meta,plain].sort())
+    assert.deepEqual(published.sort(),[json,linkedJson,linkedJson,meta,plain].sort())
   }finally{globalThis.fetch=saved}
 })

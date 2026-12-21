@@ -770,3 +770,11 @@ rpc	9cd28f7f710a47dd1f0109c83e26ba53a84ce22d	experiments/durable-follow-up/refer
 rpc	9cd28f7f710a47dd1f0109c83e26ba53a84ce22d	experiments/durable-follow-up/import-meta-fixtures/dep.mjs	bundle-policy/import-meta-fixtures/dep.mjs
 rpc	9cd28f7f710a47dd1f0109c83e26ba53a84ce22d	experiments/durable-follow-up/import-meta-fixtures/entry.mjs	bundle-policy/import-meta-fixtures/entry.mjs
 rpc	9cd28f7f710a47dd1f0109c83e26ba53a84ce22d	experiments/durable-follow-up/import-meta-fixtures/native.mjs	bundle-policy/import-meta-fixtures/native.mjs
+rpc	5bb0b10034595e3f37e29490ec351cde57b623f2	experiments/durable-follow-up/import-meta.mjs	linked-json/import-meta.mjs
+rpc	5bb0b10034595e3f37e29490ec351cde57b623f2	experiments/durable-follow-up/static-esm-graph.mjs	linked-json/static-esm-graph.mjs
+rpc	5bb0b10034595e3f37e29490ec351cde57b623f2	experiments/durable-follow-up/linked-module-envelope.mjs	linked-json/linked-module-envelope.mjs
+rpc	5bb0b10034595e3f37e29490ec351cde57b623f2	experiments/durable-follow-up/module-scalar.mjs	linked-json/module-scalar.mjs
+rpc	5bb0b10034595e3f37e29490ec351cde57b623f2	experiments/durable-follow-up/promise-reaction.mjs	linked-json/promise-reaction.mjs
+rpc	5bb0b10034595e3f37e29490ec351cde57b623f2	experiments/durable-follow-up/settled-aggregate.mjs	linked-json/settled-aggregate.mjs
+rpc	5bb0b10034595e3f37e29490ec351cde57b623f2	experiments/durable-follow-up/reference-scc.mjs	linked-json/reference-scc.mjs
+rpc	5bb0b10034595e3f37e29490ec351cde57b623f2	experiments/durable-follow-up/json-import.mjs	linked-json/json-import.mjs
