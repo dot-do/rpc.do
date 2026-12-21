@@ -6,11 +6,10 @@ import { fileURLToPath, pathToFileURL } from 'node:url'
 import { test } from 'node:test'
 import { emitTypeScriptModuleArtifact } from './portable-ts.mjs'
 
-const backend = 'aedacc78ddcb308fe03529de751cd3d0146d16e6'
 const root = fileURLToPath(new URL('../../', import.meta.url))
 const clone = value => JSON.parse(JSON.stringify(value))
 
-test('normal TypeScript generator emit preserves suspended inputs and forced cleanup', async () => {
+async function withGenerator(backend, check) {
   const scratch = mkdtempSync(join(root, '.typed-generator-'))
   try {
     for (const name of ['portable-generator.mjs', 'portable-operators.mjs']) {
@@ -18,8 +17,16 @@ test('normal TypeScript generator emit preserves suspended inputs and forced cle
         { cwd: root, timeout: 2000, maxBuffer: 131072 })
       writeFileSync(join(scratch, name), bytes, { flag: 'wx' })
     }
-    const { controlFormat, lowerGenerator, startGenerator, stepGenerator } =
-      await import(pathToFileURL(join(scratch, 'portable-generator.mjs')))
+    await check(await import(pathToFileURL(join(scratch, 'portable-generator.mjs'))))
+  } finally {
+    rmSync(scratch, { recursive: true, force: true })
+  }
+}
+
+test('normal TypeScript generator emit preserves suspended inputs and forced cleanup', async () => {
+  await withGenerator('aedacc78ddcb308fe03529de751cd3d0146d16e6', ({
+    controlFormat, lowerGenerator, startGenerator, stepGenerator,
+  }) => {
     const typed = `
       import type { Count } from "./types.js";
       declare function observe(value: Count): void;
@@ -68,7 +75,61 @@ test('normal TypeScript generator emit preserves suspended inputs and forced cle
     }
     assert.throws(() => emit(typed.replace('Generator<Count, Count, Count>', 'Generator<Count, Count, string>')),
       error => error.phase === 'typecheck' && error.codes.includes(2322))
-  } finally {
-    rmSync(scratch, { recursive: true, force: true })
-  }
+  })
+})
+
+test('typed generator throw resumes in catch and preserves yield-before-finally order', async () => {
+  await withGenerator('a737f92d29c361c71b29c8096d80dcbea974e4f1', ({
+    controlFormat, lowerGenerator, startGenerator, stepGenerator,
+  }) => {
+    const source = `
+      import type { Count } from "./types.js";
+      declare function observe(value: Count): void;
+      export function* run(cell: Count): Generator<Count, Count, Count> {
+        try { cell = yield cell; return cell; }
+        catch (error: unknown) { cell = yield (error as Count); return cell; }
+        finally { observe(cell); }
+      }`
+    const emit = code => {
+      const result = emitTypeScriptModuleArtifact({
+        './state.ts': 'export {};', './types.ts': 'export type Count = number;', './entry.ts': code,
+      })
+      const { entry, javascript } = clone(result.moduleArtifact)
+      assert.deepEqual(Object.keys(javascript), ['./entry.js'])
+      assert.match(javascript[entry], /catch \(error\) \{\s*cell = yield \(?error\)?;/)
+      assert.doesNotMatch(javascript[entry], /import|declare|Count|unknown| as /)
+      return javascript[entry]
+    }
+    const plan = clone(lowerGenerator(emit(source)))
+    const control = (state, kind, value) => ({ format: controlFormat, kind, value, step: state.journal.length })
+    for (const sequence of [
+      [['throw', 6, { done: true, throw: 6 }, []]],
+      [['next', 0, { done: false, value: 4 }, []],
+        ['throw', 6, { done: false, value: 6 }, []],
+        ['next', 9, { done: true, value: 9 }, [9]]],
+      [['next', 0, { done: false, value: 4 }, []],
+        ['throw', 6, { done: false, value: 6 }, []],
+        ['throw', 9, { done: true, throw: 9 }, [4]]],
+    ]) {
+      let state = startGenerator(plan, 4)
+      let previous
+      for (const [kind, value, expected, observations] of sequence) {
+        if (previous) assert.throws(() => stepGenerator(plan, clone(state), previous), /Outside/)
+        const request = control(state, kind, value)
+        const next = stepGenerator(plan, clone(state), request)
+        assert.deepEqual(next.result, expected)
+        assert.deepEqual(next.state.observations, observations)
+        if (kind === 'throw' && !expected.done) {
+          assert.equal(next.state.frame.error, 6)
+          const bad = clone(next.state)
+          bad.frame.error = 7
+          assert.throws(() => stepGenerator(plan, bad, control(next.state, 'next', 9)), /Outside/)
+        }
+        previous = request
+        state = next.state
+      }
+    }
+    assert.throws(() => emit(source.replace('(error as Count)', 'error')),
+      error => error.phase === 'typecheck' && error.codes.includes(2322))
+  })
 })
