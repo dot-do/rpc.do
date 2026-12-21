@@ -97,9 +97,9 @@ async function withBackend(revision, check, dependencies = []) {
       writeFileSync(join(scratch, name), bytes, { flag: 'wx' })
     }
     const { lowerPause } = await import(pathToFileURL(join(scratch, 'portable-pause.mjs')))
-    const { scalarReplyFormat, valueReplyFormat, startExplicitState, stepExplicitState, startSteppedPauseFunction, resumeSteppedPauseFunction } =
+    const { scalarReplyFormat, valueReplyFormat, exactValueReplyFormat, startExplicitState, stepExplicitState, startSteppedPauseFunction, resumeSteppedPauseFunction } =
       await import(pathToFileURL(join(scratch, 'portable-step-state.mjs')))
-    await check({ lowerPause, scalarReplyFormat, valueReplyFormat, startExplicitState, stepExplicitState,
+    await check({ lowerPause, scalarReplyFormat, valueReplyFormat, exactValueReplyFormat, startExplicitState, stepExplicitState,
       startSteppedPauseFunction, resumeSteppedPauseFunction })
   } finally {
     rmSync(scratch, { recursive: true, force: true })
@@ -967,4 +967,74 @@ test('typed scalar reply v2 short-circuits without coercing selected operands', 
       }
     }
   }, ['portable-array-cursor.mjs'])
+})
+
+test('typed exact scalar reply v3 preserves special Number truthiness, equality and tagged output', async () => {
+  await withBackend('14c622e6198e7dfbe8ce78ad57e4ab98a22c9618', async ({
+    lowerPause, exactValueReplyFormat, valueReplyFormat, startSteppedPauseFunction, resumeSteppedPauseFunction,
+  }) => {
+    const options = { functionPort: true, settledAwait: true }
+    const emit = body => {
+      const { entry, javascript } = clone(emitTypeScriptModuleArtifact({
+        ...fixture, './types.ts': 'export type Value = number | string | boolean | null;',
+        './entry.ts': `
+          import type { Value } from "./types.js";
+          declare function observe(value: Value): void;
+          declare function pause(label: "tail"): Promise<number>;
+          declare function pauseExactValue(label: "left" | "right"): Promise<Value>;
+          declare function pauseValue(label: "left" | "right"): Promise<Value>;
+          export async function run(cell: Value): Promise<Value> { ${body} }`,
+      }).moduleArtifact)
+      assert.deepEqual(Object.keys(javascript), ['./entry.js'])
+      assert.doesNotMatch(javascript[entry], /import|declare|: Value|Promise</)
+      return javascript[entry]
+    }
+    const tag = value => ({ kind: 'number-special', value })
+    const encode = value => Object.is(value, -0) ? tag('negative-zero') : Number.isNaN(value) ? tag('nan')
+      : value === Infinity ? tag('positive-infinity') : value === -Infinity ? tag('negative-infinity') : value
+    const send = (plan, edge, actual) => {
+      const value = encode(actual)
+      assert.equal(edge.replyFormat, 'portable-scalar-reply/3')
+      const type = value === null ? 'null' : typeof value === 'object' ? 'number-special' : typeof value
+      return resumeSteppedPauseFunction(plan, clone(edge.checkpoint), {
+        format: exactValueReplyFormat, kind: 'resolve', step: edge.step, type, value,
+      })
+    }
+    for (const op of ['||', '&&', '??']) {
+      const js = emit(`try { cell=(await pauseExactValue("left")) ${op} (await pauseExactValue("right"));
+        observe(cell); await pause("tail"); return cell; } finally { observe(cell); }`)
+      assert.ok(js.includes(`(await pauseExactValue("left")) ${op} (await pauseExactValue("right"))`))
+      const plan = clone(lowerPause(js, options))
+      for (const [left, right] of [[-0, Infinity], [NaN, -0], [Infinity, NaN], [-Infinity, null], [null, NaN], [0, 'zero']]) {
+        const visits = [], trace = []
+        const pause = async label => { visits.push(label); return label === 'left' ? left : right }
+        const native = op === '||' ? (await pause('left')) || (await pause('right'))
+          : op === '&&' ? (await pause('left')) && (await pause('right')) : (await pause('left')) ?? (await pause('right'))
+        let edge = startSteppedPauseFunction(plan, 0)
+        trace.push(edge.label)
+        edge = send(plan, edge, left)
+        if (edge.label === 'right') {
+          trace.push(edge.label)
+          edge = send(plan, edge, right)
+        }
+        assert.equal(edge.label, 'tail')
+        assert.deepEqual(trace, visits)
+        assert.deepEqual(edge.checkpoint.tape, [encode(native)])
+        const done = resumeSteppedPauseFunction(plan, clone(edge.checkpoint), { kind: 'resolve', step: edge.step, value: 0 })
+        assert.deepEqual(done, { result: { kind: 'return', value: encode(native) }, observations: [encode(native), encode(native)] })
+      }
+    }
+    const compared = clone(lowerPause(emit('return (await pauseExactValue("left")) === (await pauseExactValue("right"));'), options))
+    for (const [a, b] of [[NaN, NaN], [-0, 0], [Infinity, Infinity], [-Infinity, Infinity]]) {
+      const left = startSteppedPauseFunction(compared, 0)
+      const right = send(compared, left, a)
+      assert.equal(send(compared, right, b).result.value, a === b)
+    }
+    const legacy = clone(lowerPause(emit('return await pauseValue("left");'), options))
+    const first = startSteppedPauseFunction(legacy, 0)
+    assert.equal(first.replyFormat, 'portable-scalar-reply/2')
+    assert.throws(() => resumeSteppedPauseFunction(legacy, clone(first.checkpoint), {
+      format: valueReplyFormat, kind: 'resolve', step: first.step, type: 'number-special', value: tag('nan'),
+    }), /Outside/)
+  }, ['portable-array-cursor.mjs', 'portable-special-number.mjs'])
 })
