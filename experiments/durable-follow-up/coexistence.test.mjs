@@ -2561,3 +2561,91 @@ test('owned intrinsic Promise reactions share a batch but cannot be settled by h
     assert.equal(published.length,24)
   } finally {globalThis.fetch=saved}
 })
+
+test('bounded Promise.finally preserves or replaces settlement across both readers', async () => {
+  const {execFileSync}=await import('node:child_process')
+  const {compileStaticGraph:compile}=await load('two-chord/static-esm-graph.mjs')
+  const {linkedIntrinsicFinallyFormat: cap,lowerLinkedModuleEnvelope:lower,createLinkedModuleStepper:stepper,
+    describeLinkedModuleCapability:describe,replayLinkedModulePrefix:replay,linkedReplayWitnessFormat}=await load('two-chord/linked-module-envelope.mjs')
+  const {lowerPause}=await load('stepped-function/portable-pause.mjs')
+  const {startExplicitState:start,stepExplicitState:step}=await load('stepped-function/portable-step-state.mjs')
+  const names=['finally-ok','finally-reject','finally-throw']
+  const plans=names.map((dir)=>lower(compile(Object.fromEntries(
+    ['c','watch','sibling','m0','m1','m2','m3'].map((m)=>['./'+m+'.js',
+      readFileSync(resolve(root,'two-chord/ring-esm-fixtures',dir,m+'.js'),'utf8')])),
+    './c.js',{asyncDag:'intrinsic-finally-scc',namespaces:true})))
+  const fns=names.map((_,i)=>lowerPause('export async function run(cell){return await Promise.'+
+    (i===1?'reject':'resolve')+'(cell).finally('+(i===2?'() => {throw 7;}':'() => 99')+
+    ').then(x => x + 1, x => x + 2);}',{functionPort:true,settledAwait:true}))
+  const published=[]
+  class Endpoint extends RpcTarget {
+    capabilities(){return [cap,'fixture-function-finally/1']}
+    module(plan,mode) {
+      assert.equal(describe(plan).capability,cap)
+      assert.notEqual(mode,'host','cleanup is owned')
+      const m=stepper(plan), jobs=[]
+      for(let job=m.step();job;job=m.step()) jobs.push(job)
+      if(mode==='forged') {
+        const bad=copy(jobs[1])
+        bad.job.scalar=999
+        replay(plan,{format:linkedReplayWitnessFormat,envelope:plan,prefix:[jobs[0],bad]})
+        assert.fail('forged cleanup accepted')
+      }
+      const result=m.result()
+      published.push(result)
+      return {jobs,result}
+    }
+    fn(plan,mode) {
+      let state=start(plan,4)
+      const kinds=[]
+      for(let n=0;n<50&&!state.outcome;n++) {
+        const r=state.frame.reaction
+        if(r){
+          kinds.push(r.kind)
+          if(mode&&r.kind==='adopt-promise') {
+            if(mode==='host') step(plan,state,{kind:'resolve',step:0,value:999})
+            const bad=copy(state)
+            bad.frame.reaction.settled.value=999
+            step(plan,bad)
+            assert.fail('forged cleanup accepted')
+          }
+        }
+        state=step(plan,state).state
+      }
+      assert(state.outcome)
+      published.push(state.outcome)
+      return {outcome:state.outcome,kinds}
+    }
+  }
+  const saved=globalThis.fetch, endpoint=new Endpoint()
+  globalThis.fetch=(url,init)=>newHttpBatchRpcResponse(new Request(url,init),endpoint)
+  try {
+    const rpc=RPC(http('https://fixture.invalid/intrinsic-finally'))
+    assert.deepEqual(await rpc.capabilities(),[cap,'fixture-function-finally/1'])
+    for(const mode of ['host','forged']){
+      await assert.rejects(async()=>rpc.module(plans[0],mode),/cleanup is owned|prefix mismatch/)
+      await assert.rejects(async()=>rpc.fn(fns[0],mode),/Outside/)
+    }
+    assert.deepEqual(published,[])
+    const results=await Promise.all([...plans.map((p)=>rpc.module(p)),...fns.map((p)=>rpc.fn(p))])
+    for(const [i,{jobs,result}] of results.slice(0,3).entries()){
+      assert.deepEqual(jobs.map(({job})=>job.kind),i===2?['start','finally','resume','settle']:
+        ['start','finally','cleanup-thunk','adopt-cleanup','forward','resume','settle'])
+      const native=JSON.parse(execFileSync('node',['--max-old-space-size=32',
+        resolve(root,'two-chord/ring-esm-fixtures/native-intrinsic-finally.mjs'),names[i]],
+        {timeout:2000,maxBuffer:8192,env:{PATH:process.env.PATH}}))
+      assert.equal(result.status,native.status)
+      assert.equal(result.rejection,native.rejection)
+      assert.deepEqual(result.trace.map(([,v])=>v),native.observed)
+      assert.equal(jobs.at(-2).job.scalar,native.scalar??native.rejection)
+    }
+    for(const [i,actual] of results.slice(3).entries()){
+      const initial=i===1?Promise.reject(4):Promise.resolve(4)
+      const value=await initial.finally(()=>{if(i===2)throw 7;return 99}).then(x=>x+1,x=>x+2)
+      assert.deepEqual(actual.outcome,{result:{kind:'return',value},observations:[]})
+      assert.deepEqual(actual.kinds,i===2?['then','then','resume-await']:
+        ['then','adopt-promise','forward-adoption','then','resume-await'])
+    }
+    assert.equal(published.length,6)
+  }finally{globalThis.fetch=saved}
+})
