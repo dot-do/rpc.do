@@ -1213,3 +1213,6 @@ rpc	4d0537dada7288c83828493d2394595a91a2ef23	experiments/durable-follow-up/lexic
 rpc	4d0537dada7288c83828493d2394595a91a2ef23	experiments/durable-follow-up/lexical-callable-fixtures/staged/barrel.mjs	staged-closure-wire/lexical-callable-fixtures/staged/barrel.mjs
 rpc	4d0537dada7288c83828493d2394595a91a2ef23	experiments/durable-follow-up/lexical-callable-fixtures/staged/side.mjs	staged-closure-wire/lexical-callable-fixtures/staged/side.mjs
 rpc	4d0537dada7288c83828493d2394595a91a2ef23	experiments/durable-follow-up/lexical-callable-fixtures/staged/native.mjs	staged-closure-wire/lexical-callable-fixtures/staged/native.mjs
+rpc	39bbc640eb6f065c6aef61028bf8f161f669f95c	experiments/durable-follow-up/portable-accessor.mjs	own-keys-wire/portable-accessor.mjs
+rpc	e2ef61539fbe5275e22c6988ccf53b3b07599fcd	experiments/durable-follow-up/portable-ts.mjs	own-keys-wire/portable-ts.mjs
+rpc	e2ef61539fbe5275e22c6988ccf53b3b07599fcd	experiments/durable-follow-up/portable-esm.mjs	own-keys-wire/portable-esm.mjs

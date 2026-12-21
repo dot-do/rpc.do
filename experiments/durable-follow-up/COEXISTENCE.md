@@ -1176,3 +1176,15 @@ and delivery checkpoints match. A genuine earlier permit and another
 invocation’s current permit are refused; fixture scheduling is owned
 by the receiver. The earlier parallel-retained reader is still
 negotiated in the same opening batch.
+
+### Own-key projection wire
+
+Exact `39bbc64` own-key semantics and `e2ef615` unchanged typed
+emission match native Node for own names, enumerable names, and reflected
+keys mapped to safe scalar labels. Only canonical array-index strings sort
+numerically; leading-zero strings and the 2³²−1 boundary retain insertion
+order. Two distinct local symbols with the same description stay distinct,
+and a separately registered Symbol.for comparison changes only the
+projected Boolean. A valid alternate index and a valid alternate registry
+key both fail receiver-side artifact matching. Descriptor readers remain
+available in the same batch, with no raw Symbol or object authority.
