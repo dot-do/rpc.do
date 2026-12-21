@@ -488,7 +488,7 @@ function lowerOrdinaryTree([op, a, b, c, d, e], map) {
   if (op === 'switch-case-scope' || op === 'switch-case-shadow') return [op, a, lowerOrdinaryTree(b, map),
     c.map(([label, rhs, breaks, initializer]) => [Array.isArray(label) ? lowerOrdinaryTree(label, map) : label, lowerOrdinaryTree(rhs, map), breaks,
       ...(initializer ? [lowerOrdinaryTree(initializer, map)] : [])]), d]
-  if (op === 'switch-label' || op === 'switch-loop') return [op, a, lowerOrdinaryTree(b, map),
+  if (['switch-label', 'switch-loop', 'switch-loop-targets'].includes(op)) return [op, a, lowerOrdinaryTree(b, map),
     c.map(([test, rhs, target]) => [test, lowerOrdinaryTree(rhs, map), target]),
     [d[0], lowerOrdinaryTree(d[1], map)]]
   if (op === 'switch-number' || op === 'switch-number-tests') return [op, a, lowerOrdinaryTree(b, map),
@@ -1128,9 +1128,12 @@ export function compileStaticGraph(sources, entry, { asyncDag = false, reexports
                         check(written && written.left.text === assignment.left.text &&
                           arm.statements.length === (i === 2 ? 1 : 2) &&
                           (i === 2 || ts.isNumericLiteral(arm.expression) &&
-                            (i === 0 ? ts.isContinueStatement(tail) && tail.label?.text === loopLabel :
-                              ts.isBreakStatement(tail) && !tail.label)), 'Invalid bounded loop continue target or switch arm')
-                        return [i < 2 ? value(arm.expression)[1] : null, written.right, i === 0 ? loopLabel : i === 1 ? true : false]
+                            (ts.isContinueStatement(tail) && tail.label?.text === loopLabel ||
+                              ts.isBreakStatement(tail) && (!tail.label || tail.label.text === loopLabel))),
+                          'Invalid bounded loop continue target or switch arm')
+                        const control = i === 2 ? false : tail.label ?
+                          [ts.isContinueStatement(tail) ? 'continue' : 'break', loopLabel] : true
+                        return [i < 2 ? value(arm.expression)[1] : null, written.right, control]
                       })
                       steps.push(['for-set', assignment.left.text, assignment.right,
                         { idx, limit, cap: Number(cap.text), loopLabel, arms, discriminant: select.expression }])
@@ -1237,8 +1240,10 @@ export function compileStaticGraph(sources, entry, { asyncDag = false, reexports
                     check(!names.has(idx) && live.has(name), 'Expected fresh counter and initialized accumulator')
                     if (loopLabel) {
                       const inside = node => lower(node, null, 'assignment', idx)
-                      const switchBody = ['switch-loop', name, inside(discriminant),
-                        arms.map(([test, rhs, target]) => [test, inside(rhs), target]), [loopLabel, inside(expr)]]
+                      const legacy = arms[0][2]?.[0] === 'continue' && arms[1][2] === true
+                      const switchBody = [legacy ? 'switch-loop' : 'switch-loop-targets', name, inside(discriminant),
+                        arms.map(([test, rhs, target], i) => [test, inside(rhs), legacy && i === 0 ? loopLabel : target]),
+                        [loopLabel, inside(expr)]]
                       lowered.push(['block', null, ['for-label', idx, lower(limit), cap, switchBody, loopLabel]])
                       continue
                     }

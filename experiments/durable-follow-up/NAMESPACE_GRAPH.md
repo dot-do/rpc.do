@@ -447,3 +447,9 @@ increments the counter. A plain switch break resumes at the suffix. The
 receiver validates target identity and maximum three iterations independently;
 labels do not authorize effects. Other labeled-loop forms remain outside this
 profile.
+
+The labeled-for extension gives each nondefault switch case either a plain
+switch break or an explicit `[kind, label]` targeting the owning loop. A
+targeted break ends the loop without increment; a targeted continue advances
+it. The original first-case continue/second-case plain break lowers to its
+original encoding and retains its original capability requirement.

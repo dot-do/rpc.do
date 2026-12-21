@@ -159,14 +159,20 @@ export function isBoundedExpressionBody(b) {
         check(c, depth + 1, locals, null, 'finally') === 'number') return 'number'
     if (op === 'catch-parameter-reference' && node.length === 3 && !caught && Array.isArray(a) && a[0] === 'call-tuple' &&
         child(a) === 'number' && child(c) === 'number') return 'number'
-    if (['switch-label', 'switch-loop'].includes(op) && node.length === 5 && !caught && caseScope === null &&
+    if (['switch-label', 'switch-loop', 'switch-loop-targets'].includes(op) && node.length === 5 && !caught && caseScope === null &&
         ++writes === 1 && locals.get(a) === true && Array.isArray(e) && e.length === 2 &&
-        closureArgumentName(e[0]) && (op === 'switch-loop' ? loop === e[0] : !loop) && Array.isArray(d) && d.length === 3 &&
+        closureArgumentName(e[0]) && (op === 'switch-label' ? !loop : loop === e[0]) && Array.isArray(d) && d.length === 3 &&
         Array.from(d).every(arm => Array.isArray(arm) && arm.length === 3)) {
       maximum = Math.max(maximum, 40)
+      const validTarget = target => target === true || Array.isArray(target) && target.length === 2 &&
+        ['break', 'continue'].includes(target[0]) && target[1] === e[0]
+      const controls = op === 'switch-loop-targets' ?
+        validTarget(d[0][2]) && validTarget(d[1][2]) &&
+          !(d[0][2]?.[0] === 'continue' && d[1][2] === true) :
+        d[0][2] === e[0] && d[1][2] === true
       if (closureNumber(d[0][0]) && closureNumber(d[1][0]) && d[0][0] !== d[1][0] && d[2][0] === null &&
-          d[0][2] === e[0] && d[1][2] === true && d[2][2] === false && child(c) === 'number' &&
-          d.every(arm => child(arm[1]) === 'number') && child(e[1]) === 'number') return op === 'switch-loop' ? 'iteration-completion' : 'number'
+          controls && d[2][2] === false && child(c) === 'number' &&
+          d.every(arm => child(arm[1]) === 'number') && child(e[1]) === 'number') return op === 'switch-label' ? 'number' : 'iteration-completion'
     }
     if (['switch-case-scope', 'switch-case-shadow'].includes(op) && node.length === 5 && !loop && !caught &&
         caseScope === null && ++writes === 1 && locals.get(a) === true && child(c) === 'number' &&
@@ -199,7 +205,7 @@ export function isBoundedExpressionBody(b) {
     if (op === 'for-label' && node.length === 6 && !loop && !caught && closureArgumentName(a) && !locals.has(a) &&
         (isNumericLiteral(c) || Array.isArray(c) && c.length === 1 && c[0] === 'argument') &&
         child(c) === 'number' && Number.isInteger(d) && d >= 1 && d <= 3 && closureArgumentName(node[5]) &&
-        Array.isArray(e) && e[0] === 'switch-loop' &&
+        Array.isArray(e) && ['switch-loop', 'switch-loop-targets'].includes(e[0]) &&
         check(e, depth + 1, new Map([...locals, [a, false]]), tdz, caught, node[5]) === 'iteration-completion') return 'number'
     if (op === 'for-count' && node.length === 5 && !loop && !caught && closureArgumentName(a) && !locals.has(a) &&
         Array.isArray(c) && (c.length === 1 && c[0] === 'argument' || isNumericLiteral(c)) &&
@@ -300,6 +306,7 @@ export const usesOrdinaryConstCatch = body => isBoundedExpressionBody(body) && h
 export const usesOrdinaryTdzCatch = body => isBoundedExpressionBody(body) && hasLocalOp(body[1], 'catch-tdz')
 export const usesOrdinaryShadow = body => isBoundedExpressionBody(body) && hasLocalOp(body[1], 'let-shadow')
 export const usesOrdinarySwitchScope = body => isBoundedExpressionBody(body) && (hasLocalOp(body[1], 'switch-case-scope') || hasLocalOp(body[1], 'switch-case-shadow'))
+export const usesOrdinaryLoopTargets = body => isBoundedExpressionBody(body) && hasLocalOp(body[1], 'switch-loop-targets')
 export const usesOrdinaryForLabel = body => isBoundedExpressionBody(body) && hasLocalOp(body[1], 'for-label')
 export const usesOrdinarySwitchLabel = body => isBoundedExpressionBody(body) && hasLocalOp(body[1], 'switch-label')
 export const usesOrdinarySwitchShadow = body => isBoundedExpressionBody(body) && hasLocalOp(body[1], 'switch-case-shadow')
@@ -342,7 +349,7 @@ function ordinarySummary(tree, callWeight, choice) {
   if (['let', 'let-mutable', 'let-shadow', 'set', 'catch-number'].includes(op)) return ordinarySummary(b, callWeight, choice) + ordinarySummary(c, callWeight, choice)
   if (op === 'choose') return ordinarySummary(a, callWeight, choice) +
     choice(ordinarySummary(b, callWeight, choice), ordinarySummary(c, callWeight, choice))
-  if (op === 'switch-label' || op === 'switch-loop') return ordinarySummary(b, callWeight, choice) +
+  if (['switch-label', 'switch-loop', 'switch-loop-targets'].includes(op)) return ordinarySummary(b, callWeight, choice) +
     c.reduce((sum, [, rhs]) => sum + ordinarySummary(rhs, callWeight, choice), 0) + ordinarySummary(tree[4][1], callWeight, choice)
   if (['switch-number', 'switch-number-tests', 'switch-case-scope', 'switch-case-shadow'].includes(op)) {
     const discriminant = ordinarySummary(b, callWeight, choice)
@@ -517,6 +524,7 @@ export function runBoundedOrdinaryCall(id, body, resolveEarlier, argument, deriv
           }
           return cell.value
         }
+        case 'switch-loop-targets':
         case 'switch-loop':
         case 'switch-label':
         case 'switch-case-shadow':
@@ -553,12 +561,12 @@ export function runBoundedOrdinaryCall(id, body, resolveEarlier, argument, deriv
                 events.push(['initialize-case-local', id, d, initial])
               }
               writeLocal(a, rhs)
-              const target = typeof breaks === 'string' ? breaks : undefined
-              const completion = breaks ? controlCompletion(op === 'switch-loop' && target !== undefined ? 'continue' : 'break', target) : normalCompletion()
+              const target = Array.isArray(breaks) ? breaks[1] : typeof breaks === 'string' ? breaks : undefined
+              const completion = breaks ? controlCompletion(Array.isArray(breaks) ? breaks[0] : op === 'switch-loop' && target !== undefined ? 'continue' : 'break', target) : normalCompletion()
               // An unlabeled break stops the switch. Only the enclosing label
               // consumes a labeled break and skips its remaining statements.
               if (completion.target !== undefined) {
-                if (op === 'switch-loop') return completion
+                if (op === 'switch-loop' || op === 'switch-loop-targets') return completion
                 if (op !== 'switch-label' || completion.target !== d[0]) throw Error('Invalid bounded control target')
                 events.push(['consume-label-break', id, completion.target])
                 return 0
@@ -568,7 +576,7 @@ export function runBoundedOrdinaryCall(id, body, resolveEarlier, argument, deriv
                 break
               }
             }
-            if (op === 'switch-label' || op === 'switch-loop') writeLocal(a, d[1])
+            if (['switch-label', 'switch-loop', 'switch-loop-targets'].includes(op)) writeLocal(a, d[1])
             return 0
           } finally {
             if (scoped) {
