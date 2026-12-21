@@ -1150,3 +1150,17 @@ rpc	5ad5df27028d7a5d1f3f7e9c3067faa89d89a132	experiments/durable-follow-up/lexic
 rpc	8b50af42ebdaf579e96b6edb21e680f5109860f0	experiments/durable-follow-up/portable-accessor.mjs	integrity-composed-wire/portable-accessor.mjs
 rpc	bdb7ebe040236311e4a2b9fd19db2c10e673cca0	experiments/durable-follow-up/portable-ts.mjs	integrity-composed-wire/portable-ts.mjs
 rpc	bdb7ebe040236311e4a2b9fd19db2c10e673cca0	experiments/durable-follow-up/portable-esm.mjs	integrity-composed-wire/portable-esm.mjs
+rpc	20ce96f7c93412a7ac194339521b29d94d4a76a3	experiments/durable-follow-up/import-meta.mjs	conditional-wire/import-meta.mjs
+rpc	20ce96f7c93412a7ac194339521b29d94d4a76a3	experiments/durable-follow-up/json-import.mjs	conditional-wire/json-import.mjs
+rpc	20ce96f7c93412a7ac194339521b29d94d4a76a3	experiments/durable-follow-up/static-esm-graph.mjs	conditional-wire/static-esm-graph.mjs
+rpc	20ce96f7c93412a7ac194339521b29d94d4a76a3	experiments/durable-follow-up/linked-module-envelope.mjs	conditional-wire/linked-module-envelope.mjs
+rpc	20ce96f7c93412a7ac194339521b29d94d4a76a3	experiments/durable-follow-up/linked-source-manifest.mjs	conditional-wire/linked-source-manifest.mjs
+rpc	20ce96f7c93412a7ac194339521b29d94d4a76a3	experiments/durable-follow-up/module-scalar.mjs	conditional-wire/module-scalar.mjs
+rpc	20ce96f7c93412a7ac194339521b29d94d4a76a3	experiments/durable-follow-up/promise-reaction.mjs	conditional-wire/promise-reaction.mjs
+rpc	20ce96f7c93412a7ac194339521b29d94d4a76a3	experiments/durable-follow-up/settled-aggregate.mjs	conditional-wire/settled-aggregate.mjs
+rpc	20ce96f7c93412a7ac194339521b29d94d4a76a3	experiments/durable-follow-up/reference-scc.mjs	conditional-wire/reference-scc.mjs
+rpc	20ce96f7c93412a7ac194339521b29d94d4a76a3	experiments/durable-follow-up/closure-transition.mjs	conditional-wire/closure-transition.mjs
+rpc	20ce96f7c93412a7ac194339521b29d94d4a76a3	experiments/durable-follow-up/lexical-callable-fixtures/conditional/entry.mjs	conditional-wire/lexical-callable-fixtures/conditional/entry.mjs
+rpc	20ce96f7c93412a7ac194339521b29d94d4a76a3	experiments/durable-follow-up/lexical-callable-fixtures/conditional/left.mjs	conditional-wire/lexical-callable-fixtures/conditional/left.mjs
+rpc	20ce96f7c93412a7ac194339521b29d94d4a76a3	experiments/durable-follow-up/lexical-callable-fixtures/conditional/native.mjs	conditional-wire/lexical-callable-fixtures/conditional/native.mjs
+rpc	20ce96f7c93412a7ac194339521b29d94d4a76a3	experiments/durable-follow-up/lexical-callable-fixtures/conditional/right.mjs	conditional-wire/lexical-callable-fixtures/conditional/right.mjs

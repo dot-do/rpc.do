@@ -1102,3 +1102,14 @@ Native Node and local wire agree exactly. A valid plan from the other mode,
 a malformed descriptor flag, a legacy format in the composed lane, and
 caller-proposed state all refuse without observations; only data summaries
 cross the wire.
+
+### Owned conditional closure expressions
+
+Exact Module checkpoint `20ce96f7` negotiates conditional expressions apart
+from the prior grouped-addition reader in the same Cap’n Web batch. The
+authored opposite conditions select distinct arms and report their actual
+ordered scalar reads. Both fixture deliveries occur before any capture
+write. Node corroborates the ordered observable trace and terminal scalar;
+the stepper reports the internal read ledger. A malformed inactive arm,
+a valid alternate dormant branch, mismatched readers, and caller-proposed
+branch/reply control all fail without running the registered action.

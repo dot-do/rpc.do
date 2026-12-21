@@ -7950,3 +7950,74 @@ test('composed descriptor and integrity preserve property identity while context
     assert.deepEqual(observed,cases.map(({owner})=>owner))
   }finally{globalThis.fetch=saved}
 })
+
+test('registered conditional closure selects one runtime arm while admitting all arms',async()=>{
+  const {execFileSync}=await import('node:child_process')
+  const {compileNamespaceSourceMapping:compile}=await load('conditional-wire/linked-source-manifest.mjs')
+  const {createLinkedModuleStepper:stepper,requiredLinkedEnvelopeCapability:required}=await load('conditional-wire/linked-module-envelope.mjs')
+  const olderCompiler=await load('expression-wire/linked-source-manifest.mjs')
+  const olderReader=await load('expression-wire/linked-module-envelope.mjs')
+  const dir='conditional-wire/lexical-callable-fixtures/conditional'
+  const entry='./entry.mjs',left='./left.mjs',right='./right.mjs'
+  const sources=dir=>Object.fromEntries([entry,left,right].map(name=>[name,readFileSync(resolve(root,dir,name),'utf8')]))
+  const source=sources(dir),{envelope:plan,manifest}=compile(source,entry),profile=required(plan)
+  const old=olderCompiler.compileNamespaceSourceMapping(sources('expression-wire/lexical-callable-fixtures/expression'),entry).envelope
+  const previous=olderReader.requiredLinkedEnvelopeCapability(old)
+  const argument=['read','argument'],reply=['read','reply']
+  const [treeLeft,treeRight]=manifest.sites.filter(site=>site.kind==='factory-create').map(site=>site.captureWrite.expression)
+  assert.deepEqual(treeLeft,['choose',['less',argument,reply],['add',argument,['number',1]],['add',reply,['number',10]]])
+  assert.deepEqual(treeRight,['choose',['less',reply,argument],['add',reply,['number',1]],['add',argument,['number',10]]])
+  assert.equal(profile,previous+'+conditional-expression')
+  const exportRead={module:entry,export:'latest',type:'number',cell:entry+':latest'}
+  const options={exportRead,fixtureReplyBatch:[{owner:right,occurrence:1,fulfilled:true,value:9},{owner:left,occurrence:1,fulfilled:true,value:4}]}
+  const malformed=structuredClone(plan)
+  malformed.modules.find(({url})=>url===left).steps.find(([, ,op])=>op?.[0]==='factory-create')[2][2][3][3]=['less',reply,['number',10]]
+  assert.throws(()=>stepper(malformed,options),/defining callable/)
+  assert.throws(()=>compile({...source,[left]:source[left].replace('reply + 10','outside(reply)')},entry),/bounded lexical factory/)
+  const edited=compile({...source,[left]:source[left].replace('reply + 10','reply + 20')},entry).envelope
+  assert.equal(required(edited),profile)
+  const observed=[]
+  const registry=createRegisteredArtifacts([
+    {owner:'conditional',profile:plan.format,artifact:plan,run(artifact){
+      const machine=stepper(artifact,options),writes=[],deliveries=[]
+      for(let event;(event=machine.step());){
+        if(event.job.kind==='deliver-namespace-fixture')deliveries.push(event.signals.filter(signal=>signal.kind==='write-parameter-cell').length)
+        for(const signal of event.signals)if(signal.kind==='write-parameter-cell')writes.push([signal.before,signal.after,signal.reads])
+      }
+      const result=machine.result()
+      observed.push('conditional')
+      return {trace:result.trace.map(([,value])=>value),latest:result.output.value,writes,deliveries}
+    }},
+    {owner:'grouped',profile:old.format,artifact:old,run(artifact){return olderReader.runLinkedModuleEnvelope(artifact,options)}},
+  ])
+  let requests=0
+  class Endpoint extends RpcTarget{
+    run(owner,reader,data,...extra){
+      assert.equal(extra.length,0,'no caller branch or reply authority')
+      const route=owner==='conditional'?{reader:profile,format:plan.format}:owner==='grouped'?{reader:previous,format:old.format}:null
+      assert(route?.reader===reader,'unregistered artifact owner or profile')
+      return registry.run(owner,route.format,data)
+    }
+  }
+  const saved=globalThis.fetch,endpoint=new Endpoint()
+  globalThis.fetch=(url,init)=>{requests++;return newHttpBatchRpcResponse(new Request(url,init),endpoint)}
+  try{
+    const rpc=RPC(http('https://fixture.invalid/owned-conditional-closure-expression'))
+    await assert.rejects(async()=>rpc.run('conditional',previous,plan),/unregistered artifact owner or profile/)
+    await assert.rejects(async()=>rpc.run('grouped',profile,old),/unregistered artifact owner or profile/)
+    await assert.rejects(async()=>rpc.run('conditional',profile,malformed),/artifact differs/)
+    await assert.rejects(async()=>rpc.run('conditional',profile,edited),/artifact differs/)
+    await assert.rejects(async()=>rpc.run('conditional',profile,plan,{branch:'then',reply:100}),/no caller branch or reply authority/)
+    assert.deepEqual(observed,[])
+    const before=requests
+    const [out,prior]=await Promise.all([rpc.run('conditional',profile,plan),rpc.run('grouped',previous,old)])
+    assert.equal(requests-before,1)
+    assert.equal(prior.output.value,30)
+    const native=JSON.parse(execFileSync('node',['--max-old-space-size=32',resolve(root,dir,'native.mjs'),'reverse','same-turn'],
+      {timeout:2000,maxBuffer:8192,env:{PATH:process.env.PATH}}))
+    assert.deepEqual({trace:out.trace,latest:out.latest},{trace:native.trace,latest:native.latest})
+    assert.deepEqual(out.writes,[[11,26,['reply','argument','argument']],[7,10,['argument','reply','argument']]])
+    assert.deepEqual(out.deliveries,[0,0])
+    assert.deepEqual(observed,['conditional'])
+  }finally{globalThis.fetch=saved}
+})
