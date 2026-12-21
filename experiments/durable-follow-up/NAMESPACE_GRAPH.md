@@ -79,3 +79,14 @@ signals record defining factory, allocated closure cell, and before/after
 values. Checked replay rejects swapping equal-valued activations. This
 covers one pure local mutation operation, not arbitrary closure graphs
 or write capabilities portable across runs.
+
+An async namespace graph with a mutable factory also derives
+`+capture-checkpoint`. After each modeled module job the read-only
+inspection now includes already allocated mutable parameter cells,
+their current numeric state, and their factory/closure binding IDs.
+A replay witness is rerun from the validated plan, not restored from
+an inspection. The owned TLA fixture mutates one capture before
+suspension, resumes and mutates it again, then reads and calls via a
+transitive namespace route. Rejection leaves both private cells at
+their suspended values and prevents publication. This does not add
+general async functions or suspended call frames.

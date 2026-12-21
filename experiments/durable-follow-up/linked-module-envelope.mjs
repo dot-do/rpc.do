@@ -759,7 +759,7 @@ export function requiredLinkedEnvelopeCapability(envelope) {
 
 function capabilityFor(format, { imports, pauses, sccSize, namespaceJson, namespaceCallableUsed, namespaceCaptureUsed, namespaceFactoryUsed, namespaceMutableFactoryUsed }) {
   if (format === linkedNamespaceGraphFormat && (namespaceJson || namespaceCallableUsed)) {
-    return format + (namespaceJson ? '+closed-json' : '') + (namespaceMutableFactoryUsed ? '+mutable-parameter-factory' : namespaceFactoryUsed ? '+parameter-factory' : namespaceCaptureUsed ? '+lexical-callable' : namespaceCallableUsed ? '+literal-callable' : '')
+    return format + (namespaceJson ? '+closed-json' : '') + (namespaceMutableFactoryUsed ? '+mutable-parameter-factory' + (pauses ? '+capture-checkpoint' : '') : namespaceFactoryUsed ? '+parameter-factory' : namespaceCaptureUsed ? '+lexical-callable' : namespaceCallableUsed ? '+literal-callable' : '')
   }
   if (format === linkedNamespaceGraphFormat || format === linkedNamespaceAsyncFormat || format === linkedNamespaceCallableFormat || format === linkedUnicodeNamespaceExportsFormat || format === linkedQuotedNamespaceExportsFormat || format === linkedNamespaceExportsFormat || format === linkedDefaultCallableFormat || format === linkedDynamicBlockedFormat || format === linkedJsonHostFormat || format === linkedImportMetaFormat || format === linkedDynamicBranchFormat || format === linkedDynamicJoinFormat || format === linkedDynamicCatchFormat || format === linkedSyncOpenFormat || Object.hasOwn(chordModes, format)) return format
   if (sccSize >= 4) return linkedEnvelopeBoundedRingCapability
@@ -771,7 +771,7 @@ function capabilityFor(format, { imports, pauses, sccSize, namespaceJson, namesp
 
 export function createLinkedModuleStepper(envelope, options = undefined) {
   if (Object.hasOwn(chordModes, envelope?.format)) return createChordStepper(envelope, options)
-  const { modules, cells, scope, scheduled, cycleRoot, namespaceRoute, joinTarget, jsonHost, namespaceJson, namespaceAwaitOwners, namespaceAwaitDependency } = admit(envelope)
+  const { modules, cells, scope, scheduled, cycleRoot, namespaceRoute, joinTarget, jsonHost, namespaceJson, namespaceAwaitOwners, namespaceAwaitDependency, namespaceMutableFactoryUsed, pauses } = admit(envelope)
   const entry = envelope.entry
   // Do not retain arrays owned by the caller across step boundaries. Only
   // admitted, bounded module records are copied into machine-owned state.
@@ -813,7 +813,7 @@ export function createLinkedModuleStepper(envelope, options = undefined) {
     assert(binding[1] === spec.cell && !cells.get(spec.cell).callable, 'Export read cell provenance mismatch')
     exportRead = { module: spec.module, export: spec.export, cell: spec.cell, type: spec.type }
   }
-  const callableBodies = new WeakMap()
+  const callableBodies = new WeakMap(), activationInspections = namespaceMutableFactoryUsed && pauses ? new Map() : null
   function literalCallable(operand, origin) {
     const callable = Object.freeze({})
     let body
@@ -824,6 +824,7 @@ export function createLinkedModuleStepper(envelope, options = undefined) {
       const activation = { name: factory.parameter, value: operand[2] }
       body = factory.delta === undefined ? { activation: Object.freeze(activation) } :
         { activation, delta: factory.delta, origin, factory: operand[1] }
+      if (factory.delta !== undefined && activationInspections) activationInspections.set(origin, body)
     } else body = operand?.[0] === 'capture' ? { capture: operand[1] } : { literal: operand }
     callableBodies.set(callable, body)
     return callable
@@ -1081,6 +1082,9 @@ export function createLinkedModuleStepper(envelope, options = undefined) {
       ...(envelope.format === linkedDynamicCatchFormat ? {
         caughtImports: [...caughtTargets].map(([alias, record]) => ({ alias, ...record })),
       } : {}),
+      ...(activationInspections ? { capturedParameters: [...activationInspections].map(([closure, state]) => ({
+        closure, factory: state.factory, parameter: state.activation.name, value: state.activation.value,
+      })) } : {}),
       waiting: [...waits.values()],
       importContinuation: waitingImport ? { ...waitingImport } : null,
       ...(envelope.format === linkedDynamicBlockedFormat ? { blockedWaitCycle: blockedWaitCycle() } : {}),

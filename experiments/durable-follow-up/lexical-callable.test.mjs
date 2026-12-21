@@ -3,6 +3,9 @@ import { readFileSync } from 'node:fs'
 import { fileURLToPath } from 'node:url'
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
+import { RpcTarget, newHttpBatchRpcResponse } from 'capnweb'
+import { RPC } from '../../src/index.ts'
+import { http } from '../../src/transports.ts'
 import { compileNamespaceSourceMapping, verifyNamespaceSourceMapping } from './linked-source-manifest.mjs'
 import { runLinkedModuleEnvelope, requiredLinkedEnvelopeCapability, createLinkedModuleStepper, replayLinkedModulePrefix, linkedReplayWitnessFormat } from './linked-module-envelope.mjs'
 
@@ -87,4 +90,53 @@ test('mutable parameter cells are independently owned and replay checks identity
   assert.throws(() => replayLinkedModulePrefix(envelope, forged, options), /prefix mismatch/)
   assert.deepEqual(verifyNamespaceSourceMapping(sources, entry, paired).sites.find(({ kind }) => kind === 'factory-create').captureWrite,
     { operation: 'add', delta: 3 })
+})
+
+test('retains owned mutable activation over module suspension and does not publish on rejection', async () => {
+  const files = new URL('./lexical-callable-fixtures/suspended/', import.meta.url)
+  const base = Object.fromEntries(['entry', 'producer', 'barrel', 'side'].map(name => ['./' + name + '.mjs',
+    readFileSync(new URL(name + '.mjs', files), 'utf8')]))
+  const entry = './entry.mjs', cases = []
+  const options = { exportRead: { module: entry, export: 'latest', type: 'number', cell: entry + ':latest' } }
+  for (const fulfilled of [true, false]) {
+    const sources = { ...base, './producer.mjs': base['./producer.mjs'].replace('pause(1)', fulfilled ? 'pause(1)' : 'pause(0)') }
+    const paired = compileNamespaceSourceMapping(sources, entry)
+    const { envelope } = paired
+    const capability = requiredLinkedEnvelopeCapability(envelope)
+    assert.match(capability, /\+mutable-parameter-factory\+capture-checkpoint$/)
+    assert.deepEqual(verifyNamespaceSourceMapping(sources, entry, paired), paired.manifest)
+    const machine = createLinkedModuleStepper(envelope, options)
+    const start = machine.step()
+    assert.deepEqual(start.after.capturedParameters.map(({ closure, value }) => [closure, value]),
+      [['./producer.mjs:work', 10], ['./producer.mjs:peer', 7]])
+    assert.equal(start.after.cells.find(({ id }) => id === options.exportRead.cell).contents.kind, 'uninitialized')
+    const resume = machine.step(), expected = machine.result()
+    const native = JSON.parse(execFileSync('node', ['--max-old-space-size=32',
+      fileURLToPath(new URL('native.mjs', files)), fulfilled ? 'resolve' : 'reject'],
+    { timeout: 2000, maxBuffer: 8192, env: { PATH: process.env.PATH } }))
+    const pending = start.signals.filter(({ kind }) => kind === 'observe').map(({ value }) => value.value)
+    assert.deepEqual({ pending, trace: expected.trace.map(([, value]) => value),
+      ...(expected.output ? { latest: expected.output.value } : { reason: expected.status === 'FixtureRejection' ? 'fixture' : expected.status }) }, native)
+    assert.deepEqual(resume.after.capturedParameters.map(({ value }) => value), fulfilled ? [16, 10] : [10, 7])
+    const witness = { format: linkedReplayWitnessFormat, envelope, prefix: [start] }
+    assert.deepEqual(replayLinkedModulePrefix(envelope, witness, options).next, resume)
+    const forged = structuredClone(witness)
+    forged.prefix[0].after.capturedParameters[0].value = 7
+    assert.throws(() => replayLinkedModulePrefix(envelope, forged, options), /prefix mismatch/)
+    cases.push({ envelope, expected, capability })
+  }
+  class Endpoint extends RpcTarget {
+    capabilities() { return [cases[0].capability] }
+    run(plan, descriptor) { return runLinkedModuleEnvelope(plan, descriptor) }
+  }
+  const saved = globalThis.fetch, endpoint = new Endpoint()
+  globalThis.fetch = (url, init) => {
+    assert.equal(String(url), 'https://fixture.invalid/suspended-capture')
+    return newHttpBatchRpcResponse(new Request(url, init), endpoint)
+  }
+  try {
+    const rpc = RPC(http('https://fixture.invalid/suspended-capture'))
+    assert.deepEqual(await rpc.capabilities(), [cases[0].capability])
+    for (const item of cases) assert.deepEqual(await rpc.run(item.envelope, options), item.expected)
+  } finally { globalThis.fetch = saved }
 })
