@@ -10,7 +10,7 @@ function admitCallback(callback, need) {
   need(callback && typeof callback === 'object' && Object.keys(callback).sort().join() === 'literal,op')
   const numericLiteral = integer(callback.literal) && callback.literal >= 0 && callback.literal <= 999999
   const scalarLiteral = numericLiteral || callback.literal === null || typeof callback.literal === 'boolean'
-  need((callback.op === '+' || adopts(callback)) && numericLiteral || (callback.op === 'value' || callback.op === 'throw') && scalarLiteral ||
+  need((callback.op === '+' || adopts(callback)) && numericLiteral || (callback.op === 'value' || ['throw','finally-throw','finally-value'].includes(callback.op)) && scalarLiteral ||
     callback.op === 'throw-input' && callback.literal === null)
 }
 
@@ -28,6 +28,9 @@ export function admitSettledAwait(row, need) {
     need(row.length === 3 || row.length === 4)
     if (fulfilled !== null || row.length === 3) admitCallback(fulfilled, need)
     if (row.length === 4) admitCallback(rejected, need)
+    if ([fulfilled, rejected].some((recipe) => recipe?.op?.startsWith('finally-')))
+      need(row.length === 4 && fulfilled && rejected &&
+        fulfilled.op === rejected.op && fulfilled.literal === rejected.literal)
   }
 }
 
@@ -35,7 +38,7 @@ export function makeAwaitReaction([op, kind, fulfilled, rejected], pc, value, ne
   need(value === null || typeof value === 'boolean' || integer(value))
   const settled = { kind, value }
   if (op === 'awaitSettledChain') return chainJob(pc, settled, structuredClone(fulfilled), site, sequence, 0)
-  if (op === 'awaitThenSettled' && [fulfilled, rejected].some(adopts))
+  if (op === 'awaitThenSettled' && [fulfilled, rejected].some((r) => adopts(r) || r?.op === 'finally-value'))
     return chainJob(pc, settled, structuredClone([[fulfilled, rejected]]), site, sequence, 0)
   return op === 'awaitThenSettled' ? {
     kind: 'then', pc, settled, callback: fulfilled === null ? null : { ...fulfilled },
@@ -58,6 +61,12 @@ export function runThenReaction(job, need) {
   if (job.kind === 'forward-adoption')
     return chainJob(job.pc, job.settled, job.remaining, job.site, job.sequence, job.phase + 1)
   const selected = job.settled.kind === 'resolve' ? job.callback : job.onRejected
+  if (selected?.op === 'finally-value') {
+    need(job.remaining)
+    const {pc, remaining, site, sequence, phase, settled} = job
+    return {kind:'adopt-promise', pc, remaining, site, sequence, phase:phase+1,
+      id:`${site}:${sequence}:${phase+1}`, settled}
+  }
   const next = runRecipe(job, need)
   if (adopts(selected)) {
     need(job.remaining)
@@ -72,7 +81,7 @@ function runRecipe({ pc, settled, callback, onRejected }, need) {
   const selected = settled.kind === 'resolve' ? callback : onRejected
   if (!selected) return { kind: 'resume-await', pc, settled }
   if (selected.op === 'value') return { kind: 'resume-await', pc, settled: { kind: 'resolve', value: selected.literal } }
-  if (selected.op === 'throw' || selected.op === 'throw-input') return {
+  if (['throw','throw-input','finally-throw'].includes(selected.op)) return {
     kind: 'resume-await', pc, settled: { kind: 'reject', value: selected.op === 'throw-input' ? settled.value : selected.literal },
   }
   need(integer(settled.value))

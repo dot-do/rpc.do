@@ -1452,3 +1452,39 @@ test('rejected adoption differs from direct throw by two owned turns', async () 
     assert.deepEqual(state.outcome, {result:{kind:'return',value},observations:[]})
   }
 })
+
+test('intrinsic finally preserves or replaces settlement with native reaction timing', async () => {
+  const {startSteppedPauseFunction} = await import('./portable-step-state.mjs')
+  for (const abrupt of [false,true]) for (const rejected of [false,true]) {
+    const method = rejected ? 'reject' : 'resolve'
+    const callback = abrupt ? '() => {throw 7;}' : '() => 99'
+    const source = 'export async function run(cell){return await Promise.' + method +
+      '(cell).finally(' + callback + ').then(x => x + 1, x => x + 2);}'
+    const options = {functionPort:true,settledAwait:true}
+    const plan = clone(lowerPause(source,options))
+    let tick=0, first, next
+    const pulse = () => {if (++tick < 20) queueMicrotask(pulse)}
+    queueMicrotask(pulse)
+    const value = await Promise[method](4).finally(() => {
+      first=tick
+      if (abrupt) throw 7
+      return 99
+    }).then(x => {next=tick; return x+1}, x => {next=tick; return x+2})
+    assert.equal(next-first, abrupt ? 1 : 3)
+    let state = startExplicitState(plan,4)
+    const kinds=[]
+    for (let i=0; i<50 && !state.outcome; i++) {
+      if (state.frame.reaction) kinds.push(state.frame.reaction.kind)
+      state=stepExplicitState(plan,clone(state)).state
+    }
+    assert.deepEqual(kinds, abrupt ? ['then','then','resume-await'] :
+      ['then','adopt-promise','forward-adoption','then','resume-await'])
+    assert.deepEqual(state.outcome,{result:{kind:'return',value},observations:[]})
+    const control = 'export async function run(cell){try {return await Promise.'+method+
+      '(cell);}finally {' + (abrupt ? 'throw 7;' : '99;') + '}}'
+    const result = startSteppedPauseFunction(lowerPause(control,options),4).result
+    assert.deepEqual(result,{kind:abrupt || rejected ? 'throw' : 'return',value:abrupt ? 7 : 4})
+    for (const bad of ['() => Promise.resolve(1)','x => x+1','() => ({then:1})'])
+      assert.throws(()=>lowerPause(source.replace(callback,bad),options),/Outside/)
+  }
+})

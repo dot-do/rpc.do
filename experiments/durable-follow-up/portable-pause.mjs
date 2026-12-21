@@ -277,7 +277,7 @@ export function lowerPause(source, { functionPort = false, sync = false, settled
         let base = call
         while (ts.isCallExpression(base) && !base.questionDotToken && !base.typeArguments) {
           const method = member(base.expression)
-          if (!method || !['then', 'catch'].includes(method.name.text)) break
+          if (!method || !['then', 'catch', 'finally'].includes(method.name.text)) break
           need(stages.length < settledChainLimit)
           stages.unshift([method.name.text, base.arguments])
           base = method.expression
@@ -320,6 +320,18 @@ export function lowerPause(source, { functionPort = false, sync = false, settled
             return { op: adoption === 'resolve' ? 'adopt-add' : adoption === 'reject' ? 'adopt-reject-add' : '+', literal }
           }
           const recipes = stages.map(([method, args]) => {
+            if (method === 'finally') {
+              const [arrow] = args
+              need(args.length === 1 && ts.isArrowFunction(arrow) && !arrow.modifiers?.length &&
+                !arrow.type && !arrow.typeParameters && arrow.parameters.length === 0)
+              const body = arrow.body
+              const abrupt = ts.isBlock(body)
+              if (abrupt) need(body.statements.length === 1 && ts.isThrowStatement(body.statements[0]))
+              const literal = defaultLiteral(abrupt ? body.statements[0].expression : body)
+              need(literal !== undefined)
+              const recipe = {op: abrupt ? 'finally-throw' : 'finally-value', literal}
+              return [recipe, recipe]
+            }
             if (method === 'catch') {
               need(args.length === 1)
               return [null, lowerCallback(args[0])]

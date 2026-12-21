@@ -455,3 +455,14 @@ same two extra jobs but forwards a rejected settlement. A comparison
 against a direct callback throw checks the three-versus-one native
 microtask gap before late recovery. Arbitrary returned promises,
 recursive adoption, thenables, and a fifth attachment stay unsupported.
+
+A bounded intrinsic `.finally(() => literal)` preserves the original
+settlement; `.finally(() => { throw literal; })` replaces either kind
+with rejection. Both are zero-argument recipes. Normal cleanup models
+the owned adoption/forwarding boundary with the original settlement
+already captured; the internal scalar thunk is not separately
+observable in this closed profile. A native microtask pulse checks
+three turns to the next handler for normal cleanup versus one for a
+direct cleanup throw. Language try/finally verifies the same completion
+rule without adding Promise chain reactions. Promise-valued callbacks,
+custom methods, and general callback bodies remain unsupported.
