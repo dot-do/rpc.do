@@ -3058,3 +3058,66 @@ test('typed Boolean branches return the original operand and request RHS only on
      {format:valueReplyFormat,kind:'resolve',step:first.step,type:'number',value}),/Outside/)
  }
 })
+
+test('exact scalar reply v3 retains special Numbers and evaluates native branch truthiness',async()=>{
+ const {exactValueReplyFormat,valueReplyFormat,startSteppedPauseFunction,resumeSteppedPauseFunction}=await import('./portable-step-state.mjs')
+ const format='portable-scalar-reply/3'
+ assert.equal(exactValueReplyFormat,format)
+ const tag=value=>({kind:'number-special',value})
+ const rows=[
+  ['number-special',tag('negative-zero'),-0],['number-special',tag('nan'),NaN],
+  ['number-special',tag('positive-infinity'),Infinity],['number-special',tag('negative-infinity'),-Infinity],
+  ['number',0,0],['boolean',false,false],['null',null,null],['string','zero','zero'],
+ ]
+ const encode=v=>Object.is(v,-0)?tag('negative-zero'):Number.isNaN(v)?tag('nan'):
+   v===Infinity?tag('positive-infinity'):v===-Infinity?tag('negative-infinity'):v
+ const opts={functionPort:true,settledAwait:true}
+ for(const op of ['||','&&','??']){
+  const plan=clone(lowerPause("export async function run(cell){try{cell=(await pauseExactValue('left')) "+op+
+    " (await pauseExactValue('right')); observe(cell);await pause('tail'); return cell;}finally{observe(cell);}}",opts))
+  for(const left of rows)for(const right of rows){
+   const nativeLabels=[]
+   const nativePause=async label=>{nativeLabels.push(label);return (label==='left'?left:right)[2]}
+   const result=op==='||'?(await nativePause('left'))||(await nativePause('right')):
+     op==='&&'?(await nativePause('left'))&&(await nativePause('right')):(await nativePause('left'))??(await nativePause('right'))
+   const observed=[]
+   const deliver=(edge,[type,value])=>{
+    assert.equal(edge.replyFormat,format)
+    observed.push(edge.label)
+    return resumeSteppedPauseFunction(plan,clone(edge.checkpoint),{format,kind:'resolve',step:edge.step,type,value})
+   }
+   let edge=deliver(startSteppedPauseFunction(plan,0),left)
+   if(edge.label==='right')edge=deliver(edge,right)
+   assert.equal(edge.label,'tail')
+   assert.deepEqual(observed,nativeLabels)
+   assert.deepEqual(edge.checkpoint.tape,[encode(result)])
+   const done=resumeSteppedPauseFunction(plan,clone(edge.checkpoint),{kind:'resolve',step:edge.step,value:0})
+   assert.deepEqual(done,{result:{kind:'return',value:encode(result)},observations:[encode(result),encode(result)]})
+  }
+ }
+ const plan=clone(lowerPause("export async function run(cell){return await pauseExactValue('x');}",opts))
+ const edge=startSteppedPauseFunction(plan,0)
+ const deliver=(type,value)=>resumeSteppedPauseFunction(plan,clone(edge.checkpoint),{format,kind:'resolve',step:edge.step,type,value})
+ for(const value of ['nan',NaN,{kind:'number-special',value:'NaN'},{...tag('nan'),extra:true}])
+   assert.throws(()=>deliver('number-special',value),/Outside/)
+ for(const value of [NaN,-0,Infinity,-Infinity])assert.throws(()=>deliver('number',value),/Outside/)
+ let read=false
+ assert.throws(()=>deliver('number-special',{kind:'number-special',get value(){read=true;return 'nan'}}),/Outside/)
+ assert.equal(read,false)
+ const v2=clone(lowerPause("export async function run(cell){return await pauseValue('x');}",opts))
+ const old=startSteppedPauseFunction(v2,0)
+ assert.throws(()=>resumeSteppedPauseFunction(v2,old.checkpoint,{format:valueReplyFormat,kind:'resolve',step:old.step,type:'number-special',value:tag('nan')}),/Outside/)
+})
+
+test('interned Number tag identity is not ECMAScript strict numeric equality',async()=>{
+ const {exactValueReplyFormat,startSteppedPauseFunction,resumeSteppedPauseFunction}=await import('./portable-step-state.mjs')
+ const plan=clone(lowerPause("export async function run(cell){return (await pauseExactValue('a')) === (await pauseExactValue('b'));}",
+   {functionPort:true,settledAwait:true}))
+ const send=(edge,type,value)=>resumeSteppedPauseFunction(plan,clone(edge.checkpoint),
+   {format:exactValueReplyFormat,kind:'resolve',step:edge.step,type,value})
+ const tag=value=>({kind:'number-special',value})
+ for(const [first,secondType,second,expected] of [['nan','number-special',tag('nan'),false],['negative-zero','number',0,true]]){
+  const edge=send(startSteppedPauseFunction(plan,0),'number-special',tag(first))
+  assert.equal(send(edge,secondType,second).result.value,expected)
+ }
+})
