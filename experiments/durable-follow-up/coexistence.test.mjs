@@ -2874,6 +2874,8 @@ test('pending race preserves arrival ownership across distinct Module and Functi
   const {linkedPendingRaceFormat:cap,linkedPendingAnyFormat:anyCap,linkedPendingAllFormat:allCap,linkedPendingAllSettledFormat:settledCap,
     replayLinkedModulePrefix:replay,linkedReplayWitnessFormat,describeLinkedModuleCapability:describe,lowerLinkedModuleEnvelope:lower,
     createLinkedModuleStepper:stepper}=await load('two-chord/linked-module-envelope.mjs')
+  const {reducePendingAggregate: moduleReduce}=await load('two-chord/settled-aggregate.mjs')
+  const {reducePendingAggregate: functionReduce}=await load('stepped-function/settled-aggregate.mjs')
   const {lowerPause}=await load('stepped-function/portable-pause.mjs')
   const {startSteppedPauseFunction:start,resumeSteppedPauseFunction:resume,stepExplicitState:step,startExplicitState,startDetachedRaceDrain}=
     await load('stepped-function/portable-step-state.mjs')
@@ -2904,6 +2906,13 @@ test('pending race preserves arrival ownership across distinct Module and Functi
   const spec=(inputIndex,fulfilled=true)=>({owner:'./m1.js',occurrence:1,inputIndex,fulfilled,value:inputIndex?7:42})
   class Endpoint extends RpcTarget{
     capabilities(){return [cap,anyCap,allCap,settledCap,'fixture-function-pending-race/1','fixture-function-pending-any/1','fixture-function-pending-all/1','fixture-function-pending-all-settled/1','fixture-terminal-race-audit/1']}
+    prefix(mode, journal) {
+      const original=copy(journal)
+      const m=moduleReduce(mode,journal)
+      assert.deepEqual(functionReduce(mode,journal,{functionReplies:true}),m)
+      assert.deepEqual(journal,original)
+      return m
+    }
     module(plan,pendingReplies,version=cap,swap=false){
       assert.equal(describe(plan).capability,version)
       const options={pendingReplies}
@@ -2913,6 +2922,17 @@ test('pending race preserves arrival ownership across distinct Module and Functi
         const changed=copy(jobs.slice(0,2))
         changed[1].job.inputIndex=0
         return replay(plan,{format:linkedReplayWitnessFormat,envelope:plan,prefix:changed},options)
+      }
+      const mode=new Map([[cap,'race'],[anyCap,'any'],[allCap,'all'],[settledCap,'allSettled']]).get(version)
+      assert(mode)
+      const reactionJobs=jobs.filter(({job})=>job.kind==='pending-input-reaction')
+      const journal=[]
+      for(const [i,{after}] of reactionJobs.entries()){
+        const {inputIndex,fulfilled,value}=pendingReplies[i]
+        journal.push([inputIndex,fulfilled,value])
+        const actual=after.records.find(({id})=>id==='./m1.js').pendingRace.aggregate
+        assert.deepEqual(actual,moduleReduce(mode,journal).state)
+        assert.deepEqual(actual,functionReduce(mode,journal,{functionReplies:true}).state)
       }
       const result=m.result()
       published.push(result)
@@ -3136,6 +3156,22 @@ test('pending race preserves arrival ownership across distinct Module and Functi
       assert.deepEqual(remaining,['a'])
       assert.deepEqual(result,{result:{kind:'return',value:(await native)[i%2].status},observations:[]})
     }
+    const descriptors=['race','any','all','allSettled'].map((mode)=>({mode,
+      journal:[[1,mode==='race'||mode==='all',7],[0,mode==='all'||mode==='any',42]]}))
+    for(const {mode,journal} of descriptors){
+      const prefixes=await Promise.all([0,1,2].map(n=>rpc.prefix(mode,journal.slice(0,n))))
+      const deliver=[]
+      const promises=[0,1].map(i=>new Promise((resolve,reject)=>{deliver[i]={resolve,reject}}))
+      const native=Promise[mode](promises).then(payload=>({fulfilled:true,payload}),
+        error=>({fulfilled:false,payload:error instanceof AggregateError?{name:error.name,errors:error.errors}:error}))
+      for(const [i,fulfilled,value] of journal){
+        deliver[i][fulfilled?'resolve':'reject'](value)
+        await Promise.resolve()
+      }
+      assert.deepEqual(prefixes.map(({state})=>state.arrived),[[],[1],[1,0]])
+      assert.deepEqual(prefixes.filter((p)=>p.completion).map((p)=>p.completion),[await native])
+    }
+    await assert.rejects(async()=>rpc.prefix('race',[[1,true,7],[1,false,42]]),/Invalid/)
     assert.equal(published.length,20)
   }finally{globalThis.fetch=saved}
 })

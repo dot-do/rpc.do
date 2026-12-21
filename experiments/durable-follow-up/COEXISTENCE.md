@@ -488,3 +488,9 @@ All four pending modes now have negotiated fixture coverage. Pending
 allSettled waits for both reverse deliveries, fulfills after double
 rejection, and retains tagged input order. Values projects status only;
 rewritten indices and duplicate deliveries cannot publish.
+
+The shared pending reducer matches actual Module reaction snapshots and
+the independently pinned Values reducer across all four modes. Inspection
+replays ordered fixture journals without changing them or granting authority;
+its completion matches native controls. Values and Module retain distinct
+admission and late-delivery policies.
