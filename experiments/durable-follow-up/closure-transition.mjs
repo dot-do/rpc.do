@@ -1,4 +1,4 @@
-import { normalCompletion, returnCompletion, throwCompletion, completeFinally } from './language-completion.mjs'
+import { normalCompletion, returnCompletion, throwCompletion, completeFinally, selectCatchValue } from './language-completion.mjs'
 // Scalar expression IR used inside linked closure frames. Admission and
 // evaluation are data-only; the runner alone can commit a capture write.
 export const closureArgumentName = (value) => typeof value === 'string' &&
@@ -226,14 +226,14 @@ export function stepClosureCleanup(delta, { site, argument, retained, bodyComple
 
 export function stepClosureCatch(delta, { site, argument, retained, caught, fulfillment, reply }) {
   const model = normalizeClosureDelta(delta)
-  const fromCaught = caught && (caught.kind === 'throw' && caught.origin?.kind === 'source' && caught.origin.site === 1 ||
-    caught.kind === 'fixture-rejection' && (caught.site === 1 || model?.nested && caught.site === 2)) && Number.isSafeInteger(caught.value)
+  const fromCaught = selectCatchValue(caught, value => value.kind === 'throw' && value.origin?.kind === 'source' && value.origin.site === 1 ||
+    value.kind === 'fixture-rejection' && (value.site === 1 || model?.nested && value.site === 2))
   if (!model?.catcher || !closureNumber(argument) || !Number.isSafeInteger(retained) || typeof fulfillment !== 'boolean' ||
       (site === 1 ? caught !== undefined : site !== 2 || !fromCaught) ||
       (fulfillment || site === 1 ? !closureNumber(reply) : reply !== undefined)) throw Error('Invalid closure catch transition')
   if (site === 1 && !fulfillment) return { completion: { kind: 'fixture-rejection', site, value: reply }, next: 2 }
   if (site === 2 && !fulfillment) return { completion: { kind: 'fixture-rejection', site }, next: null }
-  const value = closureEvaluator(argument, reply, () => retained, null, caught?.value)
+  const value = closureEvaluator(argument, reply, () => retained, null, fromCaught?.value)
     (site === 1 ? model.local[1][1] : model.catcher)
   return site === 1 && model.bodyKind === 'throw' ?
     { completion: throwCompletion({ value, origin: { kind: 'source', site } }), next: 2 } :

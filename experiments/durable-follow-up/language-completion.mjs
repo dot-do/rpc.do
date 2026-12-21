@@ -7,3 +7,10 @@ export const throwCompletion = details => ({ kind: 'throw', ...details })
 export function completeFinally(pending, cleanup) {
   return cleanup.kind === 'normal' ? pending : cleanup
 }
+
+// Match semantic kinds/payloads only. Callers must separately establish
+// that the completion came from their live frame or admitted fixture.
+export function selectCatchValue(completion, accepts) {
+  return completion && accepts(completion) && Number.isSafeInteger(completion.value)
+    ? { value: completion.value } : undefined
+}

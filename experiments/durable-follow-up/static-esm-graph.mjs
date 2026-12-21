@@ -421,7 +421,7 @@ function lowerOrdinaryTree([op, a, b, c], map) {
   if (['let', 'let-mutable', 'let-shadow', 'set', 'catch-number'].includes(op)) return [op, a, lowerOrdinaryTree(b, map), lowerOrdinaryTree(c, map)]
   if (op === 'choose') return [op, lowerOrdinaryTree(a, map), lowerOrdinaryTree(b, map), lowerOrdinaryTree(c, map)]
   if (op === 'observe-value' || op === 'throw-number') return [op, lowerOrdinaryTree(a, map)]
-  if (op === 'const-write-error') return [op, a, lowerOrdinaryTree(b, map)]
+  if (op === 'const-write-error' || op === 'throw-number-at') return [op, a, lowerOrdinaryTree(b, map)]
   if (op === 'add' || op === 'less' || op === 'block' || op === 'catch-tdz' || op === 'catch-const-write' || op === 'finally-return' || op === 'finally-normal') return [op, lowerOrdinaryTree(a, map), lowerOrdinaryTree(b, map)]
   return op === 'argument' ? [op] : [op, a]
 }
@@ -873,13 +873,30 @@ export function compileStaticGraph(sources, entry, { asyncDag = false, reexports
                 if (ts.isTryStatement(ret) && ret.finallyBlock) {
                   const [attempt] = ret.tryBlock.statements, [final] = ret.finallyBlock.statements
                   check(!ret.catchClause && ret.tryBlock.statements.length === 1 && attempt &&
-                    (ts.isReturnStatement(attempt) || ts.isThrowStatement(attempt)) && attempt.expression &&
+                    ((ts.isReturnStatement(attempt) || ts.isThrowStatement(attempt)) && attempt.expression || ts.isTryStatement(attempt)) &&
                     ret.finallyBlock.statements.length === 1 && final &&
                     (ts.isReturnStatement(final) || ts.isThrowStatement(final) ||
                       ts.isExpressionStatement(final) && ts.isCallExpression(final.expression)) && final.expression,
                   'Expected bounded try/finally numeric completions')
                   const lowerCompletion = stmt => ts.isThrowStatement(stmt) ? ['throw-number', lower(stmt.expression)] : lower(stmt.expression)
-                  terminal = [ts.isExpressionStatement(final) ? 'finally-normal' : 'finally-return', lowerCompletion(attempt), lowerCompletion(final)]
+                  let body
+                  if (ts.isTryStatement(attempt)) {
+                    const handler = attempt.catchClause, binding = handler?.variableDeclaration
+                    const [firstThrow] = attempt.tryBlock.statements
+                    const [rethrow] = handler?.block.statements ?? []
+                    check(ts.isExpressionStatement(final) && !attempt.finallyBlock && attempt.tryBlock.statements.length === 1 &&
+                      firstThrow && ts.isThrowStatement(firstThrow) && firstThrow.expression &&
+                      binding && ts.isIdentifier(binding.name) && !binding.type && !binding.initializer &&
+                      closureArgumentName(binding.name.text) && !names.has(binding.name.text) &&
+                      binding.name.text !== parameter.name.text && binding.name.text !== n &&
+                      handler.block.statements.length === 1 && rethrow && ts.isThrowStatement(rethrow) &&
+                      rethrow.expression && ts.isIdentifier(rethrow.expression) && rethrow.expression.text === binding.name.text,
+                    'Expected bounded catch rethrow before normal cleanup')
+                    const caught = binding.name.text
+                    body = ['catch-number', caught, ['throw-number-at', 1, lower(firstThrow.expression)],
+                      ['throw-number-at', 2, ['local', caught]]]
+                  } else body = lowerCompletion(attempt)
+                  terminal = [ts.isExpressionStatement(final) ? 'finally-normal' : 'finally-return', body, lowerCompletion(final)]
                 } else if (ts.isTryStatement(ret)) {
                   const handler = ret.catchClause, binding = handler?.variableDeclaration
                   const [tryStmt] = ret.tryBlock.statements

@@ -1,4 +1,4 @@
-import { normalCompletion, returnCompletion, throwCompletion, completeFinally } from './language-completion.mjs'
+import { normalCompletion, returnCompletion, throwCompletion, completeFinally, selectCatchValue } from './language-completion.mjs'
 import { closureNumber, closureArgumentName } from './closure-transition.mjs'
 
 export const boundedRecursiveArgument = n => closureNumber(n) && n < 4
@@ -102,13 +102,20 @@ export function isBoundedExpressionBody(b) {
     if (op === 'catch-const-write' && node.length === 3 && !caught && Array.isArray(a) &&
         a[0] === 'const-write-error' && check(a, depth + 1, locals, null, 'type') === 'number' &&
         check(c, depth + 1, locals, null, 'type') === 'number') return 'number'
-    if (op === 'throw-number' && node.length === 2 && ['number', 'root-number'].includes(caught) && child(a) === 'number') return 'number'
-    if (op === 'catch-number' && node.length === 4 && !caught && closureArgumentName(a) && !locals.has(a) &&
-        Array.isArray(c) && ['throw-number', 'add', 'call'].includes(c[0]) && check(c, depth + 1, locals, null, 'number') === 'number' &&
-        check(d, depth + 1, new Map([...locals, [a, false]])) === 'number') return 'number'
+    if (op === 'throw-number' && node.length === 2 && ['number', 'root-number', 'finally'].includes(caught) && child(a) === 'number') return 'number'
+    if (op === 'throw-number-at' && node.length === 3 &&
+        (a === 1 && caught === 'number' || a === 2 && caught === 'rethrow') && child(c) === 'number') return 'number'
+    if (op === 'catch-number' && node.length === 4 && (!caught || caught === 'finally') && closureArgumentName(a) && !locals.has(a) &&
+        Array.isArray(c) && ['throw-number', 'throw-number-at', 'add', 'call'].includes(c[0]) &&
+        check(c, depth + 1, locals, null, 'number') === 'number') {
+      const rethrow = Array.isArray(d) && d[0] === 'throw-number-at'
+      if (rethrow && (c[0] !== 'throw-number-at' || !Array.isArray(d[2]) || d[2].length !== 2 || d[2][0] !== 'local' || d[2][1] !== a))
+        return null
+      return check(d, depth + 1, new Map([...locals, [a, false]]), null, rethrow ? 'rethrow' : false)
+    }
     if (['finally-return', 'finally-normal'].includes(op) && node.length === 3 && !caught &&
-        check(a, depth + 1, locals, null, 'number') === 'number' &&
-        check(c, depth + 1, locals, null, 'number') === 'number') return 'number'
+        check(a, depth + 1, locals, null, 'finally') === 'number' &&
+        check(c, depth + 1, locals, null, 'finally') === 'number') return 'number'
     if (op === 'block' && node.length === 3 && child(a) === 'number') return child(c)
     if (op === 'set' && node.length === 4 && ++writes === 1 && a !== tdz && locals.get(a) === true &&
         child(c) === 'number' && !containsLocalRead(c, a)) return child(d)
@@ -124,6 +131,7 @@ function containsLocalRead(node, name) {
   return Array.isArray(node) && (node[0] === 'local' && node[1] === name || node.slice(1).some(n => containsLocalRead(n, name)))
 }
 const containsTdzRead = node => hasLocalOp(node, 'tdz-local')
+export const usesOrdinaryRethrow = body => isBoundedExpressionBody(body) && hasLocalOp(body[1], 'throw-number-at')
 export const usesOrdinaryNormalFinally = body => isBoundedExpressionBody(body) && hasLocalOp(body[1], 'finally-normal')
 export const usesOrdinaryFinally = body => isBoundedExpressionBody(body) && (hasLocalOp(body[1], 'finally-return') || hasLocalOp(body[1], 'finally-normal'))
 export const usesOrdinaryFrameUnwind = body => isBoundedExpressionBody(body) &&
@@ -153,6 +161,7 @@ function ordinarySummary(tree, callWeight, choice) {
   if (op === 'choose') return ordinarySummary(a, callWeight, choice) +
     choice(ordinarySummary(b, callWeight, choice), ordinarySummary(c, callWeight, choice))
   if (op === 'observe-value' || op === 'throw-number') return ordinarySummary(a, callWeight, choice)
+  if (op === 'throw-number-at') return ordinarySummary(b, callWeight, choice)
   if (op === 'const-write-error') return ordinarySummary(b, callWeight, choice)
   if (['add', 'less', 'sequence', 'block', 'catch-tdz', 'catch-const-write', 'finally-return', 'finally-normal'].includes(op)) return ordinarySummary(a, callWeight, choice) + ordinarySummary(b, callWeight, choice)
   return 0
@@ -181,8 +190,8 @@ export function runBoundedOrdinaryCall(id, body, resolveEarlier, argument, deriv
   if (!boundedRecursiveArgument(argument) || !Number.isInteger(derivedBudget) || derivedBudget < 1 || derivedBudget > 15)
     throw Error('Invalid bounded ordinary call')
   const events = [], frames = [], active = new Set(), completions = new WeakSet()
-  function abrupt(reason, value) {
-    const completion = Object.freeze(throwCompletion({ reason, value }))
+  function abrupt(reason, value, origin) {
+    const completion = Object.freeze(throwCompletion({ reason, value, ...(origin ? { origin } : {}) }))
     completions.add(completion)
     return completion
   }
@@ -231,17 +240,21 @@ export function runBoundedOrdinaryCall(id, body, resolveEarlier, argument, deriv
             events.push([isTdz ? 'catch-reference-error' : 'catch-type-error', id])
             return evaluate(b)
           }
+        case 'throw-number-at':
         case 'throw-number': {
-          const value = evaluate(a)
-          events.push(['throw-number', id, value])
-          throw abrupt('number', value)
+          const located = op === 'throw-number-at'
+          const value = evaluate(located ? b : a)
+          const origin = located ? { kind: 'source', site: a } : undefined
+          events.push(['throw-number', id, value, ...(origin ? [origin] : [])])
+          throw abrupt('number', value, origin)
         }
         case 'catch-number':
           try { return evaluate(b) } catch (completion) {
-            if (!matches(completion, 'number')) throw completion
+            const incoming = selectCatchValue(completion, value => matches(value, 'number'))
+            if (!incoming) throw completion
             if (locals.has(a)) throw Error('Invalid caught binding')
-            locals.set(a, { mutable: false, value: completion.value })
-            events.push(['catch-number', id, a, completion.value])
+            locals.set(a, { mutable: false, value: incoming.value })
+            events.push(['catch-number', id, a, incoming.value])
             try { return evaluate(c) } finally { locals.delete(a) }
           }
         case 'finally-normal':

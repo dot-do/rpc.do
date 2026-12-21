@@ -1828,3 +1828,32 @@ test('normal synchronous cleanup preserves the shared pending return or numeric 
     }
   }
 })
+
+test('source rethrow creates a new origin while normal outer finally preserves the numeric payload', () => {
+  const files = new URL('./lexical-callable-fixtures/sync-rethrow/', import.meta.url), entry = './entry.mjs'
+  const sources = Object.fromEntries(['entry', 'side'].map(name => ['./' + name + '.mjs',
+    readFileSync(new URL(name + '.mjs', files), 'utf8')]))
+  const paired = compileNamespaceSourceMapping(sources, entry), { envelope } = paired
+  assert.match(verifyNamespaceSourceMapping(sources, entry, paired).capability, /\+bounded-source-rethrow\+bounded-normal-finally\+/)
+  const options = { exportRead: { module: entry, export: 'latest', type: 'number', cell: entry + ':latest' } }
+  const machine = createLinkedModuleStepper(envelope, options), records = []
+  for (let r; (r = machine.step());) records.push(r)
+  const result = machine.result(), trace = result.trace.map(([, value]) => value), signals = records.flatMap(r => r.signals)
+  const native = JSON.parse(execFileSync('node', ['--max-old-space-size=32',
+    fileURLToPath(new URL('native.mjs', files))], { timeout: 2000, maxBuffer: 8192, env: { PATH: process.env.PATH } }))
+  const completion = signals.find(s => s.kind === 'uncaught-synchronous-throw').completion
+  assert.deepEqual({ trace, error: completion.value }, native)
+  assert.equal(result.status, 'SourceThrow')
+  assert.equal(result.output, undefined)
+  assert.deepEqual(trace, [9, 2, 9, 10])
+  assert.deepEqual(completion.origin, { kind: 'source', site: 2 })
+  const call = signals.find(s => s.kind === 'bounded-ordinary-call')
+  assert.deepEqual(call.events.filter(([op]) => ['throw-number', 'catch-number', 'enter-finally', 'normal-finally'].includes(op)),
+    [['throw-number', entry + ':f', 18, { kind: 'source', site: 1 }], ['catch-number', entry + ':f', 'reason', 18],
+      ['throw-number', entry + ':f', 18, { kind: 'source', site: 2 }],
+      ['enter-finally', entry + ':f', completion], ['normal-finally', entry + ':f']])
+  const forged = structuredClone(envelope)
+  const tree = forged.modules.find(({ url }) => url === entry).steps.find(op => op[1] === entry + ':f')[2][1]
+  tree[3][1][3][1] = 1
+  assert.throws(() => createLinkedModuleStepper(forged, options), /linked defining callable declaration/)
+})
