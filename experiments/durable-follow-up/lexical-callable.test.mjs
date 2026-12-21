@@ -501,3 +501,51 @@ test('a scoped numeric local initialized before await survives only in its owned
   assert.throws(() => compileNamespaceSourceMapping({ ...sources,
     './left.mjs': sources['./left.mjs'].replace('let next = delta + 1', 'let next = reply') }, entry), /bounded lexical factory/)
 })
+
+test('one async closure owns sequential reply occurrences without losing its local or publishing early', () => {
+  const files = new URL('./lexical-callable-fixtures/staged/', import.meta.url)
+  const sources = Object.fromEntries(['entry', 'producer', 'barrel', 'side'].map(name => ['./' + name + '.mjs',
+    readFileSync(new URL(name + '.mjs', files), 'utf8')]))
+  const entry = './entry.mjs', owner = './producer.mjs', paired = compileNamespaceSourceMapping(sources, entry), { envelope } = paired
+  assert.match(requiredLinkedEnvelopeCapability(envelope), /\+sequential-closure$/)
+  const site = verifyNamespaceSourceMapping(sources, entry, paired).sites.find(({ kind }) => kind === 'factory-create')
+  assert.deepEqual(site.captureWrite.intermediate, ['first', ['add', ['read', 'local'], ['read', 'reply']]])
+  assert.equal(site.captureWrite.occurrences, 2)
+  const exportRead = { module: entry, export: 'latest', type: 'number', cell: entry + ':latest' }
+  const goodFirst = { owner, occurrence: 1, fulfilled: true, value: 4 }
+  const goodSecond = { owner, occurrence: 2, fulfilled: true, value: 2 }
+  for (const reject of [0, 1, 2]) {
+    const fixtureReplies = reject === 1 ? [{ owner, occurrence: 1, fulfilled: false }] :
+      [goodFirst, reject === 2 ? { owner, occurrence: 2, fulfilled: false } : goodSecond]
+    const options = { exportRead, fixtureReplies }, machine = createLinkedModuleStepper(envelope, options), records = []
+    for (let r; (r = machine.step());) records.push(r)
+    const result = machine.result(), observations = [], checkpoints = []
+    for (const { job, signals } of records) {
+      if (job.kind === 'deliver-namespace-fixture') checkpoints.push([...observations])
+      observations.push(...signals.filter(({ kind }) => kind === 'observe').map(({ value }) => value.value))
+    }
+    const native = JSON.parse(execFileSync('node', ['--max-old-space-size=32',
+      fileURLToPath(new URL('native.mjs', files)), String(reject)],
+    { timeout: 2000, maxBuffer: 8192, env: { PATH: process.env.PATH } }))
+    assert.deepEqual({ checkpoints, trace: result.trace.map(([, value]) => value),
+      ...(result.output ? { latest: result.output.value } : { reason: 'fixture' }) }, native)
+    assert.deepEqual(records[0].after.asyncClosureFrames.map(({ occurrence, local }) => [occurrence, local.value]), [[1, 3]])
+    assert.deepEqual(records[2].after.asyncClosureFrames.map(({ occurrence, local }) => [occurrence, local.value]),
+      reject === 1 ? [[1, 3]] : [[2, 7]])
+    assert.equal(records[2].after.capturedParameters[0].value, 7)
+    assert.equal(records.at(-1).after.capturedParameters[0].value, reject ? 7 : 16)
+    assert.equal(records.filter(({ job }) => job.kind === 'resume-async-closure-caller').length, 1)
+    if (reject !== 1) {
+      const witness = { format: linkedReplayWitnessFormat, envelope, prefix: records.slice(0, 3) }
+      assert.deepEqual(replayLinkedModulePrefix(envelope, witness, options).next, records[3])
+      const forged = structuredClone(witness)
+      forged.prefix[2].after.asyncClosureFrames[0].occurrence = 1
+      assert.throws(() => replayLinkedModulePrefix(envelope, forged, options), /prefix mismatch/)
+    }
+  }
+  for (const fixtureReplies of [[goodSecond, goodFirst], [goodFirst, goodFirst], [goodFirst],
+    [{ owner, occurrence: 1, fulfilled: false }, goodSecond]]) {
+    assert.throws(() => createLinkedModuleStepper(envelope, { exportRead, fixtureReplies }), /fixture replies/)
+  }
+  assert.throws(() => createLinkedModuleStepper(envelope, { exportRead, fixtureReplyBatch: [goodFirst, goodSecond] }), /independent async closure/)
+})

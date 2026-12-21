@@ -184,3 +184,15 @@ by resumed control and discarded when its caller consumes the result.
 Checked inspection records before/after values but is not accepted as
 restore state; replay from trusted inputs rejects swapping two local
 values. Post-await declarations retain their old behavior.
+
+One sequential closure can use two fixture awaits in a single invocation.
+The bounded compiler admits a pre-await scoped local, a first awaited
+binding and local update, then a second awaited binding and final local
+control/capture return. The same expression evaluator advances each
+stage. The scheduled owner and invocation cell are unchanged, but the
+second reply is authorized only at occurrence 2 after successful
+occurrence 1 and cannot be batched with the first. Intermediate writes
+are private and no caller reaction is queued until the final outcome.
+Native success and rejection at each stage agree. Other combinations
+of multiple invocations, general resume code, and lexical access to the
+first reply after the second await remain unsupported.

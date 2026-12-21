@@ -12,9 +12,10 @@ export function normalizeClosureDelta(value) {
   if (value.length === 3 && value[0] === 'argument-reply') {
     return { tree: ['add', ['read', 'argument'], ['read', 'reply']], argument: true, reply: true }
   }
-  const preAwait = value[0] === 'suspended-local-program'
+  const staged = value[0] === 'staged-local-program'
+  const preAwait = staged || value[0] === 'suspended-local-program'
   const local = preAwait || value[0] === 'local-program'
-  if (local ? value.length !== 6 || !closureArgumentName(value[3]) || [value[1], value[2]].includes(value[3]) ||
+  if (local ? value.length !== (staged ? 7 : 6) || !closureArgumentName(value[3]) || [value[1], value[2]].includes(value[3]) ||
       !Array.isArray(value[4]) || value[4].length !== 2 : value.length !== 4 || value[0] !== 'numeric-expression') return null
   let nodes = 0, conditional = false
   const reads = new Set()
@@ -48,9 +49,14 @@ export function normalizeClosureDelta(value) {
       conditional = true
     } else return null
   }
+  if (staged) {
+    const stage = value[6]
+    if (!Array.isArray(stage) || stage.length !== 2 || !closureArgumentName(stage[0]) ||
+        [value[1], value[2], value[3]].includes(stage[0]) || walk(stage[1], 0, true) !== 'number') return null
+  }
   const tree = local ? value[5] : value[3]
   return walk(tree, 0, local) === 'number' && reads.size === 2 ?
-    { tree, argument: true, reply: true, ...(local ? { local: value[4], ...(preAwait ? { preAwait: true } : {}) } : {}), ...(conditional ? { conditional: true } : {}) } : null
+    { tree, argument: true, reply: true, ...(local ? { local: value[4], ...(preAwait ? { preAwait: true } : {}) } : {}), ...(conditional ? { conditional: true } : {}), ...(staged ? { staged: value[6][1] } : {}) } : null
 }
 export const isClosureDelta = (value) => normalizeClosureDelta(value) !== null
 
@@ -73,6 +79,14 @@ export function initializeClosureLocal(delta, argument) {
   const model = normalizeClosureDelta(delta)
   if (!model?.preAwait || !closureNumber(argument)) throw Error('Invalid pre-await closure local')
   return closureEvaluator(argument, undefined, () => undefined, null)(model.local[0][1])
+}
+
+export function advanceClosureLocal(delta, argument, retained, reply) {
+  const model = normalizeClosureDelta(delta)
+  if (!model?.staged || !closureNumber(argument) || !Number.isSafeInteger(retained) || !closureNumber(reply)) {
+    throw Error('Invalid intermediate closure stage')
+  }
+  return closureEvaluator(argument, reply, () => retained, null)(model.staged)
 }
 
 export function stepClosureAddition(delta, captured, argument, completion, reply, retained) {
