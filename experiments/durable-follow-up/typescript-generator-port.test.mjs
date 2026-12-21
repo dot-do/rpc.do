@@ -1864,3 +1864,49 @@ test('typed inherited setter keeps its receiver while inherited data may shadow 
     assert.throws(() => lowerInheritedSet(outside), /Outside/)
   }, 'portable-accessor.mjs')
 })
+
+test('typed Reflect.get separates two-hop property lookup from its explicit receiver', async () => {
+  await withGenerator('3b0b6533684dbe401dbab932d6654edfb43dfee3', ({ lowerReflectGet, runReflectGet }) => {
+    const typed = value => `
+      import type { Model } from "./types.js";
+      export function run(): unknown[] {
+        const base: Model = { data: 2, get view(): number { return this.data; } };
+        const mid = Object.create(base) as Model;
+        mid.data = 5;
+        const leaf = Object.create(mid) as Model;
+        const other: { data: number } = { data: ${value} };
+        const before = [leaf.view, Reflect.get(leaf, "view", other), Reflect.get(leaf, "data", other)];
+        leaf.data = 7;
+        return [before, leaf.view, mid.view, base.view, Object.keys(leaf), Object.keys(mid)];
+      }`
+    const emit = source => {
+      const { entry, javascript } = clone(emitTypeScriptModuleArtifact({
+        './state.ts': 'export {};', './types.ts': 'export interface Model { data: number; readonly view: number }',
+        './entry.ts': source,
+      }).moduleArtifact)
+      assert.deepEqual(Object.keys(javascript), ['./entry.js'])
+      assert.match(javascript[entry], /const leaf = Object\.create\(mid\);/)
+      assert.doesNotMatch(javascript[entry], /import|Model| as |: number/)
+      return javascript[entry]
+    }
+    const native = value => {
+      const base = { data: 2, get view() { return this.data } }
+      const mid = Object.create(base)
+      mid.data = 5
+      const leaf = Object.create(mid), other = { data: value }
+      const before = [leaf.view, Reflect.get(leaf, 'view', other), Reflect.get(leaf, 'data', other)]
+      leaf.data = 7
+      return [before, leaf.view, mid.view, base.view, Object.keys(leaf), Object.keys(mid)]
+    }
+    for (const value of [9, 0]) {
+      const plan = clone(lowerReflectGet(emit(typed(value))))
+      assert.deepEqual(runReflectGet(plan), native(value))
+      assert.deepEqual(runReflectGet(plan), [[5, value, 5], 7, 5, 2, ['data'], ['data']])
+      assert.throws(() => runReflectGet({ ...plan, receiver: 'host' }), /Outside/)
+    }
+    assert.throws(() => emit(typed(9).replace('leaf.data = 7', 'leaf.view = 7')),
+      error => error.phase === 'typecheck' && error.codes.includes(2540))
+    const outside = emit(typed(9).replace('Reflect.get(leaf, "view", other)', 'Reflect.get(leaf, "view", base)'))
+    assert.throws(() => lowerReflectGet(outside), /Outside/)
+  }, 'portable-accessor.mjs')
+})
