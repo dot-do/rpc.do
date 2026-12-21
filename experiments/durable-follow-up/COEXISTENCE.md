@@ -793,3 +793,11 @@ waits for the first successful next, then yields from its own catch.
 Native results and cleanup match. The old queue reader runs unchanged
 in the same batch. Fixture replies require an invocation-scoped receipt,
 and cannot be supplied or redirected through the source-control lane.
+
+Exact `c585185c` checks a typed live namespace port independently from
+module lifecycle inspection. Both lanes show producer value 1 and a
+waiting entry; port reads still refuse. Only a successful owned resume
+publishes 8. A rejected resume remains inspectable, retains the old cell,
+and publishes no export. Native traces agree, and the previous dynamic
+reader shares the opening batch. Foreign observer, provenance, cursor,
+and replay snapshot are refused.

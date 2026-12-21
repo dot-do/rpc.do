@@ -892,3 +892,16 @@ rpc	41000d5edf0738e475dbe52f83bbec317d430d34	experiments/durable-follow-up/porta
 rpc	41000d5edf0738e475dbe52f83bbec317d430d34	experiments/durable-follow-up/portable-operators.mjs	async-catch-wire/portable-operators.mjs
 rpc	a3d8aeea7f108f9f112659f762ca8b88c4afe858	experiments/durable-follow-up/portable-ts.mjs	async-catch-wire/portable-ts.mjs
 rpc	a3d8aeea7f108f9f112659f762ca8b88c4afe858	experiments/durable-follow-up/portable-esm.mjs	async-catch-wire/portable-esm.mjs
+rpc	c585185c92715fc95098d2607d87bc1188ae4122	experiments/durable-follow-up/import-meta.mjs	async-ns/import-meta.mjs
+rpc	c585185c92715fc95098d2607d87bc1188ae4122	experiments/durable-follow-up/json-import.mjs	async-ns/json-import.mjs
+rpc	c585185c92715fc95098d2607d87bc1188ae4122	experiments/durable-follow-up/static-esm-graph.mjs	async-ns/static-esm-graph.mjs
+rpc	c585185c92715fc95098d2607d87bc1188ae4122	experiments/durable-follow-up/linked-module-envelope.mjs	async-ns/linked-module-envelope.mjs
+rpc	c585185c92715fc95098d2607d87bc1188ae4122	experiments/durable-follow-up/module-scalar.mjs	async-ns/module-scalar.mjs
+rpc	c585185c92715fc95098d2607d87bc1188ae4122	experiments/durable-follow-up/promise-reaction.mjs	async-ns/promise-reaction.mjs
+rpc	c585185c92715fc95098d2607d87bc1188ae4122	experiments/durable-follow-up/settled-aggregate.mjs	async-ns/settled-aggregate.mjs
+rpc	c585185c92715fc95098d2607d87bc1188ae4122	experiments/durable-follow-up/reference-scc.mjs	async-ns/reference-scc.mjs
+rpc	c585185c92715fc95098d2607d87bc1188ae4122	experiments/durable-follow-up/namespace-async-fixtures/barrel.mjs	async-ns/namespace-async-fixtures/barrel.mjs
+rpc	c585185c92715fc95098d2607d87bc1188ae4122	experiments/durable-follow-up/namespace-async-fixtures/entry.mjs	async-ns/namespace-async-fixtures/entry.mjs
+rpc	c585185c92715fc95098d2607d87bc1188ae4122	experiments/durable-follow-up/namespace-async-fixtures/native.mjs	async-ns/namespace-async-fixtures/native.mjs
+rpc	c585185c92715fc95098d2607d87bc1188ae4122	experiments/durable-follow-up/namespace-async-fixtures/producer.mjs	async-ns/namespace-async-fixtures/producer.mjs
+rpc	c585185c92715fc95098d2607d87bc1188ae4122	experiments/durable-follow-up/namespace-async-fixtures/side.mjs	async-ns/namespace-async-fixtures/side.mjs

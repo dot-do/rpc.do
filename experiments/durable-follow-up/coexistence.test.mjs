@@ -5399,3 +5399,94 @@ test('owned async generator catch distinguishes host rejection from queued langu
     assert.deepEqual(terminal.delta,[8])
   }finally{globalThis.fetch=saved}
 })
+
+test('owned async namespace exposes typed publication only after successful producer resume',async()=>{
+  const {execFileSync}=await import('node:child_process')
+  const {compileStaticGraph:compile}=await load('async-ns/static-esm-graph.mjs')
+  const {lowerLinkedModuleEnvelope:lower,linkedNamespaceAsyncFormat:profile,requiredLinkedEnvelopeCapability:required,
+    createLinkedModuleStepper:stepper}=await load('async-ns/linked-module-envelope.mjs')
+  const priorCompiler=await load('wait-cycle/static-esm-graph.mjs'),priorReader=await load('wait-cycle/linked-module-envelope.mjs')
+  const prior=priorReader.lowerLinkedModuleEnvelope(priorCompiler.compileStaticGraph({
+    './entry.mjs':"const m=await import('./reading.mjs'); observe(m.v);",
+    './reading.mjs':'export const v=17;'},'./entry.mjs',{dynamic:true}))
+  const dir=resolve(root,'async-ns/namespace-async-fixtures')
+  const src=Object.fromEntries(['entry','producer','barrel','side'].map((n)=>['./'+n+'.mjs',readFileSync(resolve(dir,n+'.mjs'),'utf8')]))
+  const make=(content)=>lower(compile(content,'./entry.mjs',{namespaceAsync:true}))
+  const authorized=new Map([['resolve',make(src)],['reject',make({...src,'./producer.mjs':src['./producer.mjs'].replace('pause(1)','pause(0)')})]])
+  const port={module:'./entry.mjs',export:'latest',cell:'./producer.mjs:count',type:'number'}
+  const sessions=new Map(),published=[]
+  let requests=0
+  class Endpoint extends RpcTarget{
+    open(owner,reader,plan){
+      assert.equal(reader,profile,'wrong async namespace reader')
+      assert(authorized.has(owner)&&!sessions.has(owner),'unknown producer owner')
+      assert.deepEqual(plan,authorized.get(owner),'wrong producer artifact')
+      assert.equal(required(plan),reader)
+      sessions.set(owner,{machine:stepper(plan,{exportRead:port}),cursor:0})
+      return {owner,cursor:0}
+    }
+    advance(owner,ticket,...extras){
+      assert.equal(extras.length,0,'inspection snapshot is not a resume')
+      const session=sessions.get(owner)
+      assert(session,'unknown producer owner')
+      assert.deepEqual(ticket,{owner,cursor:session.cursor},'wrong producer cursor')
+      const transition=session.machine.step()
+      assert(transition,'no owned producer step')
+      session.cursor++
+      const cell=transition.after.cells.find(({id})=>id===port.cell).contents
+      const producer=transition.after.modules.find(({url})=>url==='./producer.mjs').status
+      const entry=transition.after.modules.find(({url})=>url===port.module).status
+      return {ticket:{owner,cursor:session.cursor},kind:transition.job.kind,cell,producer,entry,
+        observed:transition.signals.filter(({kind})=>kind==='observe').map(({value})=>value.value)}
+    }
+    read(owner,observer,requested){
+      const session=sessions.get(owner)
+      assert(session&&observer==='product','wrong export observer')
+      assert.deepEqual(requested,port,'wrong typed live port')
+      const result=session.machine.result()
+      if(result.output)published.push([owner,result.output.value])
+      return result
+    }
+    previous(){return priorReader.runLinkedModuleEnvelope(prior)}
+  }
+  const saved=globalThis.fetch,endpoint=new Endpoint()
+  globalThis.fetch=(url,init)=>{requests++;return newHttpBatchRpcResponse(new Request(url,init),endpoint)}
+  try{
+    const rpc=RPC(http('https://fixture.invalid/async-namespace'))
+    const before=requests
+    const [ok,no,p]=await Promise.all([rpc.open('resolve',profile,authorized.get('resolve')),
+      rpc.open('reject',profile,authorized.get('reject')),rpc.previous()])
+    assert.equal(requests-before,1)
+    assert.deepEqual(p,{status:'ok',trace:[['./entry.mjs',17]]})
+    const [a,b]=await Promise.all([rpc.advance('resolve',ok),rpc.advance('reject',no)])
+    for(const step of [a,b]){
+      assert.equal(step.kind,'start')
+      assert.equal(step.producer,'paused')
+      assert.equal(step.entry,'waiting')
+      assert.deepEqual(step.cell,{kind:'number',value:1})
+      assert.deepEqual(step.observed,[1,3])
+    }
+    await assert.rejects(async()=>rpc.read('resolve','product',port),/queued jobs/)
+    await assert.rejects(async()=>rpc.read('reject','product',port),/queued jobs/)
+    await assert.rejects(async()=>rpc.read('resolve','producer-local',port),/wrong export observer/)
+    await assert.rejects(async()=>rpc.read('resolve','product',{...port,cell:'./side.mjs:count'}),/wrong typed live port/)
+    await assert.rejects(async()=>rpc.advance('resolve',b.ticket),/wrong producer cursor/)
+    await assert.rejects(async()=>rpc.advance('resolve',a.ticket,b),/snapshot is not a resume/)
+    assert.deepEqual(published,[])
+    const [resumed,rejected]=await Promise.all([rpc.advance('resolve',a.ticket),rpc.advance('reject',b.ticket)])
+    assert.equal(resumed.kind,'pause');assert.equal(rejected.kind,'pause')
+    assert.deepEqual(resumed.cell,{kind:'number',value:8});assert.deepEqual(rejected.cell,{kind:'number',value:1})
+    assert.notEqual(resumed.producer,rejected.producer)
+    const [pass,fail]=await Promise.all([rpc.read('resolve','product',port),rpc.read('reject','product',port)])
+    assert.deepEqual(pass.output,{...port,value:8})
+    assert.equal(fail.status,'FixtureRejection')
+    assert(!Object.hasOwn(fail,'output'))
+    assert.deepEqual(published,[['resolve',8]])
+    for(const [index,result] of [pass,fail].entries()){
+      const native=JSON.parse(execFileSync('node',['--max-old-space-size=32',resolve(dir,'native.mjs'),index?'reject':'resolve'],
+        {timeout:2000,maxBuffer:8192,env:{PATH:process.env.PATH}}))
+      assert.deepEqual({pending:[a,b][index].observed,trace:result.trace.map(([,v])=>v),
+        ...(index?{reason:'fixture'}:{latest:result.output.value})},native)
+    }
+  }finally{globalThis.fetch=saved}
+})
