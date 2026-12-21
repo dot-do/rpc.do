@@ -1565,3 +1565,29 @@ test('one typed expression evaluator composes paired calls and a call-valued arg
   body[3][2] = ['less', ['argument'], ['number', 4]]
   assert.throws(() => createLinkedModuleStepper(forged, options), /linked defining callable declaration/)
 })
+
+test('typed lexical local initializes once, feeds a later call, and remains readable at return', () => {
+  const files = new URL('./lexical-callable-fixtures/local-call/', import.meta.url), entry = './entry.mjs'
+  const sources = Object.fromEntries(['entry', 'side'].map(name => ['./' + name + '.mjs',
+    readFileSync(new URL(name + '.mjs', files), 'utf8')]))
+  const paired = compileNamespaceSourceMapping(sources, entry), { envelope } = paired
+  assert.match(verifyNamespaceSourceMapping(sources, entry, paired).capability, /\+bounded-lexical-binding\+bounded-expression-tree\+/)
+  const options = { exportRead: { module: entry, export: 'latest', type: 'number', cell: entry + ':latest' } }
+  const machine = createLinkedModuleStepper(envelope, options), records = []
+  for (let r; (r = machine.step());) records.push(r)
+  const native = JSON.parse(execFileSync('node', ['--max-old-space-size=32', fileURLToPath(new URL('native.mjs', files))],
+  { timeout: 2000, maxBuffer: 8192, env: { PATH: process.env.PATH } }))
+  const result = machine.result()
+  assert.deepEqual({ latest: result.output.value, trace: result.trace.map(([, value]) => value) }, native)
+  assert.deepEqual(native.trace, [9, 2, 14, 30, 3, 16, 33, 1, 12])
+  const calls = records.flatMap(r => r.signals.filter(s => s.kind === 'bounded-ordinary-call'))
+  assert.deepEqual(calls[0].events.filter(([kind]) => ['argument', 'initialize-local'].includes(kind))
+    .map(([kind, id, value, n]) => [kind, id.split(':')[1], value, n]),
+    [['argument', 'g', 2, undefined], ['initialize-local', 'f', 'value', 7],
+      ['argument', 'h', 14, undefined], ['initialize-local', 'f', 'next', 23]])
+  for (const replacement of ['g(value + 1)', 'g(next + 1)'])
+    assert.throws(() => compileNamespaceSourceMapping({ ...sources, [entry]: sources[entry].replace('g(n + 1)', replacement) }, entry), /Local used before initialization/)
+  const forged = structuredClone(envelope)
+  forged.modules.find(({ url }) => url === entry).steps.find(op => op[1] === entry + ':f')[2][1][2] = ['local', 'value']
+  assert.throws(() => createLinkedModuleStepper(forged, options), /linked defining callable declaration/)
+})

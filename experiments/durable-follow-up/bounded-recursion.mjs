@@ -1,4 +1,4 @@
-import { closureNumber } from './closure-transition.mjs'
+import { closureNumber, closureArgumentName } from './closure-transition.mjs'
 
 export const boundedRecursiveArgument = n => closureNumber(n) && n < 4
 export const isBoundedRecursiveBody = body => Array.isArray(body) && body.length === 4 &&
@@ -79,16 +79,25 @@ export function normalizeOrdinaryBody(b) {
 export function isBoundedExpressionBody(b) {
   if (!Array.isArray(b) || b.length !== 2 || b[0] !== 'bounded-ordinary-expression') return false
   let count = 0
-  const check = (node, depth) => {
+  const check = (node, depth, locals = new Set()) => {
     if (!Array.isArray(node) || depth > 6 || ++count > 24) return null
     const [op, a, c, d] = node
+    const child = n => check(n, depth + 1, locals)
     if (op === 'argument' && node.length === 1 || op === 'number' && node.length === 2 && closureNumber(a)) return 'number'
-    if (node.length === 3 && op === 'call' && typeof a === 'string' && a.length > 0 && a.length <= 64 && check(c, depth + 1) === 'number') return 'number'
-    if (node.length === 3 && ['add', 'less'].includes(op) && check(a, depth + 1) === 'number' && check(c, depth + 1) === 'number') return op === 'less' ? 'boolean' : 'number'
-    if (node.length === 4 && op === 'choose' && check(a, depth + 1) === 'boolean' && check(c, depth + 1) === 'number' && check(d, depth + 1) === 'number') return 'number'
+    if (op === 'local' && node.length === 2 && typeof a === 'string' && locals.has(a)) return 'number'
+    if (op === 'let' && node.length === 4 && closureArgumentName(a) && !locals.has(a) && child(c) === 'number')
+      return check(d, depth + 1, new Set([...locals, a]))
+    if (node.length === 3 && op === 'call' && typeof a === 'string' && a.length > 0 && a.length <= 64 && child(c) === 'number') return 'number'
+    if (node.length === 3 && ['add', 'less'].includes(op) && child(a) === 'number' && child(c) === 'number') return op === 'less' ? 'boolean' : 'number'
+    if (node.length === 4 && op === 'choose' && child(a) === 'boolean' && child(c) === 'number' && child(d) === 'number') return 'number'
     return null
   }
   return check(b[1], 0) === 'number'
+}
+
+export const usesOrdinaryLocalBinding = body => isBoundedExpressionBody(body) && hasLet(body[1])
+function hasLet(node) {
+  return Array.isArray(node) && (node[0] === 'let' || node.slice(1).some(hasLet))
 }
 
 function ordinarySummary(tree, callWeight, choice) {
@@ -98,6 +107,7 @@ function ordinarySummary(tree, callWeight, choice) {
     const weight = callWeight(a)
     return ordinarySummary(b, callWeight, choice) + weight
   }
+  if (op === 'let') return ordinarySummary(b, callWeight, choice) + ordinarySummary(c, callWeight, choice)
   if (op === 'choose') return ordinarySummary(a, callWeight, choice) +
     choice(ordinarySummary(b, callWeight, choice), ordinarySummary(c, callWeight, choice))
   if (['add', 'less', 'sequence'].includes(op)) return ordinarySummary(a, callWeight, choice) + ordinarySummary(b, callWeight, choice)
@@ -133,9 +143,20 @@ export function runBoundedOrdinaryCall(id, body, resolveEarlier, argument, deriv
     if (!fuel-- || active.has(id) || active.size >= 4 || !tree) throw Error('Invalid bounded ordinary call graph')
     active.add(id)
     events.push(['enter', id, argument])
+    const locals = new Map()
     function evaluate([op, a, b, c]) {
       switch (op) {
         case 'argument': return argument
+        case 'local':
+          if (!locals.has(a)) throw Error('Uninitialized bounded local')
+          return locals.get(a)
+        case 'let': {
+          if (locals.has(a)) throw Error('Duplicate bounded local')
+          const value = evaluate(b)
+          locals.set(a, value)
+          events.push(['initialize-local', id, a, value])
+          try { return evaluate(c) } finally { locals.delete(a) }
+        }
         case 'number': return a
         case 'literal': events.push(['literal', id, a]); return a
         case 'sequence': events.push(['observe', id, evaluate(a)]); return evaluate(b)

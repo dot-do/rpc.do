@@ -402,21 +402,23 @@ function namespacePath(node, quoted = false) {
   }
   return [id(node), ...reversed.reverse()]
 }
-function boundedCallTree(node, parameter, enclosing, depth = 0) {
+function boundedCallTree(node, parameter, enclosing, depth = 0, localNames = new Set()) {
   check(depth <= 6, 'Expected bounded expression tree')
-  const recurse = n => boundedCallTree(n, parameter, enclosing, depth + 1)
+  const recurse = n => boundedCallTree(n, parameter, enclosing, depth + 1, localNames)
   if (ts.isParenthesizedExpression(node)) return recurse(node.expression)
   if (ts.isIdentifier(node) && node.text === parameter) return ['argument']
+  if (ts.isIdentifier(node) && localNames.has(node.text)) return ['local', node.text]
   if (ts.isNumericLiteral(node)) return ['number', value(node)[1]]
   if (ts.isBinaryExpression(node) && [ts.SyntaxKind.PlusToken, ts.SyntaxKind.LessThanToken].includes(node.operatorToken.kind))
     return [node.operatorToken.kind === ts.SyntaxKind.PlusToken ? 'add' : 'less', recurse(node.left), recurse(node.right)]
   if (ts.isCallExpression(node) && !node.questionDotToken && !node.typeArguments && ts.isIdentifier(node.expression) &&
-      ![parameter, enclosing, 'observe', 'pause'].includes(node.expression.text) && node.arguments.length === 1)
+      ![parameter, enclosing, 'observe', 'pause'].includes(node.expression.text) && !localNames.has(node.expression.text) && node.arguments.length === 1)
     return ['call', id(node.expression), recurse(node.arguments[0])]
   check(false, 'Expected bounded expression tree')
 }
 function lowerOrdinaryTree([op, a, b, c], map) {
   if (op === 'call') return [op, map(a), lowerOrdinaryTree(b, map)]
+  if (op === 'let') return [op, a, lowerOrdinaryTree(b, map), lowerOrdinaryTree(c, map)]
   if (op === 'choose') return [op, lowerOrdinaryTree(a, map), lowerOrdinaryTree(b, map), lowerOrdinaryTree(c, map)]
   if (op === 'add' || op === 'less') return [op, lowerOrdinaryTree(a, map), lowerOrdinaryTree(b, map)]
   return op === 'argument' ? [op] : [op, a]
@@ -750,6 +752,50 @@ export function compileStaticGraph(sources, entry, { asyncDag = false, reexports
             if (namespaceGraph && lexical === ts.NodeFlags.Const && ts.isArrowFunction(initializer) &&
                 initializer.parameters.length === 1 && ts.isBlock(initializer.body) && !initializer.modifiers?.length) {
               const parameter = initializer.parameters[0], [first, last] = initializer.body.statements
+              if (first && ts.isVariableStatement(first)) {
+                check(!initializer.type && !initializer.typeParameters && ts.isIdentifier(parameter.name) &&
+                  !parameter.dotDotDotToken && !parameter.initializer && !parameter.type && !parameter.questionToken &&
+                  !parameter.modifiers?.length, 'Expected typed bounded local parameter')
+                const names = new Set(), bindingsIr = [], statements = initializer.body.statements
+                check(statements.length >= 2 && statements.length <= 3, 'Expected one or two bounded local bindings')
+                for (const stmt of statements.slice(0, -1)) {
+                  const decl = ts.isVariableStatement(stmt) && !stmt.modifiers?.length &&
+                    stmt.declarationList.flags & (ts.NodeFlags.Let | ts.NodeFlags.Const) &&
+                    stmt.declarationList.declarations.length === 1 && stmt.declarationList.declarations[0]
+                  check(decl?.initializer && !decl.type && !decl.exclamationToken && ts.isIdentifier(decl.name) &&
+                    closureArgumentName(decl.name.text) && decl.name.text !== parameter.name.text && !names.has(decl.name.text),
+                  'Expected fresh bounded local binding')
+                  check(decl.name.text !== n, 'Expected local not to shadow a callable')
+                  bindingsIr.push([decl.name.text, decl.initializer])
+                  names.add(decl.name.text)
+                }
+                const live = new Set(), lowered = []
+                function lower(expr) {
+                  // Exclude the entire future lexical scope from callable lookup,
+                  // including a same-named outer callable hidden by TDZ.
+                  const tree = boundedCallTree(expr, parameter.name.text, n, 0, names)
+                  function validate([op, a, b, c]) {
+                    if (op === 'local') check(live.has(a), 'Local used before initialization')
+                    if (op === 'call') validate(b)
+                    if (op === 'add' || op === 'less') { validate(a); validate(b) }
+                    if (op === 'choose') { validate(a); validate(b); validate(c) }
+                  }
+                  validate(tree)
+                  return tree
+                }
+                for (const [name, expr] of bindingsIr) {
+                  lowered.push([name, lower(expr)])
+                  live.add(name)
+                }
+                const ret = statements[statements.length - 1]
+                check(ts.isReturnStatement(ret) && ret.expression, 'Expected final bounded local return')
+                const descriptor = ['bounded-ordinary-expression', lowered.reduceRight((body, [name, init]) =>
+                  ['let', name, init, body], lower(ret.expression))]
+                check(isBoundedExpressionBody(descriptor), 'Expected typed bounded local expression')
+                bindings.push([n, false, modifiers.length !== 0])
+                emit(['eval-default-callable', descriptor, n])
+                continue
+              }
               const call = first && ts.isExpressionStatement(first) && first.expression
               const tail = last && ts.isReturnStatement(last) && last.expression
               check(initializer.body.statements.length === 2 && !initializer.type && !initializer.typeParameters &&
