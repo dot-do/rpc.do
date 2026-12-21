@@ -1498,3 +1498,6 @@ rpc	adc76281ee1460a0234caec88e494f1d98fd2bb4	experiments/durable-follow-up/lexic
 rpc	adc76281ee1460a0234caec88e494f1d98fd2bb4	experiments/durable-follow-up/lexical-callable-fixtures/normalized/barrel.mjs	normalized-closure-wire/lexical-callable-fixtures/normalized/barrel.mjs
 rpc	adc76281ee1460a0234caec88e494f1d98fd2bb4	experiments/durable-follow-up/lexical-callable-fixtures/normalized/side.mjs	normalized-closure-wire/lexical-callable-fixtures/normalized/side.mjs
 rpc	adc76281ee1460a0234caec88e494f1d98fd2bb4	experiments/durable-follow-up/lexical-callable-fixtures/normalized/native.mjs	normalized-closure-wire/lexical-callable-fixtures/normalized/native.mjs
+rpc	e960daa423b439eb1991af47fc85366badf6dce4	experiments/durable-follow-up/portable-accessor.mjs	object-spread-wire/portable-accessor.mjs
+rpc	d00de08af3b96350925fc8511ba1a351181c42c6	experiments/durable-follow-up/portable-ts.mjs	object-spread-wire/portable-ts.mjs
+rpc	d00de08af3b96350925fc8511ba1a351181c42c6	experiments/durable-follow-up/portable-esm.mjs	object-spread-wire/portable-esm.mjs

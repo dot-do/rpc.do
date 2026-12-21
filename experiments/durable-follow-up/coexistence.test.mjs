@@ -11650,3 +11650,104 @@ test('normalized closure control interoperates with exact predecessor plans with
     assert.deepEqual([newOut.output.value,oldOut.output.value],[19,30])
   }finally{globalThis.fetch=saved}
 })
+
+test('registered own object spread reads the source getter once without invoking the target setter',async()=>{
+  const {lowerObjectSpread:lower,runObjectSpread:run}=await load('object-spread-wire/portable-accessor.mjs')
+  const {emitTypeScriptModuleArtifact}=await load('object-spread-wire/portable-ts.mjs')
+  const descriptor=await load('descriptor-wire/portable-accessor.mjs')
+  const frozen=await load('frozen-accessor-wire/portable-accessor.mjs')
+    const typed = `
+      import type { Reading } from "./types.js";
+      declare function observe(label: "get" | "set"): void;
+      export function run(): Reading[] {
+        const source = { z: 3, "10": 4, get x(): number { observe("get"); return 7; }, "2": 5 };
+        Object.defineProperty(source, "hidden", { value: 9 });
+        const target = { set x(n: number) { observe("set"); }, first: 1, ...source, z: 8 };
+        const d = Object.getOwnPropertyDescriptor(target, "x")!;
+        return [Object.keys(target), target.z, d.value, d.writable, d.enumerable, d.configurable, Object.hasOwn(target, "hidden")];
+      }`
+    const emit = source => {
+      const { entry, javascript } = copy(emitTypeScriptModuleArtifact({
+        './state.ts': 'export {};', './types.ts': 'export type Reading = string[] | number | boolean | undefined;',
+        './entry.ts': source,
+      }).moduleArtifact)
+      assert.deepEqual(Object.keys(javascript), ['./entry.js'])
+      assert.match(javascript[entry], /set x\(n\) \{ observe\("set"\); \}/)
+      assert.doesNotMatch(javascript[entry], /import|declare|Reading|: number|!/)
+      return javascript[entry]
+    }
+  const old=descriptor.lowerDescriptor(`export function run(){
+    const o = { get q() { observe('called'); return 0; } };
+    Object.defineProperty(o,'p',{value:4,writable:true,configurable:false,enumerable:true});
+    let write=false,drop=false;
+    try{o.p = 9;}catch(error){write=error instanceof TypeError;}
+    const d=Object.getOwnPropertyDescriptor(o,'p'),q=Object.getOwnPropertyDescriptor(o,'q');
+    const count=Object.keys(o).length;
+    try{delete o.p;}catch(error){drop=error instanceof TypeError;}
+    return [write,drop,count,d.value,d.writable,d.configurable,d.enumerable,typeof q.get,Object.hasOwn(o,'p')];
+  }`)
+
+
+  const frozenPlan=frozen.lowerFrozenAccessor(`export function run(){
+    let captured=2;
+    const o={p:4,get q(){return captured;},set q(n){captured=n+this.p;}};
+    Object.freeze(o);
+    let blocked=false;
+    try{o.p=5;}catch(error){blocked=error instanceof TypeError;}
+    o.q=8;
+    const d=Object.getOwnPropertyDescriptor(o,'q');
+    return [blocked,o.p,o.q,d.configurable,typeof d.set,Object.isFrozen(o)];
+  }`)
+
+  const actual=lower(emit(typed)),alternate=lower(emit(typed.replace('return 7;', 'return 0;')))
+  assert.equal(actual.format,alternate.format)
+  assert.notDeepEqual(actual,alternate)
+  assert.throws(()=>lower(emit(typed.replace('...source, z: 8','...source, extra: 10, z: 8'))),/Outside/)
+  const observed=[]
+  const registry=createRegisteredArtifacts([
+    ...[['spread',actual],['alternate',alternate]].map(([owner,artifact])=>({owner,artifact,profile:artifact.format,run(a){
+      const out=run(a)
+      assert(out.result.flat().every(v=>['number','boolean','string'].includes(typeof v)))
+      observed.push(owner)
+      return out
+    }})),{owner:'descriptor',artifact:old,profile:old.format,run:descriptor.runDescriptor},
+    {owner:'frozen',artifact:frozenPlan,profile:frozenPlan.format,run:frozen.runFrozenAccessor},
+  ])
+  const native=value=>{
+    const trace=[]
+    const source={z:3,'10':4,get x(){trace.push('get');return value},'2':5}
+    Object.defineProperty(source,'hidden',{value:9})
+    const target={set x(n){trace.push('set')},first:1,...source,z:8}
+    const d=Object.getOwnPropertyDescriptor(target,'x')
+    return {trace,result:[Object.keys(target),target.z,d.value,d.writable,d.enumerable,d.configurable,Object.hasOwn(target,'hidden')]}
+  }
+  let requests=0
+  class Endpoint extends RpcTarget{
+    spread(owner,reader,artifact,...extra){
+      assert.equal(extra.length,0,'no caller objects, getters, setters or descriptors')
+      return registry.run(owner,reader,artifact)
+    }
+  }
+  const saved=globalThis.fetch,endpoint=new Endpoint()
+  globalThis.fetch=(url,init)=>{requests++;return newHttpBatchRpcResponse(new Request(url,init),endpoint)}
+  try{
+    const rpc=RPC(http('https://fixture.invalid/owned-object-spread'))
+    await assert.rejects(async()=>rpc.spread('spread',actual.format,alternate),/artifact differs/)
+    await assert.rejects(async()=>rpc.spread('spread',old.format,old),/unregistered artifact owner or profile/)
+    await assert.rejects(async()=>rpc.spread('spread',actual.format,actual,{getter:'call',setter:'call'}),/no caller objects, getters, setters or descriptors/)
+    assert.deepEqual(observed,[])
+    const before=requests
+    const results=await Promise.all([['spread',actual],['alternate',alternate],['descriptor',old],['frozen',frozenPlan]].map(([owner,artifact])=>
+      rpc.spread(owner,artifact.format,artifact)))
+    assert.equal(requests-before,1)
+    assert.deepEqual(copy(results.pop()),[true,4,12,false,'function',true])
+    assert.deepEqual(copy(results.pop()),{result:[false,true,2,9,true,false,true,'function',true],trace:[]})
+    const {execFileSync}=await import('node:child_process')
+    const expected=JSON.parse(execFileSync('node',['--max-old-space-size=32','--input-type=module','-e',
+      'console.log(JSON.stringify([7,0].map('+native.toString()+')))'],
+      {timeout:2000,maxBuffer:8192,encoding:'utf8',env:{PATH:process.env.PATH}}))
+    assert.deepEqual(copy(results),expected)
+    assert.deepEqual(copy(results),[7,0].map(value=>({trace:['get'],result:[['2','10','x','first','z'],8,value,true,true,true,false]})))
+    assert.deepEqual(observed,['spread','alternate'])
+  }finally{globalThis.fetch=saved}
+})

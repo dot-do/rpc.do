@@ -1487,3 +1487,15 @@ wire result (30) and the same cleanup frontier as the old reader.
 Native fixture traces match both lanes. Replay is an inspection of the
 next owned step, not a reusable receipt. No graph fields or authority
 are added to the earlier public artifact shape.
+
+### Own object spread as data creation
+
+Exact `e960daa` / `d00de08` spread two locally registered sources
+over an existing target setter. Node agrees that the source getter
+runs exactly once, no setter runs, the copied property is writable,
+enumerable and configurable, and the hidden property is absent.
+Integer-like keys sort before the retained string order. A later
+explicit z write wins. Only scalar values, flags and keys cross
+the wire; valid alternate receipts cannot substitute and no caller
+object or accessor is accepted. Earlier frozen and descriptor
+readers share the batch.
