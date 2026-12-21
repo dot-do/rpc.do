@@ -4952,3 +4952,68 @@ test('canonical namespace re-export routes share only the actual defining namesp
     assert.deepEqual(published.sort(),[canonical,standalone,prior].sort())
   }finally{globalThis.fetch=saved}
 })
+
+test('decoded quoted export identity coexists with ordinary namespace routes on local wire',async()=>{
+  const {execFileSync}=await import('node:child_process')
+  const {compileStaticGraph:compile,runStaticGraph:run,quotedNamespaceExportsGraphFormat:standalone,namespaceGraphFormat:prior}
+    =await load('quoted-ns/static-esm-graph.mjs')
+  const {lowerLinkedModuleEnvelope:lower,linkedQuotedNamespaceExportsFormat:quoted,requiredLinkedEnvelopeCapability:required,
+    runLinkedModuleEnvelope:runLinked}=await load('quoted-ns/linked-module-envelope.mjs')
+  const dir=resolve(root,'quoted-ns/quoted-export-fixtures')
+  const source=(kind)=>Object.fromEntries(['entry','barrel','core'].map((n)=>['./'+n+'.mjs',
+    readFileSync(resolve(dir,kind,n+'.mjs'),'utf8')]))
+  const build=(src)=>compile(src,'./entry.mjs',{quotedNamespaceExports:true})
+  const src=source('valid'),legacy=build(src),plan=lower(legacy)
+  const escaped=lower(build({...src,'./entry.mjs':src['./entry.mjs'].replaceAll("'x-y'","'x\\u002dy'")}))
+  assert.deepEqual(escaped,plan,'equivalent spelled exports lower to the same decoded identity')
+  const retarget=lower(build({...src,'./entry.mjs':src['./entry.mjs'].replace("outer['x-y']","outer['plain']")}))
+  assert.notDeepEqual(retarget,plan)
+  assert.equal(required(retarget),quoted,'explicit existing name is admitted as a different operation')
+  const old=compile({'./entry.mjs':"import * as n from './core.mjs'; observe(n.v);",
+    './core.mjs':'export const v = 13;'},'./entry.mjs',{namespaces:true})
+  const port={module:'./barrel.mjs',export:'x-y',cell:'./core.mjs:value',type:'number'}
+  const registration=createRegisteredArtifacts([{owner:'quoted-fixture',profile:quoted,artifact:plan,
+    run:(data)=>runLinked(data,{exportRead:port})}])
+  const policies=new Map([[quoted,runLinked],[standalone,run],[prior,run]])
+  const published=[]
+  let requests=0
+  class Endpoint extends RpcTarget{
+    check(reader,data){
+      assert(policies.has(reader)&&reader===data.format,'wrong quoted namespace reader')
+      const result=policies.get(reader)(data)
+      published.push(reader)
+      return result
+    }
+    registered(owner,reader,data){
+      const result=registration.run(owner,reader,data)
+      published.push('registered')
+      return result
+    }
+  }
+  const native=(kind)=>JSON.parse(execFileSync('node',['--max-old-space-size=32',resolve(dir,'native.mjs'),kind],
+    {timeout:2000,maxBuffer:8192,env:{PATH:process.env.PATH}}))
+  const saved=globalThis.fetch,endpoint=new Endpoint()
+  globalThis.fetch=(url,init)=>{requests++;return newHttpBatchRpcResponse(new Request(url,init),endpoint)}
+  try{
+    const rpc=RPC(http('https://fixture.invalid/quoted-names'))
+    assert.throws(()=>build(source('duplicate')),/Duplicate explicit export/)
+    assert.deepEqual(native('duplicate'),{status:'SyntaxError',trace:[]})
+    assert.equal(requests,0)
+    const wrong=copy(plan)
+    wrong.modules.find(({url})=>url==='./entry.mjs').steps.push(['observe',['namespace-path',['outer','absent-name']]])
+    await assert.rejects(async()=>rpc.check(quoted,wrong),/Absent linked namespace export/)
+    await assert.rejects(async()=>rpc.check(prior,plan),/wrong quoted namespace reader/)
+    await assert.rejects(async()=>rpc.registered('quoted-fixture',quoted,retarget),/artifact differs/)
+    assert.deepEqual(published,[])
+    const before=requests
+    const [a,b,c,d,e]=await Promise.all([rpc.check(quoted,plan),rpc.check(standalone,legacy),rpc.check(prior,old),
+      rpc.registered('quoted-fixture',quoted,escaped),rpc.check(quoted,retarget)])
+    assert.equal(requests-before,1)
+    const expected={status:'ok',trace:[8,8,1,8,8,true].map((v)=>['./entry.mjs',v])}
+    assert.deepEqual({status:a.status,trace:a.trace.map(([,v])=>v)},native('valid'))
+    assert.deepEqual(a,expected);assert.deepEqual(b,expected);assert.deepEqual(e,expected)
+    assert.deepEqual(c,{status:'ok',trace:[['./entry.mjs',13]]})
+    assert.deepEqual(d,{...expected,output:{...port,value:8}})
+    assert.equal(published.length,5)
+  }finally{globalThis.fetch=saved}
+})

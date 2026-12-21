@@ -749,3 +749,13 @@ catch. Normal and forced return use the right completion and cleanup order.
 Native controls check results and invocation-scoped deltas. Altered nested
 state and another invocation's cursor never enter the runner, and no nested
 frame is returned to the caller.
+
+Exact `aaee9bc1` quoted exports coexist with standalone quoted and ordinary
+namespace readers. Equivalent escaped source lowers to the same decoded
+artifact, including the exact-name scalar export port. A duplicate mixed
+identifier/string name fails linking before any wire request; an unknown
+route also fails admission. Retargeting to another explicitly declared
+name that resolves to the same live cell is structurally valid and returns
+the same trace on the unpinned reader. The receiver-registered route still
+rejects that distinct artifact. Structural admission and authorization
+of a specific compiled operation are separate checks.
