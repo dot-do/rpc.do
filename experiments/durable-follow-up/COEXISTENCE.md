@@ -2159,3 +2159,13 @@ and lexical TDZ throwing despite an outer binding. TypeScript rejects
 the latter source cases before emit; diagnostics are not wire behavior.
 Node and Bun agree on the fixed native fixture. Ambient/caller names
 and artifacts are refused; legacy Values projections remain unchanged.
+
+### Bounded ordinary switch and ordered fallthrough
+
+Pin `06f4a0f77f34a49ef5ff23ed9100e4c7f17ac58d`. The receiver audit
+sees exactly one discriminant effect before selection. Case 6 falls
+through to 7, direct 7 bypasses 6, and scoped break suppresses default;
+the unmatched value takes default. Native output and effect order
+agree. Earlier sync and async loop artifacts/maps remain exact in
+the same batch. Removing the required scoped break or submitting foreign
+authority is refused.
