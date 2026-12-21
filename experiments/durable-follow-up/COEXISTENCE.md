@@ -2013,3 +2013,13 @@ Native observations and typed Boolean export match the local wire;
 receiver-only argument lists retain the explicit undefined tag.
 Prior rest-count and ordinary plans stay byte-identical and native
 outputs unchanged. Index 2 is outside this bounded reader.
+
+### Protected array truncation is partial, not transactional
+
+Pins `d992ea7adbf00aa110f0f82f77976dc764734689` and `05173468`.
+Checked emitted source lowers unchanged. Native strict Object failure
+and Reflect false both preserve the deletions above the protected
+slot and stop at length 2. A requested lock still takes effect; if
+not locked, later expansion to 3 does not resurrect deleted data.
+The old array-length reader coexists unchanged. Only scalar/flag
+projections cross the wire; modes remain receiver-owned.

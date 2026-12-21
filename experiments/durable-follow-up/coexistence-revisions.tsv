@@ -2076,3 +2076,10 @@ rpc	eb58dc84caef0a5aebd8f95bc225100e3ab46661	experiments/durable-follow-up/lexic
 rpc	eb58dc84caef0a5aebd8f95bc225100e3ab46661	experiments/durable-follow-up/lexical-callable-fixtures/rest-index/side.mjs	rest-index-wire/lexical-callable-fixtures/rest-index/side.mjs
 rpc	eb58dc84caef0a5aebd8f95bc225100e3ab46661	experiments/durable-follow-up/lexical-callable-fixtures/rest-index/native.mjs	rest-index-wire/lexical-callable-fixtures/rest-index/native.mjs
 rpc	eb58dc84caef0a5aebd8f95bc225100e3ab46661	experiments/durable-follow-up/language-completion.mjs	rest-index-wire/language-completion.mjs
+rpc	d992ea7adbf00aa110f0f82f77976dc764734689	experiments/durable-follow-up/portable-array-spread.mjs	protected-length-wire/portable-array-spread.mjs
+rpc	d992ea7adbf00aa110f0f82f77976dc764734689	experiments/durable-follow-up/portable-array-cursor.mjs	protected-length-wire/portable-array-cursor.mjs
+rpc	d992ea7adbf00aa110f0f82f77976dc764734689	experiments/durable-follow-up/portable-helper-location.mjs	protected-length-wire/portable-helper-location.mjs
+rpc	d992ea7adbf00aa110f0f82f77976dc764734689	experiments/durable-follow-up/portable-completion.mjs	protected-length-wire/portable-completion.mjs
+rpc	d992ea7adbf00aa110f0f82f77976dc764734689	experiments/durable-follow-up/portable-operators.mjs	protected-length-wire/portable-operators.mjs
+rpc	051734683180c75cf63fcb653bd79cfba9bcd98a	experiments/durable-follow-up/portable-ts.mjs	protected-length-wire/portable-ts.mjs
+rpc	051734683180c75cf63fcb653bd79cfba9bcd98a	experiments/durable-follow-up/portable-esm.mjs	protected-length-wire/portable-esm.mjs

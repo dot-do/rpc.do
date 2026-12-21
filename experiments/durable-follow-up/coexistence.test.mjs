@@ -16142,3 +16142,94 @@ test('rest reads agree on undefined while own presence distinguishes omission ov
     assert.deepEqual(published,['tuple','renamed','older-tuple','older-tdz','older-unary'])
   }finally{globalThis.fetch=saved}
 })
+
+test('protected array shrink partially deletes before failure and may lock length on wire',async()=>{
+  const runtime=await load('protected-length-wire/portable-array-spread.mjs')
+  const legacy=await load('live-array-wire/portable-array-spread.mjs')
+  const {emitTypeScriptModuleArtifact:emit}=await load('protected-length-wire/portable-ts.mjs')
+  const typed=`import type { Flags } from "./types.js";
+    export function run(reflect: boolean, writable: boolean): unknown[] {
+      const a: number[] = [1, 2, 3, 4];
+      Object.defineProperty(a, "1", { configurable: false });
+      let outcome: Flags = null, threw: boolean = false;
+      if (reflect) outcome = Reflect.defineProperty(a, "length", { value: 0, writable: writable });
+      else try { Object.defineProperty(a, "length", { value: 0, writable: writable }); }
+      catch (e: unknown) { threw = e instanceof TypeError; }
+      const stopped = [a.length, 1 in a, 2 in a, 3 in a, Object.getOwnPropertyDescriptor(a, "length")!.writable];
+      let blocked: boolean = false;
+      try { a.length = 3; } catch (e: unknown) { blocked = e instanceof TypeError; }
+      return [outcome, threw, stopped, blocked, a.length, 2 in a, a[1]];
+    }`
+  const emitted=source=>{
+    const {entry,javascript}=emit({
+      './entry.ts':source,'./types.ts':'export type Flags = boolean | null;','./state.ts':'export {};',
+    }).moduleArtifact
+    assert.deepEqual(Object.keys(javascript),['./entry.js'])
+    return javascript[entry]
+  }
+  const plan=runtime.lowerProtectedArrayLength(emitted(typed))
+  const alternate=runtime.lowerProtectedArrayLength(emitted(typed.replace('[1, 2, 3, 4]','[1, 5, 3, 4]')))
+  assert.notDeepEqual(alternate,plan)
+  assert.throws(()=>runtime.lowerProtectedArrayLength(emitted(typed.replace('configurable: false','configurable: true'))),/Outside/)
+  assert.throws(()=>runtime.runProtectedArrayLength(plan,true,0),/Outside/)
+  const oldSource=`export async function run(){
+    const source=[4,,6],alias=source;const it=source.values();const first=it.next().value;
+    const length=await pause("length");alias.length=length;alias.push(9);
+    const a=it.next(),b=it.next(),c=it.next();alias.push(8);const later=it.next();
+    return [first,a.value,a.done,b.value,b.done,c.value,c.done,later.value,later.done];
+  }`
+  const old=legacy.lowerLiveArrayIterator(oldSource)
+  assert.equal(JSON.stringify(runtime.lowerLiveArrayIterator(oldSource)),JSON.stringify(old))
+  const pairs=[[false,false],[false,true],[true,false],[true,true]]
+  const done=[]
+  class Endpoint extends RpcTarget{
+    run(owner,profile,submitted,...extra){
+      assert.equal(extra.length,0,'no caller descriptor flags or array object')
+      if(owner==='old'){
+        assert.equal(profile,old.format);assert.deepEqual(submitted,old)
+        const value=(r)=>{const held=r.beginLiveArrayIterator(old);return r.finishLiveArrayIterator(old,held,{id:0,value:2})}
+        assert.deepEqual(value(runtime),value(legacy))
+        done.push(owner)
+        return value(runtime)
+      }
+      assert(pairs[owner]&&profile===plan.format,'wrong protected length reader')
+      assert.deepEqual(submitted,plan,'wrong registered protected length artifact')
+      const output=runtime.runProtectedArrayLength(plan,...pairs[owner])
+      done.push(owner)
+      return output
+    }
+  }
+  const native=(reflect,writable)=>{
+    const a=[1,2,3,4]
+    Object.defineProperty(a,'1',{configurable:false})
+    let outcome=null,threw=false
+    if(reflect)outcome=Reflect.defineProperty(a,'length',{value:0,writable})
+    else try{Object.defineProperty(a,'length',{value:0,writable})}catch(e){threw=e instanceof TypeError}
+    const stopped=[a.length,1 in a,2 in a,3 in a,Object.getOwnPropertyDescriptor(a,'length').writable]
+    let blocked=false
+    try{a.length=3}catch(e){blocked=e instanceof TypeError}
+    return [outcome,threw,stopped,blocked,a.length,2 in a,a[1]]
+  }
+  const {execFileSync}=await import('node:child_process')
+  const expected=JSON.parse(execFileSync('node',['--max-old-space-size=32','--input-type=module','-e',
+    'const ref='+native.toString()+';console.log(JSON.stringify('+JSON.stringify(pairs)+'.map(p=>ref(...p))))'],
+    {timeout:2000,maxBuffer:8192,env:{PATH:process.env.PATH}}))
+  const saved=globalThis.fetch,endpoint=new Endpoint();let requests=0
+  globalThis.fetch=(url,init)=>{requests++;return newHttpBatchRpcResponse(new Request(url,init),endpoint)}
+  try{
+    const rpc=RPC(http('https://fixture.invalid/protected-array-length'))
+    await assert.rejects(async()=>rpc.run(0,old.format,plan),/wrong protected length reader/)
+    await assert.rejects(async()=>rpc.run(0,plan.format,alternate),/wrong registered protected length artifact/)
+    await assert.rejects(async()=>rpc.run(0,plan.format,plan,{writable:true}),/no caller descriptor flags or array object/)
+    assert.deepEqual(done,[])
+    const before=requests
+    const result=copy(await Promise.all(pairs.map((_,owner)=>rpc.run(owner,plan.format,plan)).concat(rpc.run('old',old.format,old))))
+    assert.equal(requests-before,1)
+    assert.deepEqual(result.slice(0,4),expected)
+    assert.deepEqual(result.slice(0,4),pairs.map(([reflect,writable])=>[
+      reflect?false:null,!reflect,[2,true,false,false,writable],!writable,writable?3:2,false,2,
+    ]))
+    assert.deepEqual(result[4],[4,{kind:'undefined'},false,9,false,{kind:'undefined'},true,{kind:'undefined'},true])
+    assert.deepEqual(done,[0,1,2,3,'old'])
+  }finally{globalThis.fetch=saved}
+})
