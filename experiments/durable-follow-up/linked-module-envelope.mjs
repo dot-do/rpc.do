@@ -188,7 +188,8 @@ function admit(envelope) {
       const cell = cells.get(op[1])
       assert(defaultCallable && tuple(op, 3) && own.has(op[1]) &&
         (op[0] === 'hoist-default-callable' || op[1] === m.url + ':default') &&
-        !cell.mutable && !cell.callable && Number.isInteger(op[2]) && op[2] >= 0 && op[2] <= 9999 &&
+        (!cell.mutable || op[0] === 'hoist-default-callable' && op[1] !== m.url + ':default') &&
+        !cell.callable && Number.isInteger(op[2]) && op[2] >= 0 && op[2] <= 9999 &&
         m.exports.some((pair) => tuple(pair, 2) && pair[0] === 'default' && pair[1] === op[1]),
       'Invalid linked defining callable declaration')
       cell.callable = op[0]
@@ -415,6 +416,11 @@ function admit(envelope) {
         assert(defaultCallable && own.has(dest) && cells.get(dest).callable === tag && !initialization.has(dest),
           'Invalid linked default callable initialization')
         initialization.add(dest)
+      } else if (tag === 'write-default-callable') {
+        const cell = cells.get(dest)
+        assert(defaultCallable && tuple(op, 3) && own.has(dest) && cell.mutable &&
+          cell.callable === 'hoist-default-callable' && Number.isInteger(src) && src >= 0 && src <= 9999,
+        'Invalid defining-module callable write')
       } else if (tag === 'pending-group-open' || tag === 'pending-group-await') {
         assert(pendingGroups && (tag === 'pending-group-open' || ++pauses <= 2), 'Invalid linked pending group instruction')
         if (tag === 'pending-group-await') pausedModules.add(url)
@@ -722,6 +728,12 @@ export function createLinkedModuleStepper(envelope, options = undefined) {
         if (tag === 'eval-default-callable') {
           Object.assign(cells.get(dest), { ready: true, value: src })
           signals.push({ kind: 'init-default-callable', module: url, cell: dest })
+          continue
+        }
+        if (tag === 'write-default-callable') {
+          read(dest)
+          cells.get(dest).value = src
+          signals.push({ kind: 'write-default-callable', module: url, cell: dest })
           continue
         }
         if (tag === 'pause') {

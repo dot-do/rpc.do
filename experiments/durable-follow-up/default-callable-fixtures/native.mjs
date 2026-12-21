@@ -1,6 +1,7 @@
 const cases = {
   hoisted: () => import('./hoisted/entry.mjs'),
   named: () => import('./named/entry.mjs'),
+  rebound: () => import('./rebound/entry.mjs'),
   lexical: () => import('./lexical/entry.mjs'),
   duplicate: () => import('./duplicate/entry.mjs'),
   late: () => import('./late/entry.mjs'),

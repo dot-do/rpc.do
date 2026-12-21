@@ -295,7 +295,7 @@ export function compileStaticGraph(sources, entry, { asyncDag = false, reexports
         const literal = value(stmt.body.statements[0].expression)[1]
         if (stmt.name) {
           const localName = id(stmt.name)
-          bindings.push([localName, false, false])
+          bindings.push([localName, true, false])
           exports.push(['local', 'default', localName])
           steps.push(['hoist-default-callable', literal, localName])
         } else {
@@ -542,7 +542,12 @@ export function compileStaticGraph(sources, entry, { asyncDag = false, reexports
           check(operand[0] === 'number' && (operand[1] === 0 || operand[1] === 1), 'Invalid pause outcome')
           steps.push(['pause', operand[1]])
         } else if (ts.isBinaryExpression(e) && kind(e.operatorToken, 'EqualsToken')) {
-          if (['intrinsic-bind-projection-scc', 'intrinsic-bind-status-scc'].includes(asyncDag) && isBindingProjectionExpression(e.right)) {
+          if (defaultCallable && ts.isArrowFunction(e.right)) {
+            const arrow = e.right
+            check(!arrow.modifiers?.length && !arrow.type && !arrow.typeParameters && arrow.parameters.length === 0 &&
+              kind(arrow.body, 'NumericLiteral'), 'Expected bounded assigned arrow callable')
+            steps.push(['write-default-callable', id(e.left), value(arrow.body)[1]])
+          } else if (['intrinsic-bind-projection-scc', 'intrinsic-bind-status-scc'].includes(asyncDag) && isBindingProjectionExpression(e.right)) {
             steps.push(['promise-bind-projection-await', 'write', id(e.left), ...boundAggregateProjection(e.right, asyncDag === 'intrinsic-bind-status-scc')])
           } else if ((asyncDag === 'intrinsic-bind-null-scc' || asyncDag === 'intrinsic-bind-scc' || asyncDag === 'intrinsic-bind-chain-scc' || asyncDag === 'intrinsic-bind-adoption-scc' ) && ts.isAwaitExpression(e.right)) {
             steps.push(!['intrinsic-bind-scc', 'intrinsic-bind-null-scc'].includes(asyncDag) ? ['promise-bind-chain-await', 'write', id(e.left), ...boundIntrinsicChain(e.right.expression, asyncDag === 'intrinsic-bind-adoption-scc')] :
@@ -620,9 +625,9 @@ function link(plan) {
       if (step?.[0] !== 'hoist-default-callable' && step?.[0] !== 'eval-default-callable') continue
       const target = callableBinding(step), def = local.get(target)?.cell
       const named = step[0] === 'hoist-default-callable' && tuple(step, 3) && name(step[2])
-      check((named || tuple(step, 2)) && number(step[1]) && def && !def.mutable && !def.callable &&
+      check((named || tuple(step, 2)) && number(step[1]) && def && !def.callable &&
         (named ? !def.exported && bounded(m.exports) && m.exports.some((item) =>
-          tuple(item, 3) && item[0] === 'local' && item[1] === 'default' && item[2] === target) : def.exported),
+          tuple(item, 3) && item[0] === 'local' && item[1] === 'default' && item[2] === target) : def.exported && !def.mutable),
         'Invalid defining callable declaration')
       def.callable = step[0]
     }
@@ -821,6 +826,11 @@ function link(plan) {
         check(plan.format === defaultCallableGraphFormat && local.get(target)?.own &&
           local.get(target).cell.callable === op[0] && !init.has(target), 'Invalid default callable initialization')
         init.add(target)
+      } else if (op[0] === 'write-default-callable') {
+        const binding = local.get(op[1])
+        check(plan.format === defaultCallableGraphFormat && tuple(op, 3) && name(op[1]) && number(op[2]) &&
+          binding?.own && binding.cell.mutable && binding.cell.callable === 'hoist-default-callable',
+        'Invalid defining-module callable write')
       } else if (op[0] === 'namespace-write-catch') {
         check(plan.format === namespaceReflectionGraphFormat && tuple(op, 4) && ns.has(op[1]) &&
           exportedName(op[2]) && number(op[3]), 'Invalid caught namespace assignment')
@@ -887,7 +897,7 @@ function link(plan) {
           check(!init.has(op[1]), 'Duplicate initialization')
           init.add(op[1])
         } else {
-          check(op[0] === 'write' && local.get(op[1]).cell.mutable, 'Invalid write')
+          check(op[0] === 'write' && local.get(op[1]).cell.mutable && !local.get(op[1]).cell.callable, 'Invalid write')
         }
         checkValue(op[2])
       }
@@ -1010,6 +1020,10 @@ export function runStaticGraph(plan) {
       if (tag === 'hoist-default-callable') continue
       if (tag === 'eval-default-callable') {
         Object.assign(local.get('default').cell, { initialized: true, value: a })
+      } else if (tag === 'write-default-callable') {
+        const cell = local.get(a).cell
+        read(cell)
+        cell.value = b
       } else if (tag === 'namespace-write-catch') {
         // Module namespace [[Set]] returns false for every property; in an
         // ESM strict assignment this becomes TypeError, with no cell write.
@@ -1233,6 +1247,7 @@ export function describeLinkedModuleOverlap(plan, { syncOpen = false } = {}) {
         return ['cell', ids.get(ns.get(x).get(member))]
       }
       if (tag === 'hoist-default-callable' || tag === 'eval-default-callable') return [tag, ids.get(local.get(b ?? 'default').cell), a]
+      if (tag === 'write-default-callable') return [tag, ids.get(local.get(a).cell), b]
       if (tag === 'observe') return [tag, lowerValue(a)]
       if (tag === 'pause') return [tag, a]
       if (tag === 'promise-bind-projection-await') return [tag, a, ids.get(local.get(b).cell), d, e]

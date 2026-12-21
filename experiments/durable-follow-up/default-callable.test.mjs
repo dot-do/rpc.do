@@ -15,11 +15,13 @@ test('an indirect default function is callable during cyclic instantiation, whil
   for (const [variant, expected] of [
     ['hoisted', { status: 'ok', trace: [['./consumer.mjs', 2], ['./consumer.mjs', 7], ['./entry.mjs', 3], ['./entry.mjs', 4]] }],
     ['named', { status: 'ok', trace: [['./consumer.mjs', 2], ['./consumer.mjs', 7], ['./consumer.mjs', 7], ['./entry.mjs', 3], ['./entry.mjs', 7], ['./entry.mjs', 4]] }],
+    ['rebound', { status: 'ok', trace: [['./early.mjs', 2], ['./early.mjs', 7], ['./early.mjs', 7],
+      ['./owner.mjs', 3], ['./owner.mjs', 7], ['./owner.mjs', 11], ['./entry.mjs', 11], ['./entry.mjs', 11]] }],
     ['lexical', { status: 'ReferenceError', trace: [['./consumer.mjs', 2]] }],
     ['duplicate', { status: 'SyntaxError', trace: [] }],
     ['late', { status: 'ok', trace: [['./callable.mjs', 3], ['./callable.mjs', 4], ['./entry.mjs', 2], ['./entry.mjs', 7]] }],
   ]) {
-    const files = variant === 'late' ? ['entry', 'callable'] : ['entry', 'consumer', 'barrel']
+    const files = variant === 'late' ? ['entry', 'callable'] : variant === 'rebound' ? ['entry', 'owner', 'early', 'barrel'] : ['entry', 'consumer', 'barrel']
     const src = Object.fromEntries(files.map((name) => ['./' + name + '.mjs',
       readFileSync(new URL(variant + '/' + name + '.mjs', dir), 'utf8')]))
     const native = JSON.parse(execFileSync('node', ['--max-old-space-size=32',
@@ -38,19 +40,28 @@ test('an indirect default function is callable during cyclic instantiation, whil
       assert.deepEqual(runLinkedModuleEnvelope(envelope), expected)
       const machine = createLinkedModuleStepper(envelope)
       const initial = machine.snapshot()
-      const owner = variant === 'late' ? './callable.mjs' : './entry.mjs'
+      const owner = variant === 'late' ? './callable.mjs' : variant === 'rebound' ? './owner.mjs' : './entry.mjs'
       assert.equal(initial.modules.find(({ url }) => url === owner).status, 'unstarted')
-      assert.equal(initial.cells.find(({ id }) => id === owner + (variant === 'named' ? ':choose' : ':default')).contents.kind,
-        ['named', 'hoisted'].includes(variant) ? 'default-callable' : 'uninitialized')
+      assert.equal(initial.cells.find(({ id }) => id === owner + (['named', 'rebound'].includes(variant) ? ':choose' : ':default')).contents.kind,
+        ['named', 'hoisted', 'rebound'].includes(variant) ? 'default-callable' : 'uninitialized')
       if (variant === 'named') {
         const linkedEntry = envelope.modules.find(({ url }) => url === './entry.mjs')
         assert.deepEqual(linkedEntry.exports, [['also', './entry.mjs:choose'], ['default', './entry.mjs:choose']])
-        assert.deepEqual(linkedEntry.cells, [['./entry.mjs:choose', false]])
+        assert.deepEqual(linkedEntry.cells, [['./entry.mjs:choose', true]])
         assert.throws(() => compile({ ...src, './entry.mjs': src['./entry.mjs'] + 'choose = 8;' }), /Invalid write/)
       }
       const first = machine.step()
       assert.deepEqual(replayLinkedModulePrefix(envelope, { format: linkedReplayWitnessFormat, envelope, prefix: [] }).next, first)
       assert.deepEqual(machine.result(), expected)
+      if (variant === 'rebound') {
+        assert.deepEqual(first.signals.find(({ kind }) => kind === 'write-default-callable'),
+          { kind: 'write-default-callable', module: './owner.mjs', cell: './owner.mjs:choose' })
+        assert.throws(() => compile({ ...src, './entry.mjs': src['./entry.mjs'] + '\ncallable = () => 12;' }),
+          /Invalid defining-module callable write/)
+        const attacker = structuredClone(envelope)
+        attacker.modules.find(({ url }) => url === './entry.mjs').steps.unshift(['write-default-callable', './owner.mjs:choose', 12])
+        assert.throws(() => createLinkedModuleStepper(attacker), /Invalid defining-module callable write/)
+      }
       if (variant === 'hoisted') {
         assert.throws(() => createLinkedModuleStepper(envelope, { exportRead: {
           module: './entry.mjs', export: 'default', cell: './entry.mjs:default', type: 'number',
