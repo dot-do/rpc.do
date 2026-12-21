@@ -2044,3 +2044,14 @@ owned tail, and callee entry. Omitted slots stay absent, explicit
 undefined stays tagged. Local exact replay verifies evidence but cannot
 be submitted as authority. Earlier strict arguments and indexed rest
 readers remain byte-identical, and foreign/non-rest spread is refused.
+
+### Array indexed definitions and length locking
+
+Pins `aa39d3bbbb01b588ce86029ff68da113c8d8efa7` and `644699a`.
+The checked source lowers unchanged. Native comparison distinguishes
+Reflect false from Object and assignment TypeErrors under locked length;
+an existing index can still update. With writable length, new indices
+extend to 5, leave index 1 absent, and retain descriptor-vs-assignment
+flags. The preceding partial-truncation reader stays byte-identical in
+the same batch. Only ground projections travel, with caller flags and
+foreign artifacts refused before execution.

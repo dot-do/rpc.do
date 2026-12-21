@@ -16408,3 +16408,100 @@ test('owned rest forwarding evaluates fixed argument before copying raw tail',as
     assert.deepEqual(published,['tuple','renamed','older-tuple','older-index','older-unary'])
   }finally{globalThis.fetch=saved}
 })
+
+test('array indexed definition expands writable length and is refused beyond locked length',async()=>{
+  const runtime=await load('indexed-array-wire/portable-array-spread.mjs')
+  const older=await load('protected-length-wire/portable-array-spread.mjs')
+  const {emitTypeScriptModuleArtifact:emit}=await load('indexed-array-wire/portable-ts.mjs')
+  const typed=`import type { Reading } from "./types.js";
+    export function run(writable: boolean): Reading[] {
+      const a: number[] = [11];
+      Object.defineProperty(a, "length", { writable: writable });
+      const reflected: boolean = Reflect.defineProperty(a, "2", { value: 12, configurable: true });
+      let threw: boolean = false, assignmentThrew: boolean = false;
+      try { Object.defineProperty(a, "3", { value: 13, configurable: true }); } catch (e: unknown) { threw = e instanceof TypeError; }
+      try { a[4] = 14; } catch (e: unknown) { assignmentThrew = e instanceof TypeError; }
+      a[0] = 15;
+      const reflectedDescriptor = Object.getOwnPropertyDescriptor(a, "2"), ordinaryDescriptor = Object.getOwnPropertyDescriptor(a, "4");
+      return [reflected, threw, assignmentThrew, a.length, 1 in a, 2 in a, 3 in a, 4 in a, a[0],
+        reflectedDescriptor === undefined ? null : reflectedDescriptor.writable,
+        ordinaryDescriptor === undefined ? null : ordinaryDescriptor.writable];
+    }`
+  const emitted=source=>{
+    const {entry,javascript}=emit({'./entry.ts':source,'./state.ts':'export {};',
+      './types.ts':'export type Reading = number | boolean | null | undefined;'}).moduleArtifact
+    assert.deepEqual(Object.keys(javascript),['./entry.js'])
+    return javascript[entry]
+  }
+  const plan=runtime.lowerArrayIndexDefine(emitted(typed))
+  const alternate=runtime.lowerArrayIndexDefine(emitted(typed.replace('a[0] = 15','a[0] = 16')))
+  assert.notDeepEqual(alternate,plan)
+  assert.throws(()=>emitted(typed.replace('a[0] = 15','a[0] = "bad"')),
+    error=>error.phase==='typecheck'&&error.codes.includes(2322))
+  assert.throws(()=>runtime.lowerArrayIndexDefine(emitted(typed.replace('Reflect.defineProperty(a, "2"','Reflect.defineProperty(a, "02"'))),/Outside/)
+  assert.throws(()=>runtime.runArrayIndexDefine({...plan,reflected:{}},true),/Outside/)
+  const protectedSource=`export function run(reflect,writable){
+    const a=[1,2,3,4];Object.defineProperty(a,'1',{configurable:false});
+    let outcome=null,threw=false;
+    if(reflect)outcome=Reflect.defineProperty(a,'length',{value:0,writable:writable});
+    else try{Object.defineProperty(a,'length',{value:0,writable:writable});}catch(e){threw=e instanceof TypeError;}
+    const stopped=[a.length,1 in a,2 in a,3 in a,Object.getOwnPropertyDescriptor(a,'length').writable];
+    let blocked=false;
+    try{a.length=3;}catch(e){blocked=e instanceof TypeError;}
+    return [outcome,threw,stopped,blocked,a.length,2 in a,a[1]];
+  }`
+  const prior=older.lowerProtectedArrayLength(protectedSource)
+  assert.equal(JSON.stringify(runtime.lowerProtectedArrayLength(protectedSource)),JSON.stringify(prior))
+  const completed=[]
+  class Endpoint extends RpcTarget{
+    run(owner,profile,artifact,...extra){
+      assert.equal(extra.length,0,'no caller writable flag or array reference')
+      assert(['grow','locked','old-grow','old-lock'].includes(owner),'unknown array owner')
+      const old=owner.startsWith('old'),registration=old?prior:plan
+      assert.equal(profile,registration.format,'wrong indexed array reader')
+      assert.deepEqual(artifact,registration,'wrong registered indexed array artifact')
+      const writable=owner.endsWith('grow')
+      const result=old?runtime.runProtectedArrayLength(registration,true,writable):runtime.runArrayIndexDefine(registration,writable)
+      if(old)assert.deepEqual(result,older.runProtectedArrayLength(prior,true,writable))
+      completed.push(owner)
+      return result
+    }
+  }
+  const native=writable=>{
+    const a=[11]
+    Object.defineProperty(a,'length',{writable})
+    const reflected=Reflect.defineProperty(a,'2',{value:12,configurable:true})
+    let threw=false,assignmentThrew=false
+    try{Object.defineProperty(a,'3',{value:13,configurable:true})}catch(e){threw=e instanceof TypeError}
+    try{a[4]=14}catch(e){assignmentThrew=e instanceof TypeError}
+    a[0]=15
+    const d=Object.getOwnPropertyDescriptor(a,'2'),ordinary=Object.getOwnPropertyDescriptor(a,'4')
+    return [reflected,threw,assignmentThrew,a.length,1 in a,2 in a,3 in a,4 in a,a[0],
+      d===undefined?null:d.writable,ordinary===undefined?null:ordinary.writable]
+  }
+  const {execFileSync}=await import('node:child_process')
+  const expected=JSON.parse(execFileSync('node',['--max-old-space-size=32','--input-type=module','-e',
+    'const ref='+native.toString()+';console.log(JSON.stringify([ref(true),ref(false)]))'],
+    {timeout:2000,maxBuffer:8192,env:{PATH:process.env.PATH}}))
+  const saved=globalThis.fetch,endpoint=new Endpoint();let requests=0
+  globalThis.fetch=(url,init)=>{requests++;return newHttpBatchRpcResponse(new Request(url,init),endpoint)}
+  try{
+    const rpc=RPC(http('https://fixture.invalid/indexed-array-define'))
+    await assert.rejects(async()=>rpc.run('grow',prior.format,plan),/wrong indexed array reader/)
+    await assert.rejects(async()=>rpc.run('grow',plan.format,alternate),/wrong registered indexed array artifact/)
+    await assert.rejects(async()=>rpc.run('grow',plan.format,plan,false),/no caller writable flag or array reference/)
+    assert.deepEqual(completed,[])
+    const before=requests
+    const result=copy(await Promise.all([['grow',plan],['locked',plan],['old-grow',prior],['old-lock',prior]]
+      .map(([name,artifact])=>rpc.run(name,artifact.format,artifact))))
+    assert.equal(requests-before,1)
+    assert.deepEqual(result.slice(0,2),expected)
+    assert.deepEqual(result.slice(0,2),[
+      [true,false,false,5,false,true,true,true,15,false,true],
+      [false,true,true,1,false,false,false,false,15,null,null],
+    ])
+    assert.deepEqual(result.slice(2),[[false,false,[2,true,false,false,true],false,3,false,2],
+      [false,false,[2,true,false,false,false],true,2,false,2]])
+    assert.deepEqual(completed,['grow','locked','old-grow','old-lock'])
+  }finally{globalThis.fetch=saved}
+})
