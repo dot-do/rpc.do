@@ -109,6 +109,7 @@ export function finishAccessor(plan,checkpoint,delivery){
 }
 
 const propertyKeyFormat='portable-own-property-key/1'
+const compoundKeyFormat='portable-own-property-key/2'
 const propertyKeyFrame='portable-own-property-key-frame/1'
 const propertyKeyGrammar=parse(`export async function run(fail){
   const key={[Symbol.toPrimitive](hint){observe(hint);if(fail)throw 0;return 'p';}};
@@ -116,9 +117,19 @@ const propertyKeyGrammar=parse(`export async function run(fail){
   try{return target[key]+await pause('rhs');}catch(error){return error;}
 }`)
 
+const compoundKeyGrammar=parse(`export async function run(fail){
+  const key={[Symbol.toPrimitive](hint){observe(hint);if(fail)throw 0;return 'p';}};
+  const target={v:0,get p(){observe('get');return this.v;},set p(n){observe('set');this.v=n;}};
+  try{target[key]+=await pause('rhs');return target.v;}catch(error){return error;}
+}`)
+
 export function lowerPropertyKey(source){
   need(typeof source==='string'&&source.length<=600)
-  const file=parse(source),numbers=[],strings=[]
+  const file=parse(source),numbers=[]
+  const target=file.statements[0]?.body?.statements[1]?.declarationList?.declarations[0]?.initializer
+  const compound=target&&ts.isObjectLiteralExpression(target)&&target.properties.length===3
+  const expected=compound?compoundKeyGrammar:propertyKeyGrammar
+  let requestLabel
   function compare(want,got){
     need(want.kind===got.kind)
     if(ts.isNumericLiteral(want)){
@@ -127,22 +138,23 @@ export function lowerPropertyKey(source){
       return
     }
     if(ts.isStringLiteral(want)){
-      need(strings.length===2?label(got.text):want.text===got.text)
-      strings.push(got.text)
+      if(want.text==='rhs'){need(label(got.text));requestLabel=got.text}
+      else need(want.text===got.text)
       return
     }
     if(ts.isIdentifier(want))need(want.text===got.text)
-    const a=want.getChildren(propertyKeyGrammar),b=got.getChildren(file)
+    const a=want.getChildren(expected),b=got.getChildren(file)
     need(a.length===b.length)
     for(let i=0;i<a.length;i++)compare(a[i],b[i])
   }
-  compare(propertyKeyGrammar,file)
-  return Object.freeze({format:propertyKeyFormat,reason:numbers[0],initial:numbers[1],label:strings[2]})
+  compare(expected,file)
+  return Object.freeze({format:compound?compoundKeyFormat:propertyKeyFormat,
+    reason:numbers[0],initial:numbers[1],label:requestLabel})
 }
 
 function admitPropertyKey(artifact){
   const p=copy(artifact)
-  need(exact(p,'format,initial,label,reason')&&p.format===propertyKeyFormat&&
+  need(exact(p,'format,initial,label,reason')&&[propertyKeyFormat,compoundKeyFormat].includes(p.format)&&
     [p.initial,p.reason].every(v=>integer(v)&&v>=0&&v<=999)&&label(p.label))
   return p
 }
@@ -162,10 +174,13 @@ export function beginPropertyKey(artifact,fail){
     return object.v
   }
   const converted=toPropertyKey()
-  if(converted.kind==='throw')return {format:propertyKeyFrame,plan,trace,request:null,result:converted.value}
-  const prior=read(converted.value,receiver)
+  const compound=plan.format===compoundKeyFormat
+  const base={format:propertyKeyFrame,plan,trace,...(compound?{heap:[receiver]}:{})}
+  if(converted.kind==='throw')return {...base,request:null,result:converted.value}
+  const reference={receiver:receiver.id,key:converted.value}
+  const prior=read(reference.key,receiver)
   trace.push('rhs')
-  return {format:propertyKeyFrame,plan,trace,prior,request:{id:0,label:plan.label},result:null}
+  return {...base,prior,...(compound?{reference}:{}),request:{id:0,label:plan.label},result:null}
 }
 
 export function finishPropertyKey(artifact,checkpoint,delivery){
@@ -174,10 +189,20 @@ export function finishPropertyKey(artifact,checkpoint,delivery){
   const event=copy(delivery)
   need(event?.id===0)
   let result
+  const compound=expected.plan.format===compoundKeyFormat
   if(exact(event,'id,reject')){
     need(integer(event.reject));result=event.reject
   }else{
     need(exact(event,'id,value')&&integer(event.value));result=expected.prior+event.value
+    if(compound){
+      // ECMA-262 17.0: GetValue stores the converted property key in this
+      // reference; compound PutValue uses it again, not the raw key object.
+      const {receiver,key}=expected.reference
+      need(key==='p'&&expected.heap[receiver]?.id===receiver)
+      expected.trace.push('set')
+      expected.heap[receiver].v=result
+    }
   }
-  return {format:propertyKeyFrame,plan:expected.plan,trace:expected.trace,request:null,result}
+  return {format:propertyKeyFrame,plan:expected.plan,trace:expected.trace,
+    ...(compound?{heap:expected.heap}:{}),request:null,result}
 }

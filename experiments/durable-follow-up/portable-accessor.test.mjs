@@ -97,3 +97,32 @@ test('own Symbol.toPrimitive receives string hint before getter and downstream a
  assert.throws(()=>lowerPropertyKey(source.replace('target[key]+','target[key]+=')),/Outside/)
  assert.throws(()=>finishPropertyKey(plan,{...beginPropertyKey(plan,false),prior:7},{id:0,value:5}),/Outside/)
 })
+
+test('computed compound write retains converted property reference through RHS pause',async()=>{
+ const {lowerPropertyKey,beginPropertyKey,finishPropertyKey}=await import('./portable-accessor.mjs')
+ const source=`export async function run(fail){
+   const key={[Symbol.toPrimitive](hint){observe(hint);if(fail)throw 12;return 'p';}};
+   const target={v:4,get p(){observe('get');return this.v;},set p(n){observe('set');this.v=n;}};
+   try{target[key]+=await pause('rhs');return target.v;}catch(error){return error;}
+ }`
+ const plan=JSON.parse(JSON.stringify(lowerPropertyKey(source)))
+ const compare=async(fail,reject)=>{
+   const trace=[]
+   const key={[Symbol.toPrimitive](hint){trace.push(hint);if(fail)throw 12;return 'p'}}
+   const target={v:4,get p(){trace.push('get');return this.v},set p(n){trace.push('set');this.v=n}}
+   const pause=async()=>{trace.push('rhs');if(reject)throw 9;return 5}
+   let result
+   try{target[key]+=await pause();result=target.v}catch(error){result=error}
+   return {result,trace,heap:[{id:0,v:target.v}]}
+ }
+ for(const [fail,reject] of [[false,false],[false,true],[true,false]]){
+   const pre=beginPropertyKey(plan,fail)
+   if(pre.request)assert.deepEqual(pre.reference,{receiver:0,key:'p'})
+   const actual=pre.request?finishPropertyKey(plan,JSON.parse(JSON.stringify(pre)),reject?{id:0,reject:9}:{id:0,value:5}):pre
+   const {result,trace,heap}=actual
+   assert.deepEqual({result,trace,heap},await compare(fail,reject))
+ }
+ const pre=beginPropertyKey(plan,false)
+ assert.throws(()=>finishPropertyKey(plan,{...pre,reference:{receiver:0,key:'v'}},{id:0,value:5}),/Outside/)
+ assert.throws(()=>finishPropertyKey(plan,{...pre,reference:{receiver:1,key:'p'}},{id:0,value:5}),/Outside/)
+})
