@@ -9254,3 +9254,106 @@ test('owned joined closure wire requires both source site and dynamic occurrence
     }
   }finally{globalThis.fetch=saved}
 })
+
+test('registered two-hop lookup separates descriptor origin and explicit getter receiver',async()=>{
+  const {lowerReflectGet:lower,runReflectGet:run}=await load('reflect-get-wire/portable-accessor.mjs')
+  const {emitTypeScriptModuleArtifact}=await load('reflect-get-wire/portable-ts.mjs')
+  const descriptor=await load('descriptor-wire/portable-accessor.mjs')
+  const inherited=await load('inherited-set-wire/portable-accessor.mjs')
+    const typed = value => `
+      import type { Model } from "./types.js";
+      export function run(): unknown[] {
+        const base: Model = { data: 2, get view(): number { return this.data; } };
+        const mid = Object.create(base) as Model;
+        mid.data = 5;
+        const leaf = Object.create(mid) as Model;
+        const other: { data: number } = { data: ${value} };
+        const before = [leaf.view, Reflect.get(leaf, "view", other), Reflect.get(leaf, "data", other)];
+        leaf.data = 7;
+        return [before, leaf.view, mid.view, base.view, Object.keys(leaf), Object.keys(mid)];
+      }`
+    const emit = source => {
+      const { entry, javascript } = copy(emitTypeScriptModuleArtifact({
+        './state.ts': 'export {};', './types.ts': 'export interface Model { data: number; readonly view: number }',
+        './entry.ts': source,
+      }).moduleArtifact)
+      assert.deepEqual(Object.keys(javascript), ['./entry.js'])
+      assert.match(javascript[entry], /const leaf = Object\.create\(mid\);/)
+      assert.doesNotMatch(javascript[entry], /import|Model| as |: number/)
+      return javascript[entry]
+    }
+    const native = value => {
+      const base = { data: 2, get view() { return this.data } }
+      const mid = Object.create(base)
+      mid.data = 5
+      const leaf = Object.create(mid), other = { data: value }
+      const before = [leaf.view, Reflect.get(leaf, 'view', other), Reflect.get(leaf, 'data', other)]
+      leaf.data = 7
+      return [before, leaf.view, mid.view, base.view, Object.keys(leaf), Object.keys(mid)]
+    }
+  const old=descriptor.lowerDescriptor(`export function run(){
+    const o = { get q() { observe('called'); return 0; } };
+    Object.defineProperty(o,'p',{value:4,writable:true,configurable:false,enumerable:true});
+    let write=false,drop=false;
+    try{o.p = 9;}catch(error){write=error instanceof TypeError;}
+    const d=Object.getOwnPropertyDescriptor(o,'p'),q=Object.getOwnPropertyDescriptor(o,'q');
+    const count=Object.keys(o).length;
+    try{delete o.p;}catch(error){drop=error instanceof TypeError;}
+    return [write,drop,count,d.value,d.writable,d.configurable,d.enumerable,typeof q.get,Object.hasOwn(o,'p')];
+  }`)
+
+
+  const prior=inherited.lowerInheritedSet(`export function run(){
+    const proto={data:2,set via(n){this.own=n+this.data;}};
+    Object.defineProperty(proto,'locked',{value:4,writable:false});
+    const o=Object.create(proto);
+    o.data=8;
+    o.via=5;
+    let blocked=false;
+    try{o.locked=9;}catch(error){blocked=error instanceof TypeError;}
+    return [o.own,o.data,o.locked,proto.data,proto.locked,Object.hasOwn(proto,'own'),Object.keys(o),blocked];
+  }`)
+  const cases=[9,0].map(value=>({owner:'get-'+value,artifact:lower(emit(typed(value)))}))
+  const [a,b]=cases, malformed={...a.artifact,receiver:'host'}
+  assert.throws(()=>run(malformed),/Outside/)
+  assert.throws(()=>lower(emit(typed(9).replace('Reflect.get(leaf, "view", other)','Reflect.get(leaf, "view", base)'))),/Outside/)
+  const observed=[]
+  const registry=createRegisteredArtifacts([...cases.map(({owner,artifact})=>({owner,artifact,profile:artifact.format,run(p){
+    const out=run(p)
+    assert(out.flat().every(value=>['number','string'].includes(typeof value)))
+    observed.push(owner)
+    return out
+  }})),{owner:'descriptor',artifact:old,profile:old.format,run:descriptor.runDescriptor},
+    {owner:'inherited-set',artifact:prior,profile:prior.format,run:inherited.runInheritedSet}])
+  let requests=0
+  class Endpoint extends RpcTarget{
+    get(owner,reader,artifact,...extra){
+      assert.equal(extra.length,0,'no caller receiver or lookup origin')
+      return registry.run(owner,reader,artifact)
+    }
+  }
+  const saved=globalThis.fetch,endpoint=new Endpoint()
+  globalThis.fetch=(url,init)=>{requests++;return newHttpBatchRpcResponse(new Request(url,init),endpoint)}
+  try{
+    const rpc=RPC(http('https://fixture.invalid/reflect-get-owned'))
+    const profile=a.artifact.format
+    await assert.rejects(async()=>rpc.get(a.owner,profile,b.artifact),/artifact differs/)
+    await assert.rejects(async()=>rpc.get(a.owner,profile,malformed),/artifact differs/)
+    await assert.rejects(async()=>rpc.get(a.owner,prior.format,prior),/unregistered artifact owner or profile/)
+    await assert.rejects(async()=>rpc.get(a.owner,profile,a.artifact,{receiver:{data:0},origin:'base'}),/no caller receiver or lookup origin/)
+    assert.deepEqual(observed,[])
+    const before=requests
+    const results=await Promise.all(cases.map(({owner,artifact})=>rpc.get(owner,profile,artifact))
+      .concat(rpc.get('descriptor',old.format,old),rpc.get('inherited-set',prior.format,prior)))
+    assert.equal(requests-before,1)
+    assert.deepEqual(copy(results.pop()),[13,8,4,2,4,false,['data','own'],true])
+    assert.deepEqual(copy(results.pop()),{result:[false,true,2,9,true,false,true,'function',true],trace:[]})
+    const {execFileSync}=await import('node:child_process')
+    const expected=JSON.parse(execFileSync('node',['--max-old-space-size=32','--input-type=module','-e',
+      'console.log(JSON.stringify([9,0].map('+native.toString()+')))'],
+      {timeout:2000,maxBuffer:8192,encoding:'utf8',env:{PATH:process.env.PATH}}))
+    assert.deepEqual(copy(results),expected)
+    assert.deepEqual(copy(results),[[[5,9,5],7,5,2,['data'],['data']],[[5,0,5],7,5,2,['data'],['data']]])
+    assert.deepEqual(observed,cases.map(({owner})=>owner))
+  }finally{globalThis.fetch=saved}
+})

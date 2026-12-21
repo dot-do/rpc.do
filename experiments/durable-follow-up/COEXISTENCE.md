@@ -1247,3 +1247,14 @@ and copying the wrong site onto the skip lane’s real receipt still fails.
 The owned stepper supplies the source site from the active frame. Node
 corroborates visible traces; the earlier linear and guarded readers
 retain their own artifact/capability gates in the same batch.
+
+### Reflect.get lookup and explicit receiver
+
+Exact `3b0b653` / `6404841` pins distinguish inherited descriptor
+lookup from accessor invocation through the wire. The two-hop getter
+sees inherited 5 on the implicit leaf receiver or own 9/0 on the
+explicit receiver. An explicit receiver does not change the inherited
+data descriptor’s value 5. Adding leaf data 7 leaves middle 5 and base
+2 unchanged. Native Node agrees with the scalar and key summaries; no
+prototype, receiver, or callable handle crosses the boundary. Earlier
+inherited-set and descriptor readers share the batch unchanged.
