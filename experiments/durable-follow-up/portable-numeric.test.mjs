@@ -26,3 +26,25 @@ test('mixed operation and BigInt zero divisor are language throws, distinct from
   assert.throws(()=>model('(1n===2n)+3'),/Outside/)
   assert.throws(()=>model(Array(4).fill('123456789123456789123456n').join('*')),/Outside/)
 })
+
+test('cross-type scalar comparisons follow native exact language semantics',()=>{
+  const cases=[
+    ['9007199254740993n==9007199254740993',9007199254740993n==9007199254740993],
+    ['9007199254740993n>9007199254740993',9007199254740993n>9007199254740993],
+    ['9007199254740993n=="9007199254740993"',9007199254740993n=="9007199254740993"],
+    ['9007199254740993n<"9007199254740994"',9007199254740993n<"9007199254740994"],
+    ['2n<2.5',2n<2.5],['-2n>-2.5',-2n>-2.5],['2n==2.5',2n==2.5],
+    ['0n==-0',0n==-0],['0n==0/0',0n==0/0],['0n>0/0',0n>0/0],
+    ['2n<"2.5"',2n<"2.5"],['0n==""',0n==""],['2n=="  +2  "',2n=="  +2  "],
+    ['2<"2.5"',2<"2.5"],['"10"<"2"',"10"<"2"],
+  ]
+  for(const [expr,value] of cases)assert.deepEqual(model(expr),normal({type:'boolean',value}),expr)
+  for(const expr of ['1n<{}','+"2"','"2"+3','(2<3)<4'])assert.throws(()=>model(expr),/Outside/)
+})
+
+test('legacy artifact remains readable without admitting v2-only operators or operand types',()=>{
+  assert.deepEqual(runNumeric({format:'portable-numeric/1',code:['===',['number','2'],['bigint','2']]}),
+    normal({type:'boolean',value:false}))
+  assert.throws(()=>runNumeric({format:'portable-numeric/1',code:['<',['number','2'],['bigint','3']]}),/Outside/)
+  assert.throws(()=>runNumeric({format:'portable-numeric/2',code:['==',['+',['string','2'],['number','3']],['number','5']]}),/Outside/)
+})
