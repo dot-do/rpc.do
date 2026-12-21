@@ -20865,3 +20865,108 @@ test('linked dependency DAG schedules shared and dependent intrinsic owners thro
     assert.deepEqual(published,['success','sibling','legacy'])
   }finally{globalThis.fetch=saved}
 })
+
+test('condensed intrinsic pair chooses DFS root from authored requests over mixed local wire',async()=>{
+  const {compileStaticGraph:compile}=await load('intrinsic-condensation-wire/static-esm-graph.mjs')
+  const reader=await load('intrinsic-condensation-wire/linked-module-envelope.mjs')
+  const dir='intrinsic-condensation-wire/lexical-callable-fixtures/intrinsic-condensation'
+  const priorDir='intrinsic-diamond-wire/lexical-callable-fixtures/intrinsic-diamond'
+  const entry='./entry.mjs',left='./left.mjs',right='./right.mjs',external='./external.mjs',shared='./shared.mjs'
+  const read=(path,files)=>Object.fromEntries(files.map(name=>[name,readFileSync(resolve(root,path,name),'utf8')]))
+  const opts={asyncDag:'intrinsic-condensation',namespaces:true},legacyOpts={...opts,asyncDag:'intrinsic-dependency-dag'}
+  const port={exportRead:{module:entry,export:'latest',cell:entry+':latest',type:'number'}}
+  const make=(source,options=opts)=>reader.lowerLinkedModuleEnvelope(compile(source,entry,options))
+  const specs=[['tailsuccess',left,[1,3,33,7,11,2,99]],['tailtdz',left,[1,3,33]],['rootsuccess',right,[2,1,3,33,7,11,99]]]
+    .map(([mode,cycleRoot,expected])=>({mode,cycleRoot,expected,source:read(dir+'/'+mode,[entry,left,right,external])}))
+  assert.equal(specs[1].source[right],specs[2].source[right])
+  assert.equal(specs[1].source[left],specs[2].source[left])
+  assert.notEqual(specs[1].source[entry],specs[2].source[entry])
+  const {execFileSync}=await import('node:child_process')
+  const native=(path,mode)=>JSON.parse(execFileSync('node',['--max-old-space-size=32',resolve(root,path,'native.mjs'),mode],
+    {timeout:2000,maxBuffer:8192,env:{PATH:process.env.PATH}}))
+  const cases=specs.map(({mode,cycleRoot,expected,source})=>{
+    const envelope=make(source),descriptor=reader.describeLinkedModuleCapability(envelope)
+    assert.equal(descriptor.capability,reader.linkedIntrinsicCondensationFormat)
+    assert.equal(descriptor.sccWidth,2)
+    assert.deepEqual(descriptor.intrinsicReadiness,{owners:[right,external],initiallyReady:[right,external],terminalRejections:0,
+      component:{members:[left,right],cycleRoot,internalOwner:right}})
+    const machine=reader.createLinkedModuleStepper(envelope,port),records=[]
+    for(let step;(step=machine.step());)records.push(step)
+    const outcome=machine.result(),first=records[0].after,last=records.at(-1).after
+    assert.deepEqual(first.queue.map(job=>job.url),[right,external])
+    assert.deepEqual([left,right].map(id=>first.records.find(record=>record.id===id).root),[cycleRoot,cycleRoot])
+    assert.deepEqual(first.records.find(record=>record.id===cycleRoot).parents,[entry])
+    assert.equal(first.cells.find(cell=>cell.id===left+':value').contents.kind,cycleRoot===left?'uninitialized':'number')
+    const extDone=records.findIndex(record=>record.job.url===external&&record.job.kind==='settle')
+    const internalResume=records.findIndex(record=>record.job.url===right&&record.job.kind==='resume')
+    assert(extDone>=0&&internalResume>extDone)
+    assert.equal(records[extDone].after.records.find(record=>record.id===external).phase,'ok')
+    assert.equal(records[extDone].after.cells.find(cell=>cell.id===entry+':latest').contents.kind,'uninitialized')
+    assert.deepEqual(outcome.trace.filter(([url])=>url===external).map(([,value])=>value),[3,33])
+    const rightEffects=outcome.trace.filter(([url])=>url===right).map(([,value])=>value)
+    assert.deepEqual(rightEffects,mode==='tailtdz'?[1]:[1,7,11])
+    assert.equal(last.cells.find(cell=>cell.id===entry+':latest').contents.kind,mode==='tailtdz'?'uninitialized':'number')
+    if(mode==='tailtdz'){
+      assert.deepEqual(last.records.find(record=>record.id===entry).failure,{origin:right})
+      assert.equal(outcome.output,undefined)
+    }else assert.equal(outcome.output.value,100)
+    const node=native(dir,mode)
+    assert.deepEqual({status:outcome.status,observed:outcome.trace.map(([,value])=>value),
+      ...(outcome.output?{latest:outcome.output.value}:{})},node)
+    assert.deepEqual(node.observed,expected)
+    const replay={format:reader.linkedReplayWitnessFormat,envelope,prefix:copy(records)}
+    assert.deepEqual(reader.replayLinkedModulePrefix(envelope,replay,port).result,outcome)
+    assert.throws(()=>reader.createLinkedModuleStepper(envelope,{fixtureReplies:[]}),/does not admit fixture replies/)
+    return {mode,request:{envelope,descriptor},outcome,replay}
+  })
+  const {compileStaticGraph:compileOld}=await load('intrinsic-diamond-wire/static-esm-graph.mjs')
+  const readerOld=await load('intrinsic-diamond-wire/linked-module-envelope.mjs')
+  const legacySource=read(priorDir+'/success',[entry,left,right,shared]),legacy=make(legacySource,legacyOpts)
+  assert.equal(JSON.stringify(legacy),JSON.stringify(readerOld.lowerLinkedModuleEnvelope(compileOld(legacySource,entry,legacyOpts))))
+  cases.push({mode:'diamond',request:{envelope:legacy,descriptor:reader.describeLinkedModuleCapability(legacy)},
+    outcome:readerOld.runLinkedModuleEnvelope(legacy,port)})
+  const ran=[],attested=[],published=[]
+  const find=request=>{
+    const lane=cases.find(lane=>JSON.stringify(lane.request.envelope)===JSON.stringify(request.envelope))
+    assert(lane,'wrong condensation artifact')
+    return lane
+  }
+  class Endpoint extends RpcTarget{
+    run(request,options){
+      const lane=find(request)
+      assert.deepEqual(options,port,'no caller queue, root or reply')
+      const outcome=reader.runLinkedModuleDispatch(request,options)
+      ran.push(lane.mode)
+      if(outcome.output)published.push(lane.mode)
+      return outcome
+    }
+    inspect(request,witness){
+      const lane=find(request)
+      const result=reader.replayLinkedModulePrefix(lane.request.envelope,witness,port).result
+      attested.push(lane.mode)
+      return result
+    }
+  }
+  const saved=globalThis.fetch,endpoint=new Endpoint();let requests=0
+  globalThis.fetch=(url,init)=>{requests++;return newHttpBatchRpcResponse(new Request(url,init),endpoint)}
+  try{
+    const rpc=RPC(http('https://fixture.invalid/intrinsic-condensation-wire'))
+    const [,tdz,ready]=cases
+    const wrong=copy(tdz.replay);wrong.prefix[0].after.records.find(record=>record.id===right).root=right
+    const late=copy(ready.replay);late.prefix.push(late.prefix.at(-1))
+    const descriptor=copy(tdz.request.descriptor);descriptor.intrinsicReadiness.component.cycleRoot=right
+    const jobs=cases.map(({request})=>rpc.run(request,port))
+    const rejected=[
+      assert.rejects(async()=>rpc.run({...tdz.request,descriptor},port),/descriptor mismatch/),
+      assert.rejects(async()=>rpc.run(tdz.request,{...port,fixtureReplies:[]}),/no caller queue/),
+      assert.rejects(async()=>rpc.inspect(tdz.request,wrong),/prefix mismatch/),
+      assert.rejects(async()=>rpc.inspect(tdz.request,ready.replay),/envelope mismatch/),
+      assert.rejects(async()=>rpc.inspect(ready.request,late),/prefix mismatch|terminal/i)]
+    const [out]=await Promise.all([Promise.all(jobs),Promise.all(rejected)])
+    assert.equal(requests,1)
+    assert.deepEqual(copy(out),cases.map(({outcome})=>outcome))
+    assert.deepEqual(ran,cases.map(({mode})=>mode))
+    assert.deepEqual(attested,[])
+    assert.deepEqual(published,['tailsuccess','rootsuccess','diamond'])
+  }finally{globalThis.fetch=saved}
+})
