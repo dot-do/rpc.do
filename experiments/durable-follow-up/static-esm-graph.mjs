@@ -221,6 +221,24 @@ function boundIntermediateAwait(stmt) {
     call.expression.text === 'pause' && call.arguments.length === 1 && ts.isNumericLiteral(call.arguments[0]) &&
     Number(call.arguments[0].text) === 1 ? decl.name.text : null
 }
+function closureLoopParts(loop) {
+  if (!ts.isForStatement(loop) || !loop.initializer || !ts.isVariableDeclarationList(loop.initializer) ||
+      !(loop.initializer.flags & ts.NodeFlags.Let) || loop.initializer.declarations.length !== 1 ||
+      !loop.condition || !ts.isBinaryExpression(loop.condition) ||
+      loop.condition.operatorToken.kind !== ts.SyntaxKind.LessThanToken ||
+      !loop.incrementor || !ts.isPostfixUnaryExpression(loop.incrementor) ||
+      loop.incrementor.operator !== ts.SyntaxKind.PlusPlusToken || !ts.isBlock(loop.statement) ||
+      loop.statement.statements.length !== 2) return null
+  const decl = loop.initializer.declarations[0]
+  const counter = ts.isIdentifier(decl.name) && !decl.type && !decl.exclamationToken && decl.name.text
+  const bound = ts.isNumericLiteral(loop.condition.right) && Number(loop.condition.right.text)
+  if (!closureArgumentName(counter) || !decl.initializer || !ts.isNumericLiteral(decl.initializer) ||
+      Number(decl.initializer.text) !== 0 || !ts.isIdentifier(loop.condition.left) ||
+      loop.condition.left.text !== counter || !ts.isIdentifier(loop.incrementor.operand) ||
+      loop.incrementor.operand.text !== counter || ![2, 3].includes(bound)) return null
+  const reply = boundIntermediateAwait(loop.statement.statements[0])
+  return reply ? { counter, bound, reply, update: loop.statement.statements[1] } : null
+}
 function closureLocalProgram(statements, argument, reply, capture, result, preAwait, staged) {
   const declaration = statements[preAwait ? 0 : 1], control = statements[staged.length ? statements.length - 2 : 2]
   const list = ts.isVariableStatement(declaration) && !declaration.modifiers?.length && declaration.declarationList
@@ -233,6 +251,12 @@ function closureLocalProgram(statements, argument, reply, capture, result, preAw
     const expr = node && ts.isExpressionStatement(node) && node.expression
     return expr && ts.isBinaryExpression(expr) && expr.operatorToken.kind === ts.SyntaxKind.EqualsToken &&
       ts.isIdentifier(expr.left) && expr.left.text === local ? lower(expr.right) : null
+  }
+  if (statements.length === 3) {
+    const loop = closureLoopParts(statements[1])
+    const assigned = loop && assignment(loop.update)
+    return assigned && loop.counter !== capture ? ['loop-local-program', argument, reply, local,
+      [['let', tree(binding.initializer)], ['set', assigned]], tree(result), ['repeat', loop.bound, loop.counter]] : null
   }
   if ([4, 5].includes(statements.length) && preAwait && ts.isIfStatement(control) && !control.elseStatement &&
       ts.isBlock(control.thenStatement) && control.thenStatement.statements.length === 2) {
@@ -587,22 +611,23 @@ export function compileStaticGraph(sources, entry, { asyncDag = false, reexports
               const inner = initializer.body, parameter = initializer.parameters[0]
               const asyncBody = ts.isArrowFunction(inner) && inner.modifiers?.length === 1 &&
                 inner.modifiers[0].kind === ts.SyntaxKind.AsyncKeyword && ts.isBlock(inner.body) &&
-                [2, 4, 5, 6, 8].includes(inner.body.statements.length)
+                [2, 3, 4, 5, 6, 8].includes(inner.body.statements.length)
               const statements = asyncBody ? inner.body.statements : []
               const stagedBody = statements.length >= 6
-              const localBody = stagedBody || statements.length === 4 || statements.length === 5
+              const loop = statements.length === 3 && closureLoopParts(statements[1])
+              const localBody = stagedBody || [3, 4, 5].includes(statements.length)
               const preAwait = localBody && ts.isVariableStatement(statements[0]) &&
                 Boolean(statements[0].declarationList.flags & ts.NodeFlags.Let)
               const awaitStatement = statements[stagedBody ? statements.length - 3 : preAwait ? 1 : 0], returnStatement = statements[statements.length - 1]
               const decl = awaitStatement && ts.isVariableStatement(awaitStatement) && !awaitStatement.modifiers?.length &&
                 awaitStatement.declarationList.flags & ts.NodeFlags.Const && awaitStatement.declarationList.declarations.length === 1 &&
                 awaitStatement.declarationList.declarations[0]
-              const replyName = decl && ts.isIdentifier(decl.name) && !decl.type && !decl.exclamationToken &&
+              const replyName = loop ? loop.reply : decl && ts.isIdentifier(decl.name) && !decl.type && !decl.exclamationToken &&
                 closureArgumentName(decl.name.text) && decl.name.text
               const awaited = awaitStatement && (ts.isExpressionStatement(awaitStatement) ? awaitStatement.expression :
                 replyName && decl.initializer)
               const pause = awaited && ts.isAwaitExpression(awaited) && awaited.expression
-              const outcome = pause && ts.isCallExpression(pause) && !pause.questionDotToken && !pause.typeArguments &&
+              const outcome = loop ? 1 : pause && ts.isCallExpression(pause) && !pause.questionDotToken && !pause.typeArguments &&
                 ts.isIdentifier(pause.expression) && pause.expression.text === 'pause' && pause.arguments.length === 1 &&
                 ts.isNumericLiteral(pause.arguments[0]) && [0, 1].includes(Number(pause.arguments[0].text)) ?
                 Number(pause.arguments[0].text) : null
@@ -873,10 +898,11 @@ function link(plan) {
       const capture = namespaceGraph && step[0] === 'eval-default-callable' && tuple(step[1], 2) && step[1][0] === 'capture' && name(step[1][1])
       const factory = namespaceGraph && step[0] === 'eval-default-callable' && tuple(step, 3) && name(target) &&
         ((tuple(step[1], 2) || (tuple(step[1], 3) && number(step[1][2]) || tuple(step[1], 4) && !['pause', 'eval', 'arguments'].includes(step[1][1]) &&
-          [0, 1].includes(step[1][3]) && isClosureDelta(step[1][2]) && step[1][2]?.[1] !== step[1][1] && step[1][2]?.[2] !== step[1][1] && (!['local-program', 'suspended-local-program', 'staged-local-program', 'branch-local-program', 'join-branch-local-program'].includes(step[1][2]?.[0]) || step[1][2][3] !== step[1][1]) && (step[1][2]?.[0] !== 'staged-local-program' ||
+          [0, 1].includes(step[1][3]) && isClosureDelta(step[1][2]) && step[1][2]?.[1] !== step[1][1] && step[1][2]?.[2] !== step[1][1] && (!['local-program', 'suspended-local-program', 'staged-local-program', 'branch-local-program', 'join-branch-local-program', 'loop-local-program'].includes(step[1][2]?.[0]) || step[1][2][3] !== step[1][1]) && (step[1][2]?.[0] !== 'staged-local-program' ||
           step[1][3] === 1 && closureStageBindings(step[1][2]).every(([binding]) => binding !== step[1][1])) &&
           (!['branch-local-program', 'join-branch-local-program'].includes(step[1][2]?.[0]) || step[1][3] === 1 &&
-          step[1][2][6][2] !== step[1][1] && step[1][2]?.[7] !== step[1][1]))) && step[1][0] === 'factory-create' && name(step[1][1]) ||
+          step[1][2][6][2] !== step[1][1] && step[1][2]?.[7] !== step[1][1]) &&
+          (step[1][2]?.[0] !== 'loop-local-program' || step[1][3] === 1 && step[1][2][6][2] !== step[1][1]))) && step[1][0] === 'factory-create' && name(step[1][1]) ||
          tuple(step[1], 3) && step[1][0] === 'factory-call' && name(step[1][1]) && number(step[1][2]))
       check((factory || (named || tuple(step, 2)) && (number(step[1]) || capture)) && def && !def.callable &&
         (factory ? !def.mutable && (step[1][0] !== 'factory-create' || !def.exported) : named ? !def.exported && bounded(m.exports) && m.exports.some((item) =>

@@ -223,3 +223,12 @@ admission and the live invocation check both numbers. Statically
 recompiled source mappings expose each site's binding, not authority.
 Rejected optional input prevents the join from activating; intermediate
 private writes still do not publish. This does not admit arbitrary CFGs.
+
+A closed source `for (let i = 0; i < 2-or-3; i++)` can repeat one
+await-and-local-set body. The admitted literal bound is the invocation's fuel:
+runtime takes a back edge to the same source site on fulfillment until the
+bound is reached, increments the dynamic occurrence, and retains its one local.
+Neither caller nor source label can grant another receipt. Rejection exits
+immediately and prevents future receipts. The loop counter itself is not
+a runtime scalar operand in this profile; arbitrary bounds, loop bodies,
+and break/continue are not admitted.
