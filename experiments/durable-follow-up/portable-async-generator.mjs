@@ -4,8 +4,10 @@ import { applyEagerOperator } from './portable-operators.mjs'
 
 const planFormat='portable-async-generator/1'
 export const intrinsicAsyncGeneratorFormat='portable-async-generator/2'
+export const completingAsyncGeneratorFormat='portable-async-generator/3'
 const stateFormat='portable-async-generator-state/1'
-const stateFormatFor=plan=>plan.format===intrinsicAsyncGeneratorFormat?'portable-async-generator-state/2':stateFormat
+const stateFormatFor=plan=>plan.format===completingAsyncGeneratorFormat?'portable-async-generator-state/3':
+  plan.format===intrinsicAsyncGeneratorFormat?'portable-async-generator-state/2':stateFormat
 export const eventFormat='portable-async-generator-event/1'
 const need=(ok)=>{if(!ok)throw Error('Outside the portable async-generator profile')}
 const exact=(v,keys)=>v && typeof v==='object'&&Object.keys(v).sort().join()===keys
@@ -73,7 +75,7 @@ export function lowerAsyncGenerator(source){
 }
 
 function admit(plan){
-  need((exact(plan,'code,format')||exact(plan,'code,format,handler'))&&(plan.format===planFormat||plan.format===intrinsicAsyncGeneratorFormat))
+  need((exact(plan,'code,format')||exact(plan,'code,format,handler'))&&(plan.format===planFormat||plan.format===intrinsicAsyncGeneratorFormat||plan.format===completingAsyncGeneratorFormat))
   function term(row,depth=0,isHandler=false){
     need(Array.isArray(row)&&depth<=4)
     if(row[0]==='cell'||isHandler&&row[0]==='error')need(row.length===1)
@@ -84,7 +86,7 @@ function admit(plan){
     need(Array.isArray(code)&&code.length>=(isHandler?1:3)&&code.length<=4)
     for(const [i,row] of code.entries()){
       need(Array.isArray(row))
-      if(i===0&&!isHandler)need(row.length===2&&(plan.format===intrinsicAsyncGeneratorFormat ? row[0]==='intrinsic-await'&&integer(row[1]) : row[0]==='await'&&label(row[1])))
+      if(i===0&&!isHandler)need(row.length===2&&(plan.format!==planFormat ? row[0]==='intrinsic-await'&&integer(row[1]) : row[0]==='await'&&label(row[1])))
       else if(i===code.length-1){need(row.length===2&&row[0]==='return');term(row[1],0,isHandler)}
       else {need(row.length===3&&row[0]==='yield'&&typeof row[2]==='boolean');term(row[1],0,isHandler)}
     }
@@ -127,7 +129,7 @@ function transition(plan,state,event){
     state.queue.push({id:event.id,value:event.value,...(event.kind==='next'?{}:{kind:event.kind})})
     if(state.queue.length===1)schedule()
   } else if(event.kind==='intrinsic-reaction'){
-    need(plan.format===intrinsicAsyncGeneratorFormat&&frame.status==='await'&&state.jobs.length===0&&current())
+    need(plan.format!==planFormat&&frame.status==='await'&&state.jobs.length===0&&current())
     state.jobs.push({kind:'resume-intrinsic',id:current().id,value:plan.code[0][1]})
     frame.status='await-received'
   } else if(event.kind==='fixture-resolve'||event.kind==='fixture-reject'){
@@ -150,7 +152,10 @@ function transition(plan,state,event){
     const advance=()=>{
       const [op,operand]=code[frame.pc]
       const value=evaluate(operand)
-      if(op==='return'){
+      if(op==='return'&&plan.format===completingAsyncGeneratorFormat){
+        frame.status='return-pending'
+        state.jobs.push({kind:'natural-return-reaction',id:job.id,value})
+      } else if(op==='return'){
         state.observations.push(frame.cell)
         frame.status='done'
         state.jobs.push({kind:'settle-next',id:job.id,done:true,value})
@@ -191,6 +196,12 @@ function transition(plan,state,event){
       need(frame.status==='await-received')
       if(job.abrupt)fail(job.value)
       else {frame.cell=job.value;frame.pc++;advance()}
+    } else if(job.kind==='natural-return-reaction'){
+      need(plan.format===completingAsyncGeneratorFormat&&frame.status==='return-pending')
+      // ReturnStatement awaits its value before unwinding the finally.
+      state.observations.push(frame.cell)
+      frame.status='done'
+      state.jobs.push({kind:'settle-next',id:job.id,done:true,value:job.value})
     } else if(job.kind==='yield-reaction'){
       need(frame.status==='yield-pending')
       frame.status='yield'

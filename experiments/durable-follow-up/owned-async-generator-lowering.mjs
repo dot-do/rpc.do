@@ -9,7 +9,7 @@ const promise=n=>call(n)&&property(n.expression,'resolve')&&titled(n.expression.
   n.arguments.length===1&&integer(n.arguments[0])
 function check(ok){if(!ok)throw Error('Unsupported owned intrinsic async-generator source')}
 
-export function lowerOwnedAsyncGenerator(fn,binding){
+export function lowerOwnedAsyncGenerator(fn,binding,completing=false){
   check(ts.isFunctionDeclaration(fn)&&fn.asteriskToken&&fn.modifiers?.length===1&&
     fn.modifiers[0].kind===ts.SyntaxKind.AsyncKeyword&&!fn.typeParameters&&!fn.type&&fn.parameters.length===1&&fn.body?.statements.length===1)
   const [param]=fn.parameters,[scope]=fn.body.statements
@@ -38,8 +38,8 @@ export function lowerOwnedAsyncGenerator(fn,binding){
     check(ts.isYieldExpression(e)&&!e.asteriskToken)
     return ['yield',expr(e.expression),false]
   })
-  const plan={format:'portable-async-generator/2',code}
-  check(validOwnedAsyncGenerator(plan))
+  const plan={format:completing?'portable-async-generator/3':'portable-async-generator/2',code}
+  check(validOwnedAsyncGenerator(plan,completing))
   return plan
 }
 

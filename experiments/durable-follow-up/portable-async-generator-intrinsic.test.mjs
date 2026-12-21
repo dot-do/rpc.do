@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import {test} from 'node:test'
-import {eventFormat, intrinsicAsyncGeneratorFormat, startAsyncGenerator, stepAsyncGenerator} from './portable-async-generator.mjs'
+import {eventFormat, intrinsicAsyncGeneratorFormat, completingAsyncGeneratorFormat, startAsyncGenerator, stepAsyncGenerator} from './portable-async-generator.mjs'
 
 test('intrinsic async generator requires no receipt and derives its only await payload from lowered plan data',()=>{
   const plan={format:intrinsicAsyncGeneratorFormat,code:[['intrinsic-await',4],['yield',['cell'],false],['return',['cell']]]}
@@ -16,4 +16,28 @@ test('intrinsic async generator requires no receipt and derives its only await p
   state=stepAsyncGenerator(plan,parked.state,event('intrinsic-reaction')).state
   for(let i=0;i<3;i++)state=stepAsyncGenerator(plan,state,event('tick')).state
   assert.deepEqual(state.results,[{id:0,done:false,value:4}])
+})
+
+test('natural async return has its own await reaction and settles only after one finally',()=>{
+  const plan={format:completingAsyncGeneratorFormat,code:[
+    ['intrinsic-await',4],['yield',['cell'],false],['yield',['+', ['cell'], ['value',1]],false],['return',['value',8]],
+  ]}
+  let state=startAsyncGenerator(plan,9)
+  const apply=(kind,fields={})=>{state=stepAsyncGenerator(plan,state,{format:eventFormat,kind,...fields}).state}
+  const next=id=>{apply('next',{id,value:0});apply('tick')}
+  next(0);apply('intrinsic-reaction');apply('tick');apply('tick');apply('tick')
+  next(1);apply('tick');apply('tick')
+  assert.deepEqual(state.results,[{id:0,done:false,value:4},{id:1,done:false,value:5}])
+  next(2)
+  assert.equal(state.frame.status,'return-pending')
+  assert.deepEqual(state.jobs,[{kind:'natural-return-reaction',id:2,value:8}])
+  assert.deepEqual(state.observations,[])
+  apply('tick')
+  assert.deepEqual(state.observations,[4])
+  assert.equal(state.results.length,2)
+  apply('tick')
+  assert.deepEqual(state.results[2],{id:2,done:true,value:8})
+  next(3);apply('tick')
+  assert.deepEqual(state.results[3],{id:3,done:true,value:{kind:'undefined'}})
+  assert.deepEqual(state.observations,[4])
 })

@@ -1296,3 +1296,19 @@ async-generator queues, exhaustion, external promises, multiple modules
 or importers, thenables, arbitrary callbacks, or new wire authority.
 See [AsyncGeneratorUnwrapYieldResumption](https://tc39.es/ecma262/2026/multipage/control-abstraction-objects.html#sec-asyncgeneratorunwrapyieldresumption)
 and [AsyncIteratorClose](https://tc39.es/ecma262/2026/multipage/abstract-operations.html#sec-asynciteratorclose).
+
+The `ownedRecords:'owned-async-generator-completion'` capability
+(`/30`) uses the same linked FIFO and permits observation-only loop
+bodies to complete normally or use terminal continue, in addition to
+return-based early close. Two ordinary next requests deliver the two
+yields; a third next reaches the generator's return expression. The
+Values v3 plan/state schedules a distinct intrinsic natural-return
+reaction before finally, then settles the done result; the consumer
+does not call iterator return when that result arrives. Its cleanup
+runs exactly once. Native pulse controls discriminate second yield,
+ordinary terminal await, cleanup, and consumer resumption:
+`1,10,11,12,4,13,14,5,15,4,16,50,17`. Explicit close still uses
+the prior awaited-return path. The existing kernel and linked /29
+readers keep their early-close behavior. No host promises or receipts,
+external callbacks, concurrent requests, general async loops, or
+additional modules are admitted.
