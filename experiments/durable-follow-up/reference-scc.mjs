@@ -1,4 +1,5 @@
-import { validOwnedThenable, resolveOwnedThenable, invokeOwnedThenable, hasOwnedNestedResolution, runOwnedPromiseExecutor, runOwnedAsyncReturn, ownedAsyncCatchFrame, resumeOwnedAsyncCatch } from './owned-thenable.mjs'
+import { createOwnedPromisePhases } from './owned-promise-phases.mjs'
+import { validOwnedThenable, resolveOwnedThenable, hasOwnedNestedResolution, runOwnedPromiseExecutor, runOwnedAsyncReturn, ownedAsyncCatchFrame } from './owned-thenable.mjs'
 import { reduceSettledAggregate, reducePendingAggregate, pendingAggregateSpec, pendingGroupSites, settledAggregateMode, projectComputedAnyRejection } from './settled-aggregate.mjs'
 import { boundedPromiseInteger, isScalarReaction, isBoundedScalarChain, isAdoptingScalarChain, isScalarFinalizer, isTwoSettledScalarInputs, transitionIntrinsicPromiseJob, validComputedAll, computedAllHandler, validComputedAggregateProgram, isComputedFinallyStage, retainIntrinsicFinallyOutcome } from './promise-reaction.mjs'
 
@@ -121,6 +122,7 @@ export function createSccTransitionStepper(entry, records, execute, splitReactio
   }
   let index = 0, order = 0, rejection
   const stack = [], jobs = [], trace = [], transitions = []
+  const promisePhases=createOwnedPromisePhases()
   function body(m, resumed = false) {
     while (m.pc < m.body.length) {
       const instruction = m.body[m.pc++]
@@ -168,27 +170,22 @@ export function createSccTransitionStepper(entry, records, execute, splitReactio
           if(kind==='async-return'){
             transitions.push(['computed-async-start',m.id,input])
             const catchFrame=ownedAsyncCatchFrame(seed)
-            if(catchFrame){
-              m.computedAggregate.returnFrames??=new Map()
-              m.computedAggregate.returnFrames.set(input,catchFrame)
-            }
             const outcome=runOwnedAsyncReturn(seed,n=>execute(m.id,null,n,'computed-observe'),()=>{
               transitions.push([catchFrame?'computed-async-return-await':'computed-async-return',m.id,input],
                 ['get-owned-async-return-then',m.id,input])
             })
-            if(outcome.kind==='invoke'){
-              m.computedAggregate.returnReferences??=new Map()
-              m.computedAggregate.returnReferences.set(input,outcome.reference)
+            const action=promisePhases.capture(m,input,outcome,catchFrame)
+            if(action.kind==='invoke'){
               jobs.push([m,true,'computed-async-return-adopt',undefined,undefined,input,undefined,chain])
               return null
             }
-            if(outcome.kind!=='reject')throw Error('Expected owned async return adoption or rejection')
-            transitions.push(['computed-async-reject-get',m.id,input,outcome.scalar])
-            if(catchFrame){
-              jobs.push([m,false,'computed-async-return-resume',undefined,outcome.scalar,input,undefined,chain])
+            if(action.kind==='object-resume')throw Error('Expected owned async return adoption or rejection')
+            transitions.push(['computed-async-reject-get',m.id,input,action.scalar])
+            if(action.kind==='resume'){
+              jobs.push([m,false,'computed-async-return-resume',undefined,action.scalar,input,undefined,chain])
               return null
             }
-            return [false,outcome.scalar,chain]
+            return [false,action.scalar,chain]
           }
           if(kind!=='executor')return [kind,seed,chain]
           transitions.push(['computed-executor-start',m.id,input])
@@ -205,14 +202,13 @@ export function createSccTransitionStepper(entry, records, execute, splitReactio
       } else if(op==='promise-owned-thenable-await'){
         transitions.push(['get-owned-then',m.id,m.pc-1])
         const outcome=resolveOwnedThenable(value,n=>execute(m.id,null,n,'thenable-observe'),true,hasOwnedNestedResolution(value))
-        if(outcome.kind==='invoke'){
-          m.ownedThenReference=outcome.reference
+        const action=promisePhases.capture(m,null,outcome)
+        if(action.kind==='invoke'){
           jobs.push([m,true,'resolve-owned-thenable',undefined,undefined,scalar])
-        }else if(outcome.kind==='reject'){
-          transitions.push(['reject-owned-then-get',m.id,outcome.scalar])
-          jobs.push([m,false,'resume',++m.occurrences,outcome.scalar,scalar])
+        }else if(action.kind==='settled'){
+          transitions.push(['reject-owned-then-get',m.id,action.scalar])
+          jobs.push([m,false,'resume',++m.occurrences,action.scalar,scalar])
         }else{
-          m.ownedThenValue=outcome.receiver
           transitions.push(['fulfill-owned-noncallable-then',m.id])
           jobs.push([m,true,'resume',++m.occurrences,undefined,scalar])
         }
@@ -324,7 +320,7 @@ export function createSccTransitionStepper(entry, records, execute, splitReactio
     ...(m.pendingSequence ? { pendingSequence: structuredClone(m.pendingSequence) } : {}),
     ...(m.pendingRace ? { pendingRace: structuredClone(m.pendingRace) } : {}),
     ...(m.aggregate ? { aggregate: structuredClone(m.aggregate) } : {}),
-    ...(m.computedAggregate?.returnFrames?.size?{computedAsyncCatch:[...m.computedAggregate.returnFrames.keys()].map(inputIndex=>({inputIndex,phase:'await-return'}))}:{}),
+    ...(promisePhases.pendingCatchSlots(m).length?{computedAsyncCatch:promisePhases.pendingCatchSlots(m).map(inputIndex=>({inputIndex,phase:'await-return'}))}:{}),
     ...(m.computedAggregate?.cleanup?.size?{computedCleanup:[...m.computedAggregate.cleanup].map(([slot,result])=>({slot,...result}))}:{}),
     ...(m.computedAggregate ? (m.computedAggregate.legacy ?
       {computedAll:reducePendingAggregate('all',m.computedAggregate.reactions).state} :
@@ -430,19 +426,13 @@ export function createSccTransitionStepper(entry, records, execute, splitReactio
           jobs.push([m, completion.fulfilled, 'resume', ++m.occurrences, completion.payload, m.aggregateBinding])
         } else if (completion) downstream(completion.fulfilled, completion.payload)
       } else if(job.kind==='computed-async-return-adopt'){
-        const reference=m.computedAggregate?.returnReferences?.get(increment)
-        if(!reference)throw Error('Computed async return lost its owned then reference')
-        m.computedAggregate.returnReferences.delete(increment)
-        const result=invokeOwnedThenable(reference,value=>execute(m.id,null,value,'computed-observe'))
+        const result=promisePhases.invoke(m,increment,value=>execute(m.id,null,value,'computed-observe'))
         transitions.push(['computed-async-adopt-settle',m.id,increment,result.fulfilled,result.scalar])
-        if(m.computedAggregate.returnFrames?.has(increment)){
+        if(result.kind==='resume'){
           jobs.push([m,result.fulfilled,'computed-async-return-resume',undefined,result.scalar,increment,undefined,chain])
         }else jobs.push([m,result.fulfilled,'computed-aggregate-then',undefined,result.scalar,increment,chain[0],chain,0])
       } else if(job.kind==='computed-async-return-resume'){
-        const frame=m.computedAggregate.returnFrames?.get(increment)
-        if(!frame)throw Error('Computed async return lost its active catch frame')
-        m.computedAggregate.returnFrames.delete(increment)
-        const result=resumeOwnedAsyncCatch(frame,ok,scalar,value=>execute(m.id,null,value,'computed-observe'))
+        const result=promisePhases.resume(m,increment,ok,scalar,value=>execute(m.id,null,value,'computed-observe'))
         transitions.push(['computed-async-return-resume',m.id,increment,ok,result.fulfilled])
         jobs.push([m,result.fulfilled,'computed-aggregate-then',undefined,result.scalar,increment,chain[0],chain,0])
       } else if(job.kind==='computed-all-then'||job.kind==='computed-aggregate-then'){
@@ -497,20 +487,17 @@ export function createSccTransitionStepper(entry, records, execute, splitReactio
         transitions.push(['computed-any-catch',m.id,...aggregate.catchSelector])
         jobs.push([m,true,'resume',++m.occurrences,value,aggregate.binding])
       } else if(job.kind==='resolve-owned-thenable'){
-        const reference=m.ownedThenReference
-        if(!reference)throw Error('Owned thenable job lost its reference')
-        delete m.ownedThenReference
         const observe=value=>execute(m.id,null,value,'thenable-observe')
-        const outcome=invokeOwnedThenable(reference,observe,job.occurrence===2?undefined:plan=>{
+        const outcome=promisePhases.invoke(m,null,observe,job.occurrence===2?undefined:plan=>{
           transitions.push(['get-owned-nested-then',m.id])
           const inner=resolveOwnedThenable(plan,observe,true)
-          if(inner.kind==='invoke'){
-            m.ownedThenReference=inner.reference
+          const next=promisePhases.capture(m,null,inner)
+          if(next.kind==='invoke'){
             jobs.push([m,true,'resolve-owned-thenable',2,undefined,increment])
             return {kind:'adopting'}
           }
-          if(inner.kind!=='reject')throw Error('Nested resolver requires callable then or abrupt Get')
-          return {fulfilled:false,scalar:inner.scalar}
+          if(next.kind!=='settled')throw Error('Nested resolver requires callable then or abrupt Get')
+          return {fulfilled:false,scalar:next.scalar}
         })
         if(outcome.kind!=='adopting'){
           transitions.push(['settle-owned-thenable',m.id,outcome.fulfilled,outcome.scalar])
@@ -543,8 +530,7 @@ export function createSccTransitionStepper(entry, records, execute, splitReactio
         else jobs.push([m, result.fulfilled, result.next, undefined, result.scalar, undefined, undefined, chain, stage, binding])
       } else if (job.kind === 'resume') {
         if (ok === true) {
-          const delivered=m.ownedThenValue?m.ownedThenValue.value:scalar
-          if(m.ownedThenValue)delete m.ownedThenValue
+          const delivered=promisePhases.project(m,null,scalar)
           if (increment !== undefined && execute(m.id, increment, delivered) === 'ReferenceError') jobs.push([m, 'ReferenceError', 'settle'])
           else body(m, true)
         } else jobs.push([m, scalar === undefined ? 'FixtureRejection' : 'PromiseRejection', 'settle', undefined, scalar])

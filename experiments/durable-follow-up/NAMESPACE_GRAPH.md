@@ -1601,3 +1601,14 @@ bounded numeric reason plus a literal. Snapshot catch inspection contains
 only slot/phase, not a resumable authority or callback. No finally,
 programmatic handler/receiver escape, or general async interpreter is
 admitted by this particular return form.
+
+Owned thenable and computed async-return adapters share the same private
+phase store. The store keys captured method, optional active await frame,
+and private noncallable projection by live evaluator owner and input
+slot, consumes each once, and returns an action to the existing FIFO
+adapter. It does not parse source, enqueue jobs, grant effects, or
+serialize private values. Synchronous Promise executors still use the
+same resolving functions but have no adoption or await phase to store.
+A held-out module graph starts both a bare return and a return-await
+before either thenable callback, verifies separate receivers and catch
+ownership, and rejects an inspection with a swapped adoption slot.

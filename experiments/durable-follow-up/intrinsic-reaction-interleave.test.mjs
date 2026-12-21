@@ -730,3 +730,37 @@ test('return await keeps local async catch alive; bare return adopts after leavi
     }
   }finally{globalThis.fetch=saved}
 })
+
+test('mixed bare and awaited async returns retain distinct owned phase cells in one computed graph',async()=>{
+  const base=new URL('./lexical-callable-fixtures/mixed-async-promise-phases/',import.meta.url),entry='./entry.mjs'
+  const source=Object.fromEntries(['entry','owner','sibling'].map(id=>['./'+id+'.mjs',readFileSync(new URL(id+'.mjs',base),'utf8')]))
+  const port={exportRead:{module:entry,export:'latest',type:'number',cell:entry+':latest'}}
+  const envelope=lowerLinkedModuleEnvelope(compileStaticGraph(source,entry,{asyncDag:'computed-aggregate-dag'}))
+  const machine=createLinkedModuleStepper(envelope,port),steps=[]
+  for(let step;(step=machine.step());)steps.push(step)
+  const first=steps[0],adoptions=steps.filter(r=>r.job.kind==='computed-async-return-adopt'),resume=steps.find(r=>r.job.kind==='computed-async-return-resume')
+  assert.deepEqual(first.signals.map(s=>s.value.value),[1,3,5,30,50,2])
+  assert.deepEqual(first.after.records.find(r=>r.id==='./owner.mjs').computedAsyncCatch,[{inputIndex:1,phase:'await-return'}])
+  assert.deepEqual(adoptions.map(s=>[s.job.inputIndex,s.signals[0].value.value]),[[0,7],[1,70]])
+  assert.equal(resume.job.inputIndex,1)
+  assert.deepEqual(resume.signals.map(s=>s.value.value),[54])
+  assert.equal(resume.after.records.find(r=>r.id==='./owner.mjs').computedAsyncCatch,undefined)
+  const result=machine.result(),native=JSON.parse(execFileSync('node',['--max-old-space-size=32',fileURLToPath(new URL('native.mjs',base))],
+    {timeout:2000,maxBuffer:8192,env:{PATH:process.env.PATH}}))
+  assert.deepEqual({trace:result.trace.map(([,v])=>v),latest:result.output.value},native)
+  assert.deepEqual(machine.snapshot().records.find(r=>r.id==='./owner.mjs').computedAggregate.slots,
+    [{fulfilled:false,payload:42},{fulfilled:true,payload:54}])
+  const descriptor=describeLinkedModuleCapability(envelope), saved=globalThis.fetch
+  class Endpoint extends RpcTarget {run(request,options){return runLinkedModuleDispatch(request,options)}}
+  globalThis.fetch=(url,init)=>{
+    assert.equal(String(url),'https://fixture.invalid/mixed-async-promise-phases')
+    return newHttpBatchRpcResponse(new Request(url,init),new Endpoint())
+  }
+  try{
+    assert.deepEqual(await RPC(http('https://fixture.invalid/mixed-async-promise-phases')).run({descriptor,envelope},port),result)
+    const witness={format:linkedReplayWitnessFormat,envelope,prefix:JSON.parse(JSON.stringify(steps))}
+    assert.deepEqual(replayLinkedModulePrefix(envelope,witness,port).result,result)
+    witness.prefix.find(r=>r.job.kind==='computed-async-return-adopt').job.inputIndex=1
+    assert.throws(()=>replayLinkedModulePrefix(envelope,witness,port),/prefix mismatch/)
+  }finally{globalThis.fetch=saved}
+})
