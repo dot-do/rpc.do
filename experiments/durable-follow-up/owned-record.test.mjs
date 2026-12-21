@@ -2224,6 +2224,7 @@ test('private Array IteratorRecord resumes its live cursor rather than freezing 
       assert.equal(steps.length,3)
       assert.deepEqual(start.after.ownedSuspension,{module:entry,site:descriptor.ownedComposition.awaitSites[0],occurrence:1})
       assert.deepEqual(start.after.ownedCursors,[{cell:cursor,array:rows,index:1}])
+      assert.deepEqual(start.after.cells.find(c=>c.id===cursor).contents,{kind:'owned-array-cursor'})
       assert.deepEqual(resume.after.ownedCursors,[{cell:cursor,array:rows,index:expected===undefined?1:2}])
       assert.deepEqual(settle.after.intrinsicDependency.queue,[])
       const all=steps.flatMap(s=>s.signals)

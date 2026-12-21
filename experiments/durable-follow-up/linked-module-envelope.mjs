@@ -2599,7 +2599,7 @@ export function createLinkedModuleStepper(envelope, options = undefined) {
           !['ok', 'ReferenceError', 'FixtureRejection', 'SourceThrow', 'ModuleNotFound'].includes(states.get(dep).phase)).length,
       })),
       cells: [...cells].map(([id, cell]) => ({ id, mutable: cell.mutable,
-        contents: cell.ready ? (cell.importIdentity ? {kind:'opaque-import-result'} : ['symbol', 'symbol-alias'].includes(cell.ownedRecord) ? propertyKeys.journal(cell.value) : cell.ownedRecord === 'class' ? { kind: 'owned-class' } : cell.callable ? { kind: 'default-callable' } : ownedHeap.isHandle(cell.value) ? { kind: cell.ownedCallable ? 'owned-callable-record' : ownedHeap.isArray(cell.value) ? 'owned-array' : 'owned-record', fields: ownedHeap.inspect(cell.value), ...(envelope.format === linkedOwnedRecordIntegrityFormat ?
+        contents: privateArrayCursors.has(id) ? {kind:'owned-array-cursor'} : cell.ready ? (cell.importIdentity ? {kind:'opaque-import-result'} : ['symbol', 'symbol-alias'].includes(cell.ownedRecord) ? propertyKeys.journal(cell.value) : cell.ownedRecord === 'class' ? { kind: 'owned-class' } : cell.callable ? { kind: 'default-callable' } : ownedHeap.isHandle(cell.value) ? { kind: cell.ownedCallable ? 'owned-callable-record' : ownedHeap.isArray(cell.value) ? 'owned-array' : 'owned-record', fields: ownedHeap.inspect(cell.value), ...(envelope.format === linkedOwnedRecordIntegrityFormat ?
           { extensible: ownedHeap.isExtensible(cell.value) } : {}) } : scalar(cell.value)) : { kind: 'uninitialized' } })),
       namespaces: [...namespaceTargets].map(([alias, module]) => ({ alias, module })),
       ...(envelope.format === linkedDynamicCatchFormat ? {
