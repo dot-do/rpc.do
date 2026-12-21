@@ -1366,3 +1366,15 @@ Feeding a genuine label back in as a key artifact or caller state
 fails. Unknown references, object values, and crossed readers are
 also refused. The scalar-only Map and signed-zero numeric reader
 remain in the same batch.
+
+### Awaited source catch ownership
+
+Exact `b62594d5` normal return 7 never creates a catch permit.
+An authored source throw and a numeric fixture rejection both bind
+the value 7 and admit the catch await, but retain separate source
+origin versus fixture site. Successful handler yields 9; rejection
+at the catch await has no export. Strict Node matches all four traces
+and delivery counts. A real catch permit cannot be used by the normal
+lane, forged binding and caller scheduling refuse, and malformed
+fixture admission is not a caught language error. Earlier finally and
+source-throw readers are retained in the same batch.
