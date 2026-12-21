@@ -1516,3 +1516,7 @@ rpc	ae5012517e819c95105f2bdeac921ff6120c942b	experiments/durable-follow-up/lexic
 rpc	ae5012517e819c95105f2bdeac921ff6120c942b	experiments/durable-follow-up/lexical-callable-fixtures/handler-composition/barrel.mjs	handler-composition-wire/lexical-callable-fixtures/handler-composition/barrel.mjs
 rpc	ae5012517e819c95105f2bdeac921ff6120c942b	experiments/durable-follow-up/lexical-callable-fixtures/handler-composition/side.mjs	handler-composition-wire/lexical-callable-fixtures/handler-composition/side.mjs
 rpc	ae5012517e819c95105f2bdeac921ff6120c942b	experiments/durable-follow-up/lexical-callable-fixtures/handler-composition/native.mjs	handler-composition-wire/lexical-callable-fixtures/handler-composition/native.mjs
+rpc	2452b83a1d82b2f019573194abe048ce635983ca	experiments/durable-follow-up/portable-array-spread.mjs	array-spread-wire/portable-array-spread.mjs
+rpc	2452b83a1d82b2f019573194abe048ce635983ca	experiments/durable-follow-up/portable-array-cursor.mjs	array-spread-wire/portable-array-cursor.mjs
+rpc	ac9c5d086482bd0a2188f77930fe08a6b3f26031	experiments/durable-follow-up/portable-ts.mjs	array-spread-wire/portable-ts.mjs
+rpc	ac9c5d086482bd0a2188f77930fe08a6b3f26031	experiments/durable-follow-up/portable-esm.mjs	array-spread-wire/portable-esm.mjs

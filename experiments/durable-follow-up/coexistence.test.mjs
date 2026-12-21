@@ -11896,3 +11896,117 @@ test('unified continuation graph keeps exact legacy nested and loop cleanup wire
     }
   }finally{globalThis.fetch=saved}
 })
+
+test('registered array spread densifies holes while exposing only shallow identity booleans',async()=>{
+  const {lowerArraySpread:lower,runArraySpread:run}=await load('array-spread-wire/portable-array-spread.mjs')
+  const {emitTypeScriptModuleArtifact}=await load('array-spread-wire/portable-ts.mjs')
+  const {lowerObjectSpread,runObjectSpread}=await load('object-spread-wire/portable-accessor.mjs')
+  const {lowerPause}=await load('stepped-function/portable-pause.mjs')
+  const {startSteppedPauseFunction:start,resumeSteppedPauseFunction:resume}=await load('stepped-function/portable-step-state.mjs')
+    const typed = `
+      import type { Child, Slot } from "./types.js";
+      export function run(): unknown[] {
+        const child: Child = { n: 3 };
+        const source: Slot[] = [, null, child], alias: Slot[] = source;
+        alias.push(child);
+        const copy = [...source];
+        child.n = 7;
+        source[1] = 8 as unknown as null;
+        return [0 in source, 0 in copy, copy[0] === undefined, copy[1] === null, source.length, copy.length,
+          copy[2] === copy[3], copy[2] === child, copy[2]!.n, source === copy, source[1], copy[1]];
+      }`
+    const emit = code => {
+      const { entry, javascript } = copy(emitTypeScriptModuleArtifact({
+        './state.ts': 'export {};',
+        './types.ts': 'export interface Child { n: number } export type Slot = Child | null | undefined;',
+        './entry.ts': code,
+      }).moduleArtifact)
+      assert.deepEqual(Object.keys(javascript), ['./entry.js'])
+      assert.match(javascript[entry], /source = \[, null, child\], alias = source;/)
+      assert.doesNotMatch(javascript[entry], /import|Child|Slot| as |!/)
+      return javascript[entry]
+    }
+    const typedObject = `
+      import type { Reading } from "./types.js";
+      declare function observe(label: "get" | "set"): void;
+      export function run(): Reading[] {
+        const source = { z: 3, "10": 4, get x(): number { observe("get"); return 7; }, "2": 5 };
+        Object.defineProperty(source, "hidden", { value: 9 });
+        const target = { set x(n: number) { observe("set"); }, first: 1, ...source, z: 8 };
+        const d = Object.getOwnPropertyDescriptor(target, "x")!;
+        return [Object.keys(target), target.z, d.value, d.writable, d.enumerable, d.configurable, Object.hasOwn(target, "hidden")];
+      }`
+    const emitObject = source => {
+      const { entry, javascript } = copy(emitTypeScriptModuleArtifact({
+        './state.ts': 'export {};', './types.ts': 'export type Reading = string[] | number | boolean | undefined;',
+        './entry.ts': source,
+      }).moduleArtifact)
+      assert.deepEqual(Object.keys(javascript), ['./entry.js'])
+      assert.match(javascript[entry], /set x\(n\) \{ observe\("set"\); \}/)
+      assert.doesNotMatch(javascript[entry], /import|declare|Reading|: number|!/)
+      return javascript[entry]
+    }
+
+  const plan=lower(emit(typed))
+  const alternate=lower(emit(typed.replace('child.n = 7','child.n = 0').replace('source[1] = 8','source[1] = 6')))
+  assert.equal(plan.format,alternate.format);assert.notDeepEqual(plan,alternate)
+  const forged={...plan,next:-1}
+  assert.throws(()=>run(forged),/Outside/)
+  assert.throws(()=>lower(emit(typed.replace('[...source]','[...source.values()]'))),/Outside/)
+  const objectPlan=lowerObjectSpread(emitObject(typedObject))
+  const oldArray=lowerPause("export async function run(cell){try{const a=[cell,null,8], b=a; observe(b.length=1); await pause('short'); b.length=3; observe(2 in a); await pause('grown'); return a.length;}finally{observe(cell);}}",
+    {functionPort:true,settledAwait:true})
+  const observed=[]
+  const registry=createRegisteredArtifacts([
+    ...[['spread',plan],['alternate',alternate]].map(([owner,artifact])=>({owner,artifact,profile:artifact.format,run(p){
+      const out=run(p)
+      assert(out.every(v=>v===null||typeof v==='boolean'||typeof v==='number'))
+      observed.push(owner)
+      return out
+    }})),{owner:'object-spread',artifact:objectPlan,profile:objectPlan.format,run:runObjectSpread},
+    {owner:'array-length',artifact:oldArray,profile:oldArray.format,run(p){
+      let edge=start(p,4)
+      for(const value of [1,1])edge=resume(p,copy(edge.checkpoint),{kind:'resolve',step:edge.step,value})
+      return edge
+    }},
+  ])
+  const native=([updated,replaced])=>{
+    const child={n:3},source=[,null,child],alias=source
+    alias.push(child)
+    const copy=[...source]
+    child.n=updated;source[1]=replaced
+    return [0 in source,0 in copy,copy[0]===undefined,copy[1]===null,source.length,copy.length,
+      copy[2]===copy[3],copy[2]===child,copy[2].n,source===copy,source[1],copy[1]]
+  }
+  let requests=0
+  class Endpoint extends RpcTarget{
+    spread(owner,reader,artifact,...extra){
+      assert.equal(extra.length,0,'no caller array, object, or iterator authority')
+      return registry.run(owner,reader,artifact)
+    }
+  }
+  const saved=globalThis.fetch,endpoint=new Endpoint()
+  globalThis.fetch=(url,init)=>{requests++;return newHttpBatchRpcResponse(new Request(url,init),endpoint)}
+  try{
+    const rpc=RPC(http('https://fixture.invalid/owned-sparse-array-spread'))
+    await assert.rejects(async()=>rpc.spread('spread',plan.format,alternate),/artifact differs/)
+    await assert.rejects(async()=>rpc.spread('spread',plan.format,forged),/artifact differs/)
+    await assert.rejects(async()=>rpc.spread('spread',objectPlan.format,objectPlan),/unregistered artifact owner or profile/)
+    await assert.rejects(async()=>rpc.spread('spread',plan.format,plan,{cursor:0,source:[null]}),/no caller array, object, or iterator authority/)
+    assert.deepEqual(observed,[])
+    const before=requests
+    const all=await Promise.all([['spread',plan],['alternate',alternate],['object-spread',objectPlan],['array-length',oldArray]].map(([owner,artifact])=>
+      rpc.spread(owner,artifact.format,artifact)))
+    assert.equal(requests-before,1)
+    assert.deepEqual(copy(all.pop()).result,{kind:'return',value:3})
+    assert.deepEqual(copy(all.pop()),{trace:['get'],result:[['2','10','x','first','z'],8,7,true,true,true,false]})
+    const {execFileSync}=await import('node:child_process')
+    const expected=JSON.parse(execFileSync('node',['--max-old-space-size=32','--input-type=module','-e',
+      'console.log(JSON.stringify([[7,8],[0,6]].map('+native.toString()+')))'],
+      {timeout:2000,maxBuffer:8192,encoding:'utf8',env:{PATH:process.env.PATH}}))
+    assert.deepEqual(copy(all),expected)
+    assert.deepEqual(copy(all),[[false,true,true,true,4,4,true,true,7,false,8,null],
+      [false,true,true,true,4,4,true,true,0,false,6,null]])
+    assert.deepEqual(observed,['spread','alternate'])
+  }finally{globalThis.fetch=saved}
+})

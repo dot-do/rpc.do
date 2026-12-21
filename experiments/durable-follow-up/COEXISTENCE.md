@@ -1513,3 +1513,15 @@ outer rejection 13 replaces the pending result. Strict Node traces
 agree. Invalid handler stack ordering, mismatched artifacts/readers,
 caller graph state, and replay as a permit refuse. The intermediate
 export stays uninitialized until the owned outer settle.
+
+### Sparse array spread
+
+Exact `2452b83` / `ac9c5d0` wire shallow array spread with a
+bounded cursor. A source hole is absent but the copy has an own
+undefined element; the copied null remains null after changing the
+source slot. The copy has a different array identity, but its two
+references to the child remain aliases and see the child mutation.
+Identity crosses the wire as booleans only. Native Node agrees on
+two registered scalar variations. Generic iterator syntax, alternate
+or malformed artifact, caller handles and crossed readers refuse.
+Earlier array-length and object-spread readers coexist.
