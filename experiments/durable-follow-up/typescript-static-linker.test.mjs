@@ -772,3 +772,90 @@ test('typed BigInt ESM results remain exact and tagged through the canonical lin
     rmSync(scratch, { recursive: true, force: true })
   }
 })
+
+test('whole-program TS inlines imported const enums without dropping mixed live ESM bindings', async () => {
+  const revision = '929d8174ded22f919832c1468a6b0929e9b9bdbb'
+  const scratch = mkdtempSync(join(repository, '.typed-imported-enum-'))
+  try {
+    const deps = execFileSync('git', ['--no-replace-objects', 'show', revision + ':' + linkerPath],
+      { cwd: repository, timeout: 2000, maxBuffer: 1048576 })
+    writeFileSync(join(scratch, 'linker.mjs'), deps, { flag: 'wx' })
+    const { compileStaticGraph, runStaticGraph } = await import(pathToFileURL(join(scratch, 'linker.mjs')))
+    const sources = {
+      './types.mts': 'export type Count = number;',
+      './state.mts': `
+        import type { Count } from "./types.mjs";
+        declare function observe(value: Count): void;
+        export const enum Tier { Base = 7, Ready }
+        export let live: Count = 3;
+        observe(live); live = 9;
+      `,
+      './entry.mts': `
+        import type { Count } from "./types.mjs";
+        import { Tier, live as value } from "./state.mjs";
+        declare function observe(value: Count): void;
+        const seen: Count = Tier.Ready;
+        observe(seen); observe(value);
+      `,
+    }
+    assert.throws(() => emitTypeScriptModuleArtifact(sources),
+      error => error.phase === 'typecheck' && error.codes.includes(1294))
+    const compile = declarations => emitTypeScriptModuleArtifact(declarations, { emitProfile: explicitEmitProfile })
+    const { moduleArtifact, checkerGraph } = compile(sources)
+    const { entry, javascript } = moduleArtifact
+    assert.deepEqual(Object.keys(javascript).sort(), ['./entry.mjs', './state.mjs'])
+    assert.ok(checkerGraph.semanticInputs.virtualSources.includes('./types.mts'))
+    assert.match(javascript[entry], /import \{ live as value \} from "\.\/state\.mjs";/)
+    assert.match(javascript[entry], /const seen = 8 \/\* Tier\.Ready \*\//)
+    assert.doesNotMatch(javascript['./state.mjs'], /enum|Tier/)
+    assert.deepEqual(checkAndEraseTypeScriptFixture(sources, { emitProfile: explicitEmitProfile }).emittedEdges
+      .map(({ from, specifier }) => [from, specifier]), [['./entry.mjs', './state.mjs']])
+
+    // Hand-authored ESM comparator for the lowered semantics; do not execute
+    // emitted JavaScript as a substitute for the portable runner.
+    writeFileSync(join(scratch, 'native-entry.mjs'),
+      'import { live as value } from "./native-state.mjs"; const ready = 8; observe(ready); observe(value);')
+    writeFileSync(join(scratch, 'native-state.mjs'),
+      'export let live = 3; observe(live); live = 9;')
+    writeFileSync(join(scratch, 'native-control.mjs'),
+      'const trace = []; globalThis.observe = value => trace.push(value); await import("./native-entry.mjs"); console.log(JSON.stringify(trace));')
+    const trace = JSON.parse(execFileSync('node', ['--max-old-space-size=32', join(scratch, 'native-control.mjs')],
+      { timeout: 2000, maxBuffer: 4096, encoding: 'utf8', env: { PATH: process.env.PATH } }))
+    const plan = compileStaticGraph(javascript, entry, { sourceRequests: true })
+    const outcome = runStaticGraph(JSON.parse(JSON.stringify(plan)))
+    assert.deepEqual(trace, [3, 8, 9])
+    assert.deepEqual(outcome, { status: 'ok', trace: [['./state.mjs', 3], ['./entry.mjs', 8], ['./entry.mjs', 9]] })
+    assert.deepEqual(outcome.trace.map(([, value]) => value), trace)
+    const saved = globalThis.fetch
+    const url = 'https://fixture.invalid/typed-imported-enum'
+    class Endpoint extends RpcTarget {
+      run(payload) { return runStaticGraph(JSON.parse(payload)) }
+    }
+    const endpoint = new Endpoint()
+    let batches = 0
+    globalThis.fetch = (input, init) => {
+      assert.equal(String(input), url)
+      batches++
+      return newHttpBatchRpcResponse(new Request(input, init), endpoint)
+    }
+    try {
+      assert.deepEqual(await RPC(http(url)).run(JSON.stringify(plan)), outcome)
+      assert.equal(batches, 1)
+    } finally { globalThis.fetch = saved }
+
+    const ordinary = compile({ ...sources,
+      './state.mts': sources['./state.mts'].replace('export const enum', 'export enum'),
+    }).moduleArtifact
+    assert.match(ordinary.javascript['./state.mjs'], /var Tier;/)
+    assert.match(ordinary.javascript[entry], /Tier\.Ready/)
+    assert.throws(() => compileStaticGraph(ordinary.javascript, entry, { sourceRequests: true }))
+
+    const erased = { ...sources, './entry.mts': sources['./entry.mts']
+      .replace('Tier, live as value', 'Tier').replace(' observe(value);', '') }
+    assert.throws(() => compile(erased), error => error.phase === 'emit-policy' && /erased dependencies/.test(error.message))
+    assert.throws(() => compile({ ...sources, './entry.mts': sources['./entry.mts'].replace('Tier.Ready', 'Tier.Missing') }),
+      error => error.phase === 'typecheck' && error.codes.includes(2339))
+  } finally {
+    rmSync(scratch, { recursive: true, force: true })
+  }
+})

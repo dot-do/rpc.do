@@ -81,6 +81,8 @@ and `preserveConstEnums`. These choices are pinned rather than accepted from
 user config. Output is captured in memory by the same virtual host.
 A local `const enum` literal member is inlined by TypeScript itself, and the
 resulting portable plan has the same ordered reference and Cap’n Web trace.
+A separately pinned cross-module fixture inlines an exported const enum member
+while retaining a mixed import of a live value and its dependency’s effects.
 Ordinary enums and value namespaces still emit runtime code and the current
 portable profile rejects it without evaluating that JavaScript.
 
