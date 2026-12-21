@@ -623,3 +623,11 @@ the same configured scalar field on the same object ID, by named or
 computed access. Absence persists through RHS suspension and rejection;
 successful assignment installs the value, including null. Reference
 fields cannot be deleted.
+
+A separate bounded heap variant starts from one dense array of one
+to three scalar entries and one alias. Literal index reads/writes,
+`delete`, own index presence, and `.length` use the same numeric
+identity across a pause. Deletion makes a tagged hole without changing
+length; writing that slot fills it. Raw reads of a hole, initial holes,
+out-of-range indices, methods, prototypes, and array escape are not
+admitted.

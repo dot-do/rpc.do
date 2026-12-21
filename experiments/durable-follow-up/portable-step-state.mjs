@@ -37,6 +37,7 @@ function admit(plan) {
   let heapComputed = false
   let heapPending = 0
   let heapDeletes = 0
+  let arrayLength = 0
   const field = isOwnHeapField
   const binding = (i) => i === 0 || i === 1 || heap === 2 &&
     (i === 2 || Array.isArray(i) && i.length === 2 && [0,1,2].includes(i[0]) && [1,2].includes(i[1]) &&
@@ -58,8 +59,26 @@ function admit(plan) {
         depth++
         continue
       }
+      if (typeof op === 'string' && op.startsWith('heapArray')) {
+        need(rows === plan.instructions && row.length === 2)
+        if (op === 'heapArrayAlloc') {
+          need(!heap && Number.isInteger(arg) && arg >= 1 && arg <= 3 && index === arg && depth === arg)
+          heap=3
+          arrayLength=arg
+          depth-=arg
+        } else {
+          need(arrayLength > 0)
+          if (op === 'heapArrayLength') need(arg === 0 || arg === 1)
+          else need(['heapArrayRead','heapArrayWrite','heapArrayHas','heapArrayDelete'].includes(op) &&
+            Array.isArray(arg) && arg.length === 2 && [0,1].includes(arg[0]) &&
+            Number.isInteger(arg[1]) && arg[1] >= 0 && arg[1] < arrayLength)
+          if (op === 'heapArrayWrite') need(depth >= 1)
+          else depth++
+        }
+        continue
+      }
       if (typeof op === 'string' && op.startsWith('heapComputed')) {
-        need(rows === plan.instructions && heap)
+        need(rows === plan.instructions && heap && heap !== 3)
         heapComputed = true
         if (op === 'heapComputedTarget') {
           need(row.length === 2 && heapPending === 0 && binding(arg))
@@ -93,7 +112,7 @@ function admit(plan) {
           heap = count
           depth -= count
         } else {
-          need(heap && (op === 'heapSame' ? Array.isArray(arg) && arg.length === 2 && Array.from(arg).every(binding) : binding(arg)))
+          need(heap && (heap !== 3 || op === 'heapSame') && (op === 'heapSame' ? Array.isArray(arg) && arg.length === 2 && Array.from(arg).every(binding) : binding(arg)))
           if (op === 'heapDelete') need(++heapDeletes === 1)
           if (op === 'heapWrite') need(depth >= 1)
           else depth++
@@ -374,7 +393,23 @@ function advance(plan, state, reply) {
       for(let i=0;i<depth;i++) id = state.heap.objects[id].reference.target
       return id
     }
-    if (op === 'heapComputedTarget') {
+    if (op === 'heapArrayAlloc') {
+      const values = operands.splice(-arg)
+      need(values.every((value) => value === null || typeof value === 'boolean' || integer(value)))
+      state.heap = {bindings:[0,0],objects:[{id:0,kind:'array',length:arg,slots:values.map(value=>({present:true,value}))}]}
+    } else if (op === 'heapArrayLength') operands.push(state.heap.objects[objectId(arg)].length)
+    else if (typeof op === 'string' && op.startsWith('heapArray')) {
+      const array=state.heap.objects[objectId(arg[0])]
+      const slot=array.slots[arg[1]]
+      if(op === 'heapArrayDelete') {array.slots[arg[1]]={present:false}; operands.push(true)}
+      else if(op === 'heapArrayHas') operands.push(slot.present)
+      else if(op === 'heapArrayRead') {need(slot.present);operands.push(slot.value)}
+      else {
+        const value=operands.at(-1)
+        need(value === null || typeof value === 'boolean' || integer(value))
+        array.slots[arg[1]]={present:true,value}
+      }
+    } else if (op === 'heapComputedTarget') {
       state.frame.heapTarget = {id:objectId(arg)}
     } else if (op === 'heapComputedSelect' || op === 'heapComputedKey') {
       const key = op === 'heapComputedKey' ? arg : arg[operands.pop() ? 0 : 1]

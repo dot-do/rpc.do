@@ -2205,3 +2205,31 @@ test('assignment recreates a deleted own field only after its paused RHS succeed
       {result:{kind:'return',value:99},observations:[4]})
   }
 })
+
+test('array hole preserves fixed length and shared alias through pause', async () => {
+  const {startSteppedPauseFunction,resumeSteppedPauseFunction}=await import('./portable-step-state.mjs')
+  const source="export async function run(cell){try{const a=[null,cell], b=a; observe(0 in a); observe(delete b[0]); observe(0 in a); b[0]=await pause('fill'); observe(0 in a); observe(a.length); return a[0]+a[1];}finally{observe(cell);}}"
+  const options={functionPort:true,settledAwait:true}
+  const plan=clone(lowerPause(source,options))
+  const tape=[]
+  const observe=v=>tape.push(v)
+  const pause=async()=>7
+  const native=async(cell)=>{
+    try{const a=[null,cell],b=a;observe(0 in a);observe(delete b[0]);observe(0 in a)
+      b[0]=await pause();observe(0 in a);observe(a.length);return a[0]+a[1]}
+    finally{observe(cell)}
+  }
+  const expected={result:{kind:'return',value:await native(3)},observations:tape}
+  const edge=startSteppedPauseFunction(plan,3)
+  assert.deepEqual(edge.checkpoint.heap,{bindings:[0,0],objects:[{id:0,kind:'array',length:2,
+    slots:[{present:false},{present:true,value:3}]}]})
+  const reply={step:edge.step,kind:'resolve',value:7}
+  assert.deepEqual(resumeSteppedPauseFunction(plan,clone(edge.checkpoint),reply),expected)
+  for(const mutate of [(x)=>{x.length=1},(x)=>{x.slots[0]={present:true,value:null}},(x)=>{x.id=1}]){
+    const bad=clone(edge.checkpoint);mutate(bad.heap.objects[0])
+    assert.throws(()=>resumeSteppedPauseFunction(plan,bad,reply),/Outside/)
+  }
+  for(const bad of [source.replace('[null,cell]','[,cell]'),source.replace('a[0]+a[1]','a'),
+    source.replace('a[0]+a[1]','a.map(cell)'),source.replace('a[0]+a[1]','a[2]')])
+    assert.throws(()=>lowerPause(bad,options),/Outside/)
+})

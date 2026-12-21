@@ -83,6 +83,7 @@ export function lowerPause(source, { functionPort = false, sync = false, settled
   let heapField
   let heapLink
   let heapForwarded = false
+  let heapArrayLength = 0
   if (all.length === (functionPort ? 2 : 3)) {
     const decl = all[functionPort ? 0 : 1]
     need(ts.isVariableStatement(decl) && !decl.modifiers?.length &&
@@ -232,6 +233,18 @@ export function lowerPause(source, { functionPort = false, sync = false, settled
     return binding
   }
 
+  function heapArrayIndex(node) {
+    need(ts.isNumericLiteral(node) && /^[0-2]$/.test(node.getText()) && Number(node.text) < heapArrayLength)
+    return Number(node.text)
+  }
+  function heapArrayElement(n) {
+    if (!heapArrayLength || !ts.isElementAccessExpression(n)) return null
+    const binding = heapBinding(n.expression)
+    if (binding < 0) return null
+    need(!n.questionDotToken)
+    return [binding,heapArrayIndex(n.argumentExpression)]
+  }
+
   let computingHeapKey = false
   function computedHeap(n) {
     if (!ts.isElementAccessExpression(n)) return null
@@ -265,6 +278,8 @@ export function lowerPause(source, { functionPort = false, sync = false, settled
     } else if (n.kind === ts.SyntaxKind.TrueKeyword || n.kind === ts.SyntaxKind.FalseKeyword) {
       instructions.push(['push', n.kind === ts.SyntaxKind.TrueKeyword])
     } else if (ts.isDeleteExpression(n)) {
+      const slot = heapArrayElement(n.expression)
+      if (slot) {instructions.push(['heapArrayDelete',slot]); return}
       let ref = heapMember(n.expression)
       if (ref === null && ts.isElementAccessExpression(n.expression)) {
         ref = computedHeap(n.expression)
@@ -273,6 +288,11 @@ export function lowerPause(source, { functionPort = false, sync = false, settled
       }
       need(ref !== null)
       instructions.push(['heapDelete',ref])
+    } else if (heapArrayElement(n)) {
+      instructions.push(['heapArrayRead',heapArrayElement(n)])
+    } else if (heapArrayLength && ts.isPropertyAccessExpression(n) && heapBinding(n.expression) >= 0) {
+      need(!n.questionDotToken && n.name.text === 'length')
+      instructions.push(['heapArrayLength',heapBinding(n.expression)])
     } else if (computedHeap(n) !== null) {
       emitComputedTarget(instructions,computedHeap(n),n.argumentExpression,depth)
       instructions.push(['heapComputedRead'])
@@ -331,6 +351,11 @@ export function lowerPause(source, { functionPort = false, sync = false, settled
         instructions.push(['heapSame',[lhsObject,rhsObject]])
         return
       }
+      if (op === '=' && heapArrayElement(n.left)) {
+        emit(instructions,n.right,depth+1)
+        instructions.push(['heapArrayWrite',heapArrayElement(n.left)])
+        return
+      }
       if (op === '=' && computedHeap(n.left) !== null) {
         emitComputedTarget(instructions,computedHeap(n.left),n.left.argumentExpression,depth)
         emit(instructions,n.right,depth+1)
@@ -341,6 +366,10 @@ export function lowerPause(source, { functionPort = false, sync = false, settled
       if (op === '=' && heapMember(n.left) !== null) {
         emit(instructions,n.right,depth+1)
         instructions.push(['heapWrite',heapMember(n.left)])
+        return
+      }
+      if (op === 'in' && heapArrayLength && rhsObject !== null) {
+        instructions.push(['heapArrayHas',[rhsObject,heapArrayIndex(n.left)]])
         return
       }
       if (op === 'in' && rhsObject !== null) {
@@ -628,6 +657,22 @@ export function lowerPause(source, { functionPort = false, sync = false, settled
           code.push(['heapGraphAlloc',[heapField,heapLink]])
           continue
         }
+        if (first.initializer && ts.isArrayLiteralExpression(first.initializer)) {
+          for (const decl of [first,second]) need(ts.isIdentifier(decl.name) && /^[ab]$/.test(decl.name.text) &&
+            !decl.type && !decl.exclamationToken)
+          const entries=first.initializer.elements
+          need(first.name.text !== second.name.text && second.initializer && ts.isIdentifier(second.initializer) &&
+            second.initializer.text === first.name.text && entries.length >= 1 && entries.length <= 3)
+          for (const entry of entries) {
+            const start=code.length
+            emit(code,entry,0)
+            need(code.length === start+1 && ['push','pushNull','getCell'].includes(code[start][0]))
+          }
+          heapNames=[first.name.text,second.name.text]
+          heapArrayLength=entries.length
+          code.push(['heapArrayAlloc',heapArrayLength])
+          continue
+        }
         if (first.initializer && ts.isObjectLiteralExpression(first.initializer)) {
           for (const decl of [first, second]) need(ts.isIdentifier(decl.name) && /^[ab]$/.test(decl.name.text) &&
             !decl.type && !decl.exclamationToken)
@@ -668,6 +713,7 @@ export function lowerPause(source, { functionPort = false, sync = false, settled
     heapField = undefined
     heapLink = undefined
     heapForwarded = false
+    heapArrayLength = 0
     return code
   }
   const last = all.at(-1)
@@ -777,6 +823,10 @@ function validatePlan(plan, functionPort = false, settledAwait = false) {
       } else if (op === 'setCell') {
         need(row.length === 1 && (functionPort || plan.initial !== null) && depth >= 1)
         next(depth)
+      } else if (op.startsWith('heapArray')) {
+        need(functionPort && settledAwait && row.length === 2 &&
+          (op === 'heapArrayAlloc' ? depth >= arg : op === 'heapArrayWrite' ? depth >= 1 : true))
+        next(depth + (op === 'heapArrayAlloc' ? -arg : op === 'heapArrayWrite' ? 0 : 1))
       } else if (op.startsWith('heapComputed')) {
         need(functionPort && settledAwait && (op === 'heapComputedWrite' || op === 'heapComputedSelect' ? depth >= 1 : true))
         next(depth + (op === 'heapComputedSelect' ? -1 : op === 'heapComputedRead' ? 1 : 0))
