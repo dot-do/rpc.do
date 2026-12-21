@@ -23,6 +23,10 @@ export function compileNamespaceSourceMapping(sources, entry) {
         'Source site lost linked await owner')
       return { ...site, owner: module }
     }
+    if (kind === 'factory-create' || kind === 'factory-call') {
+      check(op?.[0] === 'eval-default-callable' && op[2]?.[0] === kind, 'Source site lost linked factory operation')
+      return { ...site, cell: op[1], ...(kind === 'factory-create' ? { parameter: op[2][1] } : { factory: op[2][1] }) }
+    }
     if (kind === 'callable-capture') {
       check(op?.[0] === 'eval-default-callable' && op[2]?.[0] === 'capture', 'Source site lost linked lexical capture')
       return { ...site, cell: op[1], capture: op[2][1] }

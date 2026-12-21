@@ -59,3 +59,13 @@ reads the captured cell at invocation, not at creation. The compiler manifest
 records the exact source declaration and linked capture; it confers no authority.
 This is a first closure slice across distinct module environments, not a factory,
 parameter, nested-scope, generic JS closure, or Function object claim.
+
+The `+parameter-factory` capability admits a local `const make = (x) =>
+() => x` and later `const` bindings initialized by direct calls with bounded
+integer literals. Each call instantiates a separate immutable parameter
+binding and a distinct callable identity; re-export aliases keep the same
+identity. A narrow strict-equality operand compares two resolved closure
+bindings without exporting callable objects. The body is lowered once per
+factory to the known parameter-read operation; the source manifest maps the
+factory declaration and each call to linked sites. This does not admit
+factory aliases, arbitrary arguments, mutation, recursion, or dynamic code.

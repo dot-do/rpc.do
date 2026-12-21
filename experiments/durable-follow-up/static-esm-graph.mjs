@@ -216,6 +216,10 @@ function value(node, namespaces = false, dynamic = false, namespaceExports = fal
   if (namespaceExports && (ts.isPropertyAccessExpression(node) || quoted && ts.isElementAccessExpression(node))) {
     return ['namespace-path', namespacePath(node, quoted)]
   }
+  if (boundedCall && ts.isBinaryExpression(node) && kind(node.operatorToken, 'EqualsEqualsEqualsToken') &&
+      ts.isIdentifier(node.left) && ts.isIdentifier(node.right)) {
+    return ['closure-identical', id(node.left), id(node.right)]
+  }
   if (namespaceExports && ts.isBinaryExpression(node) && kind(node.operatorToken, 'EqualsEqualsEqualsToken')) {
     return ['namespace-identical', namespacePath(node.left, quoted), namespacePath(node.right, quoted)]
   }
@@ -325,7 +329,7 @@ export function compileStaticGraph(sources, entry, { asyncDag = false, reexports
     const file = ts.createSourceFile(url, source, ts.ScriptTarget.ESNext, true, ts.ScriptKind.JS)
     check(!file.parseDiagnostics.length && file.statements.length <= 64)
     const imports = [], bindings = [], steps = [], exports = [], requests = [], namespaceImports = [], effectImports = []
-    const jsonAliases = new Set()
+    const jsonAliases = new Set(), factories = new Set()
     const coordinates = (stmt, statement) => ({ module: url, statement, start: stmt.getStart(file), end: stmt.end })
     if (namespaceGraph) for (const [statement, stmt] of file.statements.entries()) {
       if (!ts.isImportDeclaration(stmt) || !kind(stmt.moduleSpecifier, 'StringLiteral') || !jsonModuleId(stmt.moduleSpecifier.text)) continue
@@ -345,7 +349,8 @@ export function compileStaticGraph(sources, entry, { asyncDag = false, reexports
           const operand = op[0] === 'observe' ? op[1] : op[2]
           const kind = op[0] === 'pause' ? 'await' : operand?.[0] === 'json-count' ? 'json-read' :
             op[0] === 'write-default-callable' ? 'callable-write' :
-            op[0] === 'eval-default-callable' && Array.isArray(op[1]) ? 'callable-capture' :
+            op[0] === 'eval-default-callable' && Array.isArray(op[1]) ?
+              ({ capture: 'callable-capture', 'factory-create': 'factory-create', 'factory-call': 'factory-call' })[op[1][0]] :
             ['call-default', 'call-namespace-default'].includes(operand?.[0]) ? 'callable-call' : null
           if (kind) reportedSourceSites.push({ ...coordinates(stmt, statement), kind, instruction: steps.length })
         }
@@ -508,6 +513,27 @@ export function compileStaticGraph(sources, entry, { asyncDag = false, reexports
               ts.isStringLiteral(call.arguments[0]) && path(call.arguments[0].text), 'Expected entry-local literal bundle import')
             emit([dynamic === 'caught' || dynamic === 'branches' ? 'dynamic-import-catch' : 'dynamic-import', n, call.arguments[0].text])
           } else {
+            if (namespaceGraph && lexical === ts.NodeFlags.Const && ts.isArrowFunction(initializer)) {
+              const inner = initializer.body, parameter = initializer.parameters[0]
+              const plain = (arrow) => !arrow.modifiers?.length && !arrow.type && !arrow.typeParameters
+              check(plain(initializer) && !modifiers.length && initializer.parameters.length === 1 &&
+                !parameter.dotDotDotToken && !parameter.type && !parameter.questionToken && !parameter.initializer &&
+                !parameter.modifiers?.length && ts.isIdentifier(parameter.name) && ts.isArrowFunction(inner) &&
+                plain(inner) && inner.parameters.length === 0 && ts.isIdentifier(inner.body) &&
+                inner.body.text === parameter.name.text, 'Expected bounded lexical factory')
+              factories.add(n)
+              bindings.push([n, false, false])
+              emit(['eval-default-callable', ['factory-create', id(parameter.name)], n])
+              continue
+            }
+            if (namespaceGraph && lexical === ts.NodeFlags.Const && ts.isCallExpression(initializer) &&
+                ts.isIdentifier(initializer.expression) && factories.has(initializer.expression.text)) {
+              check(!initializer.questionDotToken && !initializer.typeArguments && initializer.arguments.length === 1 &&
+                ts.isNumericLiteral(initializer.arguments[0]), 'Expected bounded numeric factory argument')
+              bindings.push([n, false, modifiers.length !== 0])
+              emit(['eval-default-callable', ['factory-call', initializer.expression.text, value(initializer.arguments[0])[1]], n])
+              continue
+            }
             bindings.push([n, lexical === ts.NodeFlags.Let, modifiers.length !== 0])
             emit(['init', n, value(initializer, namespaces, dynamic, namespaceExports, quotedNamespaceExports, jsonAliases, namespaceGraph)])
           }
@@ -726,11 +752,15 @@ function link(plan) {
       const target = callableBinding(step), def = local.get(target)?.cell
       const named = step[0] === 'hoist-default-callable' && tuple(step, 3) && name(step[2])
       const capture = namespaceGraph && step[0] === 'eval-default-callable' && tuple(step[1], 2) && step[1][0] === 'capture' && name(step[1][1])
-      check((named || tuple(step, 2)) && (number(step[1]) || capture) && def && !def.callable &&
-        (named ? !def.exported && bounded(m.exports) && m.exports.some((item) =>
+      const factory = namespaceGraph && step[0] === 'eval-default-callable' && tuple(step, 3) && name(target) &&
+        (tuple(step[1], 2) && step[1][0] === 'factory-create' && name(step[1][1]) ||
+         tuple(step[1], 3) && step[1][0] === 'factory-call' && name(step[1][1]) && number(step[1][2]))
+      check((factory || (named || tuple(step, 2)) && (number(step[1]) || capture)) && def && !def.callable &&
+        (factory ? !def.mutable && (step[1][0] !== 'factory-create' || !def.exported) : named ? !def.exported && bounded(m.exports) && m.exports.some((item) =>
           tuple(item, 3) && item[0] === 'local' && item[1] === 'default' && item[2] === target) : def.exported && !def.mutable),
         'Invalid defining callable declaration')
       def.callable = step[0]
+      def.factory = factory ? step[1][0] : null
     }
   }
   check(graph.has(plan.entry), 'Missing entry')
@@ -892,13 +922,19 @@ function link(plan) {
     const scopedJson = jsonHost?.aliases(m.url) ?? []
     check(scopedJson.every((alias) => !local.has(alias) && !nsSources.has(alias)), 'JSON binding collides with source text')
     const checkValue = (v) => {
+      if (namespaceGraph && v?.[0] === 'closure-identical') {
+        check(tuple(v, 3) && (v.slice(1).every((key) => local.get(key)?.cell.factory === 'factory-call') ||
+          v.slice(1).every((key) => nsSources.has(key))),
+          'Expected two linked closures for identity comparison')
+        return
+      }
       if (namespaceGraph && ['call-default', 'call-namespace-default'].includes(v?.[0])) {
         check(tuple(v, 2), 'Invalid bounded callable operation')
         if (v[0] === 'call-namespace-default') {
-          check(Array.isArray(v[1]) && v[1].length >= 2 && resolvePath(v[1], owner).callable, 'Expected bounded callable through namespace')
+          check(Array.isArray(v[1]) && v[1].length >= 2 && resolvePath(v[1], owner).callable && resolvePath(v[1], owner).factory !== 'factory-create', 'Expected bounded callable through namespace')
         } else {
           const binding = local.get(v[1])
-          check(name(v[1]) && binding?.cell.callable && (!binding.own || binding.cell.callable === 'hoist-default-callable'),
+          check(name(v[1]) && binding?.cell.callable && (!binding.own || binding.cell.callable === 'hoist-default-callable' || binding.cell.factory === 'factory-call') && binding.cell.factory !== 'factory-create',
             'Expected a local declaration or imported default callable')
         }
         return
@@ -949,7 +985,9 @@ function link(plan) {
         const target = callableBinding(op)
         check(isDefaultCallableFormat(plan.format) && local.get(target)?.own &&
           local.get(target).cell.callable === op[0] && !init.has(target), 'Invalid default callable initialization')
-        if (Array.isArray(op[1])) {
+        if (op[1]?.[0] === 'factory-call') {
+          check(local.get(op[1][1])?.own && local.get(op[1][1]).cell.factory === 'factory-create' && init.has(op[1][1]), 'Expected previously initialized owned factory')
+        } else if (op[1]?.[0] === 'capture') {
           const captured = local.get(op[1][1])
           check(captured?.own && !captured.cell.mutable && !captured.cell.callable && captured.cell !== local.get(target).cell &&
             m.steps.some(([tag, name, operand]) => tag === 'init' && name === op[1][1] && operand?.[0] === 'number'),
@@ -1376,6 +1414,8 @@ export function describeLinkedModuleOverlap(plan, { syncOpen = false } = {}) {
         if (kind === 'namespace-keys') return [kind, x]
         if (kind === 'namespace-path' || kind === 'call-namespace-default') return [kind, [...x]]
         if (kind === 'namespace-identical') return [kind, [...x], [...member]]
+        if (kind === 'closure-identical') return nsSources.has(x) ?
+          ['namespace-identical', [x], [member]] : [kind, ids.get(local.get(x).cell), ids.get(local.get(member).cell)]
         if (kind === 'call-default') return [kind, ids.get(local.get(x).cell)]
         if (kind === 'import-meta-url' || kind === 'import-meta-same') return [kind]
         if (kind === 'number') return ['number', x]
@@ -1388,7 +1428,8 @@ export function describeLinkedModuleOverlap(plan, { syncOpen = false } = {}) {
         check(kind === 'namespace-get', 'No operand adapter')
         return ['cell', ids.get(ns.get(x).get(member))]
       }
-      if (tag === 'hoist-default-callable' || tag === 'eval-default-callable') return [tag, ids.get(local.get(b ?? 'default').cell), Array.isArray(a) ? ['capture', ids.get(local.get(a[1]).cell)] : a]
+      if (tag === 'hoist-default-callable' || tag === 'eval-default-callable') return [tag, ids.get(local.get(b ?? 'default').cell), a?.[0] === 'capture' ? ['capture', ids.get(local.get(a[1]).cell)] :
+        a?.[0] === 'factory-call' ? ['factory-call', ids.get(local.get(a[1]).cell), a[2]] : a]
       if (tag === 'write-default-callable') return [tag, ids.get(local.get(a).cell), b]
       if (tag === 'observe') return [tag, lowerValue(a)]
       if (tag === 'pause') return [tag, a]

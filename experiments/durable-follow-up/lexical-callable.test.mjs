@@ -27,3 +27,36 @@ test('same nullary body closes over two owned cells; a namespace route invokes t
   assert.throws(() => runLinkedModuleEnvelope(forged), /Invalid linked defining/)
   assert.throws(() => compileNamespaceSourceMapping({ ...sources, './a.mjs': sources['./a.mjs'].replace('const', 'let') }, entry), /immutable scalar capture/)
 })
+
+test('one lexical factory creates fresh parameter cells and re-export preserves callable identity', () => {
+  const files = new URL('./lexical-callable-fixtures/factory/', import.meta.url)
+  const sources = Object.fromEntries(['entry', 'maker', 'bridge'].map(name => ['./' + name + '.mjs',
+    readFileSync(new URL(name + '.mjs', files), 'utf8')]))
+  const entry = './entry.mjs'
+  const paired = compileNamespaceSourceMapping(sources, entry)
+  const { envelope } = paired
+  assert.match(requiredLinkedEnvelopeCapability(envelope), /\+parameter-factory$/)
+  const expected = JSON.parse(execFileSync('node', ['--max-old-space-size=32',
+    fileURLToPath(new URL('native.mjs', files))], { timeout: 2000, maxBuffer: 8192, env: { PATH: process.env.PATH } }))
+  assert.deepEqual(expected, { trace: [true, true, false, 7, 11, 7], answer: 7 })
+  const observed = runLinkedModuleEnvelope(envelope, { exportRead: { module: entry, export: 'answer', type: 'number', cell: entry + ':answer' } })
+  assert.deepEqual({ trace: observed.trace.map(([, value]) => value), answer: observed.output.value }, expected)
+  const sites = verifyNamespaceSourceMapping(sources, entry, paired).sites
+  assert.deepEqual(sites.filter(({ kind }) => kind === 'factory-call').map(({ factory }) => factory),
+    Array(3).fill('./maker.mjs:make'))
+  const forged = structuredClone(envelope)
+  const ops = forged.modules.find(({ url }) => url === './maker.mjs').steps
+  ;[ops[0], ops[1]] = [ops[1], ops[0]]
+  assert.throws(() => runLinkedModuleEnvelope(forged), /previously initialized owned linked factory/)
+})
+
+test('a defining module cannot invoke an uninitialized closure', () => {
+  const files = new URL('./lexical-callable-fixtures/tdz/', import.meta.url)
+  const sources = Object.fromEntries(['entry'].map(name => ['./' + name + '.mjs',
+    readFileSync(new URL(name + '.mjs', files), 'utf8')]))
+  const { envelope } = compileNamespaceSourceMapping(sources, './entry.mjs')
+  const expected = JSON.parse(execFileSync('node', ['--max-old-space-size=32',
+    fileURLToPath(new URL('native.mjs', files))], { timeout: 2000, maxBuffer: 8192, env: { PATH: process.env.PATH } }))
+  assert.deepEqual(expected, { trace: [], error: 'ReferenceError' })
+  assert.deepEqual(runLinkedModuleEnvelope(envelope), { status: expected.error, trace: expected.trace })
+})
