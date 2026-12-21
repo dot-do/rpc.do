@@ -32138,3 +32138,143 @@ test('optional SCC and active join certificates leave registered artifact author
     assert(results.every(outcome=>['certificate','checked','facts','model','transitions','steps'].every(k=>!Object.hasOwn(outcome,k))))
   }finally{globalThis.fetch=saved}
 })
+
+test('optional independent small-step relation rejects same-scalar histories without granting registry authority', async () => {
+  const pin='mixed-independent-step', ordinaryPin='abrupt-cut80-wire', intrinsicPin='intrinsic-cut81-wire'
+  const witness=await load(pin+'/small-step-witness.mjs')
+  const ordinary=await load(pin+'/ordinary-program-cut.mjs')
+  const intrinsic=await load(pin+'/intrinsic-tla-program-cut.mjs')
+  const priorOrdinary=await load(ordinaryPin+'/ordinary-program-cut.mjs')
+  const priorIntrinsic=await load(intrinsicPin+'/intrinsic-tla-program-cut.mjs')
+  const {inspectOrdinaryProgramCutAdapter}=await load(ordinaryPin+'/ordinary-program-cut-adapter.mjs')
+  const {inspectIntrinsicTlaProgramCutAdapter}=await load(intrinsicPin+'/intrinsic-tla-program-cut-adapter.mjs')
+  const {deriveInlineOrdinaryDiagnostic,deriveInlineAbruptDiagnostic}=await load(ordinaryPin+'/inline-graphdl-certificate.mjs')
+  const {readSource}=await load('inline-graphdl78-wire/contract.mjs')
+  const {compileStaticGraph}=await load(intrinsicPin+'/static-esm-graph.mjs')
+  const {lowerLinkedModuleEnvelope}=await load(intrinsicPin+'/linked-module-envelope.mjs')
+  const {execFileSync}=await import('node:child_process')
+  const yamlRoot=process.env.COEXISTENCE_YAML_ROOT??resolve(import.meta.dirname,'../../node_modules/.pnpm/yaml@2.8.2/node_modules/yaml')
+  assert.equal(JSON.parse(readFileSync(resolve(yamlRoot,'package.json'),'utf8')).version,'2.8.2')
+  const {parse}=await import(pathToFileURL(resolve(yamlRoot,'dist/index.js')))
+  const entry='./entry.mjs',owner='./await.mjs',latest=entry+':latest', choose=entry+':choose'
+  const records=[],foil=new Map()
+  const runOrd=(bytes,codec=priorOrdinary)=>inspectOrdinaryProgramCutAdapter(bytes,{readOrdinaryProgramCut:codec.readOrdinaryProgramCut})
+  const runIntrinsic=(bytes,codec=priorIntrinsic)=>inspectIntrinsicTlaProgramCutAdapter(bytes,{readIntrinsicTlaProgramCut:codec.readIntrinsicTlaProgramCut})
+  for(const [name,derive,format] of [
+    ['choose',deriveInlineOrdinaryDiagnostic,priorOrdinary.ordinaryProgramCutFormat],
+    ['abrupt-a',deriveInlineAbruptDiagnostic,priorOrdinary.abruptProgramCutFormat],
+    ['abrupt-b',deriveInlineAbruptDiagnostic,priorOrdinary.abruptProgramCutFormat],
+  ]){
+    const yaml=readFileSync(resolve(root,ordinaryPin,'inline-ordinary-fixtures',name+'.yaml'),'utf8')
+    const {envelope}=derive(yaml,{entry,functionName:'choose'},{parse,readSource})
+    const bytes=priorOrdinary.encodeOrdinaryProgramCut(envelope,format),baseline=runOrd(bytes)
+    assert.deepEqual(ordinary.encodeOrdinaryProgramCut(envelope,format),bytes)
+    assert.deepEqual(runOrd(bytes,ordinary),baseline)
+    assert.deepEqual(ordinary.inspectOrdinaryProgramCut(bytes),baseline)
+    const proof=witness.deriveSmallStepWitness(bytes,'ordinary')
+    assert.deepEqual(witness.verifySmallStepWitness(bytes,'ordinary',proof),{events:baseline.internal,outcome:baseline.outcome})
+    const record={name,format,bytes,proof,family:'ordinary',baseline,run:raw=>runOrd(raw).outcome}
+    if(name==='abrupt-b')foil.set('abrupt-a',record)
+    else records.push(record)
+  }
+  assert.deepEqual(foil.get('abrupt-a').baseline.outcome,records[1].baseline.outcome)
+  assert.notDeepEqual(foil.get('abrupt-a').baseline.internal,records[1].baseline.internal)
+  for(const mode of ['success','rejection']){
+    const fixture=resolve(root,intrinsicPin,'intrinsic-tla-program-fixtures')
+    const sources=Object.fromEntries([entry,'./core.mjs',owner,'./side.mjs'].map(id=>[id,readFileSync(resolve(fixture,mode,id),'utf8')]))
+    const envelope=lowerLinkedModuleEnvelope(compileStaticGraph(sources,entry,{asyncDag:'intrinsic-bind-scc',namespaces:true}))
+    const bytes=priorIntrinsic.encodeIntrinsicTlaProgramCut(envelope),baseline=runIntrinsic(bytes)
+    assert.deepEqual(intrinsic.encodeIntrinsicTlaProgramCut(envelope),bytes)
+    assert.deepEqual(runIntrinsic(bytes,intrinsic),baseline)
+    const ref=intrinsic.createIntrinsicTlaProgramReference(bytes),steps=[]
+    for(let next;(next=ref.step());)steps.push(next)
+    assert.deepEqual({steps,outcome:ref.result()},baseline)
+    const proof=witness.deriveSmallStepWitness(bytes,'intrinsic')
+    assert.deepEqual(witness.verifySmallStepWitness(bytes,'intrinsic',proof),{events:steps.flatMap(s=>s.events),outcome:baseline.outcome})
+    const native=JSON.parse(execFileSync('node',['--max-old-space-size=32',resolve(fixture,'native.mjs'),mode],
+      {timeout:2000,maxBuffer:8192,env:{PATH:process.env.PATH}}))
+    const {effects,...terminal}=baseline.outcome
+    assert.deepEqual({...terminal,seen:effects.map(effect=>effect[2])},native)
+    records.push({name:mode,format:intrinsic.readIntrinsicTlaProgramCut(bytes).format,bytes,proof,
+      family:'intrinsic',baseline,run:raw=>runIntrinsic(raw).outcome})
+  }
+
+  // Hand-author a valid derivation without calling the proposer.
+  const read=['local','pivot'],lit=['number',7],tree=['let','pivot',lit,read]
+  const manualBytes=ordinary.encodeOrdinaryProgramCut({format:'portable-linked-module-namespace-graph/2',entry,modules:[{
+    url:entry,requests:[],aliases:[],namespaces:[],cells:[[choose,false],[latest,false]],exports:[['latest',latest]],
+    steps:[['eval-default-callable',choose,['bounded-ordinary-expression',tree]],
+      ['observe',['call-recursive',choose,0]],['init',latest,['call-recursive',choose,3]]],
+  }]})
+  const manual=[], untouched={queue:[],cells:[]}
+  for(const [purpose,argument,tail,effects] of [
+    ['observe',0,[['invoke','publish',3]],[]],['publish',3,[],[['observe',7]]],
+  ]){
+    const pending=[...tail,['finish-call',purpose]],arg=['$argument',argument],local=['pivot',7],seven=['normal',7]
+    const rec=(rule,stack,frame,completion,terminal=null,effect=effects)=>
+      manual.push({rule,events:[],after:{...untouched,stack,frame,completion,terminal,effects:effect}})
+    rec('invoke',[...pending,['expr',tree,argument]],[],null)
+    rec('expr',[...pending,['bind-local','pivot',read],['expr',lit]],[arg],null)
+    rec('expr',[...pending,['bind-local','pivot',read]],[arg],seven)
+    rec('bind-local',[...pending,['expr',read]],[arg,local],seven)
+    rec('expr',pending,[arg,local],seven)
+    rec('finish-call',tail,[arg,local],seven,purpose==='publish'?{result:7}:null,[['observe',7]])
+  }
+  assert.deepEqual(witness.verifySmallStepWitness(manualBytes,'ordinary',manual),
+    {outcome:{result:7,effects:[['observe',7]]},events:[]})
+
+  const ran=[],seen=[],pack=(format,bytes)=>({format,bytes})
+  const registry=createRegisteredArtifacts(records.map(({name,format,bytes,run})=>({
+    owner:name,profile:format,artifact:pack(format,bytes),run(artifact){
+      assert.deepEqual(artifact.bytes,bytes);ran.push(name);return run(artifact.bytes)
+    },
+  })))
+  class Endpoint extends RpcTarget {
+    run(owner,format,bytes,...extra){
+      assert.equal(extra.length,0,'not a small-step wire command')
+      assert(bytes instanceof Uint8Array);seen.push([owner,bytes])
+      return registry.run(owner,format,pack(format,bytes))
+    }
+  }
+  const saved=globalThis.fetch,endpoint=new Endpoint();let requests=0
+  globalThis.fetch=(url,init)=>{requests++;return newHttpBatchRpcResponse(new Request(url,init),endpoint)}
+  try{
+    const rpc=RPC(http('https://fixture.invalid/local-small-step-and-registration'))
+    let submissions=0
+    const submit=(record,diagnostic=undefined)=>{
+      const bytes=diagnostic?.bytes??record.bytes
+      if(diagnostic)witness.verifySmallStepWitness(bytes,record.family,diagnostic.proof)
+      submissions++
+      return rpc.run(record.name,record.format,bytes)
+    }
+    const [pure,abrupt,success]=records
+    const editedManual=structuredClone(manual)
+    editedManual[2].after.frame.push(['pivot',7])
+    assert.deepEqual(editedManual.at(-1).after.terminal,manual.at(-1).after.terminal)
+    assert.throws(()=>submit(pure,{bytes:manualBytes,proof:editedManual}),/wrong premise, order/)
+    const editedAbrupt=structuredClone(abrupt.proof)
+    const pending=editedAbrupt.find(record=>record.after.completion?.[0]==='throw')
+    pending.after.completion[1]++
+    assert.deepEqual(editedAbrupt.at(-1).after.terminal,abrupt.proof.at(-1).after.terminal)
+    assert.throws(()=>submit(abrupt,{proof:editedAbrupt}),/wrong premise, order/)
+    const reordered=structuredClone(success.proof)
+    const i=reordered.findIndex(r=>r.rule==='resume'),j=reordered.findIndex(r=>r.rule==='settle')
+    ;[reordered[i],reordered[j]]=[reordered[j],reordered[i]]
+    assert.throws(()=>submit(success,{proof:reordered}),/wrong premise, order/)
+    assert.throws(()=>submit(success,{proof:success.proof.slice(0,-1)}),/incomplete derivation/)
+    assert.equal(submissions,0);assert.equal(requests,0);assert.deepEqual(seen,[])
+
+    const other=foil.get(abrupt.name)
+    const [results]=await Promise.all([
+      Promise.all(records.map((record,i)=>i%2===0?submit(record,{proof:record.proof}):submit(record))),
+      assert.rejects(async()=>submit(pure,{bytes:manualBytes,proof:manual}),/artifact differs from receiver registration/),
+      assert.rejects(async()=>submit(abrupt,{bytes:other.bytes,proof:other.proof}),/artifact differs from receiver registration/),
+      assert.rejects(async()=>rpc.run(abrupt.name,abrupt.format,abrupt.bytes,{witness:abrupt.proof}),/not a small-step wire command/),
+    ])
+    assert.equal(requests,1);assert.equal(submissions,records.length+2)
+    assert.deepEqual(copy(results),records.map(record=>record.baseline.outcome))
+    assert.deepEqual(ran,records.map(record=>record.name))
+    assert.deepEqual(seen,records.map(({name,bytes})=>[name,bytes]).concat([[pure.name,manualBytes],[abrupt.name,other.bytes]]))
+    assert(results.every(outcome=>['witness','steps','frame','queue','terminal'].every(k=>!Object.hasOwn(outcome,k))))
+  }finally{globalThis.fetch=saved}
+})

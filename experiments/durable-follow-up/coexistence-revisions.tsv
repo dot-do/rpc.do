@@ -7578,3 +7578,10 @@ cursor-rpc	6c3ec523cd631f55c4a701268f902d85c928fd18	experiments/durable-follow-u
 cursor-rpc	6c3ec523cd631f55c4a701268f902d85c928fd18	experiments/durable-follow-up/reference-scc.mjs	mixed-computed-active-certificate/reference-scc.mjs
 cursor-rpc	6c3ec523cd631f55c4a701268f902d85c928fd18	experiments/durable-follow-up/owned-promise-phases.mjs	mixed-computed-active-certificate/owned-promise-phases.mjs
 cursor-rpc	6c3ec523cd631f55c4a701268f902d85c928fd18	experiments/durable-follow-up/module-scalar.mjs	mixed-computed-active-certificate/module-scalar.mjs
+cursor-primitives	c8afdade9b1eea445a7125d5fa4f7551d5898caa	experiments/inline-program/ordinary-program-cut.mjs	mixed-independent-step/ordinary-program-cut.mjs
+cursor-primitives	c8afdade9b1eea445a7125d5fa4f7551d5898caa	experiments/inline-program/intrinsic-tla-program-cut.mjs	mixed-independent-step/intrinsic-tla-program-cut.mjs
+cursor-primitives	c8afdade9b1eea445a7125d5fa4f7551d5898caa	experiments/inline-program/closed-program-data.mjs	mixed-independent-step/closed-program-data.mjs
+cursor-primitives	c8afdade9b1eea445a7125d5fa4f7551d5898caa	experiments/inline-program/small-step-witness.mjs	mixed-independent-step/small-step-witness.mjs
+cursor-primitives	c8afdade9b1eea445a7125d5fa4f7551d5898caa	experiments/inline-program/small-step-checker.mjs	mixed-independent-step/small-step-checker.mjs
+cursor-rpc	0db08876e386defc82aa6f5543879dcfcb7023d6	experiments/durable-follow-up/ordinary-program-cut-adapter.test.mjs	mixed-independent-step/ordinary-program-cut-adapter.test.mjs
+cursor-rpc	0db08876e386defc82aa6f5543879dcfcb7023d6	experiments/durable-follow-up/intrinsic-tla-program-cut-adapter.test.mjs	mixed-independent-step/intrinsic-tla-program-cut-adapter.test.mjs
