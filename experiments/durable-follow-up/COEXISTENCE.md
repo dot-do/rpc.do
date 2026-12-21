@@ -1113,3 +1113,14 @@ write. Node corroborates the ordered observable trace and terminal scalar;
 the stepper reports the internal read ledger. A malformed inactive arm,
 a valid alternate dormant branch, mismatched readers, and caller-proposed
 branch/reply control all fail without running the registered action.
+
+### Frozen own accessor
+
+Exact `a97649f` runner with `30ecd95` TypeScript emission keeps the own
+setter operative even though the own data property stays at 4 and the
+accessor cannot be reconfigured. Two independent frozen receivers write
+12 and 7 into their separate captured scalar state using `this.p`. Strict
+Node matches the wire summaries, which contain no receiver, descriptor,
+or callback handles. Both earlier data integrity readers run in the same
+batch; alternate valid input, malformed artifact, wrong reader, and
+caller-proposed receiver/handler all refuse before observations.
