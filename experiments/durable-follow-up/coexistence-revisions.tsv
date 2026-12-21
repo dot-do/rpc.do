@@ -1216,3 +1216,6 @@ rpc	4d0537dada7288c83828493d2394595a91a2ef23	experiments/durable-follow-up/lexic
 rpc	39bbc640eb6f065c6aef61028bf8f161f669f95c	experiments/durable-follow-up/portable-accessor.mjs	own-keys-wire/portable-accessor.mjs
 rpc	e2ef61539fbe5275e22c6988ccf53b3b07599fcd	experiments/durable-follow-up/portable-ts.mjs	own-keys-wire/portable-ts.mjs
 rpc	e2ef61539fbe5275e22c6988ccf53b3b07599fcd	experiments/durable-follow-up/portable-esm.mjs	own-keys-wire/portable-esm.mjs
+rpc	0e5b06d6fed0813a49bb331d5d37c4570b10bacd	experiments/durable-follow-up/portable-accessor.mjs	same-value-wire/portable-accessor.mjs
+rpc	d8b59ae37aee7039fb25465d1a1e90c0336fd4cc	experiments/durable-follow-up/portable-ts.mjs	same-value-wire/portable-ts.mjs
+rpc	d8b59ae37aee7039fb25465d1a1e90c0336fd4cc	experiments/durable-follow-up/portable-esm.mjs	same-value-wire/portable-esm.mjs

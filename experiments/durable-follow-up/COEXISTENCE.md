@@ -1188,3 +1188,14 @@ and a separately registered Symbol.for comparison changes only the
 projected Boolean. A valid alternate index and a valid alternate registry
 key both fail receiver-side artifact matching. Descriptor readers remain
 available in the same batch, with no raw Symbol or object authority.
+
+### SameValue descriptor redefinition wire
+
+Pins `0e5b06d` / `d8b59ae` preserve the input tags for NaN, +0,
+and −0 until native-equivalent SameValue comparison in the receiver.
+The closed wire projection returns only Boolean outcomes: a compatible
+Object.defineProperty is accepted, an incompatible one catches a
+TypeError, and Reflect.defineProperty reports true for locking and
+false for reopening without throwing. These language outcomes
+are distinct from rejected artifact/profile boundaries. The earlier
+descriptor and own-key readers share the batch unmodified.

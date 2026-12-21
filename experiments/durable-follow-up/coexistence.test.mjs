@@ -8651,3 +8651,134 @@ test('registered own-key projection preserves index and insertion order without 
     assert.deepEqual(observed,['same','other'])
   }finally{globalThis.fetch=saved}
 })
+
+test('registered SameValue transition preserves signed zero and NaN without using raw wire numbers',async()=>{
+  const {lowerRedefinition:lower,runRedefinition:run}=await load('same-value-wire/portable-accessor.mjs')
+  const {emitTypeScriptModuleArtifact}=await load('same-value-wire/portable-ts.mjs')
+  const descriptor=await load('descriptor-wire/portable-accessor.mjs'),keys=await load('own-keys-wire/portable-accessor.mjs')
+    const typed = (first, next, writable) => `
+      import type { Result } from "./types.js";
+      export function run(): Result {
+        const o: object = {};
+        Object.defineProperty(o, "p", { value: ${first}, writable: ${writable}, configurable: false });
+        let threw: boolean = false;
+        try { Object.defineProperty(o, "p", { value: ${next} }); }
+        catch (error: unknown) { threw = error instanceof TypeError; }
+        const locked: boolean = Reflect.defineProperty(o, "p", { writable: false });
+        const unlocked: boolean = Reflect.defineProperty(o, "p", { writable: true });
+        const d = Object.getOwnPropertyDescriptor(o, "p")!;
+        return [threw, locked, unlocked, Object.is(d.value, NaN), Object.is(d.value, -0), d.writable];
+      }`
+    const emit = source => {
+      const { entry, javascript } = copy(emitTypeScriptModuleArtifact({
+        './state.ts': 'export {};', './types.ts': 'export type Result = (boolean | undefined)[];',
+        './entry.ts': source,
+      }).moduleArtifact)
+      assert.deepEqual(Object.keys(javascript), ['./entry.js'])
+      assert.match(javascript[entry], /Object\.is\(d\.value, -0\)/)
+      assert.doesNotMatch(javascript[entry], /import|Result|: boolean|: unknown|!/)
+      return javascript[entry]
+    }
+    const reference = (first, next, writable) => {
+      const o = {}
+      Object.defineProperty(o, 'p', { value: first, writable, configurable: false })
+      let threw = false
+      try { Object.defineProperty(o, 'p', { value: next }) }
+      catch (error) { threw = error instanceof TypeError }
+      const locked = Reflect.defineProperty(o, 'p', { writable: false })
+      const unlocked = Reflect.defineProperty(o, 'p', { writable: true })
+      const d = Object.getOwnPropertyDescriptor(o, 'p')
+      return [threw, locked, unlocked, Object.is(d.value, NaN), Object.is(d.value, -0), d.writable]
+    }
+    const typedKeys = key => `
+      import type { Result } from "./types.js";
+      export function run(): Result {
+        const a: symbol = Symbol("same"), b: symbol = Symbol("same"),
+          c: symbol = Symbol.for("same"), d: symbol = Symbol.for("${key}");
+        const o: object = {};
+        Object.defineProperty(o, "z", { value: 0, enumerable: true });
+        Object.defineProperty(o, a, { value: 0, enumerable: true });
+        Object.defineProperty(o, "10", { value: 0, enumerable: true });
+        Object.defineProperty(o, "01", { value: 0, enumerable: true });
+        Object.defineProperty(o, b, { value: 0, enumerable: true });
+        Object.defineProperty(o, "2", { value: 0, enumerable: false });
+        Object.defineProperty(o, c, { value: 0, enumerable: true });
+        Object.defineProperty(o, "4294967295", { value: 0, enumerable: true });
+        Object.defineProperty(o, "4294967294", { value: 0, enumerable: true });
+        return [Object.getOwnPropertyNames(o), Object.keys(o),
+          Reflect.ownKeys(o).map(k => k === a ? "a" : k === b ? "b" : k === c ? "c" : k), c === d];
+      }`
+    const emitKeys = source => {
+      const { entry, javascript } = copy(emitTypeScriptModuleArtifact({
+        './state.ts': 'export {};',
+        './types.ts': 'export type Result = [string[], string[], (string | symbol)[], boolean];',
+        './entry.ts': source,
+      }).moduleArtifact)
+      assert.deepEqual(Object.keys(javascript), ['./entry.js'])
+      assert.match(javascript[entry], /Reflect\.ownKeys\(o\)\.map/)
+      assert.doesNotMatch(javascript[entry], /import|Result|: symbol|: object/)
+      return javascript[entry]
+    }
+  const old=descriptor.lowerDescriptor(`export function run(){
+    const o = { get q() { observe('called'); return 0; } };
+    Object.defineProperty(o,'p',{value:4,writable:true,configurable:false,enumerable:true});
+    let write=false,drop=false;
+    try{o.p = 9;}catch(error){write=error instanceof TypeError;}
+    const d=Object.getOwnPropertyDescriptor(o,'p'),q=Object.getOwnPropertyDescriptor(o,'q');
+    const count=Object.keys(o).length;
+    try{delete o.p;}catch(error){drop=error instanceof TypeError;}
+    return [write,drop,count,d.value,d.writable,d.configurable,d.enumerable,typeof q.get,Object.hasOwn(o,'p')];
+  }`)
+
+
+  const ownKeys=keys.lowerOwnKeys(emitKeys(typedKeys('same')))
+  const inputs=[['NaN','NaN',false],['0','-0',false],['-0','0',false],['0','-0',true],['-0','-0',false]]
+  const cases=inputs.map(([initial,next,writable],i)=>({owner:'redefine-'+i,artifact:lower(emit(typed(initial,next,writable)))}))
+  const observed=[]
+  const registry=createRegisteredArtifacts([...cases.map(({owner,artifact})=>({owner,profile:artifact.format,artifact,run(a){
+    const result=run(a)
+    assert(result.every(value=>typeof value==='boolean'))
+    observed.push(owner)
+    return result
+  }})),{owner:'descriptor',profile:old.format,artifact:old,run:descriptor.runDescriptor},
+    {owner:'keys',profile:ownKeys.format,artifact:ownKeys,run:keys.runOwnKeys}])
+  let requests=0
+  class Endpoint extends RpcTarget{
+    read(owner,reader,artifact,...extra){
+      assert.equal(extra.length,0,'no caller descriptor or lock authority')
+      return registry.run(owner,reader,artifact)
+    }
+  }
+  const saved=globalThis.fetch,endpoint=new Endpoint()
+  globalThis.fetch=(url,init)=>{requests++;return newHttpBatchRpcResponse(new Request(url,init),endpoint)}
+  try{
+    const rpc=RPC(http('https://fixture.invalid/same-value-descriptor'))
+    const [a,b]=cases,profile=a.artifact.format
+    const malformed={...a.artifact,initial:'unsupported'}
+    assert.throws(()=>run(malformed),/Outside/)
+    assert.throws(()=>run({...a.artifact,initial:NaN}),/Outside/)
+    await assert.rejects(async()=>rpc.read(a.owner,profile,malformed),/artifact differs/)
+    await assert.rejects(async()=>rpc.read(a.owner,profile,b.artifact),/artifact differs/)
+    await assert.rejects(async()=>rpc.read(a.owner,old.format,old),/unregistered artifact owner or profile/)
+    await assert.rejects(async()=>rpc.read(a.owner,profile,a.artifact,{writable:true}),/no caller descriptor or lock authority/)
+    assert.deepEqual(observed,[])
+    const before=requests
+    const results=await Promise.all(cases.map(({owner,artifact})=>rpc.read(owner,profile,artifact))
+      .concat(rpc.read('descriptor',old.format,old),rpc.read('keys',ownKeys.format,ownKeys)))
+    assert.equal(requests-before,1)
+    assert.deepEqual(copy(results.pop())[0],['2','10','4294967294','z','01','4294967295'])
+    assert.deepEqual(copy(results.pop()),{result:[false,true,2,9,true,false,true,'function',true],trace:[]})
+    const {execFileSync}=await import('node:child_process')
+    const expected=JSON.parse(execFileSync('node',['--max-old-space-size=32','--input-type=module','-e',
+      'const ref='+reference.toString()+'; console.log(JSON.stringify('+JSON.stringify(inputs)+
+        '.map(([a,b,w])=>ref(Number(a),Number(b),w))))'],
+      {timeout:2000,maxBuffer:8192,encoding:'utf8',env:{PATH:process.env.PATH}}))
+    assert.deepEqual(copy(results),expected)
+    assert.deepEqual(copy(results),[
+      [false,true,false,true,false,false],[true,true,false,false,false,false],
+      [true,true,false,false,true,false],[false,true,false,false,true,false],
+      [false,true,false,false,true,false],
+    ])
+    assert.deepEqual(observed,cases.map(({owner})=>owner))
+  }finally{globalThis.fetch=saved}
+})
