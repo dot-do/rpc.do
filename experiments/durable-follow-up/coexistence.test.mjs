@@ -18211,3 +18211,71 @@ test('per-case labeled break and continue reach the owning loop over Cap’n Web
     assert.deepEqual(published,[...lanes.keys()])
   }finally{globalThis.fetch=fetch}
 })
+
+test('nested labeled continues reach their distinct owning loops over Cap’n Web',async()=>{
+  const {compileNamespaceSourceMapping:compile,verifyNamespaceSourceMapping:verify}=await load('nested-labels-wire/linked-source-manifest.mjs')
+  const reader=await load('nested-labels-wire/linked-module-envelope.mjs')
+  const entry='./entry.mjs',dir='nested-labels-wire/lexical-callable-fixtures/nested-labels'
+  const read=path=>Object.fromEntries([entry,'./side.mjs'].map(name=>[name,readFileSync(resolve(root,path,name),'utf8')]))
+  const source=read(dir),latest=compile(source,entry)
+  assert.match(verify(source,entry,latest).capability,/\+bounded-nested-labels\+/)
+  assert.throws(()=>compile({...source,[entry]:source[entry].replace('continue outer','continue absent')},entry),
+    /Invalid bounded loop continue target/)
+  const lanes=new Map([['label',latest]])
+  for(const [prefix,name] of [['for-targets-wire','for-label-targets'],['for-label-wire','for-label']]){
+    const {compileNamespaceSourceMapping:older}=await load(prefix+'/linked-source-manifest.mjs')
+    const input=read(prefix+'/lexical-callable-fixtures/'+name),previous=older(input,entry),current=compile(input,entry)
+    assert.equal(JSON.stringify(current.envelope),JSON.stringify(previous.envelope))
+    assert.equal(JSON.stringify(current.manifest),JSON.stringify(previous.manifest))
+    lanes.set(name,previous)
+  }
+  const options={exportRead:{module:entry,export:'latest',type:'number',cell:entry+':latest'}}
+  const forged=structuredClone(latest.envelope)
+  const [, , [,tree]]=forged.modules.find(({url})=>url===entry).steps.find(op=>op[1]===entry+':f')
+  tree[3][1][4][1][4][3][1][2][1]='nonexistent'
+  assert.throws(()=>reader.createLinkedModuleStepper(forged),/linked defining callable declaration/)
+  const published=[]
+  class Endpoint extends RpcTarget {
+    run(owner,capability,plan,...extra){
+      assert.equal(extra.length,0,'no caller control of labels or witness')
+      const lane=lanes.get(owner)
+      assert(lane&&reader.requiredLinkedEnvelopeCapability(lane.envelope)===capability,'wrong switch reader')
+      assert.deepEqual(plan,lane.envelope,'wrong registered switch artifact')
+      const machine=reader.createLinkedModuleStepper(lane.envelope,options),records=[]
+      for(let step;(step=machine.step());)records.push(step)
+      const result=machine.result()
+      if(owner==='label'){
+        const calls=records.flatMap(step=>step.signals.filter(signal=>signal.kind==='bounded-ordinary-call'))
+        assert.deepEqual(calls.map(call=>call.events.filter(([op])=>op==='for-iteration').map(event=>[event[2],event[3]])),
+          [[],[['i',0],['j',0],['j',1]],[['i',0],['j',0],['j',1],['i',1],['j',0]]])
+        assert.deepEqual(calls.flatMap(call=>call.events.filter(([op])=>op==='consume-loop-target')),
+          [['inner',0],['outer',0],['inner',0],['outer',0],['outer',1]].map(([owner,index])=>
+            ['consume-loop-target',entry+':f',owner,index,'continue']))
+        assert.deepEqual(reader.replayLinkedModulePrefix(lane.envelope,{format:reader.linkedReplayWitnessFormat,
+          envelope:lane.envelope,prefix:copy(records)},options).result,result)
+      }
+      published.push(owner)
+      return {trace:result.trace.map(([,v])=>v),latest:result.output.value}
+    }
+  }
+  const {execFileSync}=await import('node:child_process')
+  const native=JSON.parse(execFileSync('node',['--max-old-space-size=32',resolve(root,dir,'native.mjs'),'entry'],
+    {timeout:2000,maxBuffer:8192,env:{PATH:process.env.PATH}}))
+  assert.deepEqual(native,{trace:[9,0,1,8,13,1,8,15],latest:20})
+  const fetch=globalThis.fetch,endpoint=new Endpoint();let requests=0
+  globalThis.fetch=(url,init)=>{requests++;return newHttpBatchRpcResponse(new Request(url,init),endpoint)}
+  const client=RPC(http('https://fixture.invalid/nested-labels'))
+  try{
+    const jobs=[...lanes].map(([owner,lane])=>client.run(owner,lane.manifest.capability,lane.envelope))
+    const rejected=[
+      assert.rejects(async()=>client.run('label',latest.manifest.capability,latest.envelope,
+        {format:reader.linkedReplayWitnessFormat,envelope:latest.envelope,prefix:[]}),/no caller control of labels or witness/),
+      assert.rejects(async()=>client.run('label',latest.manifest.capability,forged),/wrong registered switch artifact/),
+      assert.rejects(async()=>client.run('for-label',latest.manifest.capability,latest.envelope),/wrong switch reader/)]
+    const [results]=await Promise.all([Promise.all(jobs),Promise.all(rejected)])
+    assert.equal(requests,1)
+    assert.deepEqual(results[0],native)
+    assert.deepEqual(results.slice(1).map(result=>result.latest),[53,51])
+    assert.deepEqual(published,[...lanes.keys()])
+  }finally{globalThis.fetch=fetch}
+})

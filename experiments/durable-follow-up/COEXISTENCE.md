@@ -2234,3 +2234,7 @@ The exact `f7e7386e5244697234d5be29884ecd56795288d0` reader consumes the nested 
 ### Per-case loop targets
 
 The exact `3fa5601062742f0af82bfceebd07f90a0aba4255` reader gives each authored switch arm its own lexical transfer. An owner break exits without its increment; a later owner continue follows its increment and next test. Native result and trace, plus replay of internal completions, agree. The original counted-loop continue and block-label break keep their exact plans/manifests and coexist in the same wire batch. A retargeted later arm and wrong reader are refused before publication.
+
+### Nested lexical loop owners
+
+The exact `49b2ad6b6dba66e4a6ab9e1402f1ef282ef7705d` reader sends inner and outer continues from a single switch to distinct lexical owners. Native traces and the result match over Cap’n Web. The internal sequence and replay distinguish restarting the inner loop from unwinding to the outer update. A witness does not authorize a wire action; caller-supplied witness, forged target, and mismatched reader are refused. Earlier single-owner artifacts/manifests remain byte-identical in the batch.
