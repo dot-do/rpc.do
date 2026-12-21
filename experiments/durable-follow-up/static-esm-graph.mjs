@@ -3,6 +3,7 @@ import { bindingProjectionMode, settledAggregateOpcode, pendingAggregateSpec, pe
 import { isScalarReaction, isTwoStageScalarChain, isBoundedScalarChain, isAdoptingScalarChain, isScalarFinalizer, isTwoSettledScalarInputs, maxIntrinsicReactionStages } from './promise-reaction.mjs'
 
 export const namespaceExportsGraphFormat = 'portable-esm-namespace-export/1'
+export const dynamicJoinGraphFormat = 'portable-esm-bundle-joined-import/1'
 export const dynamicCatchGraphFormat = 'portable-esm-bundle-caught-import/1'
 export const dynamicGraphFormat = 'portable-esm-bundle-dynamic-import/1'
 export const explicitRequestsGraphFormat = 'portable-esm-static-source-requests/1'
@@ -188,7 +189,7 @@ function value(node, namespaces = false, dynamic = false, namespaceExports = fal
 export function compileStaticGraph(sources, entry, { asyncDag = false, reexports = false, namespaces = false, sourceRequests = false, dynamic = false, namespaceExports = false } = {}) {
   check(typeof namespaceExports === 'boolean' && (!namespaceExports || (!dynamic && !asyncDag)), 'Unknown namespace exports profile')
   if (namespaceExports) sourceRequests = true
-  check((typeof dynamic === 'boolean' || dynamic === 'queued' || dynamic === 'caught') && (!dynamic || !asyncDag), 'Invalid dynamic profile')
+  check((typeof dynamic === 'boolean' || dynamic === 'queued' || dynamic === 'caught' || dynamic === 'joined') && (!dynamic || !asyncDag), 'Invalid dynamic profile')
   if (dynamic) sourceRequests = true
   check(typeof sourceRequests === 'boolean' && (!sourceRequests || !asyncDag), 'Explicit source requests require synchronous profile')
   if (sourceRequests) namespaces = true
@@ -265,6 +266,37 @@ export function compileStaticGraph(sources, entry, { asyncDag = false, reexports
         check(modifiers.length === 0 || (modifiers.length === 1 && kind(modifiers[0], 'ExportKeyword')))
         for (const item of d.declarations) {
           check(!item.type && !item.exclamationToken && item.initializer)
+          if (dynamic === 'joined' && ts.isArrayBindingPattern(item.name)) {
+            const awaited = item.initializer
+            const call = ts.isAwaitExpression(awaited) && awaited.expression
+            check(url === entry && lexical === ts.NodeFlags.Const && !modifiers.length && item.name.elements.length === 2 &&
+              item.name.elements.every((part) => ts.isBindingElement(part) && !part.dotDotDotToken && !part.initializer && !part.propertyName) &&
+              call && ts.isCallExpression(call) && !call.questionDotToken && !call.typeArguments &&
+              ts.isPropertyAccessExpression(call.expression) && !call.expression.questionDotToken &&
+              ts.isIdentifier(call.expression.expression) && call.expression.expression.text === 'Promise' &&
+              call.expression.name.text === 'all' && call.arguments.length === 1 &&
+              ts.isArrayLiteralExpression(call.arguments[0]) && call.arguments[0].elements.length === 2,
+            'Expected two joined import bindings')
+            const aliases = item.name.elements.map((part) => id(part.name))
+            const targets = call.arguments[0].elements.map((caught) => {
+              const fn = ts.isCallExpression(caught) && caught.expression
+              const cb = fn && caught.arguments[0]
+              check(fn && ts.isPropertyAccessExpression(fn) && !fn.questionDotToken && !caught.questionDotToken && !caught.typeArguments &&
+                fn.name.text === 'catch' && caught.arguments.length === 1 && ts.isArrowFunction(cb) &&
+                !cb.modifiers?.length && !cb.typeParameters && !cb.type && cb.parameters.length === 1 &&
+                ts.isIdentifier(cb.parameters[0].name) && !cb.parameters[0].initializer && !cb.parameters[0].type &&
+                !cb.parameters[0].dotDotDotToken && !cb.parameters[0].questionToken &&
+                ts.isIdentifier(cb.body) && cb.body.text === cb.parameters[0].name.text, 'Expected identity-only joined import catch')
+              const literal = fn.expression
+              check(ts.isCallExpression(literal) && !literal.questionDotToken && !literal.typeArguments &&
+                kind(literal.expression, 'ImportKeyword') && literal.arguments.length === 1 &&
+                ts.isStringLiteral(literal.arguments[0]) && path(literal.arguments[0].text), 'Expected literal joined bundle import')
+              return literal.arguments[0].text
+            })
+            check(targets[0] === targets[1], 'Joined imports require the same bundle target')
+            steps.push(['dynamic-import-join', aliases, targets[0]])
+            continue
+          }
           const n = id(item.name)
           const initializer = item.initializer
           const callee = initializer.expression
@@ -289,7 +321,7 @@ export function compileStaticGraph(sources, entry, { asyncDag = false, reexports
             bindings.push([n, true, true])
             steps.push(!['intrinsic-bind-scc', 'intrinsic-bind-null-scc'].includes(asyncDag) ? ['promise-bind-chain-await', 'init', n, ...boundIntrinsicChain(initializer.expression, asyncDag === 'intrinsic-bind-adoption-scc')] :
               ['promise-bind-await', 'init', n, ...boundIntrinsic(initializer.expression, asyncDag === 'intrinsic-bind-null-scc')])
-          } else if (dynamic && ts.isAwaitExpression(initializer)) {
+          } else if (dynamic && dynamic !== 'joined' && ts.isAwaitExpression(initializer)) {
             let call = initializer.expression
             if (dynamic === 'caught') {
               const catcher = call.expression, callback = call.arguments?.[0]
@@ -316,7 +348,7 @@ export function compileStaticGraph(sources, entry, { asyncDag = false, reexports
       } else {
         check(ts.isExpressionStatement(stmt))
         const e = stmt.expression
-        if ((asyncDag || dynamic === 'queued' || dynamic === 'caught') && ts.isAwaitExpression(e)) {
+        if ((asyncDag || dynamic === 'queued' || dynamic === 'caught' || dynamic === 'joined') && ts.isAwaitExpression(e)) {
           let call = e.expression
           if (asyncDag === 'fixture-pending-groups-scc' || asyncDag === 'fixture-pending-overlap-rejection-scc') {
             steps.push(['pending-group-await', id(call)])
@@ -447,7 +479,7 @@ export function compileStaticGraph(sources, entry, { asyncDag = false, reexports
     }
     return { url, imports, bindings, steps, ...(reexports ? { exports, requests } : {}), ...(namespaces ? { namespaceImports } : {}), ...(sourceRequests ? { effectImports } : {}) }
   })
-  const format = namespaceExports ? namespaceExportsGraphFormat : dynamic === 'caught' ? dynamicCatchGraphFormat : dynamic ? dynamicGraphFormat : sourceRequests ? explicitRequestsGraphFormat : namespaces
+  const format = namespaceExports ? namespaceExportsGraphFormat : dynamic === 'joined' ? dynamicJoinGraphFormat : dynamic === 'caught' ? dynamicCatchGraphFormat : dynamic ? dynamicGraphFormat : sourceRequests ? explicitRequestsGraphFormat : namespaces
     ? (asyncDag === 'fixture-pending-overlap-rejection-scc' ? pendingOverlapRejectionGraphFormat : asyncDag === 'fixture-pending-groups-scc' ? pendingGroupsGraphFormat : asyncDag === 'fixture-pending-sequence-scc' ? pendingSequenceGraphFormat : asyncDag === 'fixture-pending-bounded-scc' ? pendingBoundedGraphFormat : asyncDag === 'fixture-pending-all-settled-scc' ? pendingAllSettledGraphFormat : asyncDag === 'fixture-pending-all-scc' ? pendingAllGraphFormat : asyncDag === 'fixture-pending-any-scc' ? pendingAnyGraphFormat : asyncDag === 'fixture-pending-race-scc' ? pendingRaceGraphFormat : asyncDag === 'intrinsic-any-scc' ? intrinsicAnyGraphFormat : asyncDag === 'intrinsic-all-settled-scc' ? intrinsicAllSettledGraphFormat : asyncDag === 'intrinsic-race-scc' ? intrinsicRaceGraphFormat : asyncDag === 'intrinsic-all-scc' ? intrinsicAllGraphFormat : asyncDag === 'intrinsic-finally-scc' ? intrinsicFinallyGraphFormat : asyncDag === 'intrinsic-adoption-outcome-scc' ? adoptingOutcomeGraphFormat : asyncDag === 'intrinsic-adoption-scc' ? adoptingChainGraphFormat : asyncDag === 'intrinsic-bounded-chain-scc' ? boundedChainGraphFormat : asyncDag === 'intrinsic-chain-scc' ? intrinsicChainGraphFormat : asyncDag === 'intrinsic-branch-scc' ? intrinsicBranchGraphFormat : asyncDag === 'intrinsic-then-scc' ? intrinsicThenGraphFormat : asyncDag === 'intrinsic-bind-status-scc' ? intrinsicBindStatusGraphFormat : asyncDag === 'intrinsic-bind-projection-scc' ? intrinsicBindProjectionGraphFormat : asyncDag === 'intrinsic-bind-adoption-scc' ? intrinsicBindAdoptionGraphFormat : asyncDag === 'intrinsic-bind-chain-scc' ? intrinsicBindChainGraphFormat : asyncDag === 'intrinsic-bind-null-scc' ? intrinsicBindNullGraphFormat : asyncDag === 'intrinsic-bind-scc' ? intrinsicBindGraphFormat : asyncDag === 'intrinsic-promise-scc' ? intrinsicPromiseGraphFormat : asyncDag === 'async-open-dependent-scc' ? asyncOpenDependentSccGraphFormat : asyncDag === 'async-open-dag-scc' ? asyncOpenDagSccGraphFormat : asyncDag === 'async-open-sibling-scc' ? asyncOpenSiblingSccGraphFormat : asyncDag === 'async-open-two-scc' ? asyncOpenTwoSccGraphFormat : asyncDag === 'async-open-scc' ? asyncOpenSccGraphFormat : asyncDag === 'closed-scc' ? structuralSccGraphFormat : asyncDag === 'figure-eight-cycle' ? figureEightGraphFormat : asyncDag === 'two-chord-cycle' ? twoChordGraphFormat : asyncDag === 'parallel-chord-cycle' ? parallelChordGraphFormat : asyncDag === 'chord-cycle' ? chordGraphFormat : asyncDag === 'ring-cycle' ? ringCycleGraphFormat : asyncDag === 'paired-cycle' ? pairedCycleGraphFormat : asyncDag ? asyncNamespaceGraphFormat : namespaceGraphFormat)
     : reexports ? reexportGraphFormat
       : asyncDag === 'queued' ? queuedGraphFormat
@@ -461,7 +493,7 @@ const tuple = (a, len) => Array.isArray(a) && a.length === len
 const bounded = (a) => Array.isArray(a) && a.length <= 128
 function link(plan) {
   const namespaceExports = plan?.format === namespaceExportsGraphFormat
-  const dynamic = plan?.format === dynamicGraphFormat || plan?.format === dynamicCatchGraphFormat
+  const dynamic = plan?.format === dynamicGraphFormat || plan?.format === dynamicCatchGraphFormat || plan?.format === dynamicJoinGraphFormat
   const sourceRequests = namespaceExports || dynamic || plan?.format === explicitRequestsGraphFormat
   const paired = plan?.format === pairedCycleGraphFormat
   const ring = plan?.format === ringCycleGraphFormat
@@ -635,6 +667,15 @@ function link(plan) {
     for (const [n, [dep, from]] of aliases) local.set(n, { cell: resolveRequired(dep, from), own: false })
     for (const [alias, url] of nsSources) ns.set(alias, namespaceBindings(url))
     for (const op of m.steps) {
+      if (op?.[0] === 'dynamic-import-join') {
+        check(plan.format === dynamicJoinGraphFormat && m.url === plan.entry && tuple(op, 3) &&
+          tuple(op[1], 2) && new Set(op[1]).size === 2 && op[1].every((n) => name(n) && !reserved(n) &&
+            !local.has(n) && !ns.has(n) && !dynamicAliases.has(n)) &&
+          path(op[2]) && op[2] !== plan.entry && graph.has(op[2]) && dependencies(graph.get(op[2]).m).length === 0 &&
+          ++dynamicCount === 1, 'Invalid joined bundle import')
+        for (const alias of op[1]) dynamicAliases.set(alias, undefined)
+        continue
+      }
       if (op?.[0] !== 'dynamic-import' && op?.[0] !== 'dynamic-import-catch') continue
       check(dynamic && (op[0] === 'dynamic-import-catch') === (plan.format === dynamicCatchGraphFormat) && m.url === plan.entry && tuple(op, 3) && name(op[1]) && !reserved(op[1]) && path(op[2]) &&
         op[2] !== plan.entry && (op[0] !== 'dynamic-import-catch' || graph.has(op[2]) && dependencies(graph.get(op[2]).m).length === 0) && ++dynamicCount <= 8 && !local.has(op[1]) && !ns.has(op[1]) && !dynamicAliases.has(op[1]),
@@ -654,7 +695,7 @@ function link(plan) {
       if (namespaces && tuple(v, 3) && (v[0] === 'namespace-get' || v[0] === 'namespace-has')) {
         check(name(v[1]) && exportedName(v[2]) && (ns.has(v[1]) || dynamicAliases.has(v[1])), 'Invalid namespace operand')
         if (dynamicAliases.has(v[1])) {
-          check(plan.format !== dynamicCatchGraphFormat, 'Caught imports only support identity observation')
+          check(plan.format !== dynamicCatchGraphFormat && plan.format !== dynamicJoinGraphFormat, 'Caught imports only support identity observation')
           return
         }
         check(v[0] !== 'namespace-get' || (ns.get(v[1]).has(v[2]) && !ns.get(v[1]).get(v[2]).namespace), 'Absent namespace member or nonportable object')
@@ -673,7 +714,7 @@ function link(plan) {
       !graph.get(m.url).ns.has(label) && !reserved(label)), 'Pending group label conflicts with a module binding')
     for (const op of m.steps) {
       check(Array.isArray(op) && op.length > 0, 'Invalid instruction')
-      if (op[0] === 'dynamic-import' || op[0] === 'dynamic-import-catch') continue // Entire instruction validated above.
+      if (op[0] === 'dynamic-import' || op[0] === 'dynamic-import-catch' || op[0] === 'dynamic-import-join') continue // Entire instruction validated above.
       if (op[0] === 'pending-group-open' || op[0] === 'pending-group-await') {
         check((plan.format === pendingGroupsGraphFormat || plan.format === pendingOverlapRejectionGraphFormat) && (op[0] === 'pending-group-open' || ++pauses <= 2),
           'Invalid pending group instruction')
@@ -1010,7 +1051,7 @@ export function runDynamicGraph(plan) {
 // exposing the mutable cells themselves. Only overlapping queued profiles
 // are admitted; non-overlapping profiles cannot silently change semantics.
 export function describeLinkedModuleOverlap(plan, { syncOpen = false } = {}) {
-  check((syncOpen && plan?.format === namespaceGraphFormat) || !syncOpen && (plan?.format === asyncNamespaceGraphFormat || plan?.format === queuedGraphFormat || plan?.format === dynamicGraphFormat || plan?.format === dynamicCatchGraphFormat || plan?.format === pairedCycleGraphFormat || plan?.format === ringCycleGraphFormat || plan?.format === chordGraphFormat || plan?.format === parallelChordGraphFormat || plan?.format === twoChordGraphFormat || plan?.format === figureEightGraphFormat || plan?.format === structuralSccGraphFormat || plan?.format === asyncOpenSccGraphFormat || plan?.format === asyncOpenTwoSccGraphFormat || plan?.format === asyncOpenSiblingSccGraphFormat || plan?.format === asyncOpenDagSccGraphFormat || plan?.format === asyncOpenDependentSccGraphFormat || plan?.format === intrinsicPromiseGraphFormat || plan?.format === intrinsicBindNullGraphFormat || plan?.format === intrinsicBindGraphFormat || plan?.format === intrinsicBindChainGraphFormat || plan?.format === intrinsicBindAdoptionGraphFormat || plan?.format === intrinsicBindStatusGraphFormat || plan?.format === intrinsicBindProjectionGraphFormat || plan?.format === intrinsicThenGraphFormat || plan?.format === intrinsicBranchGraphFormat || plan?.format === intrinsicChainGraphFormat || plan?.format === boundedChainGraphFormat || plan?.format === adoptingChainGraphFormat || plan?.format === adoptingOutcomeGraphFormat || plan?.format === intrinsicFinallyGraphFormat || plan?.format === intrinsicAllGraphFormat || plan?.format === intrinsicRaceGraphFormat || plan?.format === intrinsicAllSettledGraphFormat || plan?.format === intrinsicAnyGraphFormat || plan?.format === pendingRaceGraphFormat || plan?.format === pendingAnyGraphFormat || plan?.format === pendingAllGraphFormat || plan?.format === pendingAllSettledGraphFormat || plan?.format === pendingBoundedGraphFormat || plan?.format === pendingSequenceGraphFormat || plan?.format === pendingGroupsGraphFormat || plan?.format === pendingOverlapRejectionGraphFormat), 'No linked successor adapter for this source profile')
+  check((syncOpen && plan?.format === namespaceGraphFormat) || !syncOpen && (plan?.format === asyncNamespaceGraphFormat || plan?.format === queuedGraphFormat || plan?.format === dynamicGraphFormat || plan?.format === dynamicCatchGraphFormat || plan?.format === dynamicJoinGraphFormat || plan?.format === pairedCycleGraphFormat || plan?.format === ringCycleGraphFormat || plan?.format === chordGraphFormat || plan?.format === parallelChordGraphFormat || plan?.format === twoChordGraphFormat || plan?.format === figureEightGraphFormat || plan?.format === structuralSccGraphFormat || plan?.format === asyncOpenSccGraphFormat || plan?.format === asyncOpenTwoSccGraphFormat || plan?.format === asyncOpenSiblingSccGraphFormat || plan?.format === asyncOpenDagSccGraphFormat || plan?.format === asyncOpenDependentSccGraphFormat || plan?.format === intrinsicPromiseGraphFormat || plan?.format === intrinsicBindNullGraphFormat || plan?.format === intrinsicBindGraphFormat || plan?.format === intrinsicBindChainGraphFormat || plan?.format === intrinsicBindAdoptionGraphFormat || plan?.format === intrinsicBindStatusGraphFormat || plan?.format === intrinsicBindProjectionGraphFormat || plan?.format === intrinsicThenGraphFormat || plan?.format === intrinsicBranchGraphFormat || plan?.format === intrinsicChainGraphFormat || plan?.format === boundedChainGraphFormat || plan?.format === adoptingChainGraphFormat || plan?.format === adoptingOutcomeGraphFormat || plan?.format === intrinsicFinallyGraphFormat || plan?.format === intrinsicAllGraphFormat || plan?.format === intrinsicRaceGraphFormat || plan?.format === intrinsicAllSettledGraphFormat || plan?.format === intrinsicAnyGraphFormat || plan?.format === pendingRaceGraphFormat || plan?.format === pendingAnyGraphFormat || plan?.format === pendingAllGraphFormat || plan?.format === pendingAllSettledGraphFormat || plan?.format === pendingBoundedGraphFormat || plan?.format === pendingSequenceGraphFormat || plan?.format === pendingGroupsGraphFormat || plan?.format === pendingOverlapRejectionGraphFormat), 'No linked successor adapter for this source profile')
   const { graph, namespaceBindings } = link(plan)
   const ids = new Map()
   for (const [url, { local }] of graph) {
@@ -1051,6 +1092,7 @@ export function describeLinkedModuleOverlap(plan, { syncOpen = false } = {}) {
       if (tag === 'promise-finally-await') return [tag, a, b, d]
       if (tag === 'promise-chain-await') return [tag, a, b, d]
       if (tag === 'promise-branch-await') return [tag, a, b, d, e]
+      if (tag === 'dynamic-import-join') return ['deferred-import-join', a, b]
       if (tag === 'dynamic-import' || tag === 'dynamic-import-catch') return [tag === 'dynamic-import' ? 'deferred-import' : 'deferred-import-catch', a, b]
       return [tag, ids.get(local.get(a).cell), lowerValue(b)]
     }),
