@@ -1181,3 +1181,17 @@ rpc	a4b0da64ad73e3b41123e2342290ef3ed1a80ef1	experiments/durable-follow-up/lexic
 rpc	a4b0da64ad73e3b41123e2342290ef3ed1a80ef1	experiments/durable-follow-up/lexical-callable-fixtures/local/left.mjs	scoped-local-wire/lexical-callable-fixtures/local/left.mjs
 rpc	a4b0da64ad73e3b41123e2342290ef3ed1a80ef1	experiments/durable-follow-up/lexical-callable-fixtures/local/native.mjs	scoped-local-wire/lexical-callable-fixtures/local/native.mjs
 rpc	a4b0da64ad73e3b41123e2342290ef3ed1a80ef1	experiments/durable-follow-up/lexical-callable-fixtures/local/right.mjs	scoped-local-wire/lexical-callable-fixtures/local/right.mjs
+rpc	c7bab2964043da331df3184afc32d9fdf10ba455	experiments/durable-follow-up/import-meta.mjs	retained-local-wire/import-meta.mjs
+rpc	c7bab2964043da331df3184afc32d9fdf10ba455	experiments/durable-follow-up/json-import.mjs	retained-local-wire/json-import.mjs
+rpc	c7bab2964043da331df3184afc32d9fdf10ba455	experiments/durable-follow-up/static-esm-graph.mjs	retained-local-wire/static-esm-graph.mjs
+rpc	c7bab2964043da331df3184afc32d9fdf10ba455	experiments/durable-follow-up/linked-module-envelope.mjs	retained-local-wire/linked-module-envelope.mjs
+rpc	c7bab2964043da331df3184afc32d9fdf10ba455	experiments/durable-follow-up/linked-source-manifest.mjs	retained-local-wire/linked-source-manifest.mjs
+rpc	c7bab2964043da331df3184afc32d9fdf10ba455	experiments/durable-follow-up/module-scalar.mjs	retained-local-wire/module-scalar.mjs
+rpc	c7bab2964043da331df3184afc32d9fdf10ba455	experiments/durable-follow-up/promise-reaction.mjs	retained-local-wire/promise-reaction.mjs
+rpc	c7bab2964043da331df3184afc32d9fdf10ba455	experiments/durable-follow-up/settled-aggregate.mjs	retained-local-wire/settled-aggregate.mjs
+rpc	c7bab2964043da331df3184afc32d9fdf10ba455	experiments/durable-follow-up/reference-scc.mjs	retained-local-wire/reference-scc.mjs
+rpc	c7bab2964043da331df3184afc32d9fdf10ba455	experiments/durable-follow-up/closure-transition.mjs	retained-local-wire/closure-transition.mjs
+rpc	c7bab2964043da331df3184afc32d9fdf10ba455	experiments/durable-follow-up/lexical-callable-fixtures/retained/entry.mjs	retained-local-wire/lexical-callable-fixtures/retained/entry.mjs
+rpc	c7bab2964043da331df3184afc32d9fdf10ba455	experiments/durable-follow-up/lexical-callable-fixtures/retained/left.mjs	retained-local-wire/lexical-callable-fixtures/retained/left.mjs
+rpc	c7bab2964043da331df3184afc32d9fdf10ba455	experiments/durable-follow-up/lexical-callable-fixtures/retained/native.mjs	retained-local-wire/lexical-callable-fixtures/retained/native.mjs
+rpc	c7bab2964043da331df3184afc32d9fdf10ba455	experiments/durable-follow-up/lexical-callable-fixtures/retained/right.mjs	retained-local-wire/lexical-callable-fixtures/retained/right.mjs

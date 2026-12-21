@@ -1135,3 +1135,15 @@ cell activity. The prior grouped and conditional readers still run in
 the mixed batch. A shape-valid edit to a dormant branch has the same
 tested direct result but is not an authorized substitute. Caller local
 state and crossed readers reject before publication.
+
+### Owned pre-await local retention
+
+Pinned `c7bab296` retains two distinct scoped locals in server-owned
+closure activations across fixture delivery. Neither delivery writes a
+capture; only the chosen body continuation writes it, without a second
+initializer. The rejected invocation drops its own frames without an
+export. Its independently fulfilled sibling still writes. Native strict
+Node confirms the visible success and rejection traces; the wire
+projects only numeric snapshots and owned cursors, never resumable
+frame data. An authentic foreign cursor and a stale cursor are refused.
+The previous post-await reader still runs in the opening batch.

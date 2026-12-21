@@ -8203,3 +8203,96 @@ test('scoped lexical init and conditional assignment stay within their owned clo
     assert.deepEqual(observed,['good','reject'])
   }finally{globalThis.fetch=saved}
 })
+
+test('owned wire retains pre-await lexical locals without replay or foreign cursor authority',async()=>{
+  const {execFileSync}=await import('node:child_process')
+  const {compileNamespaceSourceMapping:compile}=await load('retained-local-wire/linked-source-manifest.mjs')
+  const {createLinkedModuleStepper:stepper,requiredLinkedEnvelopeCapability:required}=await load('retained-local-wire/linked-module-envelope.mjs')
+  const earlierCompiler=await load('scoped-local-wire/linked-source-manifest.mjs')
+  const earlier=await load('scoped-local-wire/linked-module-envelope.mjs')
+  const dir='retained-local-wire/lexical-callable-fixtures/retained'
+  const entry='./entry.mjs',left='./left.mjs',right='./right.mjs'
+  const sources=path=>Object.fromEntries([entry,left,right].map(name=>[name,readFileSync(resolve(root,path,name),'utf8')]))
+  const source=sources(dir),{envelope:plan,manifest}=compile(source,entry),profile=required(plan)
+  const old=earlierCompiler.compileNamespaceSourceMapping(sources('scoped-local-wire/lexical-callable-fixtures/local'),entry).envelope
+  const previous=earlier.requiredLinkedEnvelopeCapability(old)
+  assert.equal(profile,previous+'+retained-local')
+  assert.deepEqual(manifest.sites.filter(site=>site.kind==='factory-create').map(site=>site.captureWrite.initialized),
+    ['before-await','before-await'])
+  assert.throws(()=>compile({...source,[left]:source[left].replace('let next = delta + 1','let next = reply')},entry),/bounded lexical factory/)
+  const exportRead={module:entry,export:'latest',type:'number',cell:entry+':latest'}
+  const options=reject=>({exportRead,fixtureReplyBatch:[reject?{owner:right,occurrence:1,fulfilled:false}:
+    {owner:right,occurrence:1,fulfilled:true,value:9},{owner:left,occurrence:1,fulfilled:true,value:4}]})
+  let requests=0
+  const live=new Map(),published=[]
+  class Endpoint extends RpcTarget{
+    open(owner,reader,artifact){
+      assert(['good','reject'].includes(owner)&&reader===profile&&!live.has(owner),'wrong retained reader or owner')
+      assert.deepEqual(artifact,plan,'wrong retained artifact')
+      const receipt={owner,cursor:0}
+      live.set(owner,{machine:stepper(plan,options(owner==='reject')),receipt})
+      return receipt
+    }
+    advance(owner,receipt,...frame){
+      assert.equal(frame.length,0,'caller frame has no authority')
+      const state=live.get(owner)
+      assert(state,'unknown retained owner')
+      assert.deepEqual(receipt,state.receipt,'foreign or stale retained cursor')
+      const record=state.machine.step()
+      assert(record,'no retained job')
+      state.receipt={owner,cursor:receipt.cursor+1}
+      return {receipt:state.receipt,job:record.job.kind,
+        locals:record.after.asyncClosureFrames.map(({local})=>local.value),
+        captures:record.after.capturedParameters.map(({value})=>value),
+        inits:record.signals.filter(({kind})=>kind==='initialize-closure-local').length,
+        writes:record.signals.filter(({kind})=>kind==='write-parameter-cell').map(({before,after,localWrites})=>[before,after,localWrites])}
+    }
+    result(owner){
+      const out=live.get(owner).machine.result()
+      if(out.output)published.push(owner)
+      return out
+    }
+    prior(){return earlier.runLinkedModuleEnvelope(old,options(false))}
+  }
+  const saved=globalThis.fetch,endpoint=new Endpoint()
+  globalThis.fetch=(url,init)=>{requests++;return newHttpBatchRpcResponse(new Request(url,init),endpoint)}
+  try{
+    const rpc=RPC(http('https://fixture.invalid/retained-closure-lexical'))
+    await assert.rejects(async()=>rpc.open('good',previous,plan),/wrong retained reader or owner/)
+    await assert.rejects(async()=>rpc.open('good',profile,old),/wrong retained artifact/)
+    const before=requests
+    const [a,b,p]=await Promise.all([rpc.open('good',profile,plan),rpc.open('reject',profile,plan),rpc.prior()])
+    assert.equal(requests-before,1);assert.equal(p.output.value,20)
+    const started=await Promise.all([a,b].map(receipt=>rpc.advance(receipt.owner,receipt)))
+    assert.deepEqual(started.map(({locals,captures,inits})=>[locals,captures,inits]),[[[3,7],[7,11],2],[[3,7],[7,11],2]])
+    await assert.rejects(async()=>rpc.advance('good',started[1].receipt),/foreign or stale retained cursor/)
+    await assert.rejects(async()=>rpc.advance('good',a),/foreign or stale retained cursor/)
+    await assert.rejects(async()=>rpc.advance('good',started[0].receipt,started[1].locals),/caller frame has no authority/)
+    await assert.rejects(async()=>rpc.result('good'),/queued jobs/)
+    let edges=started
+    const records=started.map(edge=>[edge])
+    for(let i=0;i<6;i++){
+      edges=await Promise.all(edges.map(({receipt})=>rpc.advance(receipt.owner,receipt)))
+      edges.forEach((edge,n)=>records[n].push(edge))
+    }
+    const terminal=await Promise.all([rpc.result('good'),rpc.result('reject')])
+    assert.deepEqual(terminal[0].output,{...exportRead,value:18})
+    assert.equal(terminal[1].status,'FixtureRejection');assert(!Object.hasOwn(terminal[1],'output'))
+    assert.deepEqual(published,['good'])
+    for(const [i,out] of terminal.entries()){
+      const sequence=records[i]
+      assert.deepEqual(sequence.slice(1,3).map(({captures,writes})=>[captures,writes]),[[[7,11],[]],[[7,11],[]]])
+      assert.deepEqual(sequence[4].locals,[7,7])
+      assert.deepEqual(sequence[4].captures,i?[14,11]:[14,18])
+      assert.deepEqual(sequence[6].locals,[])
+      assert.deepEqual(sequence.slice(1).map(({inits})=>inits),[0,0,0,0,0,0])
+      const writes=sequence.flatMap(edge=>edge.writes)
+      assert(writes.every(([, ,localWrites])=>!localWrites.some(({kind})=>kind==='let')))
+      assert.deepEqual(writes.map(([,after])=>after),i?[14]:[18,14])
+      const native=JSON.parse(execFileSync('node',['--max-old-space-size=32',resolve(root,dir,'native.mjs'),i?'reject-right':'reverse','same-turn'],
+        {timeout:2000,maxBuffer:8192,env:{PATH:process.env.PATH}}))
+      assert.deepEqual({trace:out.trace.map(([,value])=>value),...(i?{reason:'fixture'}:{latest:out.output.value})},
+        {trace:native.trace,...(i?{reason:native.reason}:{latest:native.latest})})
+    }
+  }finally{globalThis.fetch=saved}
+})
