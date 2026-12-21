@@ -1865,3 +1865,14 @@ new rethrow site, and preservation through normal finally. The uncaught
 result has no export. Prior sync and async plans/maps are byte-identical
 and retain their outputs in the same batch. Malformed origins, caller
 origins, and cross-registration of a valid rename fail admission.
+
+### Ordered two-scalar calls
+
+Pin `11279efdbf101ef4e6eafd6d9f5234373bd7b1db`. Native controls
+agree on ground scalar effects for success, first argument throw, and
+second argument throw. Receiver-only frame audit verifies left-to-right
+argument materialization, entry only after both arguments, and no
+tuple callee entry after either throw. Older unary expression and
+rethrow artifacts/maps remain byte-identical in the same batch. A
+valid renamed artifact is separate; callers cannot supply arguments,
+and malformed call arity fails admission.
