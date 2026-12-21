@@ -1130,3 +1130,6 @@ rpc	b6c54c0648872678ff12b42c7b11b7c9fcf3c502	experiments/durable-follow-up/lexic
 rpc	b6c54c0648872678ff12b42c7b11b7c9fcf3c502	experiments/durable-follow-up/lexical-callable-fixtures/reply/left.mjs	reply-wire/lexical-callable-fixtures/reply/left.mjs
 rpc	b6c54c0648872678ff12b42c7b11b7c9fcf3c502	experiments/durable-follow-up/lexical-callable-fixtures/reply/native.mjs	reply-wire/lexical-callable-fixtures/reply/native.mjs
 rpc	b6c54c0648872678ff12b42c7b11b7c9fcf3c502	experiments/durable-follow-up/lexical-callable-fixtures/reply/right.mjs	reply-wire/lexical-callable-fixtures/reply/right.mjs
+rpc	ad56b94afd3972f508577ba57a82aa12c2cc7616	experiments/durable-follow-up/portable-accessor.mjs	integrity-wire/portable-accessor.mjs
+rpc	bf24c686fbadf46a5059811aa593cbe0dd4f1735	experiments/durable-follow-up/portable-ts.mjs	integrity-wire/portable-ts.mjs
+rpc	bf24c686fbadf46a5059811aa593cbe0dd4f1735	experiments/durable-follow-up/portable-esm.mjs	integrity-wire/portable-esm.mjs

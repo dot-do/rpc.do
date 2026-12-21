@@ -1067,3 +1067,15 @@ publication. Native same-turn checkpoints and terminal traces match;
 the prior argument-only reader coexists. Invalid scalar payloads refuse
 at runner admission, and the transport rejects caller-supplied schedules
 or values and authentic but foreign same-shaped receipts.
+
+### Registered strict object integrity
+
+Pinned accessor `ad56b94` and TypeScript emitter `bf24c68` route three
+unchanged emitted functions through an independently registered Cap’n Web
+batch: `preventExtensions`, `seal`, and `freeze`. Strict Node controls
+verify distinct write/add/delete TypeError flags, extensible/sealed/frozen
+flags, remaining keys, and stored scalar values. The earlier own-descriptor
+reader stays in the same batch with an uncalled getter. A structurally valid
+alternate mode, malformed artifact, wrong reader, and caller-proposed object
+state all fail without observations. This covers the bounded own-data
+fixture, not general object-internal methods or descriptor authority.
