@@ -1581,3 +1581,54 @@ test('unchanged typed ESM composes a nonenumerable descriptor with seal and free
       error => error.phase === 'typecheck' && error.codes.includes(2339))
   }, 'portable-accessor.mjs')
 })
+
+test('typed frozen own accessor still updates captured state through its receiver', async () => {
+  await withGenerator('a97649f9f990ca14ae5072e75d5d9ee4b5b8e035', ({
+    lowerFrozenAccessor, runFrozenAccessor,
+  }) => {
+    const typed = input => `
+      import type { Count } from "./types.js";
+      export function run(): unknown[] {
+        let captured: Count = 2;
+        const o = { p: 4, get q(): Count { return captured; },
+          set q(n: Count) { captured = n + this.p; } };
+        Object.freeze(o);
+        let blocked: boolean = false;
+        try { o.p = 5; } catch (error) { blocked = error instanceof TypeError; }
+        o.q = ${input};
+        const d = Object.getOwnPropertyDescriptor(o, "q")!;
+        return [blocked, o.p, o.q, d.configurable, typeof d.set, Object.isFrozen(o)];
+      }`
+    const emit = source => {
+      const { entry, javascript } = clone(emitTypeScriptModuleArtifact({
+        './state.ts': 'export {};', './types.ts': 'export type Count = number;', './entry.ts': source,
+      }).moduleArtifact)
+      assert.deepEqual(Object.keys(javascript), ['./entry.js'])
+      assert.match(javascript[entry], /set q\(n\) \{ captured = n \+ this\.p; \}/)
+      assert.doesNotMatch(javascript[entry], /import|Count|!/)
+      return javascript[entry]
+    }
+    const native = input => {
+      let captured = 2
+      const o = { p: 4, get q() { return captured }, set q(n) { captured = n + this.p } }
+      Object.freeze(o)
+      let blocked = false
+      try { o.p = 5 } catch (error) { blocked = error instanceof TypeError }
+      o.q = input
+      const d = Object.getOwnPropertyDescriptor(o, 'q')
+      return [blocked, o.p, o.q, d.configurable, typeof d.set, Object.isFrozen(o)]
+    }
+    for (const input of [8, 3]) {
+      const js = emit(typed(input))
+      assert.match(js, /Object\.freeze\(o\);/)
+      const plan = clone(lowerFrozenAccessor(js))
+      assert.deepEqual(runFrozenAccessor(plan), native(input))
+      assert.deepEqual(runFrozenAccessor(plan), [true, 4, input + 4, false, 'function', true])
+      assert.throws(() => runFrozenAccessor({ ...plan, ordinary: Infinity }), /Outside/)
+    }
+    assert.throws(() => emit(typed(8).replace('o.p = 5', '(o as Readonly<{ p: Count }>).p = 5')),
+      error => error.phase === 'typecheck' && error.codes.includes(2540))
+    assert.throws(() => emit(typed(8).replace('"q")!', '"q")')),
+      error => error.phase === 'typecheck' && error.codes.includes(18048))
+  }, 'portable-accessor.mjs')
+})
