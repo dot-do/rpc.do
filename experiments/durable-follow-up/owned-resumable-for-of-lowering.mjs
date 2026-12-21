@@ -1,5 +1,5 @@
 import ts from 'typescript'
-import { loopGraphFormat } from './owned-resumable-for-of.mjs'
+import { loopFinallyGraphFormat, loopGraphFormat } from './owned-resumable-for-of.mjs'
 const check=ok=>{if(!ok)throw Error('Invalid bounded owned async for-of')}
 const ident=(n,text)=>n&&ts.isIdentifier(n)&&(text===undefined||n.text===text)
 const name=n=>{check(ident(n));return n.text}
@@ -13,6 +13,7 @@ export function compileOwnedResumableForOf(sources,entry,boundIntrinsic){
   const file=ts.createSourceFile(entry,source,ts.ScriptTarget.ESNext,true,ts.ScriptKind.JS)
   check(!file.parseDiagnostics.length&&file.statements.length<=12)
   const steps=[],bindings=[],arrays=new Map()
+  let cleanup=false
   const isConst=decl=>ts.isVariableDeclarationList(decl)&&(decl.flags&ts.NodeFlags.BlockScoped)===ts.NodeFlags.Const&&decl.declarations.length===1
   const member=n=>{
     check(n&&ts.isElementAccessExpression(n)&&!n.questionDotToken)
@@ -63,12 +64,18 @@ export function compileOwnedResumableForOf(sources,entry,boundIntrinsic){
           return ['set',owner,String(index),operand(expr.right)]
         })
       }
-      steps.push(['owned-array-for-await-body',array,block(stmt.statement.statements),arrays.get(array)])
+      const list=stmt.statement.statements
+      if(list.length===1&&ts.isTryStatement(list[0])){
+        const handler=list[0]
+        check(!handler.catchClause&&handler.finallyBlock)
+        cleanup=true
+        steps.push(['owned-array-for-await-body',array,block(handler.tryBlock.statements),arrays.get(array),block(handler.finallyBlock.statements)])
+      }else steps.push(['owned-array-for-await-body',array,block(list),arrays.get(array)])
     }else{
       check(ts.isExpressionStatement(stmt)&&observe(stmt.expression))
       const arg=stmt.expression.arguments[0]
       steps.push(['observe',ident(arg)?['binding',name(arg)]:['number',number(arg)]])
     }
   }
-  return {format:loopGraphFormat,entry,modules:[{url:entry,imports:[],bindings,steps,exports:[],requests:[],namespaceImports:[],effectImports:[]}]}
+  return {format:cleanup?loopFinallyGraphFormat:loopGraphFormat,entry,modules:[{url:entry,imports:[],bindings,steps,exports:[],requests:[],namespaceImports:[],effectImports:[]}]}
 }

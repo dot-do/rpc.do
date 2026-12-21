@@ -1,0 +1,14 @@
+declare function observe(value: number): void;
+const rows = [5, 8, 99];
+for (const item of rows) {
+  try {
+    observe(item);
+    await (item === 0 ? Promise.reject(42) : Promise.resolve(11));
+    observe(60);
+    if (item === 5) { rows[1] = 9; continue; }
+  } finally {
+    observe(70);
+  }
+}
+export const latest = rows[1]!;
+observe(latest);

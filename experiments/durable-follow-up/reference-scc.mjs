@@ -110,7 +110,7 @@ export function createSccTransitionStepper(entry, records, execute, splitReactio
         awaits++
         continue
       }
-      if(Array.isArray(op)&&op[0]==='continue-owned-body'&&op.length===3&&execute&&splitReactions&&!manualReplies&&
+      if(Array.isArray(op)&&op[0]==='continue-owned-body'&&(op.length===3||op.length===4&&op[3]===true)&&execute&&splitReactions&&!manualReplies&&
         Number.isSafeInteger(op[1])&&Number.isSafeInteger(op[2])&&op[2]>=2&&op[2]<=4&&!continuationBudget){
         continuationBudget=op[2]
         continue
@@ -129,7 +129,7 @@ export function createSccTransitionStepper(entry, records, execute, splitReactio
   let index = 0, order = 0, rejection
   const stack = [], jobs = [], trace = [], transitions = []
   const promisePhases=createOwnedPromisePhases()
-  function body(m, resumed = false) {
+  function body(m, resumed = false, rejected = undefined) {
     while (m.pc < m.body.length) {
       const instruction = m.body[m.pc++]
       const [op, value, scalar, increment, onRejected] = instruction
@@ -245,7 +245,13 @@ export function createSccTransitionStepper(entry, records, execute, splitReactio
         return
       }
       else if(op==='continue-owned-body'){
-        const result=execute(m.id,value)
+        const result=execute(m.id,value,undefined,undefined,rejected)
+        rejected=undefined
+        if(result?.kind==='intrinsic-rejection'){
+          if(increment!==true||!boundedPromiseInteger(result.scalar))throw Error('Invalid private body rejection')
+          jobs.push([m,'PromiseRejection','settle',undefined,result.scalar])
+          return
+        }
         if(result?.kind==='intrinsic-await'){
           if(typeof result.fulfilled!=='boolean'||!boundedPromiseInteger(result.scalar)||m.occurrences>=scalar)
             throw Error('Invalid or exhausted private body continuation')
@@ -552,6 +558,9 @@ export function createSccTransitionStepper(entry, records, execute, splitReactio
           const delivered=promisePhases.project(m,null,scalar)
           if (increment !== undefined && execute(m.id, increment, delivered) === 'ReferenceError') jobs.push([m, 'ReferenceError', 'settle'])
           else body(m, true)
+        } else if(job.continuationPc!==undefined&&m.body[job.continuationPc]?.[3]===true){
+          if(job.continuationPc!==m.pc||!boundedPromiseInteger(scalar))throw Error('Invalid rejected private body continuation')
+          body(m,true,{value:scalar})
         } else jobs.push([m, scalar === undefined ? 'FixtureRejection' : 'PromiseRejection', 'settle', undefined, scalar])
       } else if (ok === true) fulfill(m)
       else {

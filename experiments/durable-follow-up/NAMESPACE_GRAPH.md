@@ -1741,3 +1741,13 @@ reading a later element, full exhaustion, skipped await, and rejection
 before body continuation. The bounded body shares ordinary iterator
 completion handling for break/continue and is not a general parser or
 arbitrary host/iterable representation.
+
+The /3 reader admits a single source `try/finally` around the loop body.
+In a rejected intrinsic reaction the scheduler resumes that same protected
+frame with a typed rejection rather than just settling the module. The
+protected body suffix is skipped; the authored, bounded synchronous cleanup
+is run once via the ordinary body reducer. Its normal completion preserves
+pending break, continue, or rejection; an authored cleanup break can replace
+a pending rejection. This is not catch support, awaited cleanup, external
+delivery, or generic nested handler execution. Previously negotiated /1 and
+/2 artifacts retain their existing meaning and inspection.
