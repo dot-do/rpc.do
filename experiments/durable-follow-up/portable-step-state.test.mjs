@@ -2663,3 +2663,40 @@ test('two bounded for-let captures remain independent after the loop', async () 
   for(const bad of [source.replace('let i','var i'),source.replace('i<2','i<3'),source.replace('f[1](0)','f[2](0)')])
     assert.throws(()=>lowerPause(bad,options),/Outside/)
 })
+
+test('optional direct call captures callee before awaited argument or skips it on null', async () => {
+  const {startSteppedPauseFunction,resumeSteppedPauseFunction}=await import('./portable-step-state.mjs')
+  const options={functionPort:true,settledAwait:true}
+  for(const target of ['c','null','cell']){
+    const prelude=target==='c'?"const make=x=>async v=>{x=x+v+await pause('body');return x;}, a=make(cell),b=make(cell),c=a;":""
+    const source="export async function run(cell){try{"+prelude+"return (await "+target+
+      "?.(cell=await pause('arg'))) ?? 99;}catch{observe(cell);return 77;}finally{observe(cell);}}"
+    const plan=clone(lowerPause(source,options))
+    const labels=[],tape=[]
+    const pause=async label=>{labels.push(label);return label==='arg'?2:3}
+    const observe=v=>tape.push(v)
+    const native=async(cell)=>{
+      const make=x=>async v=>{x=x+v+await pause('body');return x},c=make(cell)
+      const receiver=target==='c'?c:target==='cell'?cell:null
+      try{return (await receiver?.(cell=await pause('arg')))??99}
+      catch(error){assert(error instanceof TypeError);observe(cell);return 77}
+      finally{observe(cell)}
+    }
+    const value=await native(4)
+    let edge=startSteppedPauseFunction(plan,4)
+    for(const label of labels){
+      assert.equal(edge.label,label)
+      const reply={step:edge.step,kind:'resolve',value:label==='arg'?2:3}
+      if(target==='c'&&label==='arg'){
+        assert.deepEqual(edge.checkpoint.frame.optionalCallee,{kind:'closure',id:0})
+        const forged=clone(edge.checkpoint);forged.frame.optionalCallee.id=1
+        assert.throws(()=>resumeSteppedPauseFunction(plan,forged,reply),/Outside/)
+      }
+      edge=resumeSteppedPauseFunction(plan,clone(edge.checkpoint),reply)
+    }
+    if(target==='null') assert.deepEqual(labels,[])
+    if(target==='cell') assert.deepEqual(labels,['arg'])
+    if(target==='c') assert.deepEqual(labels,['arg','body'])
+    assert.deepEqual(edge,{result:{kind:'return',value},observations:tape})
+  }
+})

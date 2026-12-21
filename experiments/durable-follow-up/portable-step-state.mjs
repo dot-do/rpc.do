@@ -56,7 +56,8 @@ function admit(plan) {
     const joinDepth = new Map()
     const depths = new Map()
     let optionalEnd = 0
-    const optionalRegions = rows.flatMap((row,index) => row?.[0] === 'optionalComputedStart' ? [[index,row[2]]] : [])
+    let optionalClose
+    const optionalRegions = rows.flatMap((row,index) => ['optionalComputedStart','optionalCallStart'].includes(row?.[0]) ? [[index,row[2]]] : [])
     if (admitLoops(rows, need)) { need(!helper); loops = true }
     const prefix = helper ? helperDefaultPrefix(rows, parameterCount, need).pc : 0
     for (const [index, row] of rows.entries()) {
@@ -92,21 +93,27 @@ function admit(plan) {
         }
         continue
       }
-      if (op === 'optionalComputedStart') {
+      if (op === 'optionalComputedStart' || op === 'optionalCallStart') {
         optionalOps=true
+        const call=op === 'optionalCallStart'
+        const end=call ? 'optionalCallInvoke' : 'optionalComputedSelect'
         need(optionalEnd === 0 && !helper && row.length === 3 && Array.isArray(arg) && arg.length === 2 &&
-          (arg[0] === 'heap' ? heap && heap !== 3 && binding(arg[1]) :
-            ['null','cell'].includes(arg[0]) && arg[1] === null) &&
+          (arg[0] === 'heap' && !call ? heap && heap !== 3 && binding(arg[1]) :
+            arg[0] === 'closure' && call ? closures && (closures !== 'iterations' || iterationClosureAllocs === 2) &&
+              (arg[1] === 0 || arg[1] === 1 || arg[1] === 2 && closures !== 'iterations') && ++closureCalls <= 3 :
+              ['null','cell'].includes(arg[0]) && arg[1] === null) &&
           Number.isInteger(row[2]) && row[2] > index+2 && row[2] < rows.length &&
-          rows[row[2]-1]?.[0] === 'optionalComputedSelect' &&
+          rows[row[2]-1]?.[0] === end &&
           (!joinDepth.has(row[2]) || joinDepth.get(row[2]) === depth+1))
         joinDepth.set(row[2],depth+1)
         optionalEnd=row[2]-1
+        optionalClose=end
         continue
       }
-      if (op === 'optionalComputedSelect') {
-        need(optionalEnd === index && depth >= 1 && row.length === 2 && Array.isArray(arg) && arg.length === 2 &&
-          Array.from(arg).every(field))
+      if (op === 'optionalComputedSelect' || op === 'optionalCallInvoke') {
+        need(optionalEnd === index && optionalClose === op && depth >= 1 &&
+          (op === 'optionalCallInvoke' ? row.length === 1 : row.length === 2 && Array.isArray(arg) &&
+            arg.length === 2 && Array.from(arg).every(field)))
         optionalEnd=0
         continue
       }
@@ -399,11 +406,18 @@ function advance(plan, state, reply) {
     return null
   }
   const [op, arg] = rows[pc]
-  if (op === 'closureCall') {
+  if (op === 'closureCall' || op === 'optionalCallInvoke') {
     let call=state.frame.closureCall
     if (!call) {
       need(reply === undefined)
-      const closure=state.closures.records[state.closures.bindings[arg]]
+      const optional=op === 'optionalCallInvoke' ? state.frame.optionalCallee : null
+      if (optional?.kind === 'noncallable') {
+        leave(plan,state,{...completion('throw',null),error:'TypeError'})
+        state.steps++
+        return null
+      }
+      const closure=state.closures.records[optional ? optional.id : state.closures.bindings[arg]]
+      delete state.frame.optionalCallee
       const captured=state.closures.cells[closure.cell]
       const actual=operands.pop()
       need(integer(actual))
@@ -553,6 +567,20 @@ function advance(plan, state, reply) {
       state.closures={label:arg,bindings:[0,1,0],records:[{id:0,environment:0,cell:0},{id:1,environment:1,cell:1}],
         cells:values.map((value,id)=>({id,value}))}
     } else if (op === 'closureSame') operands.push(state.closures.bindings[arg[0]] === state.closures.bindings[arg[1]])
+    else if (op === 'optionalCallStart') {
+      const [kind,ref]=arg
+      if (kind === 'closure') state.frame.optionalCallee={kind,id:state.closures.bindings[ref]}
+      else if (kind === 'null' || state.cells.entry === null) {
+        state.frame.pc=rows[pc][2]-1
+        state.frame.reaction={kind:'resume-await',pc:rows[pc][2]-1,settled:{kind:'resolve',value:undefinedScalar}}
+        state.steps++
+        return null
+      } else {
+        const value=state.cells.entry
+        need(typeof value === 'boolean' || typeof value === 'string' || integer(value))
+        state.frame.optionalCallee={kind:'noncallable'}
+      }
+    }
     else if (op === 'optionalNested') {
       const [[receiver,ref],first,last,grouped]=arg
       let result

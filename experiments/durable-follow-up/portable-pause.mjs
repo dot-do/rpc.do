@@ -145,7 +145,7 @@ export function lowerPause(source, { functionPort = false, sync = false, settled
     const offset = instructions.length
     for (const row of fragment) {
       const [op, target] = row
-      if (op === 'optionalComputedStart') { instructions.push([op,target,offset+row[2]]); continue }
+      if (op === 'optionalComputedStart' || op === 'optionalCallStart') { instructions.push([op,target,offset+row[2]]); continue }
       instructions.push(shortCircuit.has(op) || op === 'ifFalse' || op === 'jump'
         ? [op, offset + target] : row)
     }
@@ -527,6 +527,19 @@ export function lowerPause(source, { functionPort = false, sync = false, settled
       need(!sync)
       const call = n.expression
       const binding = ts.isCallExpression(call) ? closureBinding(call.expression) : -1
+      if (settledAwait && ts.isCallExpression(call) && call.questionDotToken) {
+        const receiver=binding >= 0 ? ['closure',binding] : call.expression.kind === ts.SyntaxKind.NullKeyword ?
+          ['null',null] : named(call.expression,cellName) && !loweringHelper ? ['cell',null] : null
+        need(receiver && !call.typeArguments && call.arguments.length === 1 && !optionalComputing)
+        const open=['optionalCallStart',receiver,-1]
+        instructions.push(open)
+        optionalComputing=true
+        emit(instructions,call.arguments[0],depth+1)
+        optionalComputing=false
+        instructions.push(['optionalCallInvoke'])
+        open[2]=instructions.length
+        return
+      }
       if (binding >= 0) {
         need(!call.questionDotToken && !call.typeArguments && call.arguments.length === 1)
         emit(instructions,call.arguments[0],depth+1)
@@ -966,7 +979,7 @@ function validatePlan(plan, functionPort = false, settledAwait = false) {
     }
     for (const [i, row] of rows.entries()) {
       if (i < prefix) continue
-      need(depths.has(i) && Array.isArray(row) && (row.length === 1 || row.length === 2 || row.length === 3 && ['loopFalse', 'loopBreak', 'loopContinue', 'loopOverride', 'callHelper', 'awaitThenSettled', 'awaitSettledChain', 'awaitAllIndex', 'awaitAllRequests','awaitAllSettledRequests','optionalComputedStart'].includes(row[0]) || row[0] === 'loopProtect' && (row.length === 4 || row.length === 5) || row[0] === 'callHelper' && (row.length === 4 || row.length === 5) || ['awaitThenSettled','awaitAllSettledField'].includes(row[0]) && row.length === 4))
+      need(depths.has(i) && Array.isArray(row) && (row.length === 1 || row.length === 2 || row.length === 3 && ['loopFalse', 'loopBreak', 'loopContinue', 'loopOverride', 'callHelper', 'awaitThenSettled', 'awaitSettledChain', 'awaitAllIndex', 'awaitAllRequests','awaitAllSettledRequests','optionalComputedStart','optionalCallStart'].includes(row[0]) || row[0] === 'loopProtect' && (row.length === 4 || row.length === 5) || row[0] === 'callHelper' && (row.length === 4 || row.length === 5) || ['awaitThenSettled','awaitAllSettledField'].includes(row[0]) && row.length === 4))
       const depth = depths.get(i)
       const [op, arg] = row
       const next = (d) => edge(i + 1, d)
@@ -1029,10 +1042,13 @@ function validatePlan(plan, functionPort = false, settledAwait = false) {
         need(functionPort && settledAwait && row.length === 2 &&
           (op === 'closureAllocate' ? depth >= 2 : op === 'closureCall' ? depth >= 1 : true))
         next(depth + (op === 'closureAllocate' ? -2 : op === 'closureSame' ? 1 : 0))
-      } else if (op === 'optionalComputedStart') {
+      } else if ((op === 'optionalComputedStart' || op === 'optionalCallStart')) {
         need(functionPort && settledAwait && row.length === 3 && Number.isInteger(row[2]) &&
-          row[2] > i+2 && row[2] < rows.length && rows[row[2]-1][0] === 'optionalComputedSelect')
+          row[2] > i+2 && row[2] < rows.length && rows[row[2]-1][0] === (op === 'optionalCallStart' ? 'optionalCallInvoke' : 'optionalComputedSelect'))
         edge(row[2],depth+1)
+        next(depth)
+      } else if (op === 'optionalCallInvoke') {
+        need(functionPort && settledAwait && row.length === 1 && depth >= 1)
         next(depth)
       } else if (op === 'optionalComputedSelect') {
         need(functionPort && settledAwait && row.length === 2 && depth >= 1)

@@ -725,3 +725,11 @@ independent environment and copies the current numeric binding; invocation
 is delayed until after the loop, by literal slot index. A native var
 control differs, but var lowering, arbitrary loop bounds, and general
 function-valued arrays are unsupported.
+
+The stepped fixture admits one-argument direct optional calls in an
+await expression. A known closure ID is saved before argument
+evaluation and reused for the call. A null callee skips the argument
+entirely, then the enclosing await resumes internally with undefined.
+A known noncallable scalar still evaluates the argument before
+raising a catchable TypeError. Methods, `this`, spread, and arbitrary
+callable expressions remain unsupported.
