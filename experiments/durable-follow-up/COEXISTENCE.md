@@ -2087,3 +2087,13 @@ Object coercion and foreign hooks are outside this profile. Earlier
 Number/BigInt readers and the UTF-16 iteration reader coexist. The
 latest writer chooses v2 for arithmetic, but the old v1 artifact still
 reads with the same result.
+
+### Conditional local write and shared fall-through read
+
+Pin `6dc984c79b1ac25291ff5a13467f7a385a102938`. The receiver checks
+that only the selected branch writes the local after its RHS effect.
+Both paths feed the same later return expression, using 12/8/11
+for the tested inputs. The native traces agree. It uses the prior
+local-write profile, with byte-identical earlier ordinary write and
+named early-return artifacts in the same batch. Immutable, malformed,
+and cross-registered writes are refused.
