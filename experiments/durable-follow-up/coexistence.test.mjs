@@ -22628,3 +22628,131 @@ test('owned /13 super preserves newTarget and binds derived this only on success
     assert.deepEqual(inspections,[])
   }finally{globalThis.fetch=saved}
 })
+
+test('owned /14 lexical super keeps lookup home separate from receiver through mixed local wire',async()=>{
+  const {compileStaticGraph:compile}=await load('owned-super-wire/static-esm-graph.mjs')
+  const reader=await load('owned-super-wire/linked-module-envelope.mjs')
+  const {emitTypeScriptModuleArtifact:emit,explicitEmitProfile}=await load('owned-super-wire/portable-ts.mjs')
+  const oldCompiler=await load('owned-derived-wire/static-esm-graph.mjs')
+  const oldReader=await load('owned-derived-wire/linked-module-envelope.mjs')
+  const entry='./entry.mjs',state='./state.mjs',dir='owned-super-wire/lexical-callable-fixtures/owned-record'
+  const earlier='owned-derived-wire/lexical-callable-fixtures/owned-record'
+  const read=(path,names)=>Object.fromEntries(names.map(name=>[name,readFileSync(resolve(root,path,name),'utf8')]))
+  const port={exportRead:{module:entry,export:'latest',cell:entry+':latest',type:'number'}}
+  const make=(source,ownedRecords='super-method')=>reader.lowerLinkedModuleEnvelope(compile(source,entry,{ownedRecords}))
+  const request=envelope=>({envelope,descriptor:reader.describeLinkedModuleCapability(envelope)})
+  const checked=emit(read(dir+'/super-typed/typed',['./entry.mts','./state.mts']),{emitProfile:explicitEmitProfile})
+  assert.equal(checked.checkerGraph.compiler,'typescript@5.9.3')
+  assert.equal(checked.checkerGraph.emitProfile,'ts-5.9.3-program-emit/1')
+  assert.deepEqual(checked.moduleArtifact.javascript,read(dir+'/super-typed/emitted',[entry,state]))
+  const {execFileSync}=await import('node:child_process')
+  const node=args=>JSON.parse(execFileSync('node',['--max-old-space-size=32',...args],
+    {timeout:2000,maxBuffer:8192,env:{PATH:process.env.PATH}}))
+  const typedControl=()=>{
+    class Base{constructor(initial){this.raw=initial} value(a){return this.raw+a}}
+    class Derived extends Base{constructor(initial){super(initial+2);this.extra=initial} value(a){return super.value(a+1)+this.extra}}
+    const left=new Derived(7),right=new Derived(11)
+    return {trace:[left.value(1),right.value(1)],latest:right.value(2)}
+  }
+  const fixtures=[
+    ['success',read(dir+'/super-method',['./success.mjs'])['./success.mjs'],null,{trace:[18,26,4,5],latest:27}],
+    ['detached',read(dir+'/super-method',['./detached.mjs'])['./detached.mjs'],null,{trace:[17],error:'TypeError'}],
+    ['typed',null,checked.moduleArtifact.javascript,{trace:[18,26],latest:27}],
+  ]
+  const collect=(runtime,envelope)=>{
+    const machine=runtime.createLinkedModuleStepper(envelope,port),records=[]
+    for(let step;(step=machine.step());)records.push(step)
+    return {result:machine.result(),witness:{format:runtime.linkedReplayWitnessFormat,envelope,prefix:copy(records)}}
+  }
+  const rows=new Map(fixtures.map(([mode,text,typed,expected])=>{
+    const plan=request(make(typed??{[entry]:text})),{result,witness}=collect(reader,plan.envelope),records=witness.prefix
+    assert.equal(plan.descriptor.capability,'portable-linked-module-owned-record/14')
+    const native=mode==='typed'?node(['--input-type=module','-e','console.log(JSON.stringify(('+typedControl.toString()+')()));']):
+      node([resolve(root,dir,'native/super-method.mjs'),mode])
+    assert.deepEqual(native,expected)
+    const signals=records.flatMap(step=>step.signals)
+    const thrown=signals.find(signal=>signal.kind==='owned-method-throw')
+    assert.deepEqual({trace:result.trace.map(([,value])=>value),...(result.output?{latest:result.output.value}:
+      {error:thrown?.error})},native)
+    const refs=signals.filter(signal=>signal.kind==='owned-member-reference')
+    const supers=signals.filter(signal=>signal.kind==='owned-super-reference')
+    const defs=signals.filter(signal=>signal.kind==='owned-class-define')
+    assert(supers.length>=2)
+    assert(supers.every(ref=>ref.start===defs[0].prototype&&ref.home===defs[1].prototype))
+    assert.equal(refs[0].receiver,supers[0].receiver)
+    assert.notEqual(refs[0].target,supers[0].target)
+    if(mode==='success'){
+      assert.notEqual(supers[0].receiver,supers[1].receiver)
+      assert.equal(supers[0].target,supers[1].target)
+      assert.equal(supers.find(ref=>ref.key==='peek').receiver,null)
+    }
+    if(mode==='detached'){
+      assert.equal(supers[1].target,supers[0].target)
+      assert.equal(supers[1].receiver,null)
+      assert.equal(result.output,undefined)
+    }
+    assert.deepEqual(reader.replayLinkedModulePrefix(plan.envelope,witness,port).result,result)
+    return [mode,{plan,result,witness}]
+  }))
+  const prior=readFileSync(resolve(root,earlier,'derived/success.mjs'),'utf8')
+  const priorOptions={ownedRecords:'derived-class'}
+  const old=oldReader.lowerLinkedModuleEnvelope(oldCompiler.compileStaticGraph({[entry]:prior},entry,priorOptions))
+  const current=make({[entry]:prior},'derived-class')
+  assert.equal(JSON.stringify(current),JSON.stringify(old))
+  const original=collect(oldReader,old),currentRecord=collect(reader,current)
+  assert.equal(JSON.stringify(currentRecord.witness),JSON.stringify(original.witness))
+  assert.deepEqual(currentRecord.result,original.result)
+  rows.set('prior',{plan:request(current),...currentRecord})
+  const success=rows.get('success'),failure=rows.get('detached'),typed=rows.get('typed')
+  const forged=copy(typed.plan.envelope),def=forged.modules.find(module=>module.url===state).steps.find(step=>step[0]==='owned-derived-class-def')
+  def[4][0][1][1][1][1]='missing'
+  assert.throws(()=>reader.createLinkedModuleStepper(forged,port),/Invalid linked owned derived class descriptor/)
+  const falsified=copy(success.witness)
+  const refs=falsified.prefix.flatMap(record=>record.signals).filter(signal=>signal.kind==='owned-super-reference')
+  refs[0].start=refs[0].home
+  refs[0].receiver=refs[1].receiver
+  const ran=[],published=[],inspections=[]
+  function bind(name,plan){
+    const scope=rows.get(name)
+    assert(scope,'unknown owned class')
+    assert.deepEqual(plan,scope.plan,'wrong registered class artifact')
+    return scope
+  }
+  class Endpoint extends RpcTarget{
+    run(name,plan,options,...extra){
+      bind(name,plan)
+      assert.deepEqual(options,port,'no raw instance or constructor port')
+      assert.equal(extra.length,0,'no caller receiver or prototype')
+      const result=reader.runLinkedModuleDispatch(plan,options)
+      ran.push(name)
+      if(result.output)published.push(name)
+      return result
+    }
+    inspect(name,plan,witness){
+      const lane=bind(name,plan)
+      const result=reader.replayLinkedModulePrefix(plan.envelope,witness,port).result
+      assert.deepEqual(result,lane.result)
+      inspections.push(name)
+      return result.status
+    }
+  }
+  const saved=globalThis.fetch,endpoint=new Endpoint();let requests=0
+  globalThis.fetch=(url,init)=>{requests++;return newHttpBatchRpcResponse(new Request(url,init),endpoint)}
+  try{
+    const rpc=RPC(http('https://fixture.invalid/owned-super-method'))
+    const jobs=[...rows].map(([name,lane])=>rpc.run(name,lane.plan,port))
+    const denied=[
+      assert.rejects(async()=>rpc.run('typed',{...typed.plan,envelope:forged},port),/wrong registered class artifact/),
+      assert.rejects(async()=>rpc.run('success',success.plan,{exportRead:{module:entry,export:'left',cell:entry+':left',type:'number'}}),
+        /no raw instance/),
+      assert.rejects(async()=>rpc.run('success',success.plan,port,{receiver:1,prototype:2}),/no caller receiver/),
+      assert.rejects(async()=>rpc.inspect('success',success.plan,falsified),/prefix mismatch/),
+      assert.rejects(async()=>rpc.inspect('detached',failure.plan,success.witness),/envelope mismatch/)]
+    const [out]=await Promise.all([Promise.all(jobs),Promise.all(denied)])
+    assert.equal(requests,1)
+    assert.deepEqual(copy(out),[...rows.values()].map(lane=>lane.result))
+    assert.deepEqual(ran,[...rows.keys()])
+    assert.deepEqual(published,['success','typed','prior'])
+    assert.deepEqual(inspections,[])
+  }finally{globalThis.fetch=saved}
+})
