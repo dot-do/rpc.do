@@ -2025,3 +2025,36 @@ test('typed ordinary caller consumes null and Boolean results with strict compar
   assert.throws(() => compileNamespaceSourceMapping({ ...sources,
     [entry]: sources[entry].replace('absent(n + 3) === null', 'decide(n + 3) === null') }, entry), /typed Boolean or null result/)
 })
+
+test('a string callable and its strict typed consumer preserve exact well-formed UTF-16 values', () => {
+  const files = new URL('./lexical-callable-fixtures/string-result/', import.meta.url), entry = './entry.mjs'
+  const sources = Object.fromEntries(['entry', 'side'].map(name => ['./' + name + '.mjs',
+    readFileSync(new URL(name + '.mjs', files), 'utf8')]))
+  const paired = compileNamespaceSourceMapping(sources, entry), { envelope } = paired
+  const manifest = verifyNamespaceSourceMapping(sources, entry, paired)
+  assert.match(manifest.capability, /\+bounded-string-result\+bounded-typed-call\+bounded-typed-result\+/)
+  assert.deepEqual(manifest.sites.filter(s => s.kind === 'callable-call').map(s => s.result),
+    ['string', 'string', 'boolean', 'boolean', 'string', 'boolean'])
+  const native = JSON.parse(execFileSync('node', ['--max-old-space-size=32', fileURLToPath(new URL('native.mjs', files))],
+    { timeout: 2000, maxBuffer: 8192, env: { PATH: process.env.PATH } }))
+  for (const [key, type] of [['latest', 'string'], ['eligible', 'boolean']]) {
+    const options = { exportRead: { module: entry, export: key, type, cell: entry + ':' + key } }
+    const machine = createLinkedModuleStepper(envelope, options), steps = []
+    for (let r; (r = machine.step());) steps.push(r)
+    const result = machine.result()
+    assert.deepEqual(result.trace.map(([, value]) => value), native.trace)
+    assert.equal(result.output.value, native[key])
+    assert.deepEqual(steps.at(-1).after.cells.find(c => c.id === options.exportRead.cell).contents, { kind: type, value: native[key] })
+  }
+  assert.deepEqual(native, {
+    trace: [9, 1, 'e\u0301😀', 2, 'é😀', 1, true, 2, false, 2, 1], latest: 'é😀', eligible: true,
+  })
+  for (const invalid of ['\uD800', '\uDC00', 'x'.repeat(65)]) {
+    const forged = structuredClone(envelope)
+    const tree = forged.modules.find(({ url }) => url === entry).steps.find(op => op[1] === entry + ':word')[2][1]
+    tree[2][2][1] = invalid
+    assert.throws(() => createLinkedModuleStepper(forged), /linked defining callable declaration/)
+  }
+  assert.throws(() => compileNamespaceSourceMapping({ ...sources,
+    [entry]: sources[entry].replace("'\\u00e9😀'", "'\\uD800'") }, entry), /Invalid bounded scalar string/)
+})

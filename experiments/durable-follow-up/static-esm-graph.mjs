@@ -1,4 +1,4 @@
-import { isBoundedRecursiveBody, boundedRecursiveArgument, isBoundedOrdinaryLeaf, isBoundedOrdinaryCaller, boundedNumericCallable, ordinaryCallDepth, isBoundedOrdinaryPair, isBoundedOrdinaryChoice, isBoundedExpressionBody, ordinaryCallBudget, ordinaryCallees, ordinaryArity, ordinaryCallSites, ordinaryHasDefault, ordinaryHasFirstDefault, ordinaryNullable, ordinaryResultType, ordinarySiteMatches } from './bounded-recursion.mjs'
+import { isBoundedRecursiveBody, boundedRecursiveArgument, isBoundedOrdinaryLeaf, isBoundedOrdinaryCaller, boundedNumericCallable, ordinaryCallDepth, isBoundedOrdinaryPair, isBoundedOrdinaryChoice, isBoundedExpressionBody, ordinaryCallBudget, ordinaryCallees, ordinaryArity, ordinaryCallSites, ordinaryHasDefault, ordinaryHasFirstDefault, ordinaryNullable, ordinaryResultType, ordinarySiteMatches, boundedScalarString } from './bounded-recursion.mjs'
 import { isClosureDelta, closureArgumentName, closureNumber, closureStageBindings } from './closure-transition.mjs'
 import { jsonModuleId, hasExactJsonAttribute, linkedJsonNamespacePolicy, prepareNamespaceJsonHost } from './json-import.mjs'
 import { createImportMetaRegistry } from './import-meta.mjs'
@@ -411,6 +411,10 @@ function boundedCallTree(node, parameter, enclosing, depth = 0, localNames = new
     return parameters.length === 1 ? ['argument'] : ['parameter', parameters.indexOf(node.text)]
   if (ts.isIdentifier(node) && localNames.has(node.text)) return ['local', node.text]
   if (ts.isNumericLiteral(node)) return ['number', value(node)[1]]
+  if (ts.isStringLiteral(node)) {
+    check(boundedScalarString(node.text), 'Invalid bounded scalar string')
+    return ['string', node.text]
+  }
   if (node.kind === ts.SyntaxKind.NullKeyword) return ['scalar', null]
   if ([ts.SyntaxKind.TrueKeyword, ts.SyntaxKind.FalseKeyword].includes(node.kind)) return ['scalar', node.kind === ts.SyntaxKind.TrueKeyword]
   if (ts.isConditionalExpression(node)) return ['choose', recurse(node.condition), recurse(node.whenTrue), recurse(node.whenFalse)]
@@ -782,18 +786,18 @@ export function compileStaticGraph(sources, entry, { asyncDag = false, reexports
                 initializer.parameters.length === 1 && (ts.isBinaryExpression(initializer.body) &&
                   initializer.body.operatorToken.kind === ts.SyntaxKind.LessThanToken ||
                   ts.isConditionalExpression(initializer.body) && [
-                    ts.SyntaxKind.NullKeyword, ts.SyntaxKind.TrueKeyword, ts.SyntaxKind.FalseKeyword,
+                    ts.SyntaxKind.NullKeyword, ts.SyntaxKind.TrueKeyword, ts.SyntaxKind.FalseKeyword, ts.SyntaxKind.StringLiteral,
                   ].some(kind => kind === initializer.body.whenTrue.kind || kind === initializer.body.whenFalse.kind) ||
-                  [ts.SyntaxKind.NullKeyword, ts.SyntaxKind.TrueKeyword, ts.SyntaxKind.FalseKeyword].includes(initializer.body.kind))) {
+                  [ts.SyntaxKind.NullKeyword, ts.SyntaxKind.TrueKeyword, ts.SyntaxKind.FalseKeyword, ts.SyntaxKind.StringLiteral].includes(initializer.body.kind))) {
               const parameter = initializer.parameters[0]
               check(!initializer.modifiers?.length && !initializer.type && !initializer.typeParameters &&
                 ts.isIdentifier(parameter.name) && closureArgumentName(parameter.name.text) && parameter.name.text !== n &&
                 !parameter.dotDotDotToken && !parameter.initializer && !parameter.type && !parameter.questionToken &&
                 !parameter.modifiers?.length, 'Expected a bounded scalar result parameter')
               const tree = boundedCallTree(initializer.body, parameter.name.text, n, 0, new Set(), defaultTuples, typedResults)
-              const descriptor = ['boolean-result', 'null-result'].map(type => ['bounded-ordinary-expression', tree, type])
+              const descriptor = ['boolean-result', 'null-result', 'string-result'].map(type => ['bounded-ordinary-expression', tree, type])
                 .find(isBoundedExpressionBody)
-              check(descriptor, 'Expected typed Boolean or null result')
+              check(descriptor, 'Expected typed Boolean or null result, or a bounded string')
               typedResults.set(n, ordinaryResultType(descriptor))
               bindings.push([n, false, modifiers.length !== 0])
               emit(['eval-default-callable', descriptor, n])
@@ -1027,9 +1031,9 @@ export function compileStaticGraph(sources, entry, { asyncDag = false, reexports
                   call.arguments.length === 1, 'Expected bounded typed observation')
                 const lower = expr => boundedCallTree(expr, parameter.name.text, n, 0, new Set(), defaultTuples, typedResults)
                 const tree = ['block', ['observe-value', lower(call.arguments[0])], lower(tail)]
-                const descriptor = ['boolean-result', 'null-result'].map(type => ['bounded-ordinary-expression', tree, type])
+                const descriptor = ['boolean-result', 'null-result', 'string-result'].map(type => ['bounded-ordinary-expression', tree, type])
                   .find(isBoundedExpressionBody)
-                check(descriptor, 'Expected typed observable Boolean or null result')
+                check(descriptor, 'Expected typed observable Boolean or null result, or a bounded string')
                 typedResults.set(n, ordinaryResultType(descriptor))
                 bindings.push([n, false, modifiers.length !== 0])
                 emit(['eval-default-callable', descriptor, n])
