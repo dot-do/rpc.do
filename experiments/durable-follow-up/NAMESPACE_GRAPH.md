@@ -453,3 +453,11 @@ switch break or an explicit `[kind, label]` targeting the owning loop. A
 targeted break ends the loop without increment; a targeted continue advances
 it. The original first-case continue/second-case plain break lowers to its
 original encoding and retains its original capability requirement.
+
+The two-loop variant enforces distinct lexical labels and counters with a
+maximum of four inner iterations across the outer loop (product of declared
+caps). The validator carries both labels into the switch, admits only targets
+in scope, and computes call fuel across both caps. Each loop consumes only its
+own completion. A completion for the enclosing loop leaves the inner loop
+without increment, clears the inner counter scope, and bypasses the outer body
+suffix before the outer loop applies its own update. No arbitrary nesting.

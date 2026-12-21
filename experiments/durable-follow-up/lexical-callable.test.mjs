@@ -2658,3 +2658,33 @@ test('labeled switch arms distinguish owner break from owner continue independen
   assert.throws(() => compileNamespaceSourceMapping({ ...sources, [entry]: sources[entry].replace('continue outer', 'continue absent') }, entry),
     /Invalid bounded loop continue target/)
 })
+
+test('nested labeled loops consume continue at its lexical owner and skip only the unwound suffixes', () => {
+  const entry = './entry.mjs', files = new URL('./lexical-callable-fixtures/nested-labels/', import.meta.url)
+  const sources = Object.fromEntries([entry, './side.mjs'].map(name => [name, readFileSync(new URL(name, files), 'utf8')]))
+  const paired = compileNamespaceSourceMapping(sources, entry), { envelope } = paired
+  assert.match(verifyNamespaceSourceMapping(sources, entry, paired).capability, /\+bounded-nested-labels\+/)
+  const options = { exportRead: { module: entry, export: 'latest', type: 'number', cell: entry + ':latest' } }
+  const machine = createLinkedModuleStepper(envelope, options), records = []
+  for (let r; (r = machine.step());) records.push(r)
+  const result = machine.result()
+  const native = JSON.parse(execFileSync('node', ['--max-old-space-size=32',
+    fileURLToPath(new URL('native.mjs', files)), 'entry'], { timeout: 2000, maxBuffer: 8192, env: { PATH: process.env.PATH } }))
+  assert.deepEqual({ trace: result.trace.map(([, v]) => v), latest: result.output.value }, native)
+  assert.deepEqual(native, { trace: [9, 0, 1, 8, 13, 1, 8, 15], latest: 20 })
+  const calls = records.flatMap(r => r.signals.filter(s => s.kind === 'bounded-ordinary-call'))
+  assert.deepEqual(calls.map(c => c.events.filter(([op]) => op === 'for-iteration').map(e => [e[2], e[3]])), [[], [['i',0],['j',0],['j',1]], [['i',0],['j',0],['j',1],['i',1],['j',0]]])
+  assert.deepEqual(calls.flatMap(c => c.events.filter(([op]) => op === 'consume-loop-target')),
+    [['inner',0],['outer',0],['inner',0],['outer',0],['outer',1]].map(([label, index]) =>
+      ['consume-loop-target', entry + ':f', label, index, 'continue']))
+  assert.deepEqual(replayLinkedModulePrefix(envelope, { format: linkedReplayWitnessFormat, envelope,
+    prefix: JSON.parse(JSON.stringify(records)) }, options).result, result)
+  const forged = structuredClone(envelope)
+  const [, , [, tree]] = forged.modules.find(({ url }) => url === entry).steps.find(op => op[1] === entry + ':f')
+  tree[3][1][4][1][4][3][1][2][1] = 'nonexistent'
+  assert.throws(() => createLinkedModuleStepper(forged), /linked defining callable declaration/)
+  assert.throws(() => compileNamespaceSourceMapping({ ...sources, [entry]: sources[entry].replace('j < 2; j++', 'j < 3; j++') }, entry),
+    /Invalid bounded nested labeled loop/)
+  assert.throws(() => compileNamespaceSourceMapping({ ...sources, [entry]: sources[entry].replace('continue outer', 'continue absent') }, entry),
+    /Invalid bounded loop continue target/)
+})

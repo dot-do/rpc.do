@@ -161,14 +161,14 @@ export function isBoundedExpressionBody(b) {
         child(a) === 'number' && child(c) === 'number') return 'number'
     if (['switch-label', 'switch-loop', 'switch-loop-targets'].includes(op) && node.length === 5 && !caught && caseScope === null &&
         ++writes === 1 && locals.get(a) === true && Array.isArray(e) && e.length === 2 &&
-        closureArgumentName(e[0]) && (op === 'switch-label' ? !loop : loop === e[0]) && Array.isArray(d) && d.length === 3 &&
+        closureArgumentName(e[0]) && (op === 'switch-label' ? !loop : [loop].flat().at(-1) === e[0]) && Array.isArray(d) && d.length === 3 &&
         Array.from(d).every(arm => Array.isArray(arm) && arm.length === 3)) {
-      maximum = Math.max(maximum, 40)
+      maximum = Math.max(maximum, Array.isArray(loop) ? 58 : 40)
       const validTarget = target => target === true || Array.isArray(target) && target.length === 2 &&
-        ['break', 'continue'].includes(target[0]) && target[1] === e[0]
+        ['break', 'continue'].includes(target[0]) && [loop].flat().includes(target[1])
       const controls = op === 'switch-loop-targets' ?
         validTarget(d[0][2]) && validTarget(d[1][2]) &&
-          !(d[0][2]?.[0] === 'continue' && d[1][2] === true) :
+          (Array.isArray(loop) || !(d[0][2]?.[0] === 'continue' && d[1][2] === true)) :
         d[0][2] === e[0] && d[1][2] === true
       if (closureNumber(d[0][0]) && closureNumber(d[1][0]) && d[0][0] !== d[1][0] && d[2][0] === null &&
           controls && d[2][2] === false && child(c) === 'number' &&
@@ -202,11 +202,19 @@ export function isBoundedExpressionBody(b) {
           first[2] !== false || second[2] !== true || third[0] !== null || third[2] !== false) return null
       if (d.every(arm => child(arm[1]) === 'number')) return 'number'
     }
-    if (op === 'for-label' && node.length === 6 && !loop && !caught && closureArgumentName(a) && !locals.has(a) &&
+    if (op === 'for-label' && node.length === 6 && (!loop || typeof loop === 'string' && loop !== node[5]) && !caught && closureArgumentName(a) && !locals.has(a) &&
         (isNumericLiteral(c) || Array.isArray(c) && c.length === 1 && c[0] === 'argument') &&
         child(c) === 'number' && Number.isInteger(d) && d >= 1 && d <= 3 && closureArgumentName(node[5]) &&
         Array.isArray(e) && ['switch-loop', 'switch-loop-targets'].includes(e[0]) &&
+        check(e, depth + 1, new Map([...locals, [a, false]]), tdz, caught, loop ? [loop, node[5]] : node[5]) === 'iteration-completion') return loop ? 'iteration-completion' : 'number'
+    if (op === 'for-nested-label' && node.length === 6 && !loop && !caught && closureArgumentName(a) && !locals.has(a) &&
+        (isNumericLiteral(c) || Array.isArray(c) && c.length === 1 && c[0] === 'argument') &&
+        child(c) === 'number' && Number.isInteger(d) && d >= 1 && d <= 3 && closureArgumentName(node[5]) &&
+        Array.isArray(e) && e[0] === 'loop-suffix' && Array.isArray(e[1]) && Number.isInteger(e[1][3]) && d * e[1][3] <= 4 &&
         check(e, depth + 1, new Map([...locals, [a, false]]), tdz, caught, node[5]) === 'iteration-completion') return 'number'
+    if (op === 'loop-suffix' && node.length === 4 && typeof loop === 'string' && !caught &&
+        locals.get(c) === true && Array.isArray(a) && a[0] === 'for-label' &&
+        child(a) === 'iteration-completion' && child(d) === 'number') return 'iteration-completion'
     if (op === 'for-count' && node.length === 5 && !loop && !caught && closureArgumentName(a) && !locals.has(a) &&
         Array.isArray(c) && (c.length === 1 && c[0] === 'argument' || isNumericLiteral(c)) &&
         child(c) === 'number' && Number.isInteger(d) && d >= 1 && d <= 3 &&
@@ -306,6 +314,7 @@ export const usesOrdinaryConstCatch = body => isBoundedExpressionBody(body) && h
 export const usesOrdinaryTdzCatch = body => isBoundedExpressionBody(body) && hasLocalOp(body[1], 'catch-tdz')
 export const usesOrdinaryShadow = body => isBoundedExpressionBody(body) && hasLocalOp(body[1], 'let-shadow')
 export const usesOrdinarySwitchScope = body => isBoundedExpressionBody(body) && (hasLocalOp(body[1], 'switch-case-scope') || hasLocalOp(body[1], 'switch-case-shadow'))
+export const usesOrdinaryNestedLabels = body => isBoundedExpressionBody(body) && hasLocalOp(body[1], 'for-nested-label')
 export const usesOrdinaryLoopTargets = body => isBoundedExpressionBody(body) && hasLocalOp(body[1], 'switch-loop-targets')
 export const usesOrdinaryForLabel = body => isBoundedExpressionBody(body) && hasLocalOp(body[1], 'for-label')
 export const usesOrdinarySwitchLabel = body => isBoundedExpressionBody(body) && hasLocalOp(body[1], 'switch-label')
@@ -359,7 +368,8 @@ function ordinarySummary(tree, callWeight, choice) {
       ordinarySummary(arm[1], callWeight, choice), 0)
   }
   if (op === 'while-count' || op === 'do-while-count') return b * ordinarySummary(c, callWeight, choice)
-  if (op === 'for-count' || op === 'for-label') return ordinarySummary(b, callWeight, choice) + c * ordinarySummary(tree[4], callWeight, choice)
+  if (op === 'loop-suffix') return ordinarySummary(a, callWeight, choice) + ordinarySummary(c, callWeight, choice)
+  if (['for-count', 'for-label', 'for-nested-label'].includes(op)) return ordinarySummary(b, callWeight, choice) + c * ordinarySummary(tree[4], callWeight, choice)
   if (op === 'default-parameter') return ordinarySummary(a, callWeight, choice) + ordinarySummary(b, callWeight, choice)
   if (op === 'observe-value' || op === 'throw-number') return ordinarySummary(a, callWeight, choice)
   if (op === 'throw-number-at') return ordinarySummary(b, callWeight, choice)
@@ -437,7 +447,8 @@ export function runBoundedOrdinaryCall(id, body, resolveEarlier, argument, deriv
       cell.value = after
       events.push(['set-local', id, name, before, after])
     }
-    function runCountedLoop({ mode, counter, limit, cap, body, target }) {
+    const loopTargets = []
+    function runCountedLoop({ mode, counter, limit, cap, body, target, ancestor }) {
       const ascending = mode === 'for', postTest = mode === 'do-while'
       const cell = locals.get(counter)
       if (!Number.isInteger(cap) || cap < 1 || cap > 3 ||
@@ -451,9 +462,16 @@ export function runBoundedOrdinaryCall(id, body, resolveEarlier, argument, deriv
         if (ascending) locals.set(counter, { mutable: false, value: current })
         events.push([mode + '-iteration', id, counter, current, budget])
         let completion
-        try { completion = evaluate(body) } finally { if (ascending) locals.delete(counter) }
+        if (target !== undefined) loopTargets.push(target)
+        try { completion = evaluate(body) } finally {
+          if (target !== undefined) loopTargets.pop()
+          if (ascending) locals.delete(counter)
+        }
         if (completion?.kind === 'break' || completion?.kind === 'continue') {
-          if (completion.target !== target) throw Error('Invalid bounded loop target')
+          if (completion.target !== target) {
+            if (ancestor !== undefined && completion.target === ancestor) return completion
+            throw Error('Invalid bounded loop target')
+          }
           if (target !== undefined) events.push(['consume-loop-target', id, target, current, completion.kind])
           events.push(['for-loop-control', id, counter, current, completion.kind])
           if (completion.kind === 'break') break
@@ -653,7 +671,15 @@ export function runBoundedOrdinaryCall(id, body, resolveEarlier, argument, deriv
           return value
         }
         case 'loop-control': return controlCompletion(a)
-        case 'for-label': return runCountedLoop({ mode: 'for', counter: a, limit: evaluate(b), cap: c, body: d, target: e })
+        case 'loop-suffix': {
+          const completion = evaluate(a)
+          if (completion?.target !== undefined) return completion
+          writeLocal(b, c)
+          return 0
+        }
+        case 'for-nested-label':
+        case 'for-label': return runCountedLoop({ mode: 'for', counter: a, limit: evaluate(b), cap: c, body: d, target: e,
+          ancestor: loopTargets.at(-1) })
         case 'for-count': return runCountedLoop({ mode: 'for', counter: a, limit: evaluate(b), cap: c, body: d })
         case 'do-while-count':
         case 'while-count': return runCountedLoop({ mode: op === 'while-count' ? 'while' : 'do-while', counter: a, cap: b, body: c })
