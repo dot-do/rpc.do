@@ -256,6 +256,21 @@ function closureCleanupParts(stmt) {
   const cleanup = boundIntermediateAwait(stmt.finallyBlock.statements[0])
   return body && cleanup ? { reply: body, cleanup, main: stmt.tryBlock.statements[1], update: stmt.finallyBlock.statements[1] } : null
 }
+function closureNestedFinally([initial, outer], argument, capture) {
+  if (outer.catchClause || !outer.finallyBlock || outer.tryBlock.statements.length !== 1 ||
+      outer.finallyBlock.statements.length !== 2 || !ts.isTryStatement(outer.tryBlock.statements[0])) return null
+  const inner = closureCleanupReturn([initial, outer.tryBlock.statements[0]], argument, capture)
+  if (!inner) return null
+  const [awaited, update] = outer.finallyBlock.statements
+  const name = boundIntermediateAwait(awaited), local = inner[3]
+  if (!name || [argument, capture, local, inner[2], inner[6][1]].includes(name)) return null
+  const returns = ts.isReturnStatement(update), expr = ts.isExpressionStatement(update) && update.expression
+  const assignment = expr && ts.isBinaryExpression(expr) && expr.operatorToken.kind === ts.SyntaxKind.EqualsToken &&
+    ts.isIdentifier(expr.left) && expr.left.text === local && expr.right
+  if (inner[6][0] === 'finally-throw') return null
+  return ['nested-finally-program', ...inner.slice(1, 6),
+    [returns ? 'finally-return' : 'finally', name, closureNumericTree(returns ? update.expression : assignment, argument, name, local)], inner[6]]
+}
 function closureCatchReturn([initial, scope], argument, capture) {
   if (!ts.isTryStatement(scope) || !scope.catchClause || scope.catchClause.block.statements.length !== 2) return null
   const nested = !scope.finallyBlock && scope.tryBlock.statements.length === 1 && ts.isTryStatement(scope.tryBlock.statements[0]) ?
@@ -724,7 +739,8 @@ export function compileStaticGraph(sources, entry, { asyncDag = false, reexports
               if (explicitReturn) {
                 const candidate = hasFormal && (statements[1].catchClause ?
                   closureCatchReturn(statements, formal.name.text, parameter?.name.text) :
-                  closureCleanupReturn(statements, formal.name.text, parameter?.name.text))
+                  (closureCleanupReturn(statements, formal.name.text, parameter?.name.text) ??
+                    closureNestedFinally(statements, formal.name.text, parameter?.name.text)))
                 check(candidate && isClosureDelta(candidate) && !initializer.modifiers?.length && !initializer.type &&
                   !initializer.typeParameters && !modifiers.length && initializer.parameters.length === 1 &&
                   ts.isIdentifier(parameter.name) && !parameter.dotDotDotToken && !parameter.type && !parameter.questionToken &&
@@ -995,13 +1011,13 @@ function link(plan) {
       const capture = namespaceGraph && step[0] === 'eval-default-callable' && tuple(step[1], 2) && step[1][0] === 'capture' && name(step[1][1])
       const factory = namespaceGraph && step[0] === 'eval-default-callable' && tuple(step, 3) && name(target) &&
         ((tuple(step[1], 2) || (tuple(step[1], 3) && number(step[1][2]) || tuple(step[1], 4) && !['pause', 'eval', 'arguments'].includes(step[1][1]) &&
-          [0, 1].includes(step[1][3]) && isClosureDelta(step[1][2]) && step[1][2]?.[1] !== step[1][1] && step[1][2]?.[2] !== step[1][1] && (!['local-program', 'suspended-local-program', 'staged-local-program', 'branch-local-program', 'join-branch-local-program', 'loop-local-program', 'cleanup-local-program', 'return-cleanup-program', 'catch-return-program', 'catch-finally-program', 'nested-handler-program'].includes(step[1][2]?.[0]) || step[1][2][3] !== step[1][1]) && (step[1][2]?.[0] !== 'staged-local-program' ||
+          [0, 1].includes(step[1][3]) && isClosureDelta(step[1][2]) && step[1][2]?.[1] !== step[1][1] && step[1][2]?.[2] !== step[1][1] && (!['local-program', 'suspended-local-program', 'staged-local-program', 'branch-local-program', 'join-branch-local-program', 'loop-local-program', 'cleanup-local-program', 'return-cleanup-program', 'catch-return-program', 'catch-finally-program', 'nested-handler-program', 'nested-finally-program'].includes(step[1][2]?.[0]) || step[1][2][3] !== step[1][1]) && (step[1][2]?.[0] !== 'staged-local-program' ||
           step[1][3] === 1 && closureStageBindings(step[1][2]).every(([binding]) => binding !== step[1][1])) &&
           (!['branch-local-program', 'join-branch-local-program'].includes(step[1][2]?.[0]) || step[1][3] === 1 &&
           step[1][2][6][2] !== step[1][1] && step[1][2]?.[7] !== step[1][1]) &&
           (step[1][2]?.[0] !== 'loop-local-program' || step[1][3] === 1 && step[1][2][6][2] !== step[1][1]) &&
-          (!['cleanup-local-program', 'return-cleanup-program'].includes(step[1][2]?.[0]) || step[1][3] === 1 && step[1][2][6][1] !== step[1][1]) && (!['catch-return-program', 'catch-finally-program', 'nested-handler-program'].includes(step[1][2]?.[0]) ||
-          step[1][3] === 1 && step[1][2][6][1] !== step[1][1] && step[1][2][6][2] !== step[1][1] && step[1][2]?.[7]?.[1] !== step[1][1]))) && step[1][0] === 'factory-create' && name(step[1][1]) ||
+          (!['cleanup-local-program', 'return-cleanup-program'].includes(step[1][2]?.[0]) || step[1][3] === 1 && step[1][2][6][1] !== step[1][1]) && (!['catch-return-program', 'catch-finally-program', 'nested-handler-program', 'nested-finally-program'].includes(step[1][2]?.[0]) ||
+          step[1][3] === 1 && step[1][2][6][1] !== step[1][1] && (step[1][2][0] === 'nested-finally-program' || step[1][2][6][2] !== step[1][1]) && step[1][2]?.[7]?.[1] !== step[1][1]))) && step[1][0] === 'factory-create' && name(step[1][1]) ||
          tuple(step[1], 3) && step[1][0] === 'factory-call' && name(step[1][1]) && number(step[1][2]))
       check((factory || (named || tuple(step, 2)) && (number(step[1]) || capture)) && def && !def.callable &&
         (factory ? !def.mutable && (step[1][0] !== 'factory-create' || !def.exported) : named ? !def.exported && bounded(m.exports) && m.exports.some((item) =>

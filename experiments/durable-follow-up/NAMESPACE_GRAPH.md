@@ -299,3 +299,13 @@ binds the resulting numeric payload, including a cleanup-site
 fixture rejection. Evidence shows the two-handler stack projection
 at each owned site, and replay rejects resurrecting it. This is
 one fixed two-handler nesting class, not arbitrary stack unwinding.
+
+Nested catch/finally and nested finally/finally both derive a bounded
+two-entry handler stack from the admitted source graph. The machine
+owns that actual stack. Dispatch pops to the next finally for any
+completion, or to catch only for abrupt completion that catch can
+handle. Receiver preflight and live resume use the same pure unwinder
+and the same owned site/occurrence checks. Inner and outer cleanup
+rejections retain separate origins; either outer cleanup return or
+rejection can replace the pending completion. This does not generalize
+the parser to arbitrary nesting or allow inspection to restore a stack.
