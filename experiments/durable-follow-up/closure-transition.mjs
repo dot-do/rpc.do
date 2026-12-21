@@ -17,6 +17,10 @@ export function normalizeClosureDelta(value) {
   if (value.length === 3 && value[0] === 'argument-reply') {
     return { tree: ['add', ['read', 'argument'], ['read', 'reply']], argument: true, reply: true }
   }
+  if (value[0] === 'iteration-retained-call') {
+    if (value.length !== 6 || new Set(value.slice(1)).size !== 5 || !value.slice(1).every(closureArgumentName)) return null
+    return { tree: ['read', 'reply'], argument: true, reply: true, retainedIterationCallable: value[4] }
+  }
   if (value[0] === 'retained-reply-call') {
     if (value.length !== 5 || new Set(value.slice(1)).size !== 4 || !value.slice(1).every(closureArgumentName)) return null
     return { tree: ['read', 'reply'], argument: true, reply: true, retainedReplyCallable: value[3] }
@@ -454,6 +458,8 @@ export function closureContinuationGraph(delta) {
   const control = closureControlGraph(delta)
   if (control) return { ...control, family: 'local-control', maximumHandlerDepth: 0 }
   const model = normalizeClosureDelta(delta)
+  if (model?.retainedIterationCallable) return { version: 1, family: 'iteration-retained-call', entry: 1, budget: 2,
+    maximumHandlerDepth: 0, sites: [{ id: 1, successors: [1, null] }] }
   if (model?.retainedReplyCallable) return { version: 1, family: 'retained-reply-call', entry: 1, budget: 2,
     maximumHandlerDepth: 0, sites: [{ id: 1, successors: [2, null] }, { id: 2, successors: [null] }] }
   if (model?.nested) return {
@@ -481,6 +487,13 @@ export function stepClosureContinuation(delta, input) {
   const graph = closureContinuationGraph(delta), node = graph?.sites.find(({ id }) => id === input?.site)
   if (!node || !Number.isInteger(input.occurrence) || input.occurrence < 1 || input.occurrence > graph.budget) {
     throw Error('Invalid owned continuation graph step')
+  }
+  if (graph.family === 'iteration-retained-call') {
+    const { occurrence, argument, fulfilled, reply } = input
+    if (!closureNumber(argument) || typeof fulfilled !== 'boolean' || (fulfilled ? !closureNumber(reply) : reply !== undefined))
+      throw Error('Invalid retained iteration step')
+    return fulfilled ? { next: occurrence === 1 ? 1 : null, invocation: { expectedCapture: occurrence - 1, addend: reply } } :
+      { next: null, completion: { kind: 'reject' } }
   }
   if (graph.family === 'retained-reply-call') {
     const { site, occurrence, argument, fulfilled, reply, local } = input

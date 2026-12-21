@@ -485,3 +485,12 @@ counted-loop evaluator. The callbacks stay in private frame slots after the
 iteration exits, and two ordinary calls observe the cells in source order.
 Neither the callable nor its captured cell can leave the frame. This is not
 general lexical capture or arbitrary function-call support.
+
+The bounded async iteration-capture profile allocates one private callable
+before each suspension of a two-iteration loop. The existing callable
+registry retains its immutable per-iteration cell. A fulfillment of the owned
+site occurrence invokes only that callable and adds its value and the reply
+to the retained accumulator; rejection retires it without calling it or
+publishing any factory mutation. Inspection only includes scalar evidence,
+not executable handles or authority. This profile does not support multiple
+simultaneously live captures in one loop frame.

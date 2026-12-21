@@ -2818,3 +2818,50 @@ test('two callbacks retained past a for iteration read their separate lexical ce
   assert.throws(() => compileNamespaceSourceMapping({ ...sources, [entry]: sources[entry].replace('second = () => i', 'second = () => n') }, entry),
     /owned captured-cell calls/)
 })
+
+test('each owned await retains its own iteration cell for a post-resumption closure call', () => {
+  const files = new URL('./lexical-callable-fixtures/iteration-await/', import.meta.url)
+  const entry = './entry.mjs', owner = './producer.mjs'
+  const sources = Object.fromEntries(['entry', 'producer', 'barrel', 'side'].map(name => ['./' + name + '.mjs',
+    readFileSync(new URL(name + '.mjs', files), 'utf8')]))
+  const paired = compileNamespaceSourceMapping(sources, entry), { envelope } = paired
+  assert.match(verifyNamespaceSourceMapping(sources, entry, paired).capability, /\+owned-iteration-callable$/)
+  const delta = envelope.modules.find(({ url }) => url === owner).steps.find(([, , op]) => op?.[0] === 'factory-create')[2][2]
+  assert.deepEqual(closureContinuationGraph(delta), { version: 1, family: 'iteration-retained-call', entry: 1,
+    budget: 2, maximumHandlerDepth: 0, sites: [{ id: 1, successors: [1, null] }] })
+  for (const mode of ['success', 'reject', 'reject-first']) {
+    const fixtureReplies = [2, 1].slice(0, mode === 'reject-first' ? 1 : 2).map((value, index) => {
+      const fulfilled = mode === 'success' || mode === 'reject' && index === 0
+      return { owner, site: 1, occurrence: index + 1, fulfilled, ...(fulfilled ? { value } : {}) }
+    })
+    const options = { fixtureReplies, exportRead: { module: entry, export: 'latest', type: 'number', cell: entry + ':latest' } }
+    const machine = createLinkedModuleStepper(envelope, options), records = []
+    for (let r; (r = machine.step());) records.push(r)
+    const result = machine.result(), observations = [], checkpoints = []
+    for (const { job, signals } of records) {
+      if (job.kind === 'deliver-namespace-fixture') checkpoints.push([...observations])
+      observations.push(...signals.filter(({ kind }) => kind === 'observe').map(({ value }) => value.value))
+    }
+    const native = JSON.parse(execFileSync('node', ['--max-old-space-size=32',
+      fileURLToPath(new URL('native.mjs', files)), mode],
+      { timeout: 2000, maxBuffer: 8192, env: { PATH: process.env.PATH } }))
+    assert.deepEqual({ checkpoints, trace: result.trace.map(([, value]) => value), awaits: checkpoints.length,
+      ...(result.output ? { latest: result.output.value } : { reason: 'fixture' }) }, native)
+    const allocations = records.flatMap(r => r.signals.filter(s => s.kind === 'allocate-nested-callable'))
+    assert.deepEqual(allocations.map(s => [s.occurrence, s.value]), mode === 'reject-first' ? [[1, 0]] : [[1, 0], [2, 1]])
+    const invocations = records.flatMap(r => r.signals.filter(s => s.kind === 'invoke-iteration-callable'))
+    assert.deepEqual(invocations.map(s => [s.occurrence, s.value]),
+      mode === 'reject-first' ? [] : mode === 'reject' ? [[1, 0]] : [[1, 0], [2, 1]])
+    const first = records.findIndex(r => r.signals.some(s => s.kind === 'allocate-nested-callable'))
+    const corrupted = { format: linkedReplayWitnessFormat, envelope, prefix: structuredClone(records.slice(0, first + 1)) }
+    corrupted.prefix[first].after.asyncClosureFrames[0].nested.value = 1
+    assert.throws(() => replayLinkedModulePrefix(envelope, corrupted, options), /prefix mismatch/)
+    assert.deepEqual(replayLinkedModulePrefix(envelope, { format: linkedReplayWitnessFormat, envelope,
+      prefix: JSON.parse(JSON.stringify(records)) }, options).result, result)
+    assert.throws(() => createLinkedModuleStepper(envelope, { ...options,
+      fixtureReplies: fixtureReplies.map((reply, i) => i === 0 ? { ...reply, occurrence: 2 } : reply) }),
+      /inactive or stale/)
+  }
+  assert.throws(() => compileNamespaceSourceMapping({ ...sources, [owner]: sources[owner].replace('() => i', '() => delta') }, entry),
+    /bounded lexical factory/)
+})

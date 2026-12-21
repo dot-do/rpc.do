@@ -222,6 +222,39 @@ function boundIntermediateAwait(stmt) {
     call.expression.text === 'pause' && call.arguments.length === 1 && ts.isNumericLiteral(call.arguments[0]) &&
     Number(call.arguments[0].text) === 1 ? decl.name.text : null
 }
+function closureIterationCapture(statements, argument, capture, result) {
+  if (statements.length !== 3 || !argument || !capture || !result) return null
+  const [start, loop] = statements
+  const named = (node, name) => node && ts.isIdentifier(node) && node.text === name
+  const number = (node, n) => node && ts.isNumericLiteral(node) && Number(node.text) === n
+  const plus = node => node && ts.isBinaryExpression(node) && node.operatorToken.kind === ts.SyntaxKind.PlusToken
+  const decl = (stmt, flag) => stmt && ts.isVariableStatement(stmt) && !stmt.modifiers?.length &&
+    stmt.declarationList.flags & flag && stmt.declarationList.declarations.length === 1 && stmt.declarationList.declarations[0]
+  const binding = decl(start, ts.NodeFlags.Let), total = binding && ts.isIdentifier(binding.name) && binding.name.text
+  if (!closureArgumentName(total) || binding.type || binding.exclamationToken || !named(binding.initializer, argument) ||
+      !ts.isForStatement(loop) || !ts.isBlock(loop.statement) || loop.statement.statements.length !== 3 ||
+      !named(result, total)) return null
+  const initial = loop.initializer && ts.isVariableDeclarationList(loop.initializer) &&
+    loop.initializer.flags & ts.NodeFlags.Let && loop.initializer.declarations.length === 1 && loop.initializer.declarations[0]
+  const counter = initial && ts.isIdentifier(initial.name) && initial.name.text, test = loop.condition, inc = loop.incrementor
+  if (!closureArgumentName(counter) || initial.type || initial.exclamationToken || !number(initial.initializer, 0) ||
+      !test || !ts.isBinaryExpression(test) || test.operatorToken.kind !== ts.SyntaxKind.LessThanToken ||
+      !named(test.left, counter) || !number(test.right, 2) ||
+      !inc || !ts.isPostfixUnaryExpression(inc) || inc.operator !== ts.SyntaxKind.PlusPlusToken || !named(inc.operand, counter)) return null
+  const [make, wait, update] = loop.statement.statements
+  const made = decl(make, ts.NodeFlags.Const), arrow = made?.initializer
+  const callable = made && ts.isIdentifier(made.name) && made.name.text, reply = boundIntermediateAwait(wait)
+  const write = ts.isExpressionStatement(update) && update.expression
+  const rhs = write && ts.isBinaryExpression(write) && write.operatorToken.kind === ts.SyntaxKind.EqualsToken &&
+    named(write.left, total) && write.right
+  const call = plus(rhs) && plus(rhs.left) && named(rhs.left.left, total) && rhs.left.right
+  if (!closureArgumentName(callable) || new Set([total, counter, callable, reply, argument, capture]).size !== 6 || !reply ||
+      made.type || made.exclamationToken || !arrow || !ts.isArrowFunction(arrow) || arrow.modifiers?.length ||
+      arrow.type || arrow.typeParameters || arrow.parameters.length || !named(arrow.body, counter) || !call ||
+      !ts.isCallExpression(call) || call.questionDotToken || call.typeArguments || call.arguments.length ||
+      !named(call.expression, callable) || !named(rhs.right, reply)) return null
+  return ['iteration-retained-call', argument, reply, counter, callable, total]
+}
 function closureLoopParts(loop, outer = undefined) {
   const target = loop && ts.isLabeledStatement(loop) ? loop.label.text : undefined
   if (target !== undefined) {
@@ -1607,7 +1640,14 @@ export function compileStaticGraph(sources, entry, { asyncDag = false, reexports
                 [2, 3, 4, 5, 6, 8].includes(inner.body.statements.length)
               const statements = asyncBody ? inner.body.statements : []
               const stagedBody = statements.length >= 6
-              const loop = statements.length === 3 && (closureLoopParts(statements[1]) ?? closureCleanupParts(statements[1]))
+              const ret = statements.at(-1)
+              const returnExpr = ret && ts.isReturnStatement(ret) && ret.expression
+              const factoryArg = parameter && ts.isIdentifier(parameter.name) && parameter.name.text
+              const innerArg = asyncBody && inner.parameters[0] && ts.isIdentifier(inner.parameters[0].name) && inner.parameters[0].name.text
+              const iterationCapture = returnExpr && ts.isBinaryExpression(returnExpr) &&
+                returnExpr.operatorToken.kind === ts.SyntaxKind.PlusEqualsToken ?
+                closureIterationCapture(statements, innerArg, factoryArg, returnExpr.right) : null
+              const loop = statements.length === 3 && (iterationCapture ? { reply: iterationCapture[2] } : closureLoopParts(statements[1]) ?? closureCleanupParts(statements[1]))
               const explicitReturn = statements.length === 2 && ts.isTryStatement(statements[1])
               const localBody = stagedBody || [3, 4, 5].includes(statements.length)
               const preAwait = localBody && ts.isVariableStatement(statements[0]) &&
@@ -1686,7 +1726,7 @@ export function compileStaticGraph(sources, entry, { asyncDag = false, reexports
                   ts.isIdentifier(result.right.left) && result.right.left.text === formal.name.text &&
                   ts.isIdentifier(result.right.right) && result.right.right.text === replyName)
               const candidate = hasFormal && (!stagedBody || stages.every(Boolean) && preAwait && outcome === 1) && replyName && replyName !== formal.name.text && replyName !== parameter.name.text &&
-                (localBody ? closureLocalProgram(statements, formal.name.text, replyName, parameter.name.text, result.right, preAwait, stages) :
+                (localBody ? iterationCapture ?? closureLocalProgram(statements, formal.name.text, replyName, parameter.name.text, result.right, preAwait, stages) :
                   ['numeric-expression', formal.name.text, replyName, closureNumericTree(result.right, formal.name.text, replyName)])
               const expressionDelta = candidate && isClosureDelta(candidate) ? candidate : null
               const argumentDelta = legacyDelta || expressionDelta
@@ -1939,7 +1979,7 @@ function link(plan) {
       const capture = namespaceGraph && step[0] === 'eval-default-callable' && tuple(step[1], 2) && step[1][0] === 'capture' && name(step[1][1])
       const factory = namespaceGraph && step[0] === 'eval-default-callable' && tuple(step, 3) && name(target) &&
         ((tuple(step[1], 2) || (tuple(step[1], 3) && number(step[1][2]) || tuple(step[1], 4) && !['pause', 'eval', 'arguments'].includes(step[1][1]) &&
-          [0, 1].includes(step[1][3]) && isClosureDelta(step[1][2]) && step[1][2]?.[1] !== step[1][1] && step[1][2]?.[2] !== step[1][1] && (!['nested-reply-call', 'retained-reply-call'].includes(step[1][2]?.[0]) || step[1][3] === 1 && !step[1][2].slice(1).includes(step[1][1])) && (!['local-program', 'suspended-local-program', 'staged-local-program', 'branch-local-program', 'join-branch-local-program', 'loop-local-program', 'loop-finally-program', 'cleanup-local-program', 'return-cleanup-program', 'catch-return-program', 'catch-finally-program', 'nested-handler-program', 'nested-finally-program'].includes(step[1][2]?.[0]) || step[1][2][3] !== step[1][1]) && (step[1][2]?.[0] !== 'staged-local-program' ||
+          [0, 1].includes(step[1][3]) && isClosureDelta(step[1][2]) && step[1][2]?.[1] !== step[1][1] && step[1][2]?.[2] !== step[1][1] && (!['nested-reply-call', 'retained-reply-call', 'iteration-retained-call'].includes(step[1][2]?.[0]) || step[1][3] === 1 && !step[1][2].slice(1).includes(step[1][1])) && (!['local-program', 'suspended-local-program', 'staged-local-program', 'branch-local-program', 'join-branch-local-program', 'loop-local-program', 'loop-finally-program', 'cleanup-local-program', 'return-cleanup-program', 'catch-return-program', 'catch-finally-program', 'nested-handler-program', 'nested-finally-program'].includes(step[1][2]?.[0]) || step[1][2][3] !== step[1][1]) && (step[1][2]?.[0] !== 'staged-local-program' ||
           step[1][3] === 1 && closureStageBindings(step[1][2]).every(([binding]) => binding !== step[1][1])) &&
           (!['branch-local-program', 'join-branch-local-program'].includes(step[1][2]?.[0]) || step[1][3] === 1 &&
           step[1][2][6][2] !== step[1][1] && step[1][2]?.[7] !== step[1][1]) &&
