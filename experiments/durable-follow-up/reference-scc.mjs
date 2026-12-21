@@ -1,6 +1,6 @@
 import { validOwnedThenable, resolveOwnedThenable, invokeOwnedThenable, hasOwnedNestedResolution } from './owned-thenable.mjs'
 import { reduceSettledAggregate, reducePendingAggregate, pendingAggregateSpec, pendingGroupSites, settledAggregateMode, projectComputedAnyRejection } from './settled-aggregate.mjs'
-import { boundedPromiseInteger, isScalarReaction, isBoundedScalarChain, isAdoptingScalarChain, isScalarFinalizer, isTwoSettledScalarInputs, transitionIntrinsicPromiseJob, validComputedAll, computedAllHandler, validComputedAggregateProgram } from './promise-reaction.mjs'
+import { boundedPromiseInteger, isScalarReaction, isBoundedScalarChain, isAdoptingScalarChain, isScalarFinalizer, isTwoSettledScalarInputs, transitionIntrinsicPromiseJob, validComputedAll, computedAllHandler, validComputedAggregateProgram, isComputedFinallyStage, retainIntrinsicFinallyOutcome } from './promise-reaction.mjs'
 
 // Experimental scheduler oracle, not a wire admission/execution path.
 // Closed inert operations only: observe scalar, and at most one modeled await.
@@ -55,7 +55,7 @@ export function createSccTransitionStepper(entry, records, execute, splitReactio
         continue
       }
       if(Array.isArray(op)&&op[0]==='promise-computed-aggregate-bind'&&execute&&splitReactions&&
-          !manualReplies&&(op.length===4&&['allSettled','race'].includes(op[3])&&validComputedAll(op[1])||
+          !manualReplies&&(op.length===4&&['allSettled','race'].includes(op[3])&&validComputedAll(op[1],op[3]==='allSettled')||
             op.length===5&&op[3]==='any'&&validComputedAggregateProgram('any',op[1],op[4]))&&
           Number.isInteger(op[2])&&op[2]>=0&&op[2]<body.length){
         awaits++
@@ -288,6 +288,7 @@ export function createSccTransitionStepper(entry, records, execute, splitReactio
     ...(m.pendingSequence ? { pendingSequence: structuredClone(m.pendingSequence) } : {}),
     ...(m.pendingRace ? { pendingRace: structuredClone(m.pendingRace) } : {}),
     ...(m.aggregate ? { aggregate: structuredClone(m.aggregate) } : {}),
+    ...(m.computedAggregate?.cleanup?.size?{computedCleanup:[...m.computedAggregate.cleanup].map(([slot,result])=>({slot,...result}))}:{}),
     ...(m.computedAggregate ? (m.computedAggregate.legacy ?
       {computedAll:reducePendingAggregate('all',m.computedAggregate.reactions).state} :
       {computedAggregate:{mode:m.computedAggregate.mode,...reducePendingAggregate(m.computedAggregate.mode,m.computedAggregate.reactions).state}}) : {}),
@@ -299,7 +300,7 @@ export function createSccTransitionStepper(entry, records, execute, splitReactio
   const describeJob = ([m, outcome, kind = 'settle', occurrence, scalar, increment, handlers, chain, stage, binding]) => ({
     kind, url: m.id, outcome, ...(manualReplies && kind === 'resume' ? { occurrence } : {}),
     ...(Array.isArray(scalar) ? { payload: structuredClone(scalar) } : scalar !== undefined ? { scalar: structuredClone(scalar) } : {}),
-    ...(['aggregate-input', 'pending-input-reaction','computed-all-then','computed-all-input','computed-aggregate-then','computed-aggregate-input'].includes(kind) ? { inputIndex: increment } :
+    ...(['aggregate-input', 'pending-input-reaction','computed-all-then','computed-all-input','computed-aggregate-then','computed-aggregate-input','computed-finally-thunk','computed-finally-adopt','computed-finally-forward'].includes(kind) ? { inputIndex: increment } :
       (kind === 'resume' || kind === 'resolve-owned-thenable') && increment !== undefined ? { bindingInstruction: increment } :
       increment !== undefined ? { increment: structuredClone(increment) } : {}),
     ...(kind === 'pending-input-reaction' || kind==='resolve-owned-thenable'&&occurrence!==undefined ? { occurrence } : {}),
@@ -361,6 +362,12 @@ export function createSccTransitionStepper(entry, records, execute, splitReactio
           jobs.push([m, fulfilled, 'then', undefined, value, undefined, chain[stage + 1], chain, stage + 1, binding])
         } else jobs.push([m, fulfilled, 'resume', ++m.occurrences, value, binding])
       }
+      function computedDownstream(fulfilled,value){
+        const legacy=m.computedAggregate.legacy
+        if(stage+1<chain.length){
+          jobs.push([m,fulfilled,legacy?'computed-all-then':'computed-aggregate-then',undefined,value,increment,chain[stage+1],chain,stage+1])
+        }else jobs.push([m,fulfilled,legacy?'computed-all-input':'computed-aggregate-input',undefined,value,increment])
+      }
       if (job.kind === 'pending-input-reaction') {
         const race = m.pendingSequence ? m.pendingSequence.find(({ occurrence }) => occurrence === job.occurrence) : m.pendingRace
         if (!race || job.occurrence !== race.occurrence || !race.delivered.includes(increment)) {
@@ -386,12 +393,35 @@ export function createSccTransitionStepper(entry, records, execute, splitReactio
           jobs.push([m, completion.fulfilled, 'resume', ++m.occurrences, completion.payload, m.aggregateBinding])
         } else if (completion) downstream(completion.fulfilled, completion.payload)
       } else if(job.kind==='computed-all-then'||job.kind==='computed-aggregate-then'){
-        const selected=handlers[ok?0:1]
-        if(selected?.[0]==='mark')execute(m.id,null,selected[1],'computed-observe')
-        const result=transitionIntrinsicPromiseJob({kind:'then',fulfilled:ok,scalar,handlers:handlers.map(computedAllHandler)})
-        if(stage+1<chain.length){
-          jobs.push([m,result.fulfilled,job.kind,undefined,result.scalar,increment,chain[stage+1],chain,stage+1])
-        }else jobs.push([m,result.fulfilled,m.computedAggregate.legacy?'computed-all-input':'computed-aggregate-input',undefined,result.scalar,increment])
+        if(isComputedFinallyStage(handlers)){
+          const [,marker,action,value]=handlers
+          if(marker!==null)execute(m.id,null,marker,'computed-observe')
+          transitions.push(['computed-finally',m.id,increment,action])
+          if(action==='throw'){
+            const completion=retainIntrinsicFinallyOutcome(ok,scalar,action,value)
+            computedDownstream(completion.fulfilled,completion.scalar)
+          }else {
+            jobs.push([m,ok,'computed-finally-thunk',undefined,scalar,increment,handlers,chain,stage])
+            jobs.push([m,ok,'computed-finally-adopt',undefined,scalar,increment,undefined,chain,stage])
+          }
+        }else{
+          const selected=handlers[ok?0:1]
+          if(selected?.[0]==='mark')execute(m.id,null,selected[1],'computed-observe')
+          const result=transitionIntrinsicPromiseJob({kind:'then',fulfilled:ok,scalar,handlers:handlers.map(computedAllHandler)})
+          computedDownstream(result.fulfilled,result.scalar)
+        }
+      } else if(job.kind==='computed-finally-thunk'){
+        const completion=retainIntrinsicFinallyOutcome(ok,scalar,handlers[2],handlers[3])
+        m.computedAggregate.cleanup??=new Map()
+        if(m.computedAggregate.cleanup.has(increment))throw Error('Duplicate computed cleanup job')
+        m.computedAggregate.cleanup.set(increment,completion)
+      } else if(job.kind==='computed-finally-adopt'){
+        const completion=m.computedAggregate.cleanup?.get(increment)
+        if(!completion)throw Error('Computed cleanup continuation not settled')
+        m.computedAggregate.cleanup.delete(increment)
+        jobs.push([m,completion.fulfilled,'computed-finally-forward',undefined,completion.scalar,increment,undefined,chain,stage])
+      } else if(job.kind==='computed-finally-forward'){
+        computedDownstream(ok,scalar)
       } else if(job.kind==='computed-all-input'||job.kind==='computed-aggregate-input'){
         const aggregate=m.computedAggregate
         if(!aggregate)throw Error('Computed aggregate reaction missing owner')
@@ -443,7 +473,8 @@ export function createSccTransitionStepper(entry, records, execute, splitReactio
           jobs.push([m, ok, 'adopt-cleanup', undefined, scalar])
         }
       } else if (job.kind === 'cleanup-thunk') {
-        m.cleanupCompletion = { ok, scalar }
+        const completion=retainIntrinsicFinallyOutcome(ok,scalar,'return')
+        m.cleanupCompletion = { ok:completion.fulfilled, scalar:completion.scalar }
       } else if (job.kind === 'adopt-cleanup') {
         const completion = m.cleanupCompletion
         if (!completion) throw Error('Cleanup continuation not settled')

@@ -1549,3 +1549,15 @@ all-rejected form. The catch runs as a separate queued reaction before
 the await resumes. The error object and reasons array do not pass across
 the result port; only the verified Number or Boolean does. Raw errors,
 arbitrary Error introspection/callbacks and host deliveries are excluded.
+
+Computed allSettled and any chains may include one bounded source
+`.finally` stage. Settlement is the same pure retention/override rule used
+by the original standalone intrinsic finalizer: ordinary cleanup return
+or already-fulfilled intrinsic cleanup keeps the original outcome;
+cleanup throw or already-rejected intrinsic cleanup replaces it. For a
+returning callback the existing computed scheduler owns separate cleanup
+reaction, adoption, and forward jobs before the next chain stage or
+aggregate arrival. A direct throw bypasses those extra turns. Fixtures
+compare native sibling markers across that delay and through an existing
+Promise.any catch. This does not admit arbitrary asynchronous cleanup
+bodies, host thenables, or fail-open time prediction for computed race.

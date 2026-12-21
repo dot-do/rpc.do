@@ -232,10 +232,43 @@ function intrinsicChainUsesAdoption(node) {
   }
   return false
 }
-function boundIntrinsicChain(call, adoption = false, observed=false) {
+function lowerComputedFinally(arrow){
+  check(ts.isArrowFunction(arrow)&&!arrow.modifiers?.length&&!arrow.typeParameters?.length&&!arrow.type&&arrow.parameters.length===0,
+    'Expected bounded computed cleanup callback')
+  let body=arrow.body,marker=null
+  if(ts.isBlock(body)){
+    const stmts=body.statements
+    check(stmts.length>=1&&stmts.length<=2,'Expected optional cleanup observation and completion')
+    if(stmts.length===2){
+      const stmt=stmts[0],expr=ts.isExpressionStatement(stmt)?stmt.expression:null
+      check(expr&&ts.isCallExpression(expr)&&!expr.questionDotToken&&!expr.typeArguments&&ts.isIdentifier(expr.expression)&&
+        expr.expression.text==='observe'&&expr.arguments.length===1&&ts.isNumericLiteral(expr.arguments[0])&&number(Number(expr.arguments[0].text)),
+        'Expected one bounded cleanup observation')
+      marker=Number(expr.arguments[0].text)
+    }
+    const last=stmts.at(-1)
+    check((ts.isReturnStatement(last)||ts.isThrowStatement(last))&&last.expression,'Expected bounded cleanup completion')
+    if(ts.isThrowStatement(last)){
+      check(ts.isNumericLiteral(last.expression)&&number(Number(last.expression.text)),'Expected bounded cleanup throw')
+      return ['finally',marker,'throw',Number(last.expression.text)]
+    }
+    body=last.expression
+  }
+  if(ts.isNumericLiteral(body)&&number(Number(body.text)))return ['finally',marker,'return',Number(body.text)]
+  const [fulfilled,scalar]=boundIntrinsic(body)
+  return ['finally',marker,fulfilled?'resolve':'reject',scalar]
+}
+function boundIntrinsicChain(call, adoption = false, observed=false, cleanup=false) {
   const stages = []
   while (ts.isCallExpression(call) && ts.isPropertyAccessExpression(call.expression) &&
-    call.expression.name.text === 'then') {
+    (call.expression.name.text === 'then'||cleanup&&call.expression.name.text==='finally')) {
+    if(call.expression.name.text==='finally'){
+      check(stages.length<maxIntrinsicReactionStages&&!call.questionDotToken&&!call.typeArguments&&!call.expression.questionDotToken&&
+        call.arguments.length===1,'Expected one computed finally callback')
+      stages.unshift(lowerComputedFinally(call.arguments[0]))
+      call=call.expression.expression
+      continue
+    }
     check(stages.length < maxIntrinsicReactionStages && !call.questionDotToken && !call.typeArguments &&
       !call.expression.questionDotToken && (call.arguments.length === 1 || call.arguments.length === 2),
     'Invalid bounded awaited binding reaction chain')
@@ -310,7 +343,7 @@ function boundAggregateProjection(source, statusOnly, computed=false, settledCom
     ts.isIdentifier(callee.expression) && callee.expression.text === 'Promise' &&
     call.arguments.length === 1 && ts.isArrayLiteralExpression(call.arguments[0]) &&
     call.arguments[0].elements.length === 2, computed?'Expected two bounded computed Promise.all inputs':'Expected two pristine settled Promise.all inputs')
-  const inputs = call.arguments[0].elements.map((input) => computed?boundIntrinsicChain(input,false,true):boundIntrinsic(input))
+  const inputs = call.arguments[0].elements.map((input) => computed?boundIntrinsicChain(input,false,true,settledComputed):boundIntrinsic(input))
   const index = Number(element.argumentExpression.text)
   const selector = field ? [index, source.name.text, ...(comparison ? ['fulfilled'] : [])] : index
   check(computed?(settledComputed?validComputedAggregateProgram('allSettled',inputs,selector):!field&&validComputedAll(inputs)):
@@ -349,7 +382,7 @@ function lowerComputedAggregate(initializer){
       !member.questionDotToken&&ts.isIdentifier(member.expression)&&member.expression.text==='Promise'&&
       ['race','any'].includes(member.name.text)&&call.arguments.length===1&&ts.isArrayLiteralExpression(call.arguments[0])&&
       call.arguments[0].elements.length===2,'Expected two intrinsic computed race or any inputs')
-    const inputs=call.arguments[0].elements.map(input=>boundIntrinsicChain(input,false,true)),mode=member.name.text
+    const mode=member.name.text,inputs=call.arguments[0].elements.map(input=>boundIntrinsicChain(input,false,true,mode==='any'))
     check(validComputedAggregateProgram(mode,inputs,selector),'Invalid computed aggregate inputs or catch projection')
     return [inputs,selector,mode]
   }

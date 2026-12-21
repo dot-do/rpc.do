@@ -64,27 +64,39 @@ export const computedAllHandler = recipe => recipe?.[0]==='mark' ? recipe[2] : r
 const validComputedHandler = recipe => isScalarReaction(recipe) ||
   Array.isArray(recipe)&&recipe.length===3&&recipe[0]==='mark'&&boundedPromiseInteger(recipe[1])&&
     recipe[2]!==null&&isScalarReaction(recipe[2])
-export function validComputedAll(inputs){
+export const isComputedFinallyStage=stage=>Array.isArray(stage)&&stage.length===4&&stage[0]==='finally'&&
+  (stage[1]===null||boundedPromiseInteger(stage[1]))&&['return','throw','resolve','reject'].includes(stage[2])&&boundedPromiseInteger(stage[3])
+export const retainIntrinsicFinallyOutcome=(fulfilled,scalar,cleanup,reason)=>
+  cleanup==='throw'||cleanup==='reject'?{fulfilled:false,scalar:reason}:{fulfilled,scalar}
+function reduceComputedStage(ok,value,stage){
+  if(isComputedFinallyStage(stage)){
+    const {fulfilled,scalar}=retainIntrinsicFinallyOutcome(ok,value,stage[2],stage[3])
+    return [fulfilled,scalar]
+  }
+  return runScalarReaction(ok,value,...stage.map(computedAllHandler))
+}
+export function validComputedAll(inputs, allowFinally=false){
   return Array.isArray(inputs)&&inputs.length===2&&Array.from(inputs).every(input=>{
     if(!Array.isArray(input)||input.length!==3||typeof input[0]!=='boolean'||!boundedPromiseInteger(input[1]))return false
     const stages=input[2]
     if(!Array.isArray(stages)||stages.length<1||stages.length>maxIntrinsicReactionStages||
-        !Array.from(stages).every(pair=>Array.isArray(pair)&&pair.length===2&&Array.from(pair).every(validComputedHandler)))return false
+        !Array.from(stages).every(pair=>Array.isArray(pair)&&pair.length===2&&Array.from(pair).every(validComputedHandler)||
+          allowFinally&&isComputedFinallyStage(pair))||stages.filter(isComputedFinallyStage).length>1)return false
     let [ok,value]=input
     for(const handlers of stages){
-      [ok,value]=runScalarReaction(ok,value,...handlers.map(computedAllHandler))
+      [ok,value]=reduceComputedStage(ok,value,handlers)
       if(!boundedPromiseInteger(value))return false
     }
     return true
   })
 }
 function computedInputRejected([ok,value,stages]){
-  for(const handlers of stages)[ok,value]=runScalarReaction(ok,value,...handlers.map(computedAllHandler))
+  for(const handlers of stages)[ok,value]=reduceComputedStage(ok,value,handlers)
   return !ok
 }
 
 export function validComputedAggregateProgram(mode, inputs, selector){
-  if(!validComputedAll(inputs))return false
+  if(!validComputedAll(inputs,mode!=='race'))return false
   if(mode==='race')return selector===null
   if(mode==='any'){
     const allRejected=inputs.every(computedInputRejected)

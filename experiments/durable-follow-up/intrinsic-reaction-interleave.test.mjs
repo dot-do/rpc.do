@@ -568,3 +568,41 @@ test('computed Promise.any keeps looking after first rejection and catches only 
     }
   }finally{globalThis.fetch=saved}
 })
+
+test('computed finally preserves prior results unless cleanup throws or rejects, with native continuation ordering',async()=>{
+  const base=new URL('./lexical-callable-fixtures/computed-finally/',import.meta.url),entry='./entry.mjs'
+  const compile=source=>lowerLinkedModuleEnvelope(compileStaticGraph(source,entry,{asyncDag:'computed-aggregate-dag'}))
+  const port={exportRead:{module:entry,export:'latest',type:'number',cell:entry+':latest'}}
+  class Endpoint extends RpcTarget {run(request,options){return runLinkedModuleDispatch(request,options)}}
+  const saved=globalThis.fetch
+  globalThis.fetch=(url,init)=>{
+    assert.equal(String(url),'https://fixture.invalid/computed-finally')
+    return newHttpBatchRpcResponse(new Request(url,init),new Endpoint())
+  }
+  try{
+    for(const [fixture,value] of [['fulfilled',13],['retained',43],['rejected',42],['thrown',44],['anyreject',42]]){
+      const source=Object.fromEntries(['entry','owner','sibling'].map(id=>['./'+id+'.mjs',readFileSync(new URL(fixture+'/'+id+'.mjs',base),'utf8')]))
+      const envelope=compile(source),descriptor=describeLinkedModuleCapability(envelope)
+      const machine=createLinkedModuleStepper(envelope,port),steps=[]
+      for(let step;(step=machine.step());)steps.push(step)
+      const cleanup=steps.find(r=>r.transitions.some(t=>t[0]==='computed-finally'))
+      assert.ok(cleanup)
+      assert.deepEqual(cleanup.signals.map(s=>s.value.value),[9])
+      assert.equal(cleanup.after.cells.find(c=>c.id==='./owner.mjs:result').contents.kind,'uninitialized')
+      assert.deepEqual(steps.filter(r=>r.job.kind.startsWith('computed-finally-')).map(r=>r.job.kind),
+        fixture==='thrown'?[]:['computed-finally-thunk','computed-finally-adopt','computed-finally-forward'])
+      const result=machine.result(),native=JSON.parse(execFileSync('node',['--max-old-space-size=32',fileURLToPath(new URL('native.mjs',base)),fixture],
+        {timeout:2000,maxBuffer:8192,env:{PATH:process.env.PATH}}))
+      assert.deepEqual({trace:result.trace.map(([,v])=>v),latest:result.output.value},native)
+      assert.equal(result.output.value,value)
+      assert.equal(steps.filter(r=>r.job.kind==='computed-any-catch').length,fixture==='anyreject'?1:0)
+      assert.deepEqual(await RPC(http('https://fixture.invalid/computed-finally')).run({descriptor,envelope},port),result)
+      const length=Math.min(17,steps.length), replay=replayLinkedModulePrefix(envelope,{format:linkedReplayWitnessFormat,envelope,
+        prefix:JSON.parse(JSON.stringify(steps.slice(0,length)))},port)
+      assert.deepEqual(replay.snapshot,steps[length-1].after)
+      assert.deepEqual(replay.next,steps[length]??null)
+      if(fixture==='rejected')assert.throws(()=>compile({...source,'./owner.mjs':source['./owner.mjs'].replace('Promise.reject(42)','unmodeled(42)')}),
+        /Expected/)
+    }
+  }finally{globalThis.fetch=saved}
+})
