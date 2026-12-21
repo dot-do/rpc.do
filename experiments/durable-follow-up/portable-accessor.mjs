@@ -206,3 +206,72 @@ export function finishPropertyKey(artifact,checkpoint,delivery){
   return {format:propertyKeyFrame,plan:expected.plan,trace:expected.trace,
     ...(compound?{heap:expected.heap}:{}),request:null,result}
 }
+
+const descriptorFormat='portable-own-descriptor/1'
+const descriptorGrammar=parse(`export function run(){
+  const o={get q(){observe('called');return 0;}};
+  Object.defineProperty(o,'p',{value:0,writable:false,configurable:false,enumerable:false});
+  let write=false,drop=false;
+  try{o.p=0;}catch(error){write=error instanceof TypeError;}
+  const d=Object.getOwnPropertyDescriptor(o,'p'),q=Object.getOwnPropertyDescriptor(o,'q');
+  const count=Object.keys(o).length;
+  try{delete o.p;}catch(error){drop=error instanceof TypeError;}
+  return [write,drop,count,d.value,d.writable,d.configurable,d.enumerable,typeof q.get,Object.hasOwn(o,'p')];
+}`)
+
+const attributes=['writable','configurable','enumerable']
+export function lowerDescriptor(source){
+  need(typeof source==='string'&&source.length<=900)
+  const file=parse(source),numbers=[],flags=[]
+  function compare(want,got){
+    if(want.kind===ts.SyntaxKind.FalseKeyword&&ts.isPropertyAssignment(want.parent)&&
+        attributes.includes(want.parent.name.getText(descriptorGrammar))){
+      need([ts.SyntaxKind.TrueKeyword,ts.SyntaxKind.FalseKeyword].includes(got.kind))
+      flags.push(got.kind===ts.SyntaxKind.TrueKeyword)
+      return
+    }
+    need(want.kind===got.kind)
+    if(ts.isNumericLiteral(want)){
+      need(/^(0|[1-9][0-9]{0,2})$/.test(got.getText()))
+      numbers.push(Number(got.text))
+      return
+    }
+    if(ts.isIdentifier(want)||ts.isStringLiteral(want))need(want.text===got.text)
+    const a=want.getChildren(descriptorGrammar),b=got.getChildren(file)
+    need(a.length===b.length)
+    for(let i=0;i<a.length;i++)compare(a[i],b[i])
+  }
+  compare(descriptorGrammar,file)
+  const [writable,configurable,enumerable]=flags
+  const [getterValue,initial,next]=numbers
+  return Object.freeze({format:descriptorFormat,getterValue,initial,next,writable,configurable,enumerable})
+}
+
+export function runDescriptor(artifact){
+  const p=copy(artifact)
+  need(exact(p,'configurable,enumerable,format,getterValue,initial,next,writable')&&p.format===descriptorFormat&&
+    attributes.every(k=>typeof p[k]==='boolean')&&[p.getterValue,p.initial,p.next].every(v=>integer(v)&&v>=0&&v<=999))
+  const trace=[]
+  const own=new Map([['q',{kind:'accessor',getter:{kind:'function',body:['observe','called',p.getterValue]},
+    configurable:true,enumerable:true}]])
+  own.set('p',{kind:'data',value:p.initial,writable:p.writable,configurable:p.configurable,enumerable:p.enumerable})
+  const typeError={kind:'throw',name:'TypeError'}
+  const normal={kind:'normal'}
+  function write(key,value){
+    const d=own.get(key)
+    if(!d.writable)return typeError
+    d.value=value
+    return normal
+  }
+  function drop(key){
+    if(!own.get(key).configurable)return typeError
+    own.delete(key)
+    return normal
+  }
+  const caughtTypeError=completion=>completion.kind==='throw'&&completion.name==='TypeError'
+  const failedWrite=caughtTypeError(write('p',p.next))
+  const d={...own.get('p')}, q={...own.get('q')}
+  const count=[...own.values()].filter(d=>d.enumerable).length
+  const failedDrop=caughtTypeError(drop('p'))
+  return {result:[failedWrite,failedDrop,count,d.value,d.writable,d.configurable,d.enumerable,q.getter.kind,own.has('p')],trace}
+}

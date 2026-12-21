@@ -126,3 +126,34 @@ test('computed compound write retains converted property reference through RHS p
  assert.throws(()=>finishPropertyKey(plan,{...pre,reference:{receiver:0,key:'v'}},{id:0,value:5}),/Outside/)
  assert.throws(()=>finishPropertyKey(plan,{...pre,reference:{receiver:1,key:'p'}},{id:0,value:5}),/Outside/)
 })
+
+test('own data descriptors govern strict write, deletion and enumeration; inspection does not call getters',async()=>{
+ const {lowerDescriptor,runDescriptor}=await import('./portable-accessor.mjs')
+ const source=(w,c,e)=>`export function run(){
+   const o={get q(){observe('called');return 0;}};
+   Object.defineProperty(o,'p',{value:4,writable:${w},configurable:${c},enumerable:${e}});
+   let write=false,drop=false;
+   try{o.p=9;}catch(error){write=error instanceof TypeError;}
+   const d=Object.getOwnPropertyDescriptor(o,'p'),q=Object.getOwnPropertyDescriptor(o,'q');
+   const count=Object.keys(o).length;
+   try{delete o.p;}catch(error){drop=error instanceof TypeError;}
+   return [write,drop,count,d.value,d.writable,d.configurable,d.enumerable,typeof q.get,Object.hasOwn(o,'p')];
+ }`
+ function native(w,c,e){
+   const trace=[]
+   const o={get q(){trace.push('called');return 0}}
+   Object.defineProperty(o,'p',{value:4,writable:w,configurable:c,enumerable:e})
+   let write=false,drop=false
+   try{o.p=9}catch(error){write=error instanceof TypeError}
+   const d=Object.getOwnPropertyDescriptor(o,'p'),q=Object.getOwnPropertyDescriptor(o,'q')
+   const count=Object.keys(o).length
+   try{delete o.p}catch(error){drop=error instanceof TypeError}
+   return {result:[write,drop,count,d.value,d.writable,d.configurable,d.enumerable,typeof q.get,Object.hasOwn(o,'p')],trace}
+ }
+ for(const w of [true,false])for(const c of [true,false])for(const e of [true,false]){
+   const plan=JSON.parse(JSON.stringify(lowerDescriptor(source(w,c,e))))
+   assert.deepEqual(runDescriptor(plan),native(w,c,e))
+ }
+ assert.throws(()=>lowerDescriptor(source(true,true,true).replace('typeof q.get','q.get()')),/Outside/)
+ assert.throws(()=>runDescriptor({...lowerDescriptor(source(false,false,false)),writable:1}),/Outside/)
+})
