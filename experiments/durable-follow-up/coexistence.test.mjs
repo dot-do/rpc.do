@@ -20046,3 +20046,110 @@ test('ordinary ToPrimitive fallback uses only registered receiver and hint over 
     assert.deepEqual(observed,plans.map(([owner])=>owner))
   }finally{globalThis.fetch=saved}
 })
+
+test('caught capture TDZ allows the same private helper to return after initialization on wire',async()=>{
+  const {compileNamespaceSourceMapping:compile,verifyNamespaceSourceMapping:verify}=await load('function-recovery-wire/linked-source-manifest.mjs')
+  const reader=await load('function-recovery-wire/linked-module-envelope.mjs')
+  const dir='function-recovery-wire/lexical-callable-fixtures/function-capture-recovery'
+  const read=(path,names)=>Object.fromEntries(names.map(name=>[name,readFileSync(resolve(root,path,name),'utf8')]))
+  const lanes=new Map(),register=(name,entry,paired,fixtureReplies)=>lanes.set(name,
+    {entry,paired,options:{exportRead:{module:entry,export:'latest',type:'number',cell:entry+':latest'},...(fixtureReplies?{fixtureReplies}:{})}})
+  const entry='./entry.mjs',source=read(dir,[entry,'./side.mjs']),pair=compile(source,entry)
+  assert.match(verify(source,entry,pair).capability,/\+bounded-local-capture-recovery\+/)
+  assert.throws(()=>compile({...source,[entry]:source[entry].replace('catch (error) { observe(n) }','catch (error) { observe(error) }')},entry),
+    /bounded live local function capture/)
+  register('entry',entry,pair)
+  const earlier='function-capture-tdz-wire/lexical-callable-fixtures/function-capture-tdz'
+  for(const [name,prefix,path,file] of [
+    ['uncaught','function-capture-tdz-wire',earlier,entry],
+    ['live','function-live-wire','function-live-wire/lexical-callable-fixtures/function-live',entry],
+  ]){
+    const {compileNamespaceSourceMapping:prior}=await load(prefix+'/linked-source-manifest.mjs')
+    const inputs=read(path,[file,'./side.mjs']),old=prior(inputs,file)
+    assert.equal(JSON.stringify(compile(inputs,file)),JSON.stringify(old))
+    register(name,file,old)
+  }
+  const oldGraph=await load('linked-callable/static-esm-graph.mjs')
+  const oldDefault=await load('linked-callable/linked-module-envelope.mjs')
+  const latestGraph=await load('function-recovery-wire/static-esm-graph.mjs')
+  const moduleSource=read('default-callable/default-callable-fixtures/hoisted',[entry,'./consumer.mjs','./barrel.mjs'])
+  const olderModule=oldDefault.lowerLinkedModuleEnvelope(oldGraph.compileStaticGraph(moduleSource,entry,{defaultCallable:true}))
+  const currentModule=reader.lowerLinkedModuleEnvelope(latestGraph.compileStaticGraph(moduleSource,entry,{defaultCallable:true}))
+  assert.equal(JSON.stringify(currentModule),JSON.stringify(olderModule))
+  const moduleCapability=oldDefault.requiredLinkedEnvelopeCapability(olderModule)
+  const owned=new Map(),published=[]
+  class Endpoint extends RpcTarget{
+    open(name,profile,artifact,...extra){
+      const lane=lanes.get(name)
+      assert.equal(extra.length,0,'no caller declaration, binding or initializer')
+      assert(lane&&!owned.has(name)&&reader.requiredLinkedEnvelopeCapability(lane.paired.envelope)===profile,'wrong declaration reader or owner')
+      assert.deepEqual(artifact,lane.paired.envelope,'wrong registered declaration artifact')
+      const machine=reader.createLinkedModuleStepper(artifact,lane.options)
+      assert.equal(machine.snapshot().cells.find(cell=>cell.id===lane.options.exportRead.cell).contents.kind,'uninitialized')
+      owned.set(name,machine)
+      return {name}
+    }
+    finish(name){
+      const machine=owned.get(name),lane=lanes.get(name),records=[]
+      assert(machine,'not owned')
+      for(let step;(step=machine.step());)records.push(step)
+      const result=machine.result()
+      if(name==='entry'){
+        const calls=records.flatMap(record=>record.signals.filter(signal=>signal.kind==='bounded-ordinary-call'))
+        assert.deepEqual(calls.map(call=>call.events.filter(([kind,id])=>['throw-captured-reference-error','catch-captured-reference-error',
+          'initialize-local','set-local','observe','instantiate-local-function'].includes(kind)||
+            ['enter','return'].includes(kind)&&id.endsWith('#helper')).map(([kind,,...args])=>[kind,...args])),
+          [0,3].map(value=>[
+            ['instantiate-local-function','helper'],['enter',{kind:'uninitialized-capture',binding:'value'}],
+            ['throw-captured-reference-error','value'],['catch-captured-reference-error','value'],['observe',value],
+            ['initialize-local','value',value],['set-local','value',value,value+3],['enter',value+3],
+            ['observe',value+3],['return',value+8],
+          ]))
+        assert.deepEqual(reader.replayLinkedModulePrefix(lane.paired.envelope,{format:reader.linkedReplayWitnessFormat,
+          envelope:lane.paired.envelope,prefix:copy(records)},lane.options).result,result)
+      }
+      owned.delete(name)
+      if(!result.output){
+        assert.equal(machine.snapshot().cells.find(cell=>cell.id===lane.options.exportRead.cell).contents.kind,'uninitialized')
+        return {trace:result.trace.map(([,value])=>value),error:result.status}
+      }
+      published.push(name)
+      return {trace:result.trace.map(([,value])=>value),latest:result.output.value}
+    }
+    earlierModule(profile,plan){
+      assert.equal(profile,moduleCapability)
+      assert.deepEqual(plan,olderModule)
+      const outcome=reader.runLinkedModuleEnvelope(plan)
+      assert.deepEqual(outcome,oldDefault.runLinkedModuleEnvelope(plan))
+      return {status:outcome.status,trace:outcome.trace}
+    }
+    peek(name){
+      const machine=owned.get(name)
+      assert(machine,'not owned')
+      return machine.result()
+    }
+  }
+  const {execFileSync}=await import('node:child_process')
+  const native=(path,mode)=>JSON.parse(execFileSync('node',['--max-old-space-size=32',resolve(root,path,'native.mjs'),mode],
+    {timeout:2000,maxBuffer:8192,env:{PATH:process.env.PATH}}))
+  const saved=globalThis.fetch,endpoint=new Endpoint();let requests=0
+  globalThis.fetch=(url,init)=>{requests++;return newHttpBatchRpcResponse(new Request(url,init),endpoint)}
+  try{
+    const rpc=RPC(http('https://fixture.invalid/captured-lexical-recovery'))
+    const good=lanes.get('entry').paired,bad=lanes.get('uncaught').paired
+    await assert.rejects(async()=>rpc.open('entry',good.manifest.capability,bad.envelope),/wrong registered declaration artifact/)
+    await assert.rejects(async()=>rpc.open('uncaught',good.manifest.capability,good.envelope),/wrong declaration reader/)
+    const names=[...lanes.keys()],before=requests
+    const prepared=copy(await Promise.all(names.map(name=>{const {paired}=lanes.get(name);return rpc.open(name,paired.manifest.capability,paired.envelope)})
+      .concat(rpc.earlierModule(moduleCapability,olderModule))))
+    assert.deepEqual(prepared.at(-1),{status:'ok',trace:[['./consumer.mjs',2],['./consumer.mjs',7],['./entry.mjs',3],['./entry.mjs',4]]})
+    assert.equal(requests-before,1)
+    await assert.rejects(async()=>rpc.peek('entry'),/queued jobs/)
+    const output=copy(await Promise.all(names.map(name=>rpc.finish(name))))
+    assert.deepEqual(output[0],native(dir,'entry'))
+    assert.deepEqual(output[1],native(earlier,'entry'))
+    assert.deepEqual(output,[{trace:[9,0,3,8,3,6],latest:11},{trace:[9],error:'ReferenceError'},
+      {trace:[9,0,3,13,3,6],latest:19}])
+    assert.deepEqual(published,['entry','live'])
+  }finally{globalThis.fetch=saved}
+})

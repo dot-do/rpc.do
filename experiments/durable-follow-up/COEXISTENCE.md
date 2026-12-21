@@ -2302,3 +2302,7 @@ The exact `a4de5f0af007b837b261f3a9d959b9117d784d43` reader models entering the 
 ### Ordinary ToPrimitive fallback on owned receivers
 
 Exact `64473a119b8204fa468c9af74fbf3fc7b59c9f19` and checked emit `1472c16990ef824c7381e9bfe03bf42f171e1e3e` match native method order in all eight bounded Number/String hint cases. The first primitive stops fallback, and two nonprimitive returns produce the modeled caught TypeError. Only the receiver's fixed scalar and string observations cross the wire; callers cannot supply objects, methods, or hints. Earlier primitive and own-descriptor readers run in the same batch. This is not general host coercion.
+
+### Catch and reinvoke the same private helper
+
+The exact `3c17baf094e95bd2be3afe7258fb41e0942d42ee` runner instantiates one private helper per outer activation. The first invocation throws on a captured lexical binding; the catch observes the caller's argument, the cell initializes and changes, and the same helper returns only on its second invocation. The native trace and local Cap’n Web output agree. Internal instantiate/throw/catch/write/return and replay are verified separately, with no usable callable or cell crossing the wire. Earlier uncaught and live-capture cases retain their exact artifacts and outcomes in the same batch.
