@@ -743,3 +743,13 @@ produces a tagged TypeError after argument evaluation. The method
 reads the receiver field after the argument finishes, and await
 resumes via an owned reaction. General method bodies, computed
 members, prototype lookup, and callable escapes are outside scope.
+
+A bounded nested block may shadow the entry cell with one initialized
+`let` or `const` declaration. The lexical record exists before the
+declaration as uninitialized, distinct from initialized null. A read
+there raises a tagged ReferenceError; a write to initialized const
+evaluates its RHS before a tagged TypeError. A pause preserves the
+lexical record and outer cell independently. The authored Node control
+checks the const case because Bun's transpiler rejects that source
+statically. General block nesting, declarations, and cross-profile
+combinations remain out of scope.

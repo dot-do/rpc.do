@@ -19,6 +19,7 @@ const shortCircuit = new Set(['&&', '||', '??'])
 const undefinedScalar = Object.freeze({kind:'portable-undefined'})
 const isUndefinedScalar = (value) => value === undefinedScalar
 const pendingRequestOps = new Set(['awaitRaceRequests','awaitAnyRequests','awaitAllRequests','awaitAllSettledRequests'])
+const observeableBinding = (v) => integer(v) || v === null || typeof v === 'boolean' || isBoundedArrayLengthString(v)
 const validLabel = (v) => typeof v === 'string' && /^[a-z][a-z0-9-]{0,15}$/.test(v)
 const pin = (plan) => JSON.stringify([plan.format, plan.initial, plan.instructions, plan.cleanup, plan.helper,
   ...(Object.hasOwn(plan, 'handler') ? [plan.handler] : [])])
@@ -41,6 +42,7 @@ function admit(plan) {
   let heapComputed = false
   let heapPending = 0
   let heapDeletes = 0
+  let lexicalScope = 0
   let heapMethod = false
   let methodOpen = false
   let arrayLength = 0
@@ -70,6 +72,24 @@ function admit(plan) {
       if (op === 'push' || op === 'await' || op === 'awaitBoolean' || op === 'awaitScalar') {
         need(row.length === 2 && (op === 'push' ? integer(arg) || typeof arg === 'boolean' : validLabel(arg)))
         depth++
+        continue
+      }
+      if (['lexEnter','lexInit','lexRead','lexWrite','lexLeave'].includes(op)) {
+        need(rows === plan.instructions && row.length === (op === 'lexEnter' ? 2 : 1))
+        if (op === 'lexEnter') {
+          need(lexicalScope === 0 && depth === 0 && (arg === 'let' || arg === 'const'))
+          lexicalScope=1
+        } else if (op === 'lexInit') {
+          need(lexicalScope === 1 && depth === 1)
+          lexicalScope=2;depth--
+        } else if (op === 'lexLeave') {
+          need(lexicalScope === 2 && depth === 0)
+          lexicalScope=3
+        } else {
+          need(lexicalScope === 1 || lexicalScope === 2)
+          if (op === 'lexRead') depth++
+          else need(depth >= 1)
+        }
         continue
       }
       if (['heapMethodAlloc','heapMethodTarget','heapMethodCall'].includes(op)) {
@@ -316,6 +336,8 @@ function admit(plan) {
     need(calls >= 1)
     block(plan.helper, false, true)
   }
+  if (lexicalScope) need(lexicalScope === 3 && !loops && !optionalOps && !overlap && !requestRaces &&
+    !closures && !heap && plan.helper === null && plan.instructions.every(([op]) => !shortCircuit.has(op)))
   if (closures) need(closureCalls > 0 && !loops && !overlap && !requestRaces && !heap && plan.helper === null)
   if (optionalOps) need(!loops)
   if (heapComputed) need(heapPending === 0)
@@ -572,7 +594,28 @@ function advance(plan, state, reply) {
       for(let i=0;i<depth;i++) id = state.heap.objects[id].reference.target
       return id
     }
-    if (op === 'heapMethodAlloc') {
+    if (op === 'lexEnter') {
+      state.frame.lexical={kind:arg,initialized:false}
+    } else if (op === 'lexLeave') delete state.frame.lexical
+    else if (op === 'lexInit') {
+      const value=operands.pop()
+      need(observeableBinding(value))
+      state.frame.lexical={...state.frame.lexical,initialized:true,value}
+    } else if (op === 'lexRead' || op === 'lexWrite') {
+      const lexical=state.frame.lexical
+      const error=!lexical.initialized ? 'ReferenceError' : op === 'lexWrite' && lexical.kind === 'const' ? 'TypeError' : null
+      if (error) {
+        leave(plan,state,{...completion('throw',null),error})
+        state.steps++
+        return null
+      }
+      if(op === 'lexRead') operands.push(lexical.value)
+      else {
+        const value=operands.at(-1)
+        need(observeableBinding(value))
+        lexical.value=value
+      }
+    } else if (op === 'heapMethodAlloc') {
       const value=operands.pop()
       need(value === null || typeof value === 'boolean' || integer(value))
       state.heap={bindings:[0,0],objects:[{id:0,field:arg[0],value,method:{field:arg[1],id:0}}]}

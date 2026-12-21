@@ -85,6 +85,7 @@ export function lowerPause(source, { functionPort = false, sync = false, settled
   let iterationClosures = false
   let heapNames = []
   let heapField
+  let lexicalActive = false
   let heapMethod
   let heapExtracted
   let heapLink
@@ -407,7 +408,7 @@ export function lowerPause(source, { functionPort = false, sync = false, settled
       if (index >= 0) instructions.push(['getHelperParam', index])
       else {
         need(cellName && n.text === cellName)
-        instructions.push(['getCell'])
+        instructions.push([lexicalActive ? 'lexRead' : 'getCell'])
       }
     } else if (functionPort && ts.isConditionalExpression(n)) {
       emit(instructions, n.condition, depth + 1)
@@ -502,7 +503,7 @@ export function lowerPause(source, { functionPort = false, sync = false, settled
         need(cellName && ts.isIdentifier(n.left) && n.left.text === cellName &&
           (!loweringHelper || !helperParameters.includes(cellName)))
         emit(instructions, n.right, depth + 1)
-        instructions.push(['setCell'])
+        instructions.push([lexicalActive ? 'lexWrite' : 'setCell'])
         return
       }
       const eager = lowerEagerTerm(n, (operand) => {
@@ -807,7 +808,25 @@ export function lowerPause(source, { functionPort = false, sync = false, settled
       for (const jump of breaks) jump[1] = exit[1]
     }
     for (const [i, stmt] of items.entries()) {
-      if (settledAwait && !isCleanup && !loweringHelper && i === 0 && ts.isVariableStatement(stmt)) {
+      if (settledAwait && !isCleanup && !loweringHelper && ts.isBlock(stmt)) {
+        need(!lexicalActive && stmt.statements.length >= 2 && stmt.statements.length <= 5)
+        const declarations=stmt.statements.filter(ts.isVariableStatement)
+        need(declarations.length === 1)
+        const [decl]=declarations
+        const list=decl.declarationList
+        const flag=list.flags & ts.NodeFlags.BlockScoped
+        need(!decl.modifiers?.length && (flag === ts.NodeFlags.Let || flag === ts.NodeFlags.Const) && list.declarations.length === 1)
+        const [binding]=list.declarations
+        need(named(binding.name,cellName) && !binding.type && !binding.exclamationToken && binding.initializer)
+        code.push(['lexEnter',flag === ts.NodeFlags.Let ? 'let' : 'const'])
+        lexicalActive=true
+        for(const inner of stmt.statements){
+          if(inner === decl){emit(code,binding.initializer,0);code.push(['lexInit'])}
+          else statementEffect(inner)
+        }
+        lexicalActive=false
+        code.push(['lexLeave'])
+      } else if (settledAwait && !isCleanup && !loweringHelper && i === 0 && ts.isVariableStatement(stmt)) {
         const list = stmt.declarationList
         need(!stmt.modifiers?.length && (list.flags & ts.NodeFlags.BlockScoped) === ts.NodeFlags.Const)
         if (list.declarations.length === 1) {
@@ -1082,6 +1101,10 @@ function validatePlan(plan, functionPort = false, settledAwait = false) {
       } else if (op === 'setCell') {
         need(row.length === 1 && (functionPort || plan.initial !== null) && depth >= 1)
         next(depth)
+      } else if (['lexEnter','lexInit','lexRead','lexWrite','lexLeave'].includes(op)) {
+        need(functionPort && settledAwait && row.length === (op === 'lexEnter' ? 2 : 1) &&
+          (op === 'lexInit' || op === 'lexWrite' ? depth >= 1 : true))
+        next(depth + (op === 'lexInit' ? -1 : op === 'lexRead' ? 1 : 0))
       } else if (['heapMethodAlloc','heapMethodTarget','heapMethodCall'].includes(op)) {
         need(functionPort && settledAwait && row.length === (op === 'heapMethodCall' ? 1 : 2) &&
           (op === 'heapMethodTarget' || depth >= 1))

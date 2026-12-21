@@ -2732,3 +2732,48 @@ test('own member call retains this across a paused argument unlike extraction', 
     }
   }
 })
+
+test('scoped lexical TDZ and const errors remain distinct across paused evaluation', async () => {
+  const {scalarReplyFormat,startSteppedPauseFunction,resumeSteppedPauseFunction}=await import('./portable-step-state.mjs')
+  const options={functionPort:true,settledAwait:true}
+  for(const [block,caseName] of [
+    ["await pause('before'); observe(cell); let cell=7;",'tdz'],
+    ["const cell=7; cell=await pause('rhs');",'const'],
+    ["let cell=await pauseScalar('init'); observe(cell);",'let'],
+  ]){
+    const source="export async function run(cell){try{{"+block+"}return cell;}catch{observe(cell);return 99;}finally{observe(cell);}}"
+    const plan=clone(lowerPause(source,options))
+    const tape=[],labels=[]
+    const pause=async label=>{labels.push(label);return label==='init'?null:8}
+    const observe=v=>tape.push(v)
+    const native=async(cell)=>{
+      try{
+        if(caseName==='tdz'){await pause('before');observe(cell);let cell=7}
+        if(caseName==='let'){let cell=await pause('init');observe(cell)}
+        return cell
+      }catch(error){
+        assert.equal(error.name,caseName==='tdz'?'ReferenceError':'TypeError')
+        observe(cell);return 99
+      }finally{observe(cell)}
+    }
+    let result
+    if(caseName==='const'){
+      const {execFileSync}=await import('node:child_process')
+      const {fileURLToPath}=await import('node:url')
+      const control=JSON.parse(execFileSync('node',[fileURLToPath(new URL('./portable-native-const-control.mjs',import.meta.url))],
+        {encoding:'utf8',timeout:2000,maxBuffer:2048}))
+      tape.push(...control.tape)
+      labels.push(...control.labels)
+      result=control.value
+    } else result=await native(4)
+    const expected={result:{kind:'return',value:result},observations:tape}
+    const edge=startSteppedPauseFunction(plan,4)
+    assert.deepEqual(labels,[edge.label])
+    assert.deepEqual(edge.checkpoint.frame.lexical,caseName==='const'?{kind:'const',initialized:true,value:7}:{kind:'let',initialized:false})
+    const reply=caseName==='let'?{format:scalarReplyFormat,kind:'resolve',step:edge.step,type:'null',value:null}:
+      {kind:'resolve',step:edge.step,value:8}
+    const forged=clone(edge.checkpoint);forged.frame.lexical={kind:'let',initialized:true,value:null}
+    assert.throws(()=>resumeSteppedPauseFunction(plan,forged,reply),/Outside/)
+    assert.deepEqual(resumeSteppedPauseFunction(plan,clone(edge.checkpoint),reply),expected)
+  }
+})
