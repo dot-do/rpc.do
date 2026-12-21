@@ -25957,3 +25957,99 @@ test('neutral Promise phase store isolates two same-owner input slots over mixed
     assert.deepEqual(ran,[...lanes.keys()])
   }finally{globalThis.fetch=saved}
 })
+
+test('checked class and array composition passes one whole emitted program through mixed wire',async()=>{
+  const reader=await load('owned-compose50-wire/linked-module-envelope.mjs')
+  const {compileStaticGraph:compile}=await load('owned-compose50-wire/static-esm-graph.mjs')
+  const {emitTypeScriptModuleArtifact:emit,explicitEmitProfile}=await load('owned-compose50-wire/portable-ts.mjs')
+  const oldReader=await load('intrinsic-phases49-wire/linked-module-envelope.mjs')
+  const {compileStaticGraph:compileOld}=await load('intrinsic-phases49-wire/static-esm-graph.mjs')
+  const entry='./entry.mjs',dir='owned-compose50-wire/lexical-callable-fixtures/owned-record/class-array-composition'
+  const read=(path,names)=>Object.fromEntries(names.map(name=>[name,readFileSync(resolve(root,path,name),'utf8')]))
+  const port=name=>({exportRead:{module:entry,export:name,cell:entry+':'+name,type:'number'}})
+  const options={ownedRecords:'class-array-composition'}
+  const capture=(runtime,compiler,source,options,selected)=>{
+    const envelope=runtime.lowerLinkedModuleEnvelope(compiler(source,entry,options))
+    const machine=runtime.createLinkedModuleStepper(envelope,selected),prefix=[]
+    for(let step;(step=machine.step());)prefix.push(step)
+    return {plan:{descriptor:runtime.describeLinkedModuleCapability(envelope),envelope},result:machine.result(),selected,
+      witness:{format:runtime.linkedReplayWitnessFormat,envelope,prefix:copy(prefix)}}
+  }
+  const priorSource=read('intrinsic-phases49-wire/lexical-callable-fixtures/mixed-async-promise-phases',[entry,'./owner.mjs','./sibling.mjs'])
+  const previous={asyncDag:'computed-aggregate-dag'}
+  const prior=capture(reader,compile,priorSource,previous,port('latest'))
+  assert.equal(JSON.stringify(prior),JSON.stringify(capture(oldReader,compileOld,priorSource,previous,port('latest'))))
+  const typed=read(dir+'/typed',['./entry.mts','./state.mts'])
+  const checked=emit(typed,{emitProfile:explicitEmitProfile})
+  assert.equal(checked.checkerGraph.compiler,'typescript@5.9.3')
+  assert.equal(checked.checkerGraph.emitProfile,'ts-5.9.3-program-emit/1')
+  const source=checked.moduleArtifact.javascript
+  assert.deepEqual(source,read(dir+'/emitted',[entry,'./state.mjs']))
+  const {execFileSync}=await import('node:child_process')
+  const control=()=>{
+    class Point{constructor(initial){this.raw=initial}add(a,b){return this.raw+a+b}}
+    const left=new Point(7),right=new Point(11)
+    function pair(a=4,b=a+3){return a+a+b+arguments.length}
+    return {trace:[left.add(1,2),right.add(1,2),right.add(2,3)],ports:{
+      explicitResult:pair(...[undefined,8]),sparseResult:pair(...[,8]),missingResult:pair(...[]),latest:pair(...[0,0])}}
+  }
+  const native=JSON.parse(execFileSync('node',['--max-old-space-size=32','--input-type=module','-e',
+    'console.log(JSON.stringify(('+control.toString()+')()))'],{timeout:2000,maxBuffer:8192,env:{PATH:process.env.PATH}}))
+  assert.deepEqual(native,{trace:[10,14,16],ports:{explicitResult:18,sparseResult:18,missingResult:15,latest:2}})
+  const lanes=new Map()
+  for(const [name,value] of Object.entries(native.ports)){
+    const lane=capture(reader,compile,source,options,port(name))
+    assert.equal(lane.plan.descriptor.capability,'portable-linked-module-owned-class-array-composition/1')
+    assert.deepEqual(lane.plan.descriptor.ownedComposition,{provider:'./state.mjs',consumer:entry,classes:1,instances:2,
+      classCalls:3,arrays:4,arraySlots:6,spreadCalls:4,scalarJoins:1,steps:16})
+    assert.equal(lane.result.output.value,value)
+    assert.deepEqual(lane.result.trace.map(([,v])=>v),native.trace)
+    assert.equal(lane.witness.prefix.flatMap(step=>step.signals).filter(signal=>signal.kind==='owned-constructor-bind').length,2)
+    lanes.set(name,lane)
+  }
+  lanes.set('prior',prior)
+  const latest=lanes.get('latest'),explicit=lanes.get('explicitResult'),sparse=lanes.get('sparseResult')
+  function invalid(edit){
+    const plan=copy(latest.plan)
+    edit(plan.envelope.modules.find(module=>module.url===entry),plan.envelope.modules.find(module=>module.url==='./state.mjs'))
+    assert.throws(()=>reader.createLinkedModuleStepper(plan.envelope),/Invalid linked bounded owned class\/array composition/)
+    return plan
+  }
+  const forged=invalid(consumer=>consumer.steps.find(op=>op[0]==='owned-array-def')[2]=Array.from({length:25},()=>['number',0]))
+  invalid((_,provider)=>provider.exports.push(['point','./state.mjs:Point']))
+  invalid(consumer=>consumer.steps.push(['owned-setter-install','./entry.mjs:zero','val',[]]))
+  assert.throws(()=>compile({...source,[entry]:source[entry].replace('observe(total);','await Promise.resolve(0);\nobserve(total);')},entry,options),
+    /Unsupported owned record syntax/)
+  assert.throws(()=>compile(source,entry,{...options,asyncDag:'queued'}),/separate bounded module profile/)
+  const ran=[]
+  function bind(name,plan){
+    const lane=lanes.get(name);assert(lane)
+    assert.deepEqual(plan,lane.plan,'wrong registered composed artifact');return lane
+  }
+  class Endpoint extends RpcTarget{
+    run(name,plan,selected){
+      const lane=bind(name,plan);assert.deepEqual(selected,lane.selected,'wrong scalar composition port')
+      const value=reader.runLinkedModuleDispatch(plan,selected);ran.push(name);return value
+    }
+    inspect(name,plan,witness){
+      const lane=bind(name,plan),accepted=reader.replayLinkedModulePrefix(plan.envelope,witness,lane.selected)
+      assert.deepEqual(accepted.result,lane.result);return accepted.result.status
+    }
+  }
+  const saved=globalThis.fetch,endpoint=new Endpoint();let requests=0
+  globalThis.fetch=(url,init)=>{requests++;return newHttpBatchRpcResponse(new Request(url,init),endpoint)}
+  try{
+    const rpc=RPC(http('https://fixture.invalid/owned-class-array-composition-mixed'))
+    const [results,status]=await Promise.all([
+      Promise.all([...lanes].map(([name,lane])=>rpc.run(name,lane.plan,lane.selected))),
+      rpc.inspect('latest',latest.plan,latest.witness),
+      assert.rejects(async()=>rpc.inspect('latest',latest.plan,prior.witness),/envelope mismatch/),
+      assert.rejects(async()=>rpc.run('latest',forged,latest.selected),/wrong registered composed artifact/),
+      assert.rejects(async()=>rpc.run('explicitResult',explicit.plan,sparse.selected),/wrong scalar composition port/),
+      assert.rejects(async()=>rpc.run('latest',latest.plan,{exportRead:{module:'./state.mjs',export:'Point',cell:'./state.mjs:Point',type:'object'}}),
+        /wrong scalar composition port/),
+    ])
+    assert.equal(requests,1);assert.deepEqual(copy(results),[...lanes.values()].map(lane=>lane.result))
+    assert.equal(status,latest.result.status);assert.deepEqual(ran,[...lanes.keys()])
+  }finally{globalThis.fetch=saved}
+})
