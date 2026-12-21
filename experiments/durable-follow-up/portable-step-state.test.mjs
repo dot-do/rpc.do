@@ -1340,9 +1340,44 @@ test('two owned stages replay a throw and recovery before cleanup', async () => 
   assert.deepEqual(edge.state.replies, [reply])
   assert.deepEqual(resumeSteppedPauseFunction(plan, clone(edge.state),
     {kind:'resolve', value:9, step:edge.step}), expected)
-  for (const replacement of [expression+'.then(x => x + 1)', expression.replace('x => x + 2','x => Promise.resolve(x)')])
+  for (const replacement of [expression+'.then(x => x + 1)'.repeat(3), expression.replace('x => x + 2','x => Promise.resolve(x)')])
     assert.throws(() => lowerPause(source.replace(expression,replacement), options), /Outside/)
   const bad = clone(plan)
-  bad.instructions.find(([op]) => op === 'awaitSettledChain')[2].push([{op:'value',literal:1}])
+  bad.instructions.find(([op]) => op === 'awaitSettledChain')[2].push(...Array.from({length:3}, () => [{op:'value',literal:1}]))
   assert.throws(() => startSteppedPauseFunction(bad, 0), /Outside/)
+})
+
+
+test('three-stage chain passes rejection through to late recovery before a host pause', async () => {
+  const {startSteppedPauseFunction, resumeSteppedPauseFunction} = await import('./portable-step-state.mjs')
+  const options = {functionPort: true, settledAwait: true}
+  const expression = 'Promise.resolve(cell).then(x => {throw x;}).then(x => x + 999999).catch(x => x + 3)'
+  const source = "export async function run(cell){try{return await " + expression +
+    ";}finally{observe(await pause('cleanup'));}}"
+  const plan = clone(lowerPause(source, options))
+  const expected = await Promise.resolve(5).then(x => {throw x}).then(x => x + 999999).catch(x => x + 3)
+  let state = startExplicitState(plan, 5)
+  const jobs = []
+  let edge
+  for (let n=0; n<50; n++) {
+    if (state.frame.reaction) jobs.push(state.frame.reaction)
+    const next = stepExplicitState(plan, clone(state))
+    if (next.kind === 'pause') {edge = next; break}
+    state = next.state
+  }
+  assert.deepEqual(jobs.map(({kind,phase,settled}) => [kind,phase,settled]), [
+    ['then',0,{kind:'resolve',value:5}], ['then',1,{kind:'reject',value:5}],
+    ['then',2,{kind:'reject',value:5}], ['resume-await',3,{kind:'resolve',value:8}],
+  ])
+  assert.equal(new Set(jobs.map(({id}) => id)).size, 4)
+  assert.equal(edge?.label, 'cleanup')
+  assert.deepEqual(edge.state.replies, [])
+  assert.deepEqual(resumeSteppedPauseFunction(plan, clone(edge.state), {kind:'resolve',value:9,step:edge.step}),
+    {result:{kind:'return',value:expected},observations:[9]})
+  const four = clone(lowerPause(source.replace(expression, expression+'.then(x => x + 1)'), options))
+  assert.equal(startSteppedPauseFunction(four, 5).checkpoint.pending.value, 9)
+  const bad = clone(plan)
+  bad.instructions.find(([op]) => op === 'awaitSettledChain')[2][1][0].op = 'unknown'
+  assert.throws(() => startSteppedPauseFunction(bad, 5), /Outside/)
+  assert.throws(() => startPauseFunction(plan, 5), /Outside/)
 })

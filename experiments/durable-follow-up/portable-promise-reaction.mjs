@@ -1,6 +1,7 @@
 import { applyEagerOperator } from './portable-operators.mjs'
 
 const integer = (value) => Number.isSafeInteger(value) && Math.abs(value) <= 1_000_000 && !Object.is(value, -0)
+export const settledChainLimit = 4
 export const isSettledAwait = (op) => op === 'awaitSettled' || op === 'awaitThenSettled' || op === 'awaitSettledChain'
 
 function admitCallback(callback, need) {
@@ -16,7 +17,7 @@ export function admitSettledAwait(row, need) {
   need(kind === 'resolve' || kind === 'reject')
   if (op === 'awaitSettled') need(row.length === 2)
   else if (op === 'awaitSettledChain') {
-    need(row.length === 3 && Array.isArray(fulfilled) && fulfilled.length === 2)
+    need(row.length === 3 && Array.isArray(fulfilled) && fulfilled.length >= 2 && fulfilled.length <= settledChainLimit)
     for (const stage of fulfilled) {
       need(Array.isArray(stage) && (stage.length === 1 || stage.length === 2))
       admitSettledAwait(['awaitThenSettled', kind, ...stage], need)

@@ -5,7 +5,7 @@ import { lowerEagerTerm } from './portable-eager-lowering.mjs'
 import { isEagerOperator, applyEagerOperator } from './portable-operators.mjs'
 import { completion, handlerAccepts, afterCleanup } from './portable-completion.mjs'
 import { observeScalar, finishFunction } from './portable-function-port.mjs'
-import { admitSettledAwait, isSettledAwait } from './portable-promise-reaction.mjs'
+import { admitSettledAwait, isSettledAwait, settledChainLimit } from './portable-promise-reaction.mjs'
 
 export const pauseFormat = 'portable-await-fixture/4'
 export const pauseFunctionFormat = 'portable-await-function/1'
@@ -278,7 +278,7 @@ export function lowerPause(source, { functionPort = false, sync = false, settled
         while (ts.isCallExpression(base) && !base.questionDotToken && !base.typeArguments) {
           const method = member(base.expression)
           if (!method || !['then', 'catch'].includes(method.name.text)) break
-          need(stages.length < 2)
+          need(stages.length < settledChainLimit)
           stages.unshift([method.name.text, base.arguments])
           base = method.expression
         }
@@ -325,7 +325,7 @@ export function lowerPause(source, { functionPort = false, sync = false, settled
             return callbacks
           })
           emit(instructions, base.arguments[0], depth + 1)
-          instructions.push(recipes.length === 2 ? ['awaitSettledChain', intrinsic.name.text, recipes] :
+          instructions.push(recipes.length >= 2 ? ['awaitSettledChain', intrinsic.name.text, recipes] :
             recipes.length === 1 ? ['awaitThenSettled', intrinsic.name.text, ...recipes[0]] : ['awaitSettled', intrinsic.name.text])
           return
         }
