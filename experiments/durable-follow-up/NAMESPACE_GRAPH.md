@@ -1728,3 +1728,16 @@ and the export uninitialized. The receiver independently checks lifetimes
 and evaluates the fixed index and length constraints before execution.
 This is not general for-of suspension, user-defined iteration, arbitrary
 indexed mutation, or export of a cursor/Array reference.
+
+The /2 Array continuation admits ordinary `for ... of` (not `for await
+... of`) over one private dense Array with one intrinsic await in its body.
+The body retains its lexical iteration value, cursor and body PC. The
+intrinsic scheduler re-enters the same module instruction's live subframe,
+never its prefix, and owns one module settlement even when a break skips
+the syntactic await. The validated literal Array length bounds the number
+of reactions; no external event/receipt can create an occurrence. Native
+fixtures distinguish mutation before the next live read, break without
+reading a later element, full exhaustion, skipped await, and rejection
+before body continuation. The bounded body shares ordinary iterator
+completion handling for break/continue and is not a general parser or
+arbitrary host/iterable representation.

@@ -1,0 +1,84 @@
+import { runOwnedForOfBody } from './owned-for-of.mjs'
+
+export const loopGraphFormat='portable-esm-owned-array-continuation/2'
+export const loopEnvelopeFormat='portable-linked-module-owned-array-continuation/2'
+export const loopOps=['owned-array-for-await-body','owned-loop-array-read']
+const tuple=(x,n)=>Array.isArray(x)&&x.length===n
+const number=n=>Number.isSafeInteger(n)&&n>=0&&n<=9999
+const scalar=v=>tuple(v,2)&&v[0]==='number'&&number(v[1])
+const iter=v=>tuple(v,1)&&v[0]==='iteration-value'
+const operand=v=>scalar(v)||iter(v)
+const settled=v=>tuple(v,2)&&typeof v[0]==='boolean'&&number(v[1])
+
+export function describeOwnedResumableForOf(entry,modules,linked=false){
+  if(!Array.isArray(modules)||modules.length!==1)return null
+  const m=modules[0]
+  if(m?.url!==entry||!Array.isArray(m.steps)||m.steps.length>12||!Array.isArray(m.exports)||
+    ![m.requests,linked?m.aliases:m.imports,linked?m.namespaces:m.namespaceImports].every(xs=>Array.isArray(xs)&&!xs.length)||
+    !linked&&(!Array.isArray(m.bindings)||m.bindings.some(b=>['Promise','observe'].includes(b?.[0]))||m.exports.length||m.effectImports?.length))return null
+  let array,arrayLen,loopIndex,bodySite,scalarCell,statements=0
+  const idTag=linked?'cell':'binding'
+  function validBlock(body,depth=0){
+    if(!Array.isArray(body)||body.length>8||depth>2)return false
+    for(const op of body){
+      if(!Array.isArray(op)||++statements>16)return false
+      const [tag,a,b,c,d]=op
+      if(tag==='await'){
+        if(depth||bodySite!==undefined||!tuple(op,2)||
+          !(settled(a)||tuple(a,4)&&a[0]==='if-iteration-equal'&&number(a[1])&&settled(a[2])&&settled(a[3])))return false
+        bodySite=body.indexOf(op)
+      }else if(tag==='observe'){
+        if(!tuple(op,2)||!operand(a))return false
+      }else if(tag==='set'){
+        if(!tuple(op,4)||a!==array||typeof b!=='string'||!/^[0-3]$/.test(b)||Number(b)>=arrayLen||!operand(c))return false
+      }else if(tag==='if-equal'){
+        if(!tuple(op,5)||!operand(a)||!operand(b)||!validBlock(c,depth+1)||!validBlock(d,depth+1))return false
+      }else if(!tuple(op,1)||!['break','continue'].includes(tag))return false
+    }
+    return true
+  }
+  for(const [pc,op] of m.steps.entries()){
+    if(!Array.isArray(op))return null
+    const [tag,a,b,c]=op
+    if(tag==='owned-array-def'){
+      if(!tuple(op,3)||array||typeof a!=='string'||!Array.isArray(b)||b.length<2||b.length>4||!Array.from(b).every(scalar))return null
+      array=a;arrayLen=b.length
+    }else if(tag==='owned-array-for-await-body'){
+      if(!tuple(op,4)||loopIndex!==undefined||typeof a!=='string'||a!==array||c!==arrayLen||!validBlock(b)||bodySite===undefined)return null
+      loopIndex=pc
+    }else if(tag==='owned-loop-array-read'){
+      if(!tuple(op,4)||loopIndex===undefined||scalarCell||typeof a!=='string'||a===array||b!==array||!number(c)||c>=arrayLen)return null
+      scalarCell=a
+    }else if(tag==='observe'){
+      if(!tuple(op,2)||!(scalar(a)||tuple(a,2)&&a[0]===idTag&&a[1]===scalarCell))return null
+    }else return null
+  }
+  const exports=linked?m.exports:m.bindings.filter(b=>b?.[2]).map(b=>[b[0],b[0]])
+  if(!scalarCell||exports.length!==1||!tuple(exports[0],2)||exports[0][1]!==scalarCell)return null
+  return {module:entry,awaitSites:[loopIndex],loopIndex,bodySite,array,arrayLength:arrayLen,bodyStatements:statements,steps:m.steps.length}
+}
+
+// Ordinary loop fragments use the existing typed control reducer. The frame
+// carries only the bounded body PC and lexical iteration value across an
+// intrinsic Promise reaction, never a caller-provided resume instruction.
+export function advanceOwnedResumableForOf(frame,ports,body,limit){
+  for(;;){
+    if(frame.pc===null){
+      const index=frame.cursor.position(),next=frame.cursor.next()
+      if(next.done)return {kind:'complete',completion:'exhausted'}
+      if(index>=limit)throw Error('Owned suspended loop exhausted its iteration budget')
+      frame.pc=0
+      frame.value=next.value
+      ports.pushIteration(index,next.value)
+    }
+    if(frame.pc===body.length){frame.pc=null;continue}
+    const [tag,a,...tail]=body[frame.pc++]
+    if(tag==='await'){
+      const [fulfilled,scalar]=typeof a[0]==='boolean'?a:frame.value===a[1]?a[2]:a[3]
+      return {kind:'intrinsic-await',fulfilled,scalar,bodySite:frame.pc-1}
+    }
+    const done=runOwnedForOfBody(ports,[[tag,a,...tail]],frame.value)
+    if(done.kind==='break')return {kind:'complete',completion:'break'}
+    if(done.kind==='continue')frame.pc=null
+  }
+}

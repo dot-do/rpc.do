@@ -1,3 +1,5 @@
+import { compileOwnedResumableForOf } from './owned-resumable-for-of-lowering.mjs'
+import { loopGraphFormat, loopOps, describeOwnedResumableForOf } from './owned-resumable-for-of.mjs'
 import { compileOwnedArrayContinuation } from './owned-resumable-array-cursor-lowering.mjs'
 import { cursorGraphFormat, cursorOps, describeOwnedArrayContinuation } from './owned-resumable-array-cursor.mjs'
 import { describeOwnedClassArrayComposition, describeOwnedLocalClassArrayComposition, describeOwnedIntrinsicClassArrayComposition } from './owned-class-array-composition.mjs'
@@ -993,9 +995,9 @@ function compileIntrinsicScalarProvider(url,source){
 
 export function compileStaticGraph(sources, entry, { asyncDag = false, reexports = false, namespaces = false, sourceRequests = false, dynamic = false, namespaceExports = false, quotedNamespaceExports = false, namespaceReflection = false, importMeta = false, defaultCallable = false, namespaceCallable = false, namespaceAsync = false, namespaceGraph = false, sourceSites = false, ownedRecords = false } = {}) {
   if (ownedRecords) {
-    if(ownedRecords==='array-cursor-resume'){
+    if(['array-cursor-resume','array-for-of-resume'].includes(ownedRecords)){
       check(![asyncDag,reexports,namespaces,sourceRequests,dynamic,namespaceExports,quotedNamespaceExports,namespaceReflection,importMeta,defaultCallable,namespaceCallable,namespaceAsync,namespaceGraph,sourceSites].some(Boolean),'Separate owned array continuation profile')
-      const plan=compileOwnedArrayContinuation(sources,entry,boundIntrinsic)
+      const plan=(ownedRecords==='array-cursor-resume'?compileOwnedArrayContinuation:compileOwnedResumableForOf)(sources,entry,boundIntrinsic)
       link(plan)
       return plan
     }
@@ -2490,6 +2492,8 @@ const tuple = (a, len) => Array.isArray(a) && a.length === len
 const bounded = (a) => Array.isArray(a) && a.length <= 128
 function link(plan) {
   const cursorResume=plan?.format===cursorGraphFormat
+  const loopResume=plan?.format===loopGraphFormat
+  if(loopResume)check(describeOwnedResumableForOf(plan.entry,plan.modules),'Invalid bounded owned async for-of')
   if(cursorResume)check(describeOwnedArrayContinuation(plan.entry,plan.modules),'Invalid bounded owned array continuation')
   const ownedLocalComposition=plan?.format===ownedLocalClassArrayCompositionGraphFormat
   const importedConstructor=plan?.format===ownedImportedConstructorGraphFormat
@@ -2517,7 +2521,7 @@ function link(plan) {
   const ownedBinding = ownedIteration || plan?.format === ownedRecordArrayBindingGraphFormat
   const ownedDefaults = ownedComposition || ownedBinding || plan?.format === ownedRecordArrayDefaultsGraphFormat
   const ownedSpread = ownedDefaults || plan?.format === ownedRecordArraySpreadGraphFormat
-  const ownedArrays = cursorResume || ownedSpread || plan?.format === ownedRecordArrayGraphFormat
+  const ownedArrays = loopResume || cursorResume || ownedSpread || plan?.format === ownedRecordArrayGraphFormat
   const ownedDescriptors = ownedArrays || ownedIntegrity || plan?.format === ownedRecordDescriptorGraphFormat
   const ownedOwnKeys = ownedDescriptors || plan?.format === ownedRecordOwnKeysGraphFormat
   const ownedKeys = ownedOwnKeys || plan?.format === ownedRecordKeyGraphFormat
@@ -2530,7 +2534,7 @@ function link(plan) {
   const ownedCallables = ownedOrdinary || plan?.format === ownedRecordCallableGraphFormat
   const ownedNested = ownedCallables || plan?.format === ownedRecordNestedGraphFormat
   const ownedAliases = ownedNested || plan?.format === ownedRecordAliasGraphFormat
-  const ownedRecords = cursorResume || ownedAliases || plan?.format === ownedRecordGraphFormat
+  const ownedRecords = loopResume || cursorResume || ownedAliases || plan?.format === ownedRecordGraphFormat
   const bindingName = ownedRecords ? n => ownedRecordName(n) && (!ownedAsyncGenerator || n !== 'Promise') && (!ownedKeys || n !== 'Symbol') && (!ownedOwnKeys || n !== 'Reflect') && (!ownedDescriptors || n !== 'Object') : name
   const competingSiblings = plan?.format === intrinsicCompetingSiblingsGraphFormat
   const intrinsicCondensation = plan?.format === intrinsicCondensationGraphFormat
@@ -3105,6 +3109,14 @@ function link(plan) {
         for (const [kind, name] of op[2]) if (kind !== 'elision') {
           init.add(name)
           if (kind === 'rest') { readyArrays.add(name); readyOwned.add(name) }
+        }
+        continue
+      }
+      if(loopResume&&loopOps.includes(op[0])){
+        if(op[0]==='owned-loop-array-read'){
+          const ref=local.get(op[1])
+          check(ref?.own&&!ref.cell.mutable&&!init.has(op[1]),'Invalid owned async for-of result binding')
+          init.add(op[1])
         }
         continue
       }
@@ -3709,7 +3721,7 @@ export function runDynamicGraph(plan) {
 // exposing the mutable cells themselves. Only overlapping queued profiles
 // are admitted; non-overlapping profiles cannot silently change semantics.
 export function describeLinkedModuleOverlap(plan, { syncOpen = false } = {}) {
-  check((syncOpen && plan?.format === namespaceGraphFormat) || !syncOpen && ([cursorGraphFormat, ownedRecordGraphFormat, ownedRecordAliasGraphFormat, ownedRecordNestedGraphFormat, ownedRecordCallableGraphFormat, ownedRecordOrdinaryGraphFormat, ownedRecordMethodGraphFormat, ownedRecordArgumentGraphFormat, ownedRecordPrototypeGraphFormat, ownedRecordAccessorGraphFormat, ownedRecordSetterGraphFormat, ownedRecordUpdateGraphFormat, ownedRecordClassGraphFormat, ownedClassArrayCompositionGraphFormat, ownedLocalClassArrayCompositionGraphFormat, ownedIntrinsicClassArrayCompositionGraphFormat, ownedMultiResumeClassArrayGraphFormat, ownedResumableClassArrayGraphFormat, ownedImportedConstructorGraphFormat, ownedRecordDerivedGraphFormat, ownedRecordSuperGraphFormat, ownedRecordPrivateGraphFormat, ownedRecordDerivedPrivateGraphFormat, ownedRecordKeyGraphFormat, ownedRecordOwnKeysGraphFormat, ownedRecordDescriptorGraphFormat, ownedRecordIntegrityGraphFormat, ownedRecordArrayGraphFormat, ownedRecordArraySpreadGraphFormat, ownedRecordArrayDefaultsGraphFormat, ownedRecordArrayBindingGraphFormat, ownedArrayForOfGraphFormat, ownedIteratorGraphFormat, ownedGeneratorIteratorGraphFormat, ownedGeneratorDirectGraphFormat, ownedAsyncGeneratorGraphFormat, ownedAsyncCompletionGraphFormat, ownedQueuedAsyncGraphFormat, ownedQueuedAsyncTapesGraphFormat].includes(plan?.format) || plan?.format === intrinsicCondensationGraphFormat || plan?.format === ownedThenableGraphFormat || plan?.format === ownedThenPropertyGraphFormat || plan?.format === ownedNestedThenableGraphFormat || plan?.format === computedAllGraphFormat || plan?.format === computedAggregateGraphFormat || plan?.format === intrinsicDependencyDagGraphFormat || plan?.format === intrinsicCompetingSiblingsGraphFormat || plan?.format === intrinsicSiblingsGraphFormat || plan?.format === namespaceGraphFormatV2 || plan?.format === namespaceAsyncGraphFormat || plan?.format === unicodeNamespaceExportsGraphFormat || plan?.format === quotedNamespaceExportsGraphFormat || plan?.format === namespaceExportsGraphFormat || isDefaultCallableFormat(plan?.format) || plan?.format === importMetaGraphFormat || plan?.format === asyncNamespaceGraphFormat || plan?.format === queuedGraphFormat || plan?.format === dynamicGraphFormat || plan?.format === dynamicCatchGraphFormat || plan?.format === dynamicJoinGraphFormat || plan?.format === dynamicBranchGraphFormat || plan?.format === dynamicIntrinsicBranchesGraphFormat || plan?.format === dynamicIntrinsicDagGraphFormat || plan?.format === dynamicSharedIntrinsicDagGraphFormat || plan?.format === dynamicIntrinsicCondensationGraphFormat || plan?.format === dynamicEagerDeferredIntrinsicGraphFormat || plan?.format === dynamicBlockedGraphFormat || plan?.format === pairedCycleGraphFormat || plan?.format === ringCycleGraphFormat || plan?.format === chordGraphFormat || plan?.format === parallelChordGraphFormat || plan?.format === twoChordGraphFormat || plan?.format === figureEightGraphFormat || plan?.format === structuralSccGraphFormat || plan?.format === asyncOpenSccGraphFormat || plan?.format === asyncOpenTwoSccGraphFormat || plan?.format === asyncOpenSiblingSccGraphFormat || plan?.format === asyncOpenDagSccGraphFormat || plan?.format === asyncOpenDependentSccGraphFormat || plan?.format === intrinsicPromiseGraphFormat || plan?.format === intrinsicBindNullGraphFormat || plan?.format === intrinsicBindGraphFormat || plan?.format === intrinsicBindChainGraphFormat || plan?.format === intrinsicBindAdoptionGraphFormat || plan?.format === intrinsicBindStatusGraphFormat || plan?.format === intrinsicBindProjectionGraphFormat || plan?.format === intrinsicThenGraphFormat || plan?.format === intrinsicBranchGraphFormat || plan?.format === intrinsicChainGraphFormat || plan?.format === boundedChainGraphFormat || plan?.format === adoptingChainGraphFormat || plan?.format === adoptingOutcomeGraphFormat || plan?.format === intrinsicFinallyGraphFormat || plan?.format === intrinsicAllGraphFormat || plan?.format === intrinsicRaceGraphFormat || plan?.format === intrinsicAllSettledGraphFormat || plan?.format === intrinsicAnyGraphFormat || plan?.format === pendingRaceGraphFormat || plan?.format === pendingAnyGraphFormat || plan?.format === pendingAllGraphFormat || plan?.format === pendingAllSettledGraphFormat || plan?.format === pendingBoundedGraphFormat || plan?.format === pendingSequenceGraphFormat || plan?.format === pendingGroupsGraphFormat || plan?.format === pendingOverlapRejectionGraphFormat), 'No linked successor adapter for this source profile')
+  check((syncOpen && plan?.format === namespaceGraphFormat) || !syncOpen && ([loopGraphFormat, cursorGraphFormat, ownedRecordGraphFormat, ownedRecordAliasGraphFormat, ownedRecordNestedGraphFormat, ownedRecordCallableGraphFormat, ownedRecordOrdinaryGraphFormat, ownedRecordMethodGraphFormat, ownedRecordArgumentGraphFormat, ownedRecordPrototypeGraphFormat, ownedRecordAccessorGraphFormat, ownedRecordSetterGraphFormat, ownedRecordUpdateGraphFormat, ownedRecordClassGraphFormat, ownedClassArrayCompositionGraphFormat, ownedLocalClassArrayCompositionGraphFormat, ownedIntrinsicClassArrayCompositionGraphFormat, ownedMultiResumeClassArrayGraphFormat, ownedResumableClassArrayGraphFormat, ownedImportedConstructorGraphFormat, ownedRecordDerivedGraphFormat, ownedRecordSuperGraphFormat, ownedRecordPrivateGraphFormat, ownedRecordDerivedPrivateGraphFormat, ownedRecordKeyGraphFormat, ownedRecordOwnKeysGraphFormat, ownedRecordDescriptorGraphFormat, ownedRecordIntegrityGraphFormat, ownedRecordArrayGraphFormat, ownedRecordArraySpreadGraphFormat, ownedRecordArrayDefaultsGraphFormat, ownedRecordArrayBindingGraphFormat, ownedArrayForOfGraphFormat, ownedIteratorGraphFormat, ownedGeneratorIteratorGraphFormat, ownedGeneratorDirectGraphFormat, ownedAsyncGeneratorGraphFormat, ownedAsyncCompletionGraphFormat, ownedQueuedAsyncGraphFormat, ownedQueuedAsyncTapesGraphFormat].includes(plan?.format) || plan?.format === intrinsicCondensationGraphFormat || plan?.format === ownedThenableGraphFormat || plan?.format === ownedThenPropertyGraphFormat || plan?.format === ownedNestedThenableGraphFormat || plan?.format === computedAllGraphFormat || plan?.format === computedAggregateGraphFormat || plan?.format === intrinsicDependencyDagGraphFormat || plan?.format === intrinsicCompetingSiblingsGraphFormat || plan?.format === intrinsicSiblingsGraphFormat || plan?.format === namespaceGraphFormatV2 || plan?.format === namespaceAsyncGraphFormat || plan?.format === unicodeNamespaceExportsGraphFormat || plan?.format === quotedNamespaceExportsGraphFormat || plan?.format === namespaceExportsGraphFormat || isDefaultCallableFormat(plan?.format) || plan?.format === importMetaGraphFormat || plan?.format === asyncNamespaceGraphFormat || plan?.format === queuedGraphFormat || plan?.format === dynamicGraphFormat || plan?.format === dynamicCatchGraphFormat || plan?.format === dynamicJoinGraphFormat || plan?.format === dynamicBranchGraphFormat || plan?.format === dynamicIntrinsicBranchesGraphFormat || plan?.format === dynamicIntrinsicDagGraphFormat || plan?.format === dynamicSharedIntrinsicDagGraphFormat || plan?.format === dynamicIntrinsicCondensationGraphFormat || plan?.format === dynamicEagerDeferredIntrinsicGraphFormat || plan?.format === dynamicBlockedGraphFormat || plan?.format === pairedCycleGraphFormat || plan?.format === ringCycleGraphFormat || plan?.format === chordGraphFormat || plan?.format === parallelChordGraphFormat || plan?.format === twoChordGraphFormat || plan?.format === figureEightGraphFormat || plan?.format === structuralSccGraphFormat || plan?.format === asyncOpenSccGraphFormat || plan?.format === asyncOpenTwoSccGraphFormat || plan?.format === asyncOpenSiblingSccGraphFormat || plan?.format === asyncOpenDagSccGraphFormat || plan?.format === asyncOpenDependentSccGraphFormat || plan?.format === intrinsicPromiseGraphFormat || plan?.format === intrinsicBindNullGraphFormat || plan?.format === intrinsicBindGraphFormat || plan?.format === intrinsicBindChainGraphFormat || plan?.format === intrinsicBindAdoptionGraphFormat || plan?.format === intrinsicBindStatusGraphFormat || plan?.format === intrinsicBindProjectionGraphFormat || plan?.format === intrinsicThenGraphFormat || plan?.format === intrinsicBranchGraphFormat || plan?.format === intrinsicChainGraphFormat || plan?.format === boundedChainGraphFormat || plan?.format === adoptingChainGraphFormat || plan?.format === adoptingOutcomeGraphFormat || plan?.format === intrinsicFinallyGraphFormat || plan?.format === intrinsicAllGraphFormat || plan?.format === intrinsicRaceGraphFormat || plan?.format === intrinsicAllSettledGraphFormat || plan?.format === intrinsicAnyGraphFormat || plan?.format === pendingRaceGraphFormat || plan?.format === pendingAnyGraphFormat || plan?.format === pendingAllGraphFormat || plan?.format === pendingAllSettledGraphFormat || plan?.format === pendingBoundedGraphFormat || plan?.format === pendingSequenceGraphFormat || plan?.format === pendingGroupsGraphFormat || plan?.format === pendingOverlapRejectionGraphFormat), 'No linked successor adapter for this source profile')
   const { graph, namespaceBindings } = link(plan)
   const ids = new Map()
   for (const [url, { local }] of graph) {
@@ -3804,6 +3816,12 @@ export function describeLinkedModuleOverlap(plan, { syncOpen = false } = {}) {
         return [kind, ids.get(local.get(name).cell), ...(expr ? [expr[0] === 'prior-number-add' ?
           [expr[0], ids.get(local.get(expr[1]).cell), expr[2]] : [...expr]] : [])]
       })]
+      if(tag==='owned-array-for-await-body'){
+        const lowerBlock=body=>body.map(([kind,v,w,x,y])=>kind==='if-equal'?[kind,v,w,lowerBlock(x),lowerBlock(y)]:
+          kind==='set'?[kind,ids.get(local.get(v).cell),w,x]:kind==='break'||kind==='continue'?[kind]:[kind,v])
+        return [tag,ids.get(local.get(a).cell),lowerBlock(b),d]
+      }
+      if(tag==='owned-loop-array-read')return [tag,ids.get(local.get(a).cell),ids.get(local.get(b).cell),d]
       if(cursorOps.includes(tag)){
         const dest=ids.get(local.get(a).cell)
         return tag==='owned-cursor-set'?[tag,dest,b,structuredClone(d)]:[tag,dest,ids.get(local.get(b).cell)]
