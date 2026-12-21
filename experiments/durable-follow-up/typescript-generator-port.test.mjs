@@ -3127,3 +3127,47 @@ test('typed Object.fromEntries emits unchanged and creates ordered own data prop
     assert.throws(() => emit(typed('{}')), error => error.phase === 'typecheck' && error.codes.includes(2322))
   }, 'portable-accessor.mjs', ['portable-scalar-identity.mjs', 'portable-array-cursor.mjs'])
 })
+
+test('typed Object.entries and values snapshot keys but consult later own descriptors live', async () => {
+  await withGenerator('e7bee8a1eb0c7569e9d9dafb17f46c1939e51fea', ({
+    lowerObjectEnumeration, runObjectEnumeration,
+  }) => {
+    const typed = `
+      import type { Shape } from "./types.js";
+      declare function observe(label: "get"): void;
+      export function run(pairs: boolean): unknown[] {
+        const local = Symbol("local");
+        const o: Shape = { z: 1, get gate(): number { observe("get"); delete this.later; this.added = 9; return 7; },
+          later: 3, "2": 4, [local]: 8 };
+        Object.defineProperty(o, "hidden", { value: 6 });
+        const projected = pairs ? Object.entries(o) : Object.values(o);
+        return [projected, Object.keys(o), Object.hasOwn(o, "later"), Object.hasOwn(o, "added")];
+      }`
+    const emit = (shape = 'later?: number') => {
+      const { entry, javascript } = clone(emitTypeScriptModuleArtifact({
+        './state.ts': 'export {};',
+        './types.ts': `export interface Shape { z: number; gate: number; ${shape}; added?: number; "2": number; [key: symbol]: number }`,
+        './entry.ts': typed,
+      }).moduleArtifact)
+      assert.deepEqual(Object.keys(javascript), ['./entry.js'])
+      assert.match(javascript[entry], /Object\.entries\(o\) : Object\.values\(o\)/)
+      assert.doesNotMatch(javascript[entry], /import|declare|Shape|: number|: boolean/)
+      return javascript[entry]
+    }
+    const plan = clone(lowerObjectEnumeration(emit()))
+    for (const pairs of [false, true]) {
+      const trace = [], local = Symbol('local')
+      const o = { z: 1, get gate() { trace.push('get'); delete this.later; this.added = 9; return 7 },
+        later: 3, '2': 4, [local]: 8 }
+      Object.defineProperty(o, 'hidden', { value: 6 })
+      const projected = pairs ? Object.entries(o) : Object.values(o)
+      const native = { trace, result: [projected, Object.keys(o), Object.hasOwn(o, 'later'), Object.hasOwn(o, 'added')] }
+      assert.deepEqual(runObjectEnumeration(plan, pairs), native)
+      assert.deepEqual(native, { trace: ['get'], result: [
+        pairs ? [['2', 4], ['z', 1], ['gate', 7]] : [4, 1, 7], ['2', 'z', 'gate', 'added'], false, true,
+      ] })
+    }
+    assert.throws(() => emit('later: number'), error => error.phase === 'typecheck' && error.codes.includes(2790))
+    assert.throws(() => runObjectEnumeration(plan, 0), /Outside/)
+  }, 'portable-accessor.mjs', ['portable-scalar-identity.mjs', 'portable-array-cursor.mjs'])
+})
