@@ -20,3 +20,12 @@ their exact well-formed UTF-16 names, not normalization. Export readers
 see only verified scalar cells after entry completion. Cycles, more than two awaits, arbitrary promises,
 and ambient host effects remain outside this common namespace version;
 the stricter older readers still negotiate separately.
+
+The same envelope has a negotiated `+closed-json` capability when a bounded
+static host sidecar supplies JSON leaves. One fixture byte table backs
+per-importer default aliases with exactly `with { type: 'json' }`. The
+provider validates all bytes and requests during linking and resolves only
+the numeric `.count` operand; the ESM evaluator retains ownership of module
+ordering, cells, await jobs, effects, and publication. Neither a source
+record nor its descriptor can grant filesystem or URL authority. The
+standalone JSON host profile keeps its independent negotiation.

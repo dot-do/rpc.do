@@ -4,8 +4,9 @@ import ts from 'typescript'
 // bundle. Only default and namespace imports with exactly type:'json' exist.
 // No fallback/resolver, arbitrary JSON shape, mutation, or object export.
 export const jsonImportFormat = 'portable-esm-static-json-import/1'
+export const linkedJsonNamespacePolicy = 'closed-json-scalar-dependencies/1'
 const jsId = (v) => typeof v === 'string' && /^\.\/[a-z][a-z0-9]{0,23}\.mjs$/.test(v)
-const jsonId = (v) => typeof v === 'string' && /^\.\/[a-z][a-z0-9]{0,23}\.json$/.test(v)
+export const jsonModuleId = (v) => typeof v === 'string' && /^\.\/[a-z][a-z0-9]{0,23}\.json$/.test(v)
 const aliasName = (v) => typeof v === 'string' && /^[a-z][a-z0-9]{0,23}$/.test(v) && v !== 'observe'
 const exact = (v, fields) => v && typeof v === 'object' && !Array.isArray(v) && Object.keys(v).sort().join() === fields
 const tuple = (v, n) => Array.isArray(v) && v.length === n
@@ -40,7 +41,7 @@ function lowerJsonObservation(node) {
 export function compileJsonImportBundle(sources, entry) {
   check(jsId(entry) && Object.hasOwn(sources, entry), 'Invalid JSON bundle entry')
   const entries = Object.entries(sources)
-  check(entries.length >= 2 && entries.length <= 5 && entries.every(([name]) => name === entry || jsonId(name)),
+  check(entries.length >= 2 && entries.length <= 5 && entries.every(([name]) => name === entry || jsonModuleId(name)),
     'Expected a single source-text importer and an in-memory JSON bundle')
   const modules = entries.filter(([name]) => name !== entry).sort(([a], [b]) => a < b ? -1 : a > b ? 1 : 0)
   const input = sources[entry]
@@ -50,13 +51,9 @@ export function compileJsonImportBundle(sources, entry) {
   const imports = [], observations = []
   for (const stmt of file.statements) {
     if (ts.isImportDeclaration(stmt)) {
-      const attributes = stmt.attributes, clause = stmt.importClause
-      const attribute = attributes?.elements?.[0]
-      check(attributes?.token === ts.SyntaxKind.WithKeyword && attributes.elements.length === 1 &&
-        ts.isIdentifier(attribute.name) && attribute.name.text === 'type' &&
-        ts.isStringLiteral(attribute.value) && attribute.value.text === 'json',
-      'JSON import requires exactly with { type: "json" }')
-      check(clause && !clause.isTypeOnly && ts.isStringLiteral(stmt.moduleSpecifier) && jsonId(stmt.moduleSpecifier.text),
+      const clause = stmt.importClause
+      check(hasExactJsonAttribute(stmt), 'JSON import requires exactly with { type: "json" }')
+      check(clause && !clause.isTypeOnly && ts.isStringLiteral(stmt.moduleSpecifier) && jsonModuleId(stmt.moduleSpecifier.text),
         'Invalid static JSON bundle request')
       const url = stmt.moduleSpecifier.text
       if (clause.name) imports.push([url, 'json', 'default', id(clause.name)])
@@ -78,19 +75,60 @@ export function compileJsonImportBundle(sources, entry) {
   return plan
 }
 
+function jsonRecords(modules) {
+  check(Array.isArray(modules) && modules.length >= 1 && modules.length <= 4, 'Invalid JSON bundle module table')
+  const records = new Map()
+  let previous = ''
+  for (const module of modules) {
+    check(tuple(module, 2) && jsonModuleId(module[0]) && previous < module[0], 'Invalid JSON bundle module identity')
+    previous = module[0]
+    const object = Object.freeze({ count: parseJsonFixture(module[1]) })
+    records.set(module[0], { object, namespace: Object.freeze({ default: object }) })
+  }
+  return records
+}
+
+export function hasExactJsonAttribute(stmt) {
+  const attr = stmt.attributes, item = attr?.elements?.[0]
+  return attr?.token === ts.SyntaxKind.WithKeyword && attr.elements.length === 1 &&
+    ts.isIdentifier(item.name) && item.name.text === 'type' &&
+    ts.isStringLiteral(item.value) && item.value.text === 'json'
+}
+
+// Typed static dependencies, not a loader. All bytes are supplied in the
+// artifact and parsed once per module record before any JS body runs.
+export function prepareNamespaceJsonHost(host, knownOwners) {
+  check(exact(host, 'imports,modules,policy') && host.policy === linkedJsonNamespacePolicy &&
+    Array.isArray(host.imports) && host.imports.length >= 1 && host.imports.length <= 16,
+  'Invalid closed namespace JSON policy')
+  const records = jsonRecords(host.modules), scoped = new Map()
+  for (const entry of host.imports) {
+    check(tuple(entry, 4) && knownOwners.has(entry[0]) && records.has(entry[1]) &&
+      entry[2] === 'json' && aliasName(entry[3]) && entry[3] !== 'pause',
+    'Invalid linked namespace JSON import/attribute')
+    const [owner, target, , alias] = entry
+    if (!scoped.has(owner)) scoped.set(owner, new Map())
+    const names = scoped.get(owner)
+    check(!names.has(alias), 'Duplicate owned JSON binding')
+    names.set(alias, records.get(target).object)
+  }
+  return {
+    aliases: (owner) => [...(scoped.get(owner)?.keys() ?? [])],
+    has: (owner, alias) => scoped.get(owner)?.has(alias) ?? false,
+    count(owner, alias) {
+      const data = scoped.get(owner)?.get(alias)
+      check(data, 'Unbound scoped JSON alias')
+      return data.count
+    },
+  }
+}
+
 function admitJsonBundle(plan) {
   check(exact(plan, 'entry,format,imports,modules,observations') && plan.format === jsonImportFormat && jsId(plan.entry) &&
     Array.isArray(plan.modules) && plan.modules.length >= 1 && plan.modules.length <= 4 &&
     Array.isArray(plan.imports) && plan.imports.length >= 1 && plan.imports.length <= 16 &&
     Array.isArray(plan.observations) && plan.observations.length <= 16, 'Invalid JSON import artifact')
-  const records = new Map(), bindings = new Map()
-  let previous = ''
-  for (const module of plan.modules) {
-    check(tuple(module, 2) && jsonId(module[0]) && previous < module[0], 'Invalid JSON bundle module identity')
-    previous = module[0]
-    const object = Object.freeze({ count: parseJsonFixture(module[1]) })
-    records.set(module[0], { object, namespace: Object.freeze({ default: object }) })
-  }
+  const records = jsonRecords(plan.modules), bindings = new Map()
   for (const request of plan.imports) {
     check(tuple(request, 4) && records.has(request[0]) && request[1] === 'json' &&
       ['default', 'namespace'].includes(request[2]) && aliasName(request[3]) && !bindings.has(request[3]),

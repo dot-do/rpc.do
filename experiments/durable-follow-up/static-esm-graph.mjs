@@ -1,3 +1,4 @@
+import { jsonModuleId, hasExactJsonAttribute, linkedJsonNamespacePolicy, prepareNamespaceJsonHost } from './json-import.mjs'
 import { createImportMetaRegistry } from './import-meta.mjs'
 import ts from 'typescript'
 import { bindingProjectionMode, settledAggregateOpcode, pendingAggregateSpec, pendingGroupSites } from './settled-aggregate.mjs'
@@ -200,8 +201,13 @@ function namespacePath(node, quoted = false) {
   }
   return [id(node), ...reversed.reverse()]
 }
-function value(node, namespaces = false, dynamic = false, namespaceExports = false, quoted = false) {
+function value(node, namespaces = false, dynamic = false, namespaceExports = false, quoted = false, jsonAliases = undefined) {
   check(node)
+  if (kind(node, 'PropertyAccessExpression') && !node.questionDotToken && kind(node.expression, 'Identifier') &&
+      jsonAliases?.has(node.expression.text)) {
+    check(node.name.text === 'count', 'JSON imports only expose the bounded count field')
+    return ['json-count', node.expression.text]
+  }
   if (namespaceExports && (ts.isPropertyAccessExpression(node) || quoted && ts.isElementAccessExpression(node))) {
     return ['namespace-path', namespacePath(node, quoted)]
   }
@@ -301,7 +307,10 @@ export function compileStaticGraph(sources, entry, { asyncDag = false, reexports
   check(typeof namespaces === 'boolean' && (!namespaces || !asyncDag || asyncDag === 'queued' || asyncDag === 'paired-cycle' || asyncDag === 'ring-cycle' || asyncDag === 'chord-cycle' || asyncDag === 'parallel-chord-cycle' || asyncDag === 'two-chord-cycle' || asyncDag === 'figure-eight-cycle' || asyncDag === 'closed-scc' || asyncDag === 'async-open-scc' || asyncDag === 'async-open-two-scc' || asyncDag === 'async-open-sibling-scc' || asyncDag === 'async-open-dag-scc' || asyncDag === 'async-open-dependent-scc' || asyncDag === 'intrinsic-promise-scc' || asyncDag === 'intrinsic-bind-scc' || asyncDag === 'intrinsic-bind-null-scc' || asyncDag === 'intrinsic-bind-chain-scc' || asyncDag === 'intrinsic-bind-adoption-scc' || asyncDag === 'intrinsic-bind-projection-scc' || asyncDag === 'intrinsic-bind-status-scc' || asyncDag === 'intrinsic-then-scc' || asyncDag === 'intrinsic-branch-scc' || asyncDag === 'intrinsic-chain-scc' || asyncDag === 'intrinsic-bounded-chain-scc' || asyncDag === 'intrinsic-adoption-scc' || asyncDag === 'intrinsic-adoption-outcome-scc' || asyncDag === 'intrinsic-finally-scc' || asyncDag === 'intrinsic-all-scc' || asyncDag === 'intrinsic-race-scc' || asyncDag === 'intrinsic-all-settled-scc' || asyncDag === 'intrinsic-any-scc' || asyncDag === 'fixture-pending-race-scc' || asyncDag === 'fixture-pending-any-scc' || asyncDag === 'fixture-pending-all-scc' || asyncDag === 'fixture-pending-all-settled-scc' || asyncDag === 'fixture-pending-bounded-scc' || asyncDag === 'fixture-pending-sequence-scc' || asyncDag === 'fixture-pending-groups-scc' || asyncDag === 'fixture-pending-overlap-rejection-scc'), 'Unknown namespace profile')
   if (namespaces) reexports = true
   check(typeof reexports === 'boolean' && (!reexports || !asyncDag || namespaces), 'Async re-exports require the queued namespace profile')
-  const entries = Object.entries(sources)
+  const allEntries = Object.entries(sources)
+  const jsonModules = namespaceGraph ? allEntries.filter(([id]) => jsonModuleId(id)).sort(([a], [b]) => a < b ? -1 : a > b ? 1 : 0) : []
+  const entries = namespaceGraph ? allEntries.filter(([id]) => !jsonModuleId(id)) : allEntries
+  const jsonImports = []
   check(asyncDag === false || asyncDag === true || asyncDag === 'queued' || ((asyncDag === 'paired-cycle' || asyncDag === 'ring-cycle' || asyncDag === 'chord-cycle' || asyncDag === 'parallel-chord-cycle' || asyncDag === 'two-chord-cycle' || asyncDag === 'figure-eight-cycle' || asyncDag === 'closed-scc' || asyncDag === 'async-open-scc' || asyncDag === 'async-open-two-scc' || asyncDag === 'async-open-sibling-scc' || asyncDag === 'async-open-dag-scc' || asyncDag === 'async-open-dependent-scc' || asyncDag === 'intrinsic-promise-scc' || asyncDag === 'intrinsic-bind-scc' || asyncDag === 'intrinsic-bind-null-scc' || asyncDag === 'intrinsic-bind-chain-scc' || asyncDag === 'intrinsic-bind-adoption-scc' || asyncDag === 'intrinsic-bind-projection-scc' || asyncDag === 'intrinsic-bind-status-scc' || asyncDag === 'intrinsic-then-scc' || asyncDag === 'intrinsic-branch-scc' || asyncDag === 'intrinsic-chain-scc' || asyncDag === 'intrinsic-bounded-chain-scc' || asyncDag === 'intrinsic-adoption-scc' || asyncDag === 'intrinsic-adoption-outcome-scc' || asyncDag === 'intrinsic-finally-scc' || asyncDag === 'intrinsic-all-scc' || asyncDag === 'intrinsic-race-scc' || asyncDag === 'intrinsic-all-settled-scc' || asyncDag === 'intrinsic-any-scc' || asyncDag === 'fixture-pending-race-scc' || asyncDag === 'fixture-pending-any-scc' || asyncDag === 'fixture-pending-all-scc' || asyncDag === 'fixture-pending-all-settled-scc' || asyncDag === 'fixture-pending-bounded-scc' || asyncDag === 'fixture-pending-sequence-scc' || asyncDag === 'fixture-pending-groups-scc' || asyncDag === 'fixture-pending-overlap-rejection-scc') && namespaces), 'Unknown async profile')
   check(entries.length > 0 && entries.length <= 16 && path(entry), 'Invalid module graph')
   const modules = entries.map(([url, source]) => {
@@ -309,10 +318,22 @@ export function compileStaticGraph(sources, entry, { asyncDag = false, reexports
     const file = ts.createSourceFile(url, source, ts.ScriptTarget.ESNext, true, ts.ScriptKind.JS)
     check(!file.parseDiagnostics.length && file.statements.length <= 64)
     const imports = [], bindings = [], steps = [], exports = [], requests = [], namespaceImports = [], effectImports = []
+    const jsonAliases = new Set()
+    if (namespaceGraph) for (const stmt of file.statements) {
+      if (!ts.isImportDeclaration(stmt) || !kind(stmt.moduleSpecifier, 'StringLiteral') || !jsonModuleId(stmt.moduleSpecifier.text)) continue
+      const clause = stmt.importClause
+      check(hasExactJsonAttribute(stmt) && clause?.name && !clause.isTypeOnly && !clause.namedBindings,
+        'JSON namespace dependency requires a default import with exactly type json')
+      const alias = id(clause.name)
+      check(!jsonAliases.has(alias), 'Duplicate owned JSON binding')
+      jsonAliases.add(alias)
+      jsonImports.push([url, stmt.moduleSpecifier.text, 'json', alias])
+    }
     const request = (url) => { if (!requests.includes(url)) requests.push(url) }
     for (const stmt of file.statements) {
       if (ts.isImportDeclaration(stmt)) {
         const c = stmt.importClause
+        if (namespaceGraph && kind(stmt.moduleSpecifier, 'StringLiteral') && jsonModuleId(stmt.moduleSpecifier.text)) continue
         check(!stmt.attributes && kind(stmt.moduleSpecifier, 'StringLiteral') && path(stmt.moduleSpecifier.text) &&
           !c?.isTypeOnly && (c || sourceRequests))
         const dep = stmt.moduleSpecifier.text
@@ -360,7 +381,7 @@ export function compileStaticGraph(sources, entry, { asyncDag = false, reexports
           check(!arrow.modifiers?.length && !arrow.type && !arrow.typeParameters && arrow.parameters.length === 0 &&
             kind(arrow.body, 'NumericLiteral'), 'Expected bounded default arrow expression')
           steps.push(['eval-default-callable', value(arrow.body)[1]])
-        } else steps.push(['init', 'default', value(stmt.expression, namespaces, dynamic, namespaceExports, quotedNamespaceExports)])
+        } else steps.push(['init', 'default', value(stmt.expression, namespaces, dynamic, namespaceExports, quotedNamespaceExports, jsonAliases)])
       } else if (reexports && ts.isExportDeclaration(stmt)) {
         check(!stmt.attributes && !stmt.isTypeOnly)
         const dep = stmt.moduleSpecifier
@@ -468,7 +489,7 @@ export function compileStaticGraph(sources, entry, { asyncDag = false, reexports
             steps.push([dynamic === 'caught' || dynamic === 'branches' ? 'dynamic-import-catch' : 'dynamic-import', n, call.arguments[0].text])
           } else {
             bindings.push([n, lexical === ts.NodeFlags.Let, modifiers.length !== 0])
-            steps.push(['init', n, value(initializer, namespaces, dynamic, namespaceExports, quotedNamespaceExports)])
+            steps.push(['init', n, value(initializer, namespaces, dynamic, namespaceExports, quotedNamespaceExports, jsonAliases)])
           }
         }
       } else if (namespaceReflection && ts.isTryStatement(stmt)) {
@@ -602,7 +623,7 @@ export function compileStaticGraph(sources, entry, { asyncDag = false, reexports
           } else if ((asyncDag === 'intrinsic-bind-null-scc' || asyncDag === 'intrinsic-bind-scc' || asyncDag === 'intrinsic-bind-chain-scc' || asyncDag === 'intrinsic-bind-adoption-scc' ) && ts.isAwaitExpression(e.right)) {
             steps.push(!['intrinsic-bind-scc', 'intrinsic-bind-null-scc'].includes(asyncDag) ? ['promise-bind-chain-await', 'write', id(e.left), ...boundIntrinsicChain(e.right.expression, asyncDag === 'intrinsic-bind-adoption-scc')] :
               ['promise-bind-await', 'write', id(e.left), ...boundIntrinsic(e.right.expression, asyncDag === 'intrinsic-bind-null-scc')])
-          } else steps.push(['write', id(e.left), value(e.right, namespaces, dynamic, namespaceExports, quotedNamespaceExports)])
+          } else steps.push(['write', id(e.left), value(e.right, namespaces, dynamic, namespaceExports, quotedNamespaceExports, jsonAliases)])
         } else {
           check(ts.isCallExpression(e) && kind(e.expression, 'Identifier') && e.expression.text === 'observe' &&
             !e.questionDotToken && !e.typeArguments && e.arguments.length === 1)
@@ -616,7 +637,7 @@ export function compileStaticGraph(sources, entry, { asyncDag = false, reexports
             continue
           }
           steps.push(['observe', (importMeta && importMetaObservation(e.arguments[0])) || ((namespaceReflection || quotedNamespaceExports === 'unicode') && namespaceKeysObservation(e.arguments[0])) ||
-            value(e.arguments[0], namespaces, dynamic, namespaceExports, quotedNamespaceExports)])
+            value(e.arguments[0], namespaces, dynamic, namespaceExports, quotedNamespaceExports, jsonAliases)])
         }
       }
     }
@@ -627,7 +648,8 @@ export function compileStaticGraph(sources, entry, { asyncDag = false, reexports
     : reexports ? reexportGraphFormat
       : asyncDag === 'queued' ? queuedGraphFormat
         : asyncDag ? asyncGraphFormat : staticGraphFormat
-  const plan = { format, entry, modules }
+  const plan = { format, entry, modules, ...(jsonModules.length || jsonImports.length ?
+    { host: { policy: linkedJsonNamespacePolicy, modules: jsonModules, imports: jsonImports } } : {}) }
   link(plan)
   return plan
 }
@@ -690,6 +712,11 @@ function link(plan) {
     }
   }
   check(graph.has(plan.entry), 'Missing entry')
+  let jsonHost
+  if (Object.hasOwn(plan, 'host')) {
+    check(namespaceGraph, 'Wrong source-text JSON host profile')
+    jsonHost = prepareNamespaceJsonHost(plan.host, graph)
+  }
   // First enumerate every local declaration and dependency. Resolve names in
   // the complete graph before evaluating any module body.
   let pauses = 0
@@ -840,7 +867,13 @@ function link(plan) {
         'Invalid dynamic import instruction')
       dynamicAliases.set(op[1], undefined)
     }
+    const scopedJson = jsonHost?.aliases(m.url) ?? []
+    check(scopedJson.every((alias) => !local.has(alias) && !nsSources.has(alias)), 'JSON binding collides with source text')
     const checkValue = (v) => {
+      if (v?.[0] === 'json-count') {
+        check(tuple(v, 2) && jsonHost?.has(m.url, v[1]), 'Unbound scoped JSON alias')
+        return
+      }
       if (tuple(v, 2) && v[0] === 'namespace-keys') {
         check((plan.format === namespaceReflectionGraphFormat || unicode) && ns.has(v[1]), 'Invalid namespace keys operand')
         return
@@ -1300,6 +1333,7 @@ export function describeLinkedModuleOverlap(plan, { syncOpen = false } = {}) {
     exports: names(namespaceBindings(url)),
     steps: m.steps.map(([tag, a, b, d, e, f]) => {
       const lowerValue = ([kind, x, member]) => {
+        if (kind === 'json-count') return [kind, x]
         if (kind === 'namespace-keys') return [kind, x]
         if (kind === 'namespace-path' || kind === 'call-namespace-default') return [kind, [...x]]
         if (kind === 'namespace-identical') return [kind, [...x], [...member]]

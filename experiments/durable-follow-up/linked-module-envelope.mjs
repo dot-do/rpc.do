@@ -1,4 +1,4 @@
-import { jsonImportFormat, prepareJsonImportHost } from './json-import.mjs'
+import { jsonImportFormat, prepareJsonImportHost, linkedJsonNamespacePolicy, prepareNamespaceJsonHost } from './json-import.mjs'
 import { createImportMetaRegistry } from './import-meta.mjs'
 import { moduleScalarType, describeModuleScalar } from './module-scalar.mjs'
 import { bindingProjectionType, bindingProjectionMode, pendingAggregateSpec, pendingGroupSites, reducePendingAggregate } from './settled-aggregate.mjs'
@@ -47,6 +47,7 @@ export const linkedAsyncOpenSiblingFormat = 'portable-linked-module-two-await-op
 export const linkedAsyncOpenTwoFormat = 'portable-linked-module-two-await-open-scc/1'
 export const linkedAsyncOpenFormat = 'portable-linked-module-one-await-open-scc/1'
 export const linkedNamespaceGraphFormat = 'portable-linked-module-namespace-graph/2'
+export const linkedNamespaceJsonCapability = linkedNamespaceGraphFormat + '+closed-json'
 export const linkedUnicodeNamespaceExportsFormat = 'portable-linked-module-quoted-namespace-exports/2'
 export const linkedQuotedNamespaceExportsFormat = 'portable-linked-module-quoted-namespace-exports/1'
 export const linkedNamespaceExportsFormat = 'portable-linked-module-namespace-exports/1'
@@ -99,13 +100,14 @@ export function lowerLinkedModuleEnvelope(plan, { syncOpen = false } = {}) {
     ? (awaits === 2 ? linkedStructuralTwoAwaitUnifiedFormat : linkedStructuralSccFormat) : plan.format === figureEightGraphFormat ? linkedFigureEightFormat : plan.format === twoChordGraphFormat ? linkedTwoChordFormat : plan.format === parallelChordGraphFormat ? linkedChordParallelFormat : plan.format !== chordGraphFormat ? linkedEnvelopeFormat :
     awaits === 2
       ? linkedChordTwoAwaitFormat : linkedChordFormat
-  const envelope = { format, entry: plan.entry, modules }
+  const envelope = { format, entry: plan.entry, modules, ...(plan.host ? { host: structuredClone(plan.host) } : {}) }
   admit(envelope)
   return envelope
 }
 
 function admit(envelope) {
   const namespaceGraph = envelope?.format === linkedNamespaceGraphFormat
+  const usesNamespaceJson = namespaceGraph && Object.hasOwn(envelope, 'host')
   const unicode = namespaceGraph || envelope?.format === linkedUnicodeNamespaceExportsFormat
   const namespaceAsync = namespaceGraph || envelope?.format === linkedNamespaceAsyncFormat
   const namespaceCallable = envelope?.format === linkedNamespaceCallableFormat
@@ -162,7 +164,7 @@ function admit(envelope) {
   const intrinsicBindProjection = intrinsicBindStatus || envelope?.format === linkedIntrinsicBindProjectionFormat
   const structural = intrinsicBindProjection || intrinsicBindAdoption || intrinsicBindChain || intrinsicBind || pendingGroups || pendingSequence || pendingBounded || pendingAllSettled || pendingAll || pendingAny || pendingRace || intrinsicAny || intrinsicAllSettled || intrinsicRace || intrinsicAll || intrinsicFinally || adopting || boundedChain || intrinsicChain || intrinsicBranch || intrinsicThen || intrinsicPromise || unifiedTwo || sequential || structuralTwo || envelope?.format === linkedStructuralSccFormat
   const chord = asyncOpen || structural || figureEight || twoChords || two || envelope?.format === linkedChordFormat
-  assert(shape(envelope, jsonHostProfile ? 'entry,format,host,modules' : 'entry,format,modules') &&
+  assert(shape(envelope, jsonHostProfile || usesNamespaceJson ? 'entry,format,host,modules' : 'entry,format,modules') &&
     (jsonHostProfile || envelope.format === linkedEnvelopeFormat || chord || syncOpen || caughtImport || joinedImport || branchImports || logicalMeta || dynamicBlocked || defaultCallable || namespaceExports) &&
     moduleId(envelope.entry) && bounded(envelope.modules, 16) && envelope.modules.length, 'Invalid linked envelope')
   let jsonHost
@@ -210,6 +212,7 @@ function admit(envelope) {
     assert(ordered(m.cells, ([id]) => id), 'Noncanonical cells')
   }
   assert(ordered(envelope.modules, (m) => m.url) && modules.has(envelope.entry), 'Noncanonical modules or missing entry')
+  const namespaceJson = usesNamespaceJson ? prepareNamespaceJsonHost(envelope.host, modules) : undefined
   for (const { m: { requests } } of modules.values()) {
     assert(new Set(requests).size === requests.length &&
       requests.every((dep) => moduleId(dep) && modules.has(dep)), 'Invalid linked request')
@@ -421,7 +424,13 @@ function admit(envelope) {
       deferred.add(op[1])
       if (modules.has(op[2])) deferredTargets.add(op[2])
     }
+    if (namespaceJson) assert(namespaceJson.aliases(url).every((alias) => !declared.has(alias)),
+      'JSON binding collides with linked source text')
     const validateValue = (v) => {
+      if (v?.[0] === 'json-count') {
+        assert(tuple(v, 2) && namespaceJson?.has(url, v[1]), 'Unbound scoped JSON alias')
+        return
+      }
       if (v?.[0] === 'namespace-keys') {
         assert(unicode && tuple(v, 2) && namespaceRef(namespaceRoute(url, [v[1]])), 'Invalid linked namespace keys')
         namespaceKeysUsed = true
@@ -699,7 +708,7 @@ function admit(envelope) {
       assert(!m.requests.includes(envelope.entry), 'Deferred profile forbids static dependencies on entry')
     }
   }
-  return { modules, cells, scope: lineage(envelope.entry), namespaceConsumers, namespaceAwaitOwners, namespaceAwaitDependency, namespaceKeysUsed, namespaceRoute, joinTarget, jsonHost, imports, pauses, scheduled, chordTopology, awaitPlan, pendingPlan, pendingSites, pendingCount, pendingOwner: pendingGroups || pendingSequence || pendingBounded || pendingAllSettled || pendingAll || pendingAny || pendingRace ? [...pausedModules][0] : null, sccSize: ring.size, cycleRoot: new Map([...modules.keys()].map((url) => [url, ring.has(url) ? root : url])) }
+  return { modules, cells, scope: lineage(envelope.entry), namespaceConsumers, namespaceAwaitOwners, namespaceAwaitDependency, namespaceKeysUsed, namespaceRoute, joinTarget, jsonHost, namespaceJson, imports, pauses, scheduled, chordTopology, awaitPlan, pendingPlan, pendingSites, pendingCount, pendingOwner: pendingGroups || pendingSequence || pendingBounded || pendingAllSettled || pendingAll || pendingAny || pendingRace ? [...pausedModules][0] : null, sccSize: ring.size, cycleRoot: new Map([...modules.keys()].map((url) => [url, ring.has(url) ? root : url])) }
 }
 
 export function requiredLinkedEnvelopeCapability(envelope) {
@@ -707,7 +716,8 @@ export function requiredLinkedEnvelopeCapability(envelope) {
   return capabilityFor(envelope.format, admission)
 }
 
-function capabilityFor(format, { imports, pauses, sccSize }) {
+function capabilityFor(format, { imports, pauses, sccSize, namespaceJson }) {
+  if (namespaceJson) return linkedNamespaceJsonCapability
   if (format === linkedNamespaceGraphFormat || format === linkedNamespaceAsyncFormat || format === linkedNamespaceCallableFormat || format === linkedUnicodeNamespaceExportsFormat || format === linkedQuotedNamespaceExportsFormat || format === linkedNamespaceExportsFormat || format === linkedDefaultCallableFormat || format === linkedDynamicBlockedFormat || format === linkedJsonHostFormat || format === linkedImportMetaFormat || format === linkedDynamicBranchFormat || format === linkedDynamicJoinFormat || format === linkedDynamicCatchFormat || format === linkedSyncOpenFormat || Object.hasOwn(chordModes, format)) return format
   if (sccSize >= 4) return linkedEnvelopeBoundedRingCapability
   if (sccSize === 3) return linkedEnvelopeRingCapability
@@ -718,7 +728,7 @@ function capabilityFor(format, { imports, pauses, sccSize }) {
 
 export function createLinkedModuleStepper(envelope, options = undefined) {
   if (Object.hasOwn(chordModes, envelope?.format)) return createChordStepper(envelope, options)
-  const { modules, cells, scope, scheduled, cycleRoot, namespaceRoute, joinTarget, jsonHost, namespaceAwaitOwners, namespaceAwaitDependency } = admit(envelope)
+  const { modules, cells, scope, scheduled, cycleRoot, namespaceRoute, joinTarget, jsonHost, namespaceJson, namespaceAwaitOwners, namespaceAwaitDependency } = admit(envelope)
   const entry = envelope.entry
   // Do not retain arrays owned by the caller across step boundaries. Only
   // admitted, bounded module records are copied into machine-owned state.
@@ -832,6 +842,7 @@ export function createLinkedModuleStepper(envelope, options = undefined) {
     if (kind === 'call-namespace-default' || kind === 'namespace-path') return namespaceValue(url, value)
     if (kind === 'namespace-identical') return namespaceValue(url, value) === namespaceValue(url, property)
     if (kind === 'call-default') return read(value)
+    if (kind === 'json-count') return namespaceJson.count(url, value)
     if (kind === 'json-host-scalar') return jsonHost.readObservation(value)
     if (kind === 'import-meta-url') return meta.readUrl(url)
     if (kind === 'import-meta-same') return meta.same(url, url)
@@ -1385,15 +1396,16 @@ export function describeLinkedModuleCapability(envelope) {
   return {
     format: linkedModuleDispatchFormat,
     capability,
-    ...(capability === linkedJsonHostFormat ? { hostPolicy: linkedJsonPolicy } : {}),
-    family: capability === linkedNamespaceGraphFormat ? 'namespace-graph' : capability === linkedNamespaceAsyncFormat ? 'namespace-async-dependency' : capability === linkedNamespaceCallableFormat ? 'synchronous-namespace-live-callable' : capability === linkedUnicodeNamespaceExportsFormat || capability === linkedQuotedNamespaceExportsFormat || capability === linkedNamespaceExportsFormat ? 'synchronous-namespace-exports' : capability === linkedDefaultCallableFormat ? 'synchronous-default-callable' : capability === linkedDynamicBlockedFormat ? 'dynamic-wait-cycle' : capability === linkedJsonHostFormat ? 'static-with-module-provider' : capability === linkedSyncOpenFormat ? 'sync-open-scc' : mode ? (mode.family ?? 'chord-scc') : sccSize ? 'closed-ring-scc' : imports ? 'bundle-import' : 'static-dag',
-    topology: capability === linkedNamespaceGraphFormat || capability === linkedNamespaceAsyncFormat ? 'acyclic-static' : capability === linkedNamespaceCallableFormat || capability === linkedUnicodeNamespaceExportsFormat || capability === linkedQuotedNamespaceExportsFormat || capability === linkedNamespaceExportsFormat || capability === linkedDefaultCallableFormat ? (sccSize ? 'bounded-synchronous-scc' : 'acyclic-static') : capability === linkedDynamicBlockedFormat ? 'static-return-path-to-awaiting-importer' : capability === linkedSyncOpenFormat ? 'bounded-open-sync-scc' : mode ? chordTopology : sccSize ? 'closed-directed-ring' : imports ? 'deferred-bundle' : 'acyclic-static',
+    ...(capability === linkedJsonHostFormat ? { hostPolicy: linkedJsonPolicy } :
+      capability === linkedNamespaceJsonCapability ? { hostPolicy: linkedJsonNamespacePolicy } : {}),
+    family: envelope.format === linkedNamespaceGraphFormat ? 'namespace-graph' : capability === linkedNamespaceAsyncFormat ? 'namespace-async-dependency' : capability === linkedNamespaceCallableFormat ? 'synchronous-namespace-live-callable' : capability === linkedUnicodeNamespaceExportsFormat || capability === linkedQuotedNamespaceExportsFormat || capability === linkedNamespaceExportsFormat ? 'synchronous-namespace-exports' : capability === linkedDefaultCallableFormat ? 'synchronous-default-callable' : capability === linkedDynamicBlockedFormat ? 'dynamic-wait-cycle' : capability === linkedJsonHostFormat ? 'static-with-module-provider' : capability === linkedSyncOpenFormat ? 'sync-open-scc' : mode ? (mode.family ?? 'chord-scc') : sccSize ? 'closed-ring-scc' : imports ? 'bundle-import' : 'static-dag',
+    topology: envelope.format === linkedNamespaceGraphFormat || capability === linkedNamespaceAsyncFormat ? 'acyclic-static' : capability === linkedNamespaceCallableFormat || capability === linkedUnicodeNamespaceExportsFormat || capability === linkedQuotedNamespaceExportsFormat || capability === linkedNamespaceExportsFormat || capability === linkedDefaultCallableFormat ? (sccSize ? 'bounded-synchronous-scc' : 'acyclic-static') : capability === linkedDynamicBlockedFormat ? 'static-return-path-to-awaiting-importer' : capability === linkedSyncOpenFormat ? 'bounded-open-sync-scc' : mode ? chordTopology : sccSize ? 'closed-directed-ring' : imports ? 'deferred-bundle' : 'acyclic-static',
     reactions: mode?.reactions ?? (imports || pauses > 1 ? 'queued' : pauses ? 'single' : 'none'),
     awaits: pauses,
     deferredImports: imports,
     sccWidth: sccSize,
     ...(namespaceConsumers ? { namespaceConsumers } : {}),
-    ...(capability === linkedNamespaceGraphFormat ? { namespaceFeatures: {
+    ...(envelope.format === linkedNamespaceGraphFormat ? { namespaceFeatures: {
       names: 'utf16-well-formed', ownKeys: namespaceKeysUsed,
       suspension: namespaceAwaitDependency ? 'owned-dependent-awaits' : namespaceAwaitOwners ? 'owned-parallel-awaits' : pauses === 0 ? 'none' : 'owned-single-await',
       ...(namespaceAwaitOwners ? { owners: namespaceAwaitOwners } : {}),

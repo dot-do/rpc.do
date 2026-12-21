@@ -9,7 +9,7 @@ import { http } from '../../src/transports.ts'
 import { compileStaticGraph, namespaceAsyncGraphFormat, namespaceGraphFormatV2 } from './static-esm-graph.mjs'
 import { lowerLinkedModuleEnvelope, createLinkedModuleStepper, runLinkedModuleEnvelope, requiredLinkedEnvelopeCapability, describeLinkedModuleCapability, runLinkedModuleDispatch,
   replayLinkedModulePrefix, linkedReplayWitnessFormat, linkedNamespaceAsyncFormat, linkedQuotedNamespaceExportsFormat,
-  linkedEnvelopeFormat, linkedNamespaceGraphFormat } from './linked-module-envelope.mjs'
+  linkedEnvelopeFormat, linkedNamespaceGraphFormat, linkedNamespaceJsonCapability } from './linked-module-envelope.mjs'
 
 test('owned top-level async producer updates live namespace data before downstream publication', async () => {
   const root = new URL('./namespace-async-fixtures/', import.meta.url)
@@ -353,5 +353,72 @@ test('a transitive namespace dependency gates the second await owner and root pu
     assert.deepEqual(await rpc.capabilities(), [linkedNamespaceGraphFormat])
     await assert.rejects(async () => rpc.run(plan, early), /inactive or stale owner/)
     for (const { options, expected } of results) assert.deepEqual(await rpc.run(plan, options), expected)
+  } finally { globalThis.fetch = saved }
+})
+
+
+test('static JSON typed host leaves feed two source modules before async namespace publication', async () => {
+  const root = new URL('./namespace-async-fixtures/', import.meta.url)
+  const input = Object.fromEntries(['entry.mjs', 'barrel.mjs', 'priced.mjs', 'rated.mjs', 'settings.json', 'side.mjs'].map((name) => [
+    './' + name, readFileSync(new URL('json/' + name, root), 'utf8'),
+  ]))
+  const compile = (src) => lowerLinkedModuleEnvelope(compileStaticGraph(src, './entry.mjs', { namespaceGraph: true }))
+  const cases = []
+  for (const fulfilled of [true, false]) {
+    const src = fulfilled ? input : { ...input, './priced.mjs': input['./priced.mjs'].replace('pause(1)', 'pause(0)') }
+    const plan = compile(src), info = describeLinkedModuleCapability(plan)
+    assert.equal(plan.format, linkedNamespaceGraphFormat)
+    assert.equal(info.capability, linkedNamespaceJsonCapability)
+    assert.equal(info.hostPolicy, 'closed-json-scalar-dependencies/1')
+    assert.equal(info.topology, 'acyclic-static')
+    assert.deepEqual(plan.host.modules, [['./settings.json', '{"count":4}\n']])
+    assert.deepEqual(plan.host.imports, [
+      ['./priced.mjs', './settings.json', 'json', 'cfg'], ['./rated.mjs', './settings.json', 'json', 'cfg'],
+    ])
+    const port = { exportRead: { module: './entry.mjs', export: 'latest-price', cell: './priced.mjs:price', type: 'number' } }
+    const machine = createLinkedModuleStepper(plan, port), start = machine.step(), end = machine.step()
+    assert.deepEqual(replayLinkedModulePrefix(plan, { format: linkedReplayWitnessFormat, envelope: plan, prefix: [start] }, port).next, end)
+    assert.equal(start.after.modules.find(({ url }) => url === './entry.mjs').status, 'waiting')
+    assert.deepEqual(start.after.cells.find(({ id }) => id === './priced.mjs:price').contents, { kind: 'number', value: 4 })
+    assert.deepEqual(start.after.cells.find(({ id }) => id === './rated.mjs:rating').contents, { kind: 'number', value: 6 })
+    const pending = start.signals.filter(({ kind }) => kind === 'observe').map(({ value }) => value.value)
+    assert.deepEqual(pending, [4, 4, 6, 3])
+    const { trace, output, status } = machine.result()
+    const native = JSON.parse(execFileSync('node', ['--max-old-space-size=32',
+      fileURLToPath(new URL('native.mjs', root)), fulfilled ? 'resolve' : 'reject', 'json'],
+    { timeout: 2000, maxBuffer: 8192, env: { PATH: process.env.PATH } }))
+    assert.deepEqual({ pending, trace: trace.map(([, n]) => n),
+      ...(output ? { latest: output.value } : { reason: status === 'FixtureRejection' ? 'fixture' : status }) }, native)
+    cases.push({ plan, port, expected: machine.result() })
+  }
+  assert.throws(() => compile({ ...input, './priced.mjs': input['./priced.mjs'].replace(" with { type: 'json' }", '') }), /exactly type json/)
+  assert.throws(() => compile({ ...input, './settings.json': '{"count":4,"extra":1}' }), /Invalid JSON fixture bytes/)
+  assert.throws(() => compile({ ...input, './rated.mjs': input['./rated.mjs'].replace('cfg.count', 'cfg.other') }), /bounded count field/)
+  const forged = structuredClone(cases[0].plan)
+  forged.host.imports[0][0] = './entry.mjs'
+  assert.throws(() => createLinkedModuleStepper(forged), /Unbound scoped JSON alias/)
+  const missingProvider = structuredClone(cases[0].plan)
+  delete missingProvider.host
+  assert.throws(() => createLinkedModuleStepper(missingProvider), /Unbound scoped JSON alias/)
+  const published = []
+  class Endpoint extends RpcTarget {
+    capabilities() { return [linkedNamespaceGraphFormat, linkedNamespaceJsonCapability] }
+    run(data, opts) {
+      const result = runLinkedModuleEnvelope(data, opts)
+      published.push(...result.trace)
+      return result
+    }
+  }
+  const saved = globalThis.fetch, endpoint = new Endpoint()
+  globalThis.fetch = (url, init) => {
+    assert.equal(String(url), 'https://fixture.invalid/namespace-json')
+    return newHttpBatchRpcResponse(new Request(url, init), endpoint)
+  }
+  try {
+    const rpc = RPC(http('https://fixture.invalid/namespace-json'))
+    assert.deepEqual(await rpc.capabilities(), [linkedNamespaceGraphFormat, linkedNamespaceJsonCapability])
+    await assert.rejects(async () => rpc.run(forged), /Unbound scoped JSON alias/)
+    assert.deepEqual(published, [])
+    for (const { plan, port, expected } of cases) assert.deepEqual(await rpc.run(plan, port), expected)
   } finally { globalThis.fetch = saved }
 })
