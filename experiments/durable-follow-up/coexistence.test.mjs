@@ -30225,3 +30225,153 @@ test('registered nested awaited cleanup and lexical catch preserve chronology wi
     assert(results.every(outcome=>['steps','loop','pending','bound','phase','queue','origin'].every(k=>!Object.hasOwn(outcome,k))))
   }finally{globalThis.fetch=saved}
 })
+
+test('registered mixed errors and opaque identities preserve ledger bindings without publishing private payload', async () => {
+  const entry='./entry.mjs', cases=[]
+  const {fileURLToPath}=await import('node:url')
+  const {execFileSync}=await import('node:child_process')
+  const {default:ts}=await import('typescript')
+  function emitted(mode, fixtures) {
+    const code = readFileSync(new URL(mode + '/emitted/entry.mjs', fixtures), 'utf8')
+    const options = { strict: true, types: [], lib: ['lib.es2022.d.ts'], libReplacement: false, target: ts.ScriptTarget.ES2022,
+      module: ts.ModuleKind.ESNext, moduleResolution: ts.ModuleResolutionKind.Bundler, verbatimModuleSyntax: true, erasableSyntaxOnly: true,
+      isolatedModules: true, sourceMap: true, inlineSources: true, noEmitOnError: true }
+    const program = ts.createProgram([fileURLToPath(new URL(mode + '/typed/entry.mts', fixtures))], options)
+    assert.equal(ts.version, '5.9.3')
+    assert.deepEqual(ts.getPreEmitDiagnostics(program), [])
+    let js
+    assert.equal(program.emit(undefined, (file, data) => { if (file.endsWith('.mjs')) js = data }).emitSkipped, false)
+    assert.equal(js, code)
+    return code
+  }
+
+  async function profile(pin) {
+    const {compileStaticGraph:compile}=await load(pin+'/static-esm-graph.mjs')
+    const {lowerLinkedModuleEnvelope:lower}=await load(pin+'/linked-module-envelope.mjs')
+    const {readLoopResumeProgramCut,encodeLoopResumeProgramCut,runLoopResumeProgramReference}=await load(pin+'/cursor-resume-program-cut.mjs')
+    const {inspectLoopResumeProgramCutAdapter}=await load(pin+'/cursor-resume-program-cut-adapter.mjs')
+    return {readLoopResumeProgramCut,runLoopResumeProgramReference,
+      compile:(code,ownedRecords='array-for-of-resume')=>encodeLoopResumeProgramCut(lower(compile({[entry]:code},entry,{ownedRecords}))),
+      run:raw=>inspectLoopResumeProgramCutAdapter(raw,{readLoopResumeProgramCut})}
+  }
+  const mixedLane=await profile('mixed-error-domain'), owned=await profile('mixed-record-domain')
+  const append=(owner,bytes,outcome,lane)=>cases.push({owner,bytes,outcome,
+    format:lane.readLoopResumeProgramCut(bytes).format,run:raw=>lane.run(raw).outcome})
+  {
+    const fixtures=pathToFileURL(resolve(root,'mixed-error-domain','fixtures')+'/')
+    const {runLoopResumeProgramReference}=mixedLane
+  const publicError={kind:'owned-error',name:'TypeError',cause:7}
+  const privateError={...publicError,identity:entry+':first'}
+  for(const [kind,value] of [['false',false],['null',null],['undefined',{kind:'undefined'}],['zero',0]]) {
+    for(const mode of ['terminal','mixed']) {
+      const name=kind+'-'+mode, code=emitted(name,fixtures)
+      const bytes=mixedLane.compile(code,'owned-mixed-catch')
+      const {steps,outcome}=mixedLane.run(bytes)
+      assert.deepEqual({steps,outcome},runLoopResumeProgramReference(bytes))
+      const native=JSON.parse(execFileSync('node',['--max-old-space-size=32',fileURLToPath(new URL('native.mjs',fixtures)),name],
+        {timeout:2000,maxBuffer:8192,env:{PATH:process.env.PATH}}))
+      const mixed=mode==='mixed'
+      const bound=mixed?[value,privateError]:[value]
+      assert.deepEqual(steps.flatMap(s=>s.events.filter(e=>e[0]==='catch').map(e=>e[3])),bound)
+      assert.deepEqual(steps.filter(s=>s.after.loop?.[4]).map(s=>s.after.loop[4].bound),bound)
+      assert.deepEqual(steps.flatMap(s=>s.events.filter(e=>e[0]==='propagate').map(e=>[e[1].region,e[2]])),[['catch',bound.at(-1)]])
+      assert.equal(outcome.status,'SourceThrow')
+      assert.equal(Object.hasOwn(outcome,'rejection'),true)
+      assert.deepEqual(outcome.rejection,mixed?publicError:value)
+      assert.deepEqual(outcome.rejection,native.rejection)
+      assert.deepEqual(outcome.effects.map(e=>e[2]),native.trace.filter(v=>typeof v==='number'))
+      assert.deepEqual(native.caught,mixed?[value,'error:first']:[value])
+      assert.equal(steps.some(s=>s.after.publishable),false)
+      const forged=JSON.parse(new TextDecoder().decode(bytes))
+      forged.program.modules[0].steps[2][2][1][1][2][1]=['completion-primitive','undefined',null]
+      assert.throws(()=>runLoopResumeProgramReference(new TextEncoder().encode(JSON.stringify(forged))),/Invalid cursor resume Program/)
+      const wrongIdentity=JSON.parse(new TextDecoder().decode(bytes))
+      wrongIdentity.program.modules[0].steps[2][2][1][1][3][1][1]=entry+':impostor'
+      assert.throws(()=>runLoopResumeProgramReference(new TextEncoder().encode(JSON.stringify(wrongIdentity))),/Invalid cursor resume Program/)
+      append(name,bytes,outcome,mixedLane)
+    }
+  }
+  }
+  {
+    const {runLoopResumeProgramReference}=owned
+  for(const [domain,loopSite] of [['record',3],['symbol',4]]) {
+    const fixtures=pathToFileURL(resolve(root,'mixed-'+domain+'-domain','fixtures')+'/')
+    const opaque={kind:'opaque-owned-'+domain}
+    const own=label=>({...opaque,identity:entry+':'+label})
+    for(const fixture of ['first','second']) {
+      const code=emitted(fixture,fixtures)
+      const bytes=owned.compile(code,'owned-'+domain+'-catch')
+      const {steps,outcome}=owned.run(bytes)
+      assert.deepEqual({steps,outcome},runLoopResumeProgramReference(bytes))
+      const native=JSON.parse(execFileSync('node',['--max-old-space-size=32',fileURLToPath(new URL('native.mjs',fixtures)),fixture],
+        {timeout:2000,maxBuffer:8192,env:{PATH:process.env.PATH}}))
+      const states=steps.filter(s=>s.after.loop?.[4])
+      assert.deepEqual(states.map(s=>s.after.loop[4].bound),native.identities.map(own))
+      assert.deepEqual(states.map(s=>s.after.suspended.slice(3)),states.map(()=>[0,'catch','catch']))
+      assert.deepEqual(states.map(s=>s.after.loop[1]),fixture==='second'?[1,2]:[1])
+      const branches=states.map(s=>steps[steps.indexOf(s)+1].events.filter(e=>e[0]==='observe').map(e=>e[2]))
+      assert.deepEqual(branches,domain==='record'?(fixture==='second'?[[7,9,70],[7,70]]:[[7,9,70]]):
+        (fixture==='second'?[[7,70],[9,70]]:[[7,70]]))
+      assert.deepEqual(steps.flatMap(s=>s.events.filter(e=>e[0]==='propagate').map(e=>e[2])),[own(native.rethrow)])
+      assert.deepEqual(outcome,{status:'SourceThrow',rejection:opaque,
+        effects:native.trace.filter(v=>typeof v==='number').map(v=>['observe',entry,v])})
+      assert.equal(steps.some(s=>s.after.publishable),false)
+      const forged=JSON.parse(new TextDecoder().decode(bytes))
+      forged.program.modules[0].steps[loopSite][2][1][1][2][1][1]=entry+':foreign'
+      assert.throws(()=>runLoopResumeProgramReference(new TextEncoder().encode(JSON.stringify(forged))),/Invalid cursor resume Program/)
+      if(domain==='symbol') {
+        forged.program.modules[0].steps[loopSite][2][1][1][2][1][1]=entry+':first'
+        forged.program.modules[0].steps[3][2][0][0]=entry+':foreign'
+        assert.throws(()=>runLoopResumeProgramReference(new TextEncoder().encode(JSON.stringify(forged))),/Invalid cursor resume Program/)
+      }
+      append(domain+'-'+fixture,bytes,outcome,owned)
+    }
+  }
+  }
+  for (const [pin,mode] of [['mixed-nested-cleanups','both-cleanup-reject'],['mixed-lexical-catch','equal-reject']]){
+    const prior=await profile(pin)
+    const code=readFileSync(resolve(root,pin,'fixtures',mode,'emitted/entry.mjs'),'utf8'),bytes=prior.compile(code)
+    for(const lane of [mixedLane,owned]){
+      assert.deepEqual(lane.compile(code),bytes)
+      assert.deepEqual(lane.run(bytes),prior.run(bytes))
+    }
+    append(pin,bytes,prior.run(bytes).outcome,prior)
+  }
+  const ran=[],seen=[],pack=(format,bytes)=>({format,bytes})
+  const registry=createRegisteredArtifacts(cases.map(({owner,format,bytes,run})=>({
+    owner,profile:format,artifact:pack(format,bytes),run(artifact){
+      assert.deepEqual(artifact.bytes,bytes);ran.push(owner);return run(artifact.bytes)
+    },
+  })))
+  class Endpoint extends RpcTarget {
+    run(owner,format,bytes,...extra){
+      assert.equal(extra.length,0,'no external completion identity')
+      assert(bytes instanceof Uint8Array);seen.push([owner,bytes])
+      return registry.run(owner,format,pack(format,bytes))
+    }
+  }
+  const saved=globalThis.fetch,endpoint=new Endpoint();let requests=0
+  globalThis.fetch=(url,init)=>{requests++;return newHttpBatchRpcResponse(new Request(url,init),endpoint)}
+  try{
+    const rpc=RPC(http('https://fixture.invalid/registered-opaque-completion'))
+    const [a,b,record,symbol]=['false-mixed','null-mixed','record-first','symbol-first']
+      .map(owner=>cases.find(record=>record.owner===owner))
+    assert.deepEqual(a.outcome,b.outcome)
+    assert.notDeepEqual(a.bytes,b.bytes)
+    const [results]=await Promise.all([
+      Promise.all(cases.map(({owner,format,bytes})=>rpc.run(owner,format,bytes))),
+      assert.rejects(async()=>rpc.run(a.owner,a.format,b.bytes),/artifact differs from receiver registration/),
+      assert.rejects(async()=>rpc.run(record.owner,record.format,symbol.bytes),/artifact differs from receiver registration/),
+      assert.rejects(async()=>rpc.run(symbol.owner,symbol.format,symbol.bytes,{identity:entry+':first'}),/no external completion identity/),
+    ])
+    assert.equal(requests,1);assert.deepEqual(copy(results),cases.map(record=>record.outcome))
+    assert.deepEqual(ran,cases.map(record=>record.owner))
+    assert.deepEqual(seen,cases.map(({owner,bytes})=>[owner,bytes]).concat([[a.owner,b.bytes],[record.owner,symbol.bytes]]))
+    for(const outcome of results){
+      assert(['steps','loop','pending','bound','phase','queue','origin'].every(key=>!Object.hasOwn(outcome,key)))
+      if(outcome.rejection && typeof outcome.rejection==='object'){
+        assert(['identity','record','symbol','description','stack','message'].every(key=>!Object.hasOwn(outcome.rejection,key)))
+      }
+    }
+  }finally{globalThis.fetch=saved}
+})
