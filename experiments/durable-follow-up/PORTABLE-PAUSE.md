@@ -559,3 +559,10 @@ Two-request plan and reply IDs are unchanged; indexed projections must
 fall within the requested count. The optional terminal loser diagnostic
 still admits only the two-request shape. Multi-loser diagnostics and
 custody are not modeled.
+
+A Function body can contain two sequential pending aggregate sites.
+The first can feed the second expression. Their reserved reply lanes
+are disjoint even when labels and child indices repeat; replay retains
+the first group record separately after the second accepts a reply.
+There is no simultaneous ownership or loop iteration support, and the
+optional terminal loser drain still admits only a single pair.

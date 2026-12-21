@@ -14,6 +14,7 @@ const exact = (v, keys) => v && typeof v === 'object' && Object.keys(v).sort().j
 const integer = (v) => Number.isSafeInteger(v) && Math.abs(v) <= 1_000_000 && !Object.is(v, -0)
 const binary = new Set(['+', '-', '*', '%', '<', '==='])
 const shortCircuit = new Set(['&&', '||'])
+const pendingRequestOps = new Set(['awaitRaceRequests','awaitAnyRequests','awaitAllRequests','awaitAllSettledRequests'])
 const validLabel = (v) => typeof v === 'string' && /^[a-z][a-z0-9-]{0,15}$/.test(v)
 const pin = (plan) => JSON.stringify([plan.format, plan.initial, plan.instructions, plan.cleanup, plan.helper,
   ...(Object.hasOwn(plan, 'handler') ? [plan.handler] : [])])
@@ -46,8 +47,8 @@ function admit(plan) {
         depth++
         continue
       }
-      if (['awaitRaceRequests','awaitAnyRequests','awaitAllRequests','awaitAllSettledRequests'].includes(op)) {
-        need(!helper && !cleanup && rows === plan.instructions && ++requestRaces === 1 &&
+      if (pendingRequestOps.has(op)) {
+        need(!helper && !cleanup && rows === plan.instructions && ++requestRaces <= 2 &&
           ((op === 'awaitAllRequests' || op === 'awaitAllSettledRequests') ? row.length === 3 && Number.isInteger(row[2]) && row[2] >= 0 && row[2] < arg?.length : row.length === 2) &&
           Array.isArray(arg) && arg.length >= 1 && arg.length <= 4 && Array.from(arg).every(validLabel))
         depth++
@@ -206,14 +207,18 @@ function advance(plan, state, reply) {
     return null
   }
   const [op, arg] = rows[pc]
-  if (['awaitRaceRequests','awaitAnyRequests','awaitAllRequests','awaitAllSettledRequests'].includes(op)) {
+  if (pendingRequestOps.has(op)) {
     const any = op === 'awaitAnyRequests'
     const all = op === 'awaitAllRequests'
     const allSettled = op === 'awaitAllSettledRequests'
-    const prior = state.requestRace
-    need(!prior || (any || all || allSettled) && prior.winner === null)
-    const site = reservedRaceStep + 2*(offset + pc)
+    // Keep first-aggregate IDs stable. The second group's reserved lane
+    // cannot overlap even when the two source instructions are adjacent.
+    const group = rows.slice(0,pc).some(([opcode]) => pendingRequestOps.has(opcode)) ? 1 : 0
+    const site = reservedRaceStep + group*512 + 2*(offset + pc)
     const requests = arg.map((label,i) => ({step:site+i,label}))
+    const previous = state.requestRace
+    const prior = previous?.requests[0]?.step === site ? previous : undefined
+    need(!prior || (any || all || allSettled) && prior.winner === null)
     const active = requests.filter(({step}) => !prior?.received.some((delivery) => delivery.step === step))
     if (reply === undefined) return {kind:'pause',label:any ? 'any' : all ? 'all' : allSettled ? 'allSettled' : 'race',step:site+1024,requests:active}
     need(exact(reply,'kind,step,value') && active.some(({step}) => step === reply.step) &&
@@ -227,6 +232,10 @@ function advance(plan, state, reply) {
       [step-site, kind === 'resolve', value]), requests.length, {functionReplies:true})
     const partial = completion === null
     const winner = !partial && (mode === 'race' || any && completion.fulfilled || all && !completion.fulfilled) ? reply.step : null
+    if (previous && !prior) {
+      need(group === 1 && state.requestRaceHistory === undefined)
+      state.requestRaceHistory = [previous]
+    }
     state.requestRace = {winner, requests:requests.map((request) => ({
       ...request, status:received.some((delivery) => delivery.step === request.step) ? 'settled' :
         partial ? 'active' : 'detached',
@@ -328,6 +337,7 @@ export function startExplicitState(plan, input, { raceOwner } = {}) {
 function restore(plan, snapshot) {
   const fields = 'caller,cells,format,frame,input,loopPending,outcome,pending,plan,replies,steps,tape'.split(',')
   if (snapshot && Object.hasOwn(snapshot, 'requestRace')) fields.push('requestRace')
+  if (snapshot && Object.hasOwn(snapshot, 'requestRaceHistory')) fields.push('requestRaceHistory')
   if (snapshot && Object.hasOwn(snapshot, 'raceOwner')) fields.push('raceOwner')
   need(exact(snapshot, fields.sort().join()) &&
     (!Object.hasOwn(snapshot, 'raceOwner') || validRaceOwner(snapshot.raceOwner)) &&
@@ -387,7 +397,7 @@ export function resumeSteppedPauseFunction(plan, checkpoint, reply) {
 export function startDetachedRaceDrain(plan, terminal) {
   admit(plan)
   const state = restore(plan, terminal)
-  need(state.outcome !== null && validRaceOwner(state.raceOwner) && state.requestRace?.requests.length === 2)
+  need(state.outcome !== null && validRaceOwner(state.raceOwner) && state.requestRace?.requests.length === 2 && !state.requestRaceHistory)
   const owner = state.raceOwner
   const loser = state.requestRace.requests.find(({status}) => status === 'detached')
   need(loser)

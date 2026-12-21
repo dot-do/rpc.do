@@ -1886,3 +1886,42 @@ test('three pending inputs settle in reverse arrival while retaining original po
     assert.throws(()=>lowerPause(source.replace("pause('c')","pause('c'),pause('d'),pause('e')"),options),/Outside/)
   }
 })
+
+test('two sequential pending aggregates reuse labels but not child reply identities', async () => {
+  const {startSteppedPauseFunction,resumeSteppedPauseFunction}=await import('./portable-step-state.mjs')
+  const source="export async function run(cell){try {cell = await Promise.race([pause('a'),pause('b')]); observe(cell); return cell + (await Promise.all([pause('a'),pause('b')]))[1];}finally{observe(await pause('cleanup'));}}"
+  const options={functionPort:true,settledAwait:true}
+  const plan=clone(lowerPause(source,options))
+  const requests=[]
+  const tape=[]
+  const pause=label=>new Promise(resolve=>requests.push({label,resolve}))
+  const native=async(cell)=>{
+    try {cell=await Promise.race([pause('a'),pause('b')]); tape.push(cell); return cell+(await Promise.all([pause('a'),pause('b')]))[1]}
+    finally{tape.push(await pause('cleanup'))}
+  }
+  const expected=native(0)
+  const first=startSteppedPauseFunction(plan,0,{raceOwner:'two-groups'})
+  requests[1].resolve(5)
+  const firstReply={step:first.requests[1].step,kind:'resolve',value:5}
+  const second=resumeSteppedPauseFunction(plan,clone(first.checkpoint),firstReply)
+  assert.deepEqual(second.requests.map(({label})=>label),first.requests.map(({label})=>label))
+  assert.equal(new Set([...first.requests,...second.requests].map(({step})=>step)).size,4)
+  for(const req of first.requests)
+    assert.throws(()=>resumeSteppedPauseFunction(plan,clone(second.checkpoint),{...firstReply,step:req.step}),/Outside/)
+  for(let turns=0;requests.length<4&&turns<8;turns++) await Promise.resolve()
+  requests[3].resolve(7)
+  const last=resumeSteppedPauseFunction(plan,clone(second.checkpoint),{step:second.requests[1].step,kind:'resolve',value:7})
+  assert.equal(last.checkpoint.requestRaceHistory[0].winner,firstReply.step)
+  const a={step:last.requests[0].step,kind:'resolve',value:4}
+  const forged=clone(last.checkpoint)
+  forged.requestRaceHistory[0].winner=a.step
+  assert.throws(()=>resumeSteppedPauseFunction(plan,forged,a),/Outside/)
+  requests[2].resolve(4)
+  const cleanup=resumeSteppedPauseFunction(plan,clone(last.checkpoint),a)
+  for(let turns=0;requests.length<5&&turns<8;turns++) await Promise.resolve()
+  requests[4].resolve(9)
+  assert.deepEqual(resumeSteppedPauseFunction(plan,clone(cleanup.checkpoint),{step:cleanup.step,kind:'resolve',value:9}),
+    {result:{kind:'return',value:await expected},observations:tape})
+  const loop="export async function run(cell){try{while(cell < 2){cell = await Promise.race([pause('a')]);}return cell;}finally{observe(cell);}}"
+  assert.throws(()=>startSteppedPauseFunction(lowerPause(loop,options),0),/Outside/)
+})
