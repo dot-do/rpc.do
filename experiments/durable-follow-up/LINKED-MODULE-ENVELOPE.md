@@ -526,3 +526,14 @@ await resumption; if both reject, the second schedules an ordered data-only
 closed completion record, not a native Error instance or reflection
 surface. The runtime/inspection boundary detaches reasons; the export
 read port remains gated on successful module settlement.
+
+The linked scheduler now delegates all four fixed-two-input aggregate
+policies to the transport-neutral `reduceSettledAggregate({mode, inputs},
+completed)` reducer. It reconstructs a 0–2 reaction prefix from immutable
+ordered inputs and returns detached state plus a completion only on the
+first settlement transition. The scheduler owns jobs and checks their
+index and outcome before consuming the next transition. Lowering selects
+the mode from the validated intrinsic AST, and each legacy envelope
+admits only its own opcode. No descriptors, jobs, or snapshots confer
+authority. Independent native matrix controls cover every admitted pair,
+including ordered reasons, once-only completion, and profile substitution.

@@ -1,3 +1,4 @@
+import { reduceSettledAggregate, settledAggregateMode } from './settled-aggregate.mjs'
 import { boundedPromiseInteger, isScalarReaction, isBoundedScalarChain, isAdoptingScalarChain, isScalarFinalizer, isTwoSettledScalarInputs, runScalarReaction } from './promise-reaction.mjs'
 
 // Experimental scheduler oracle, not a wire admission/execution path.
@@ -71,9 +72,9 @@ export function createSccTransitionStepper(entry, records, execute, splitReactio
     while (m.pc < m.body.length) {
       const [op, value, scalar, increment, onRejected] = m.body[m.pc++]
       if (op === 'observe') trace.push([m.id, value])
-      else if (op === 'promise-all-await' || op === 'promise-race-await' || op === 'promise-all-settled-await' || op === 'promise-any-await') {
-        m.aggregate = { remaining: 2, slots: [null, null], settled: false,
-          ...(op === 'promise-race-await' ? { firstWins: true } : op === 'promise-all-settled-await' ? { allSettled: true } : op === 'promise-any-await' ? { any: true } : {}) }
+      else if (settledAggregateMode(op)) {
+        m.aggregateDescriptor = { mode: settledAggregateMode(op), inputs: value }
+        m.aggregate = reduceSettledAggregate(m.aggregateDescriptor, 0).state
         for (const [inputIndex, [fulfilled, input]] of value.entries()) {
           jobs.push([m, fulfilled, 'aggregate-input', undefined, input, inputIndex])
         }
@@ -225,27 +226,14 @@ export function createSccTransitionStepper(entry, records, execute, splitReactio
         } else jobs.push([m, fulfilled, 'resume', ++m.occurrences, value])
       }
       if (job.kind === 'aggregate-input') {
-        const state = m.aggregate
-        state.remaining--
-        if (state.any) {
-          if (!ok) state.slots[increment] = scalar
-          if (!state.settled && (ok || state.remaining === 0)) {
-            state.settled = true
-            downstream(ok, ok ? scalar : { name: 'AggregateError', errors: [...state.slots] })
-          }
-        } else if (state.allSettled) {
-          state.slots[increment] = ok ? { status: 'fulfilled', value: scalar } : { status: 'rejected', reason: scalar }
-          if (state.remaining === 0) {
-            state.settled = true
-            downstream(true, structuredClone(state.slots))
-          }
-        } else {
-          if (ok) state.slots[increment] = scalar
-          if (!state.settled && (state.firstWins || !ok || state.remaining === 0)) {
-            state.settled = true
-            downstream(ok, ok && !state.firstWins ? [...state.slots] : scalar)
-          }
+        const consumed = 2 - m.aggregate.remaining
+        const input = m.aggregateDescriptor.inputs[consumed]
+        if (increment !== consumed || input[0] !== ok || input[1] !== scalar) {
+          throw Error('Aggregate input reaction lost owner, index or outcome')
         }
+        const { state, completion } = reduceSettledAggregate(m.aggregateDescriptor, consumed + 1)
+        m.aggregate = state
+        if (completion) downstream(completion.fulfilled, completion.payload)
       } else if (job.kind === 'finally') {
         const [action, value] = increment
         if (action === 'throw') downstream(false, value)

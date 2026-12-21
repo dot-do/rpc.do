@@ -1,4 +1,5 @@
 import ts from 'typescript'
+import { settledAggregateOpcode } from './settled-aggregate.mjs'
 import { isScalarReaction, isTwoStageScalarChain, isBoundedScalarChain, isAdoptingScalarChain, isScalarFinalizer, isTwoSettledScalarInputs, maxIntrinsicReactionStages } from './promise-reaction.mjs'
 
 export const namespaceExportsGraphFormat = 'portable-esm-namespace-export/1'
@@ -187,7 +188,7 @@ export function compileStaticGraph(sources, entry, { asyncDag = false, reexports
               'Expected bounded pristine intrinsic Promise call')
               return callee.name.text
             }
-            intrinsicCall(call, [any ? 'any' : allSettled ? 'allSettled' : race ? 'race' : 'all'])
+            const mode = intrinsicCall(call, [any ? 'any' : allSettled ? 'allSettled' : race ? 'race' : 'all'])
             const values = call.arguments[0]
             check(ts.isArrayLiteralExpression(values) && values.elements.length === 2, 'Expected exactly two Promise.all inputs')
             const inputs = values.elements.map((element) => {
@@ -197,7 +198,7 @@ export function compileStaticGraph(sources, entry, { asyncDag = false, reexports
               return [method === 'resolve', Number(value.text)]
             })
             check(isTwoSettledScalarInputs(inputs, any || allSettled), 'At most one Promise.all input may reject')
-            steps.push([any ? 'promise-any-await' : allSettled ? 'promise-all-settled-await' : race ? 'promise-race-await' : 'promise-all-await', inputs])
+            steps.push([settledAggregateOpcode(mode), inputs])
             continue
           }
           let increment, handlers, stages, finalizer
