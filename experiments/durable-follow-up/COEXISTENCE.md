@@ -1939,3 +1939,13 @@ assignment result and observation preserve raw false or null. No
 caller port, scalar, checkpoint, or cross-lane/stale permit is accepted.
 A separately authored native fixture checks trace and values. Existing
 intrinsic-bound-source tests remain unchanged.
+
+### Internal consumption of typed ordinary returns
+
+Pin `8cb0472f390edea0e2844c7bf15f2f2f6ee833e6`. This is internal
+within the canonical ESM call graph, separate from the cross-runtime
+Values handoff. Receiver traces show actual null and true returns
+feeding strict comparisons, yielding false on the first call and
+true on the second. Native scalar projections match and old typed
+output and numeric tree readers retain exact plans and source maps.
+An incompatible comparison type and forged callee fail admission.

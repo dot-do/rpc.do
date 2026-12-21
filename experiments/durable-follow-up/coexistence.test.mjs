@@ -15335,3 +15335,96 @@ test('checked ordinary ESM false and null drive the same stepped Values array-le
     assert.deepEqual(publication,['boolean','null'])
   }finally{globalThis.fetch=saved}
 })
+
+test('canonical typed calls consume Boolean and null internally without coercion',async()=>{
+  const {execFileSync}=await import('node:child_process')
+  const {compileNamespaceSourceMapping:compile}=await load('typed-caller-wire/linked-source-manifest.mjs')
+  const reader=await load('typed-caller-wire/linked-module-envelope.mjs')
+  const entry='./entry.mjs',dir='typed-caller-wire/lexical-callable-fixtures/typed-caller'
+  const read=path=>Object.fromEntries(['entry','side'].map(name=>['./'+name+'.mjs',
+    readFileSync(resolve(root,path,name+'.mjs'),'utf8')]))
+  const sources=read(dir),{envelope:plan,manifest}=compile(sources,entry)
+  const alternate=compile({...sources,[entry]:sources[entry].replaceAll('combined','check')},entry).envelope
+  const capability=reader.requiredLinkedEnvelopeCapability(plan)
+  assert.match(capability,/\+bounded-typed-call\+bounded-typed-result\+/)
+  assert.equal(manifest.capability,capability)
+  assert.notDeepEqual(alternate,plan)
+  const forged=structuredClone(plan)
+  const body=forged.modules.find(({url})=>url===entry).steps.find(op=>op[1]===entry+':combined')[2][1]
+  body[1][1][1]=entry+':decide'
+  assert.throws(()=>reader.createLinkedModuleStepper(forged),/linked ordinary callee within depth 4/)
+  assert.throws(()=>compile({...sources,[entry]:sources[entry].replace('absent(n + 3) === null','decide(n + 3) === null')},entry),
+    /typed Boolean or null result/)
+  const lanes=new Map()
+  const add=(owner,artifact,key,type,expected)=>lanes.set(owner,{artifact,
+    key,type,expected,capability:reader.requiredLinkedEnvelopeCapability(artifact)})
+  add('null',plan,'latest','null')
+  add('boolean',plan,'eligible','boolean')
+  add('renamed',alternate,'eligible','boolean')
+  for(const [prefix,fixture,key,type] of [
+    ['scalar-result-wire','scalar-result','eligible','boolean'],['expression-call-wire','expression-call','latest','number'],
+  ]){
+    const {compileNamespaceSourceMapping:compileOld}=await load(prefix+'/linked-source-manifest.mjs')
+    const old=await load(prefix+'/linked-module-envelope.mjs')
+    const prior=read(prefix+'/lexical-callable-fixtures/'+fixture),oldCompiled=compileOld(prior,entry),fresh=compile(prior,entry)
+    assert.equal(JSON.stringify(fresh.envelope),JSON.stringify(oldCompiled.envelope))
+    assert.equal(JSON.stringify(fresh.manifest),JSON.stringify(oldCompiled.manifest))
+    const options={exportRead:{module:entry,export:key,cell:entry+':'+key,type}}
+    add(fixture,oldCompiled.envelope,key,type,old.runLinkedModuleEnvelope(oldCompiled.envelope,options))
+  }
+  const published=[]
+  class Endpoint extends RpcTarget{
+    get(owner,format,artifact,...extra){
+      assert.equal(extra.length,0,'no caller export selection or coercion')
+      const lane=lanes.get(owner)
+      assert(lane&&lane.capability===format,'wrong scalar result reader')
+      assert.deepEqual(artifact,lane.artifact,'wrong registered scalar result artifact')
+      const cell=entry+':'+lane.key
+      const machine=reader.createLinkedModuleStepper(lane.artifact,{exportRead:{module:entry,export:lane.key,cell,type:lane.type}})
+      assert.equal(machine.snapshot().cells.find(record=>record.id===cell).contents.kind,'uninitialized')
+      const signals=[]
+      for(let step; (step=machine.step());)signals.push(...step.signals)
+      if(!lane.expected){
+        const first=signals.find(signal=>signal.kind==='bounded-ordinary-call')
+        assert.deepEqual(first.events.filter(([kind])=>kind==='return'),[
+          ['return',entry+':absent',null],['return',entry+':decide',true],
+          ['return',entry+':'+(owner==='renamed'?'check':'combined'),false],
+        ])
+      }
+      const result=machine.result(),{output}=result
+      if(lane.expected)assert.deepEqual(result,lane.expected)
+      assert.equal(output.type,lane.type)
+      assert(Object.hasOwn(output,'value'))
+      assert.deepEqual(machine.snapshot().cells.find(record=>record.id===cell).contents,{kind:lane.type,value:output.value})
+      published.push(owner)
+      return {output,trace:result.trace.map(([,value])=>value)}
+    }
+  }
+  const opts={timeout:2000,maxBuffer:8192,env:{PATH:process.env.PATH}}
+  const native=path=>JSON.parse(execFileSync('node',['--max-old-space-size=32',resolve(root,path,'native.mjs')],opts))
+  const expected=native(dir)
+  assert.deepEqual(expected,{trace:[9,4,1,false,5,2,true,0,5,2],latest:null,eligible:true})
+  const saved=globalThis.fetch,endpoint=new Endpoint();let requests=0
+  globalThis.fetch=(url,init)=>{requests++;return newHttpBatchRpcResponse(new Request(url,init),endpoint)}
+  try{
+    const rpc=RPC(http('https://fixture.invalid/typed-ordinary-consumption'))
+    await assert.rejects(async()=>rpc.get('null',capability,forged),/wrong registered scalar result artifact/)
+    await assert.rejects(async()=>rpc.get('boolean',capability,alternate),/wrong registered scalar result artifact/)
+    await assert.rejects(async()=>rpc.get('boolean',lanes.get('expression-call').capability,plan),/wrong scalar result reader/)
+    await assert.rejects(async()=>rpc.get('null',capability,plan,{type:'number'}),/no caller export selection or coercion/)
+    assert.deepEqual(published,[])
+    const before=requests
+    const result=copy(await Promise.all([...lanes].map(([owner,{artifact,capability}])=>rpc.get(owner,capability,artifact))))
+    assert.equal(requests-before,1)
+    assert.deepEqual(result.slice(0,3).map(({trace,output})=>[trace,output.type,output.value]),[
+      [expected.trace,'null',expected.latest],[expected.trace,'boolean',expected.eligible],
+      [expected.trace,'boolean',expected.eligible],
+    ])
+    const oldScalar=native('scalar-result-wire/lexical-callable-fixtures/scalar-result')
+    const oldNumber=native('expression-call-wire/lexical-callable-fixtures/expression-call')
+    assert.deepEqual(result.slice(3).map(({trace,output})=>[trace,output.type,output.value]),[
+      [oldScalar.trace,'boolean',oldScalar.eligible],[oldNumber.trace,'number',oldNumber.latest],
+    ])
+    assert.deepEqual(published,[...lanes.keys()])
+  }finally{globalThis.fetch=saved}
+})
