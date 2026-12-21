@@ -2,13 +2,19 @@ import { createLinkedModuleStepper, describeLinkedModuleCapability } from './lin
 const check = (ok, why) => { if (!ok) throw Error('Owned resume adapter: ' + why) }
 
 export function inspectOwnedResumeProgramCutAdapter(bytes, { readOwnedResumeProgramCut }) {
-  const { program, result: [name, type] } = readOwnedResumeProgramCut(bytes)
+  const { program, result: [name, type], limits } = readOwnedResumeProgramCut(bytes)
   const capability = describeLinkedModuleCapability(program), spec = capability.ownedComposition
-  check(capability.capability === 'portable-linked-module-owned-class-array-composition/5' && capability.awaits === 1 &&
-    spec.instances === 1 && spec.arrays === 2, 'unexpected linked capability')
+  const multi = program.format === 'portable-linked-module-owned-class-array-composition/6'
+  const sites = multi ? spec.awaitSites : [spec.awaitSite]
+  check(['portable-linked-module-owned-class-array-composition/5','portable-linked-module-owned-class-array-composition/6'].includes(program.format) &&
+    capability.capability === program.format && capability.awaits === limits.intrinsicAwaits &&
+    spec.instances === limits.instances && spec.arrays === limits.arrays && spec.steps === limits.instructions, 'unexpected linked capability')
+  const moduleSteps = program.modules[0].steps
+  const arrays = moduleSteps.filter(op => op[0] === 'owned-array-def').map(([, id]) => id)
   const entry = program.entry, cell = n => entry + ':' + n
   const selected = { module: entry, export: name, cell: cell(name), type }
   const machine = createLinkedModuleStepper(program, { exportRead: selected })
+  let occurrence = 0, suspended
   const steps = [], receiverLabels = new Map(), receiverCells = new Map(), arrayCells = new Set()
   const normalize = job => {
     if (job.kind === 'start') return ['start', job.url]
@@ -21,6 +27,8 @@ export function inspectOwnedResumeProgramCutAdapter(bytes, { readOwnedResumeProg
     check(intrinsic, 'missing target job evidence')
     const job = normalize(intrinsic), after = step.after
     const queue = after.intrinsicDependency.queue.map(normalize), events = job[0] === 'settle' ? [job] : []
+    const state = after.intrinsicDependency.records.find(record => record.id === entry)
+    check(state && steps.length < limits.jobs && state.pc <= limits.instructions, 'aggregate target fuel mismatch')
     for (const signal of step.signals) {
       if (signal.module !== entry) continue
       const id = signal.cell
@@ -55,18 +63,26 @@ export function inspectOwnedResumeProgramCutAdapter(bytes, { readOwnedResumeProg
         case 'observe': events.push(['observe', entry, signal.value.value]); break
         case 'init': events.push(['scalar-init', id, signal.value.value]); break
         case 'suspend-owned-module':
-          check(signal.site === spec.awaitSite && signal.occurrence === 1 && queue[0]?.[0] === 'resume', 'invalid suspended owner')
-          events.push(['open', entry, signal.site, signal.occurrence])
+          check(!suspended && signal.site === sites[occurrence] && signal.occurrence === ++occurrence && queue[0]?.[0] === 'resume' &&
+            state.pc === signal.site + 1 && moduleSteps[signal.site][0] === 'promise-await' &&
+            queue[0][2] === moduleSteps[signal.site][1] && queue[0][3] === moduleSteps[signal.site][2], 'invalid suspended owner or PC')
+          suspended = [entry, signal.site, signal.occurrence]
+          events.push(['open', ...suspended])
           break
         case 'resume-owned-module':
-          check(signal.site === spec.awaitSite && signal.occurrence === 1 && signal.fulfilled === job[2], 'incorrect owned resume')
-          events.push(['resume', entry, signal.site, signal.occurrence, signal.fulfilled])
+          check(suspended && entry === suspended[0] && signal.site === suspended[1] && signal.occurrence === suspended[2] &&
+            job[0] === 'resume' && signal.fulfilled === job[2] && job[2] === moduleSteps[signal.site][1] &&
+            job[3] === moduleSteps[signal.site][2], 'incorrect owned resume')
+          events.push(['resume', ...suspended, signal.fulfilled])
+          suspended = undefined
           break
       }
     }
     if (queue.length) events.push(['enqueue', ...queue[0]])
-    const outputs = ['omitted', 'withHole'].map(n => {
-      const id = cell(n), contents = after.cells.find(item => item.id === id).contents
+    check(after.ownedSuspension ? suspended && after.ownedSuspension.module === suspended[0] &&
+      after.ownedSuspension.site === suspended[1] && after.ownedSuspension.occurrence === suspended[2] : !suspended, 'checkpoint owner mismatch')
+    const outputs = program.modules[0].exports.map(([, id]) => {
+      const contents = after.cells.find(item => item.id === id).contents
       const value = contents.kind === 'uninitialized' ? ['uninitialized'] : ['number', contents.value]
       return [id, value]
     })
@@ -80,10 +96,10 @@ export function inspectOwnedResumeProgramCutAdapter(bytes, { readOwnedResumeProg
     steps.push({ job, events, after: { suspended: after.ownedSuspension ?
       [after.ownedSuspension.module, after.ownedSuspension.site, after.ownedSuspension.occurrence] : null, queue,
       receiverField: field(cell('point'), 'raw'),
-      arrays: ['empty', 'hole'].map(n => [cell(n), field(cell(n), 'length')]), outputs, publishable } })
+      arrays: arrays.map(id => [id, field(id, 'length')]), outputs, ...(multi ? { pc:state.pc } : {}), publishable } })
   }
   const result = machine.result()
-  check(steps.length === 3 && ['ok', 'SourceThrow'].includes(result.status), 'unexpected terminal state')
+  check(steps.length === occurrence + 2 && occurrence <= limits.intrinsicAwaits && ['ok', 'SourceThrow'].includes(result.status), 'unexpected terminal state')
   const effects = result.trace.map(([module, value]) => ['observe', module, value])
   return { steps, outcome: result.status === 'ok' ? { status: 'ok', result: result.output.value, effects } :
     { status: 'SourceThrow', rejection: result.rejection, effects } }

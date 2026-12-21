@@ -166,3 +166,16 @@ not general JavaScript classes, arrays, or ESM, and has no host callbacks,
 receipt authority, registration or additional transport commands.
 Use `ORDINARY_PROGRAM_CUT_ROOT` as above, then run
 `bun test experiments/durable-follow-up/owned-resume-program-cut-adapter.test.mjs`.
+
+The paired primitives reader local `638334c3331408bcab613a46ed0f915c5da5adf6`
+adds a second narrow owned frame profile for unchanged v6 linked bytes.
+It reuses v5's bounded arithmetic, class receiver, private sparse arrays,
+actual-versus-formal spread inputs, and phase reducer. The existing v6
+TypeScript fixture's two sites are verified at PCs 5 and 8 with occurrences
+1 and 2. Both readers retain the same receiver and original sparse-array
+allocation; no iterator cursor is persisted. Site-one rejection leaves
+the field at 7 and only the initial observation; site-two rejection leaves
+the first mutation at 2 and the intermediate observation, but neither can
+publish. Assembly and aggregate instruction/job fuel are checked separate
+from local suspension state. The existing fixture `run` still returns only
+typed scalar outcome and Number observations, not the private snapshots.
