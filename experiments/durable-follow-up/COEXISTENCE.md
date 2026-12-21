@@ -1750,3 +1750,13 @@ output cross the wire. A separately authored local-variable rename has
 identical native behavior but is accepted only in its own registration.
 Self/forward reads fail admission. Prior expression, conditional, and
 ordinary artifacts and source maps remain byte-identical in the mixed batch.
+
+### Private lexical writes in the common call tree
+
+Pin `6a0ffb339c1259946e8bdffd8a58b01ea94a9dac`. The receiver-only
+trace shows one call to initialize, the RHS call, then local write and
+copied read, independently for each invocation. Wire scalar outcomes
+match native JavaScript. Immutable assignment and malformed trees fail
+admission; an equivalent renamed artifact can run only in its own
+registration. Earlier lexical binding and ordinary-call artifacts remain
+byte-identical with equal projected outcomes in the same mixed batch.

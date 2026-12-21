@@ -1741,3 +1741,17 @@ rpc	d688d758cbbef656b7854e9f61d3181465d7ee52	experiments/durable-follow-up/bound
 rpc	d688d758cbbef656b7854e9f61d3181465d7ee52	experiments/durable-follow-up/lexical-callable-fixtures/local-call/entry.mjs	local-call-wire/lexical-callable-fixtures/local-call/entry.mjs
 rpc	d688d758cbbef656b7854e9f61d3181465d7ee52	experiments/durable-follow-up/lexical-callable-fixtures/local-call/side.mjs	local-call-wire/lexical-callable-fixtures/local-call/side.mjs
 rpc	d688d758cbbef656b7854e9f61d3181465d7ee52	experiments/durable-follow-up/lexical-callable-fixtures/local-call/native.mjs	local-call-wire/lexical-callable-fixtures/local-call/native.mjs
+rpc	6a0ffb339c1259946e8bdffd8a58b01ea94a9dac	experiments/durable-follow-up/import-meta.mjs	local-set-wire/import-meta.mjs
+rpc	6a0ffb339c1259946e8bdffd8a58b01ea94a9dac	experiments/durable-follow-up/json-import.mjs	local-set-wire/json-import.mjs
+rpc	6a0ffb339c1259946e8bdffd8a58b01ea94a9dac	experiments/durable-follow-up/static-esm-graph.mjs	local-set-wire/static-esm-graph.mjs
+rpc	6a0ffb339c1259946e8bdffd8a58b01ea94a9dac	experiments/durable-follow-up/linked-module-envelope.mjs	local-set-wire/linked-module-envelope.mjs
+rpc	6a0ffb339c1259946e8bdffd8a58b01ea94a9dac	experiments/durable-follow-up/linked-source-manifest.mjs	local-set-wire/linked-source-manifest.mjs
+rpc	6a0ffb339c1259946e8bdffd8a58b01ea94a9dac	experiments/durable-follow-up/module-scalar.mjs	local-set-wire/module-scalar.mjs
+rpc	6a0ffb339c1259946e8bdffd8a58b01ea94a9dac	experiments/durable-follow-up/promise-reaction.mjs	local-set-wire/promise-reaction.mjs
+rpc	6a0ffb339c1259946e8bdffd8a58b01ea94a9dac	experiments/durable-follow-up/settled-aggregate.mjs	local-set-wire/settled-aggregate.mjs
+rpc	6a0ffb339c1259946e8bdffd8a58b01ea94a9dac	experiments/durable-follow-up/reference-scc.mjs	local-set-wire/reference-scc.mjs
+rpc	6a0ffb339c1259946e8bdffd8a58b01ea94a9dac	experiments/durable-follow-up/closure-transition.mjs	local-set-wire/closure-transition.mjs
+rpc	6a0ffb339c1259946e8bdffd8a58b01ea94a9dac	experiments/durable-follow-up/bounded-recursion.mjs	local-set-wire/bounded-recursion.mjs
+rpc	6a0ffb339c1259946e8bdffd8a58b01ea94a9dac	experiments/durable-follow-up/lexical-callable-fixtures/local-set/entry.mjs	local-set-wire/lexical-callable-fixtures/local-set/entry.mjs
+rpc	6a0ffb339c1259946e8bdffd8a58b01ea94a9dac	experiments/durable-follow-up/lexical-callable-fixtures/local-set/side.mjs	local-set-wire/lexical-callable-fixtures/local-set/side.mjs
+rpc	6a0ffb339c1259946e8bdffd8a58b01ea94a9dac	experiments/durable-follow-up/lexical-callable-fixtures/local-set/native.mjs	local-set-wire/lexical-callable-fixtures/local-set/native.mjs
