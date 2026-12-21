@@ -20,6 +20,7 @@ export const ownedGeneratorIteratorGraphFormat = 'portable-esm-owned-record/27'
 export const ownedIteratorGraphFormat = 'portable-esm-owned-record/26'
 export const ownedArrayForOfGraphFormat = 'portable-esm-owned-record/25'
 export const ownedRecordArrayBindingGraphFormat = 'portable-esm-owned-record/24'
+export const ownedClassArrayCompositionGraphFormat = 'portable-esm-owned-class-array-composition/1'
 export const ownedRecordArrayDefaultsGraphFormat = 'portable-esm-owned-record/23'
 export const ownedRecordArraySpreadGraphFormat = 'portable-esm-owned-record/22'
 export const ownedRecordArrayGraphFormat = 'portable-esm-owned-record/21'
@@ -731,6 +732,13 @@ function lowerOwnedClass(node, name, lowerOrdinary, derived = false, superTarget
 }
 
 export function compileOwnedRecordGraph(sources, entry, mode = false, lowerOrdinary = null) {
+  if(mode==='class-array-composition'){
+    const entries=Object.entries(sources)
+    check(path(entry)&&entries.length===2&&entries.some(([url])=>url===entry),'Expected bounded two-module class/array composition')
+    return {format:ownedClassArrayCompositionGraphFormat,entry,modules:entries.map(([url,source])=>
+      compileOwnedRecordGraph({[url]:source},url,url===entry?'array-spread-defaults':'class',lowerOrdinary).modules[0])}
+  }
+
   const multipleTapes = mode === 'owned-async-generator-queue', queuedAsync = multipleTapes || mode === 'owned-async-generator-direct', completingAsync = queuedAsync || mode === 'owned-async-generator-completion', asyncGenerator = completingAsync || mode === 'owned-async-generator', direct = asyncGenerator || mode === 'owned-generator-direct', generator = direct || mode === 'owned-generator-iterator', custom = generator || mode === 'owned-iterator', iteration = custom || mode === 'array-for-of', patternMode = iteration || mode === 'array-binding', defaults = patternMode || mode === 'array-spread-defaults', spread = defaults || mode === 'array-spread', arrays = spread ? 'spread' : mode === 'array-exotic', integrity = mode === 'integrity', descriptors = arrays || integrity || mode === 'descriptor', ownKeys = descriptors || mode === 'own-keys', keyed = ownKeys || mode === 'property-key', derivedPrivate = mode === 'derived-private', privateClasses = derivedPrivate || mode === 'private-class', superMethods = derivedPrivate || mode === 'super-method', derivedClasses = superMethods || mode === 'derived-class', classes = privateClasses || derivedClasses || mode === 'class', updates = mode === 'compound', setters = keyed || classes || updates || mode === 'setter', accessors = setters || mode === 'accessor', prototypes = accessors || mode === 'prototype', argumentTree = prototypes || mode === 'reference-arguments', method = argumentTree || mode === 'method', ordinary = method || mode === 'ordinary', callable = ordinary || mode === 'callable', nested = callable || mode === 'nested', aliases = nested || mode === 'aliases'
   const entries = Object.entries(sources)
   check(path(entry) && entries.length > 0 && entries.length <= 8, 'Invalid owned record modules')

@@ -1612,3 +1612,29 @@ same resolving functions but have no adoption or await phase to store.
 A held-out module graph starts both a bare return and a return-await
 before either thenable callback, verifies separate receivers and catch
 ownership, and rejects an inspection with a swapped adoption slot.
+
+### Bounded class and array/default composition
+
+`ownedRecords: 'class-array-composition'` composes a local base-class
+provider and a tuple-spread/default-argument consumer in one linked
+graph. Each source module lowers through its existing parser; the
+composition checker independently derives and bounds the actual operation
+families in both the source and linked representations. It admits only a
+scalar directed import between isolated modules. Class instances/method
+references and private array/callable handles cannot cross that boundary.
+The receiver revalidates class/reference and array/default operators and
+rederives the reported counts rather than accepting them as authorization.
+This is not general profile union: extraneous operations, non-scalar
+exports, forged declarations, and cumulative cap violations are rejected.
+The runtime uses the same owned heap, base Construct, array cursor, and
+ordinary default/arguments logic.
+
+The worked graph uses the unchanged 5.9.3 output of the typed front end at
+`8f4e9be732bd68f029d965edb007bb59758c7617`, with the same class source
+and combined consumer from its negative test. Independent native controls
+and Cap’n Web/replay exercise the scalar class total and all four
+array-spread default cases. Top-level await plus owned operations is
+still rejected: a future composition needs owned effect instructions to
+be interpreted by the same async module scheduler with a safe common
+cell/heap continuation boundary, rather than adding an asynchronous flag
+to this admission.

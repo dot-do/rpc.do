@@ -1812,3 +1812,51 @@ test('one queued async generator scheduler follows two admitted request tapes by
     }
   }finally{globalThis.fetch=saved}
 })
+
+test('checked class and tuple-spread/default modules compose through a bounded scalar-only seam',async()=>{
+  const base=new URL('./lexical-callable-fixtures/owned-record/class-array-composition/',import.meta.url),entry='./entry.mjs'
+  const source=Object.fromEntries([entry,'./state.mjs'].map(id=>[id,readFileSync(new URL('emitted/'+id.slice(2),base),'utf8')]))
+  const compile=modules=>lowerLinkedModuleEnvelope(compileStaticGraph(modules,entry,{ownedRecords:'class-array-composition'}))
+  const envelope=compile(source),descriptor=describeLinkedModuleCapability(envelope)
+  assert.equal(descriptor.capability,'portable-linked-module-owned-class-array-composition/1')
+  assert.deepEqual(descriptor.ownedComposition,{provider:'./state.mjs',consumer:entry,classes:1,instances:2,classCalls:3,
+    arrays:4,arraySlots:6,spreadCalls:4,scalarJoins:1,steps:16})
+  const native=JSON.parse(execFileSync('node',['--max-old-space-size=32',fileURLToPath(new URL('native.mjs',base))],
+    {timeout:2000,maxBuffer:8192,env:{PATH:process.env.PATH}}))
+  assert.deepEqual(native,{trace:[10,14,16],ports:{explicitResult:18,sparseResult:18,missingResult:15,latest:2}})
+  const saved=globalThis.fetch
+  class Endpoint extends RpcTarget {run(request,options){return runLinkedModuleDispatch(request,options)}}
+  globalThis.fetch=(url,init)=>{
+    assert.equal(String(url),'https://fixture.invalid/owned-class-array-composition')
+    return newHttpBatchRpcResponse(new Request(url,init),new Endpoint())
+  }
+  try{
+    for(const [name,value] of Object.entries(native.ports)){
+      const port={exportRead:{module:entry,export:name,type:'number',cell:entry+':'+name}}
+      const machine=createLinkedModuleStepper(envelope,port),steps=[]
+      for(let step;(step=machine.step());)steps.push(step)
+      const result=machine.result(),ctor=steps.flatMap(s=>s.signals).filter(s=>s.kind==='owned-constructor-bind')
+      assert.equal(result.output.value,value)
+      assert.deepEqual(result.trace.map(([,v])=>v),native.trace)
+      assert.equal(ctor.length,2)
+      assert.deepEqual(await RPC(http('https://fixture.invalid/owned-class-array-composition')).run({descriptor,envelope},port),result)
+      assert.deepEqual(replayLinkedModulePrefix(envelope,{format:linkedReplayWitnessFormat,envelope,
+        prefix:JSON.parse(JSON.stringify(steps))},port).result,result)
+    }
+    const forge=edit=>{
+      const out=structuredClone(envelope)
+      edit(out.modules.find(m=>m.url===entry),out.modules.find(m=>m.url==='./state.mjs'))
+      assert.throws(()=>createLinkedModuleStepper(out),/Invalid linked bounded owned class\/array composition/)
+    }
+    forge((_,provider)=>provider.exports.push(['point','./state.mjs:Point']))
+    forge((consumer)=>consumer.steps.push(['owned-setter-install','./entry.mjs:zero','val',[]]))
+    forge((consumer)=>consumer.steps.find(op=>op[0]==='owned-array-def')[2]=Array.from({length:25},()=>['number',0]))
+    const fakeDescriptor=structuredClone(descriptor)
+    fakeDescriptor.ownedComposition.spreadCalls=3
+    assert.throws(()=>runLinkedModuleDispatch({descriptor:fakeDescriptor,envelope}),/descriptor mismatch/)
+    assert.throws(()=>compile({...source,[entry]:source[entry].replace('observe(total);','await Promise.resolve(0);\nobserve(total);')}),
+      /Unsupported owned record syntax/)
+    assert.throws(()=>compileStaticGraph(source,entry,{ownedRecords:'class-array-composition',asyncDag:'queued'}),
+      /separate bounded module profile/)
+  }finally{globalThis.fetch=saved}
+})
