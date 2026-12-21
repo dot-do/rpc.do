@@ -550,3 +550,26 @@ ordinary outer caller, not a runtime admission failure. On recovery, the
 caller observes its input, initializes and updates the same cell, then calls
 the same retained helper again. Both call frames count toward its mandatory
 budget; the failed call never produces a read observation.
+
+### Ordinary translation evidence
+
+`ordinary-translation-witness.mjs` relates exactly one source-selected unary
+arrow and one emitted ordinary-expression descriptor. Its independent
+source grammar covers one immutable numeric local, decimal literals, formal
+and scoped reads, arithmetic addition, less-than, and typed conditional
+selection. The target relation checks both conditional branches structurally
+while the runtime evaluates only the chosen branch. Evidence identifies each
+rule occurrence by source span and IR path, and includes immediate values
+where relevant. This read-only check imports neither the linker nor runner.
+It is opt-in and does not change existing envelopes or manifests.
+
+A next preservation lemma would quantify over corresponding source and IR
+numeric environments and relate the returned value for each admitted
+expression when intermediate arithmetic is within the checked safe-integer
+bounds. The conditional case must recurse only into the selected branch on
+both sides. The body case extends both environments after evaluating the
+same initializer, then uses the lexical-binding relation for reads. A later
+join would relate module instantiation and real callable selection to the
+environments, and connect these rules to the actual evaluator step relation.
+This witness and the native regression establish neither that theorem nor
+source provenance, whole-module verification, or a production enforcement gate.
