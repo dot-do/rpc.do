@@ -632,3 +632,11 @@ batch. Three replies can be delivered in reverse readiness order. An
 alternate source adds a synchronous transitive prerequisite, while branch
 observations still wait for stage settlement. Wrong third owner and reader
 profiles are refused without publication.
+
+The dependent DAG capability at exact `69178089` coexists in that batch.
+Stage is absent from the admissible wait set until sibling succeeds. If
+sibling rejects, the previously admitted independent tail still advances,
+but stage never receives admission and no export is published. Two legal
+delivery orders and the rejection are compared with native Node. A held-out
+relay preserves the same dependency through a transitive synchronous module.
+Caller-supplied delivery grants and early or unreachable replies are refused.
