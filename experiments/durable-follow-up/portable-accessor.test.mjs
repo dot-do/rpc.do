@@ -157,3 +157,35 @@ test('own data descriptors govern strict write, deletion and enumeration; inspec
  assert.throws(()=>lowerDescriptor(source(true,true,true).replace('typeof q.get','q.get()')),/Outside/)
  assert.throws(()=>runDescriptor({...lowerDescriptor(source(false,false,false)),writable:1}),/Outside/)
 })
+
+test('object integrity transitions distinguish existing write, new property, and deletion',async()=>{
+ const {lowerIntegrity,runIntegrity}=await import('./portable-accessor.mjs')
+ const source=mode=>`export function run(){
+   const o={p:3};
+   Object.${mode}(o);
+   let write=false,add=false,drop=false;
+   try{o.p=8;}catch(error){write=error instanceof TypeError;}
+   try{o.q=5;}catch(error){add=error instanceof TypeError;}
+   const status=[Object.isExtensible(o),Object.isSealed(o),Object.isFrozen(o)];
+   const value=o.p;
+   try{delete o.p;}catch(error){drop=error instanceof TypeError;}
+   return [write,add,drop,status,value,Object.keys(o),Object.hasOwn(o,'q')];
+ }`
+ function native(mode){
+   const o={p:3}
+   Object[mode](o)
+   let write=false,add=false,drop=false
+   try{o.p=8}catch(error){write=error instanceof TypeError}
+   try{o.q=5}catch(error){add=error instanceof TypeError}
+   const status=[Object.isExtensible(o),Object.isSealed(o),Object.isFrozen(o)]
+   const value=o.p
+   try{delete o.p}catch(error){drop=error instanceof TypeError}
+   return [write,add,drop,status,value,Object.keys(o),Object.hasOwn(o,'q')]
+ }
+ for(const mode of ['preventExtensions','seal','freeze']){
+   const plan=JSON.parse(JSON.stringify(lowerIntegrity(source(mode))))
+   assert.deepEqual(runIntegrity(plan),native(mode))
+ }
+ assert.throws(()=>lowerIntegrity(source('setPrototypeOf')),/Outside/)
+ assert.throws(()=>runIntegrity({...lowerIntegrity(source('seal')),mode:'other'}),/Outside/)
+})

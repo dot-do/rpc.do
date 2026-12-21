@@ -247,6 +247,28 @@ export function lowerDescriptor(source){
   return Object.freeze({format:descriptorFormat,getterValue,initial,next,writable,configurable,enumerable})
 }
 
+const strictTypeError=Object.freeze({kind:'throw',name:'TypeError'})
+const normalCompletion=Object.freeze({kind:'normal'})
+const caughtTypeError=completion=>completion.kind==='throw'&&completion.name==='TypeError'
+function writeOwnData(object,key,value){
+  const descriptor=object.own.get(key)
+  if(!descriptor){
+    if(!object.extensible)return strictTypeError
+    object.own.set(key,{kind:'data',value,writable:true,configurable:true,enumerable:true})
+  }else{
+    need(descriptor.kind==='data')
+    if(!descriptor.writable)return strictTypeError
+    descriptor.value=value
+  }
+  return normalCompletion
+}
+function deleteOwn(object,key){
+  const descriptor=object.own.get(key)
+  if(descriptor&&!descriptor.configurable)return strictTypeError
+  object.own.delete(key)
+  return normalCompletion
+}
+
 export function runDescriptor(artifact){
   const p=copy(artifact)
   need(exact(p,'configurable,enumerable,format,getterValue,initial,next,writable')&&p.format===descriptorFormat&&
@@ -255,23 +277,71 @@ export function runDescriptor(artifact){
   const own=new Map([['q',{kind:'accessor',getter:{kind:'function',body:['observe','called',p.getterValue]},
     configurable:true,enumerable:true}]])
   own.set('p',{kind:'data',value:p.initial,writable:p.writable,configurable:p.configurable,enumerable:p.enumerable})
-  const typeError={kind:'throw',name:'TypeError'}
-  const normal={kind:'normal'}
-  function write(key,value){
-    const d=own.get(key)
-    if(!d.writable)return typeError
-    d.value=value
-    return normal
-  }
-  function drop(key){
-    if(!own.get(key).configurable)return typeError
-    own.delete(key)
-    return normal
-  }
-  const caughtTypeError=completion=>completion.kind==='throw'&&completion.name==='TypeError'
-  const failedWrite=caughtTypeError(write('p',p.next))
+  const object={extensible:true,own}
+  const failedWrite=caughtTypeError(writeOwnData(object,'p',p.next))
   const d={...own.get('p')}, q={...own.get('q')}
   const count=[...own.values()].filter(d=>d.enumerable).length
-  const failedDrop=caughtTypeError(drop('p'))
+  const failedDrop=caughtTypeError(deleteOwn(object,'p'))
   return {result:[failedWrite,failedDrop,count,d.value,d.writable,d.configurable,d.enumerable,q.getter.kind,own.has('p')],trace}
+}
+
+const integrityFormat='portable-own-integrity/1'
+const integrityModes=['preventExtensions','seal','freeze']
+const integrityGrammar=parse(`export function run(){
+  const o={p:0};
+  Object.preventExtensions(o);
+  let write=false,add=false,drop=false;
+  try{o.p=0;}catch(error){write=error instanceof TypeError;}
+  try{o.q=0;}catch(error){add=error instanceof TypeError;}
+  const status=[Object.isExtensible(o),Object.isSealed(o),Object.isFrozen(o)];
+  const value=o.p;
+  try{delete o.p;}catch(error){drop=error instanceof TypeError;}
+  return [write,add,drop,status,value,Object.keys(o),Object.hasOwn(o,'q')];
+}`)
+
+export function lowerIntegrity(source){
+  need(typeof source==='string'&&source.length<=900)
+  const file=parse(source),numbers=[]
+  let mode
+  function compare(want,got){
+    need(want.kind===got.kind)
+    if(ts.isNumericLiteral(want)){
+      need(/^(0|[1-9][0-9]{0,2})$/.test(got.getText()))
+      numbers.push(Number(got.text))
+      return
+    }
+    if(ts.isIdentifier(want)&&want.text==='preventExtensions'){
+      need(integrityModes.includes(got.text))
+      mode=got.text
+      return
+    }
+    if(ts.isIdentifier(want)||ts.isStringLiteral(want))need(want.text===got.text)
+    const a=want.getChildren(integrityGrammar),b=got.getChildren(file)
+    need(a.length===b.length)
+    for(let i=0;i<a.length;i++)compare(a[i],b[i])
+  }
+  compare(integrityGrammar,file)
+  const [initial,update,newValue]=numbers
+  return Object.freeze({format:integrityFormat,mode,initial,update,newValue})
+}
+
+export function runIntegrity(artifact){
+  const p=copy(artifact)
+  need(exact(p,'format,initial,mode,newValue,update')&&p.format===integrityFormat&&integrityModes.includes(p.mode)&&
+    [p.initial,p.update,p.newValue].every(v=>integer(v)&&v>=0&&v<=999))
+  const own=new Map([['p',{kind:'data',value:p.initial,writable:true,configurable:true,enumerable:true}]])
+  const object={extensible:true,own}
+  object.extensible=false
+  for(const descriptor of own.values()){
+    if(p.mode!=='preventExtensions')descriptor.configurable=false
+    if(p.mode==='freeze'&&descriptor.kind==='data')descriptor.writable=false
+  }
+  const failedWrite=caughtTypeError(writeOwnData(object,'p',p.update))
+  const failedAdd=caughtTypeError(writeOwnData(object,'q',p.newValue))
+  const sealed=!object.extensible&&[...own.values()].every(d=>!d.configurable)
+  const frozen=sealed&&[...own.values()].every(d=>d.kind!=='data'||!d.writable)
+  const status=[object.extensible,sealed,frozen],value=own.get('p').value
+  const failedDrop=caughtTypeError(deleteOwn(object,'p'))
+  const keys=[...own].filter(([,d])=>d.enumerable).map(([k])=>k)
+  return [failedWrite,failedAdd,failedDrop,status,value,keys,own.has('q')]
 }
