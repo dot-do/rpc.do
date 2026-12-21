@@ -186,3 +186,59 @@ test('unchanged typed yield-star forwards next and pauses forced return in deleg
     )), error => error.phase === 'typecheck' && error.codes.includes(2766))
   })
 })
+
+test('typed delegated throw enters the matching handler only after the proper cleanup', async () => {
+  await withGenerator('485671cf9c14d53cac5cba748328ab03ac923d5c', ({
+    controlFormat, lowerGenerator, startGenerator, stepGenerator,
+  }) => {
+    const handler = 'catch (error: unknown) { cell = yield error as Count; return cell + 2; }'
+    const typed = (inner, outer) => `
+      import type { Count } from "./types.js";
+      declare function observe(value: Count): void;
+      export function* run(cell: Count): Generator<Count, Count, Count> {
+        function* inner(cell: Count): Generator<Count, Count, Count> {
+          try { yield cell; return cell; }
+          ${inner ? handler : ''}
+          finally { observe(cell); }
+        }
+        try { cell = yield* inner(cell); return cell + 1; }
+        ${outer ? handler : ''}
+        finally { observe(cell); }
+      }`
+    const emit = source => {
+      const { entry, javascript } = clone(emitTypeScriptModuleArtifact({
+        './state.ts': 'export {};', './types.ts': 'export type Count = number;', './entry.ts': source,
+      }).moduleArtifact)
+      assert.deepEqual(Object.keys(javascript), ['./entry.js'])
+      assert.match(javascript[entry], /cell = yield\* inner\(cell\);/)
+      assert.match(javascript[entry], /catch \(error\) \{\s*cell = yield error;/)
+      assert.doesNotMatch(javascript[entry], /import|declare|Count|unknown| as /)
+      return javascript[entry]
+    }
+    const step = (plan, state, kind, value) => stepGenerator(plan, state, {
+      format: controlFormat, kind, value, step: state.journal.length,
+    })
+    for (const [inner, outer, suspendedTape, lastControl, result, tape] of [
+      [true, false, [], 'next', { done: true, value: 12 }, [9, 11]],
+      [true, false, [], 'throw', { done: true, throw: 9 }, [4, 4]],
+      [false, true, [4], 'next', { done: true, value: 11 }, [4, 9]],
+    ]) {
+      const plan = clone(lowerGenerator(emit(typed(inner, outer))))
+      const initial = step(plan, startGenerator(plan, 4), 'next', 99)
+      assert.deepEqual(initial.result, { done: false, value: 4 })
+      const yielded = step(plan, clone(initial.state), 'throw', 6)
+      assert.deepEqual(yielded.result, { done: false, value: 6 })
+      assert.deepEqual(yielded.state.observations, suspendedTape)
+      assert.equal(Boolean(yielded.state.frame.delegate), inner)
+      const bad = clone(yielded.state)
+      if (inner) bad.frame.delegate.frame.error = 17
+      else bad.frame.error = 17
+      assert.throws(() => step(plan, bad, 'next', 9), /Outside/)
+      const terminal = step(plan, clone(yielded.state), lastControl, 9)
+      assert.deepEqual(terminal.result, result)
+      assert.deepEqual(terminal.state.observations, tape)
+    }
+    assert.throws(() => emit(typed(true, false).replace('yield error as Count', 'yield error')),
+      error => error.phase === 'typecheck' && error.codes.includes(2322))
+  })
+})
