@@ -23280,3 +23280,98 @@ test('owned /19 bounded data descriptors keep replay projection separate from ar
     assert.deepEqual(ran,[...lanes.keys()]);assert.deepEqual(accepted,['success','redefine'])
   }finally{globalThis.fetch=saved}
 })
+
+test('owned /20 integrity operations retain exact post-state and refusals over mixed wire',async()=>{
+  const reader=await load('owned-integrity20-wire/linked-module-envelope.mjs')
+  const {compileStaticGraph:compile}=await load('owned-integrity20-wire/static-esm-graph.mjs')
+  const oldReader=await load('owned-desc19-wire/linked-module-envelope.mjs')
+  const {compileStaticGraph:compileOld}=await load('owned-desc19-wire/static-esm-graph.mjs')
+  const entry='./entry.mjs',dir='owned-integrity20-wire/lexical-callable-fixtures/owned-record'
+  const priorSource=readFileSync(resolve(root,'owned-desc19-wire/lexical-callable-fixtures/owned-record/descriptor/success.mjs'),'utf8')
+  const port={exportRead:{module:entry,export:'latest',cell:entry+':latest',type:'number'}}
+  const priorPort=port
+  const make=(source,ownedRecords='integrity')=>reader.lowerLinkedModuleEnvelope(compile({[entry]:source},entry,{ownedRecords}))
+  const capture=(runtime,envelope,selected=port)=>{
+    const machine=runtime.createLinkedModuleStepper(envelope,selected),prefix=[]
+    for(let step;(step=machine.step());)prefix.push(step)
+    return {plan:{descriptor:runtime.describeLinkedModuleCapability(envelope),envelope},result:machine.result(),selected,
+      witness:{format:runtime.linkedReplayWitnessFormat,envelope,prefix:copy(prefix)}}
+  }
+  const old=capture(oldReader,oldReader.lowerLinkedModuleEnvelope(compileOld({[entry]:priorSource},entry,{ownedRecords:'descriptor'})),priorPort)
+  const prior=capture(reader,make(priorSource,'descriptor'),priorPort)
+  assert.equal(JSON.stringify(prior),JSON.stringify(old))
+  const {execFileSync}=await import('node:child_process')
+  const lanes=new Map()
+  for(const [name,reason] of [['success',null],['new-own','Owned object is not extensible'],
+    ['inherited-set','Owned object is not extensible'],['define-new','Owned object is not extensible'],
+    ['freeze-write','Owned data property is not writable'],['freeze-redefine','Owned data descriptor redefinition rejected'],
+    ['seal-delete','Owned data property is not configurable'],['readd','Owned object is not extensible']]){
+    const row=capture(reader,make(readFileSync(resolve(root,dir,'integrity',name+'.mjs'),'utf8')))
+    assert.equal(row.plan.descriptor.capability,'portable-linked-module-owned-record/20')
+    const native=JSON.parse(execFileSync('node',['--max-old-space-size=32',resolve(root,dir,'native/integrity.mjs'),name],
+      {timeout:2000,maxBuffer:8192,env:{PATH:process.env.PATH}}))
+    const signals=row.witness.prefix.flatMap(record=>record.signals)
+    const error=signals.find(signal=>signal.kind==='owned-data-descriptor-error')
+    assert.deepEqual(native,reason?{trace:[4],error:'TypeError'}:{
+      trace:[true,false,true,false,false,false,true,9,true,false,true,false,7],latest:4})
+    assert.deepEqual({trace:row.result.trace.map(([,value])=>value),...(reason?{error:error.error}:{latest:row.result.output.value})},native)
+    const cells=row.witness.prefix.at(-1).after.cells
+    const own=cells.find(cell=>cell.id===entry+':o').contents
+    const parent=cells.find(cell=>cell.id===entry+':parent').contents
+    assert.equal(own.extensible,false);assert.equal(parent.extensible,true)
+    assert.deepEqual(own.fields.map(([key,value])=>[key,value.value]),name==='readd'?[]:[['own',4]])
+    assert.deepEqual(parent.fields,[['inherited',{kind:'number',value:reason?6:9}]])
+    if(reason){
+      assert.equal(error.reason,reason);assert.equal(row.result.output,undefined)
+    }else{
+      assert.deepEqual(signals.filter(signal=>signal.kind==='owned-integrity').map(signal=>[signal.operation,signal.updated]),
+        [['preventExtensions',0],['freeze',1],['seal',1]])
+      assert.deepEqual(own.fields[0][1].attributes,{writable:false,configurable:false,enumerable:true})
+    }
+    lanes.set(name,row)
+  }
+  lanes.set('prior',prior)
+  const success=lanes.get('success'),redefine=lanes.get('new-own'),enumerable=lanes.get('define-new')
+  const forged=copy(success.plan)
+  forged.envelope.modules[0].steps.find(step=>step[0]==='owned-integrity')[2]='unfreeze'
+  assert.throws(()=>reader.createLinkedModuleStepper(forged.envelope,port),/Invalid linked owned integrity operation/)
+  assert.notDeepEqual(redefine.plan.envelope,enumerable.plan.envelope)
+  assert.deepEqual(redefine.witness.prefix,enumerable.witness.prefix,'equal denial projection is not artifact identity')
+  const projected=copy(enumerable.witness);projected.envelope=redefine.plan.envelope
+  const mismatch=copy(lanes.get('readd').witness);mismatch.envelope=redefine.plan.envelope
+  const ran=[],accepted=[]
+  function bind(name,plan){
+    const row=lanes.get(name);assert(row)
+    assert.deepEqual(plan,row.plan,'wrong registered descriptor artifact');return row
+  }
+  class Endpoint extends RpcTarget{
+    run(name,plan,options){
+      const row=bind(name,plan);assert.deepEqual(options,row.selected,'no raw descriptor output')
+      const result=reader.runLinkedModuleDispatch(plan,row.selected);ran.push(name);return result
+    }
+    inspect(name,plan,witness){
+      const row=bind(name,plan)
+      const result=reader.replayLinkedModulePrefix(plan.envelope,witness,row.selected).result
+      assert.deepEqual(result,row.result);accepted.push(name);return result.status
+    }
+  }
+  const saved=globalThis.fetch,endpoint=new Endpoint();let requests=0
+  globalThis.fetch=(url,init)=>{requests++;return newHttpBatchRpcResponse(new Request(url,init),endpoint)}
+  try{
+    const rpc=RPC(http('https://fixture.invalid/owned-integrity'))
+    const [results,status,equivalent]=await Promise.all([
+      Promise.all([...lanes].map(([name,row])=>rpc.run(name,row.plan,row.selected))),
+      rpc.inspect('success',success.plan,success.witness),
+      rpc.inspect('new-own',redefine.plan,projected),
+      assert.rejects(async()=>rpc.run('success',forged,port),/wrong registered descriptor artifact/),
+      assert.rejects(async()=>rpc.run('new-own',enumerable.plan,port),/wrong registered descriptor artifact/),
+      assert.rejects(async()=>rpc.inspect('new-own',redefine.plan,enumerable.witness),/envelope mismatch/),
+      assert.rejects(async()=>rpc.inspect('new-own',redefine.plan,mismatch),/prefix mismatch/),
+      assert.rejects(async()=>rpc.run('success',success.plan,{exportRead:{...port.exportRead,type:'descriptor'}}),/no raw descriptor output/),
+    ])
+    assert.equal(requests,1)
+    assert.deepEqual(copy(results),[...lanes.values()].map(row=>row.result))
+    assert.equal(status,success.result.status);assert.equal(equivalent,redefine.result.status)
+    assert.deepEqual(ran,[...lanes.keys()]);assert.deepEqual(accepted,['success','new-own'])
+  }finally{globalThis.fetch=saved}
+})
