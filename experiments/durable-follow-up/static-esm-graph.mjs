@@ -484,7 +484,7 @@ function boundedCallTree(node, parameter, enclosing, depth = 0, localNames = new
   check(false, 'Expected bounded expression tree')
 }
 function lowerOrdinaryTree([op, a, b, c, d], map) {
-  if (op === 'while-count') return [op, a, b, lowerOrdinaryTree(c, map)]
+  if (op === 'while-count' || op === 'do-while-count') return [op, a, b, lowerOrdinaryTree(c, map)]
   if (op === 'for-count') return [op, a, lowerOrdinaryTree(b, map), c, lowerOrdinaryTree(d, map)]
   if (op === 'call') return [op, map(a), lowerOrdinaryTree(b, map)]
   if (op === 'call-spread-rest') return [op, map(a), lowerOrdinaryTree(b, map), ...(c ? [c] : [])]
@@ -996,7 +996,7 @@ export function compileStaticGraph(sources, entry, { asyncDag = false, reexports
                     steps.push(['catch-tdz', null, stmt])
                     continue
                   }
-                  if (ts.isWhileStatement(stmt)) {
+                  if (ts.isWhileStatement(stmt) || ts.isDoStatement(stmt)) {
                     const guard = stmt.expression, block = stmt.statement
                     const statements = ts.isBlock(block) ? block.statements : []
                     const [update, decrement] = statements
@@ -1017,7 +1017,8 @@ export function compileStaticGraph(sources, entry, { asyncDag = false, reexports
                       ts.isIdentifier(init.whenTrue) && init.whenTrue.text === parameter.name.text &&
                       ts.isNumericLiteral(init.whenFalse) && Number(init.whenFalse.text) === Number(condition.right.text),
                     'Expected a source-clamped while counter')
-                    steps.push(['while-set', assignment.left.text, assignment.right, { counter, cap: Number(condition.right.text) }])
+                    steps.push(['while-set', assignment.left.text, assignment.right,
+                      { counter, cap: Number(condition.right.text), postTest: ts.isDoStatement(stmt) }])
                     continue
                   }
                   if (ts.isForStatement(stmt)) {
@@ -1112,9 +1113,9 @@ export function compileStaticGraph(sources, entry, { asyncDag = false, reexports
                 }
                 for (const [op, name, expr, condition] of steps) {
                   if (op === 'while-set') {
-                    const { counter, cap } = condition
+                    const { counter, cap, postTest } = condition
                     check(live.has(counter) && live.has(name), 'Expected initialized while counter and accumulator')
-                    lowered.push(['block', null, ['while-count', counter, cap,
+                    lowered.push(['block', null, [postTest ? 'do-while-count' : 'while-count', counter, cap,
                       ['set', name, lower(expr), ['number', 0]]]])
                     continue
                   }

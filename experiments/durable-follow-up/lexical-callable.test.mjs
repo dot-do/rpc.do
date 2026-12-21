@@ -2416,3 +2416,27 @@ test('a source-clamped while decrements its live counter through the common coun
   assert.throws(() => compileNamespaceSourceMapping({ ...sources, [entry]: sources[entry].replace('n < 3 ? n : 3', 'n') }, entry),
     /source-clamped while counter/)
 })
+
+test('a zero-input do-while executes once before testing and preserves the actual negative decrement', () => {
+  const files = new URL('./lexical-callable-fixtures/ordinary-do-while/', import.meta.url), entry = './entry.mjs'
+  const sources = Object.fromEntries(['entry', 'side'].map(name => ['./' + name + '.mjs',
+    readFileSync(new URL(name + '.mjs', files), 'utf8')]))
+  const paired = compileNamespaceSourceMapping(sources, entry), { envelope } = paired
+  assert.match(verifyNamespaceSourceMapping(sources, entry, paired).capability, /\+bounded-ordinary-do-while\+bounded-local-write\+/)
+  const options = { exportRead: { module: entry, export: 'latest', type: 'number', cell: entry + ':latest' } }
+  const machine = createLinkedModuleStepper(envelope, options), records = []
+  for (let r; (r = machine.step());) records.push(r)
+  const result = machine.result()
+  const native = JSON.parse(execFileSync('node', ['--max-old-space-size=32', fileURLToPath(new URL('native.mjs', files))],
+    { timeout: 2000, maxBuffer: 8192, env: { PATH: process.env.PATH } }))
+  assert.deepEqual({ trace: result.trace.map(([, v]) => v), latest: result.output.value }, native)
+  assert.deepEqual(native, { trace: [9, 0, 4, 9, 3, 2, 1, 21, 26, 3, 2, 1, 21, 26, 2, 1, 13], latest: 18 })
+  const calls = records.flatMap(r => r.signals.filter(s => s.kind === 'bounded-ordinary-call'))
+  assert.deepEqual(calls.map(c => c.events.filter(([op]) => op === 'do-while-decrement').map(event => event.slice(3))),
+    [[[0, -1]], [[3, 2], [2, 1], [1, 0]], [[3, 2], [2, 1], [1, 0]], [[2, 1], [1, 0]]])
+  assert.deepEqual(replayLinkedModulePrefix(envelope, { format: linkedReplayWitnessFormat, envelope,
+    prefix: JSON.parse(JSON.stringify(records)) }, options).result, result)
+  const changed = structuredClone(paired)
+  changed.envelope.modules.find(({ url }) => url === entry).steps.find(op => op[1] === entry + ':f')[2][1][3][3][1][0] = 'while-count'
+  assert.throws(() => verifyNamespaceSourceMapping(sources, entry, changed), /match|differ|mapping/i)
+})
