@@ -19559,3 +19559,95 @@ test('hoisted var observes initialized undefined while lexical TDZ blocks the ex
     assert.deepEqual(published,['entry','var','let'])
   }finally{globalThis.fetch=saved}
 })
+
+test('Object.entries and values snapshot keys and consult live own descriptors on wire',async()=>{
+  const accessor=await load('own-enumeration-wire/portable-accessor.mjs')
+  const {emitTypeScriptModuleArtifact:emit}=await load('own-enumeration-wire/portable-ts.mjs')
+  const previous=await load('from-entries-wire/portable-accessor.mjs')
+  const spread=await load('object-spread-wire/portable-accessor.mjs')
+  const typed=`import type { Shape } from "./types.js";
+    declare function observe(label:"get"):void;
+    export function run(pairs:boolean):unknown[]{
+      const local=Symbol("local");
+      const o:Shape={z:1,get gate():number{observe("get");delete this.later;this.added=9;return 7;},later:3,"2":4,[local]:8};
+      Object.defineProperty(o,"hidden",{value:6});
+      const projected=pairs?Object.entries(o):Object.values(o);
+      return [projected,Object.keys(o),Object.hasOwn(o,"later"),Object.hasOwn(o,"added")];
+    }`
+  const js=(body,required=false)=>{
+    const {entry,javascript}=emit({'./state.ts':'export {};',
+      './types.ts':`export interface Shape {z:number;gate:number;later${required?'':'?'}:number;added?:number;"2":number;[key:symbol]:number}`,
+      './entry.ts':body}).moduleArtifact
+    assert.deepEqual(Object.keys(javascript),['./entry.js'])
+    return javascript[entry]
+  }
+  const emitted=js(typed)
+  assert.match(emitted,/Object\.entries\(o\) : Object\.values\(o\)/)
+  assert.throws(()=>js(typed,true),error=>error.phase==='typecheck'&&error.codes.includes(2790))
+  const artifact=accessor.lowerObjectEnumeration(emitted)
+  const alternate=accessor.lowerObjectEnumeration(js(typed.replace('return 7;','return 5;')))
+  assert.notDeepEqual(alternate,artifact)
+  assert.throws(()=>accessor.runObjectEnumeration(artifact,0),/Outside/)
+  const fromJs=`export function run(){
+    const local = Symbol("key");
+    const pairs = [["z", 1], [local, 2], ["a", 3], [2, 4], ["safe", 5], ["z", 6]];
+    const o = Object.fromEntries(pairs);
+    const d = Object.getOwnPropertyDescriptor(o, local);
+    return [Object.keys(o), Reflect.ownKeys(o).map(k => k === local ? "local" : k), o.z, o[local],
+      Object.hasOwn(o, "__proto__"), o["__proto__"], d.writable, d.enumerable, d.configurable,
+      Object.getPrototypeOf(o) === Object.prototype];
+  }`
+  const spreadJs=`export function run() {
+    const source = { z: 3, "10": 4, get x() { observe("get"); return 7; }, "2": 5 };
+    Object.defineProperty(source, "hidden", { value: 9 });
+    const target = { set x(n) { observe("set"); }, first: 1, ...source, z: 8 };
+    const d = Object.getOwnPropertyDescriptor(target, "x");
+    return [Object.keys(target), target.z, d.value, d.writable, d.enumerable, d.configurable, Object.hasOwn(target, "hidden")];
+  }`
+  const oldFrom=previous.lowerFromEntries(fromJs),oldSpread=spread.lowerObjectSpread(spreadJs)
+  assert.equal(JSON.stringify(accessor.lowerFromEntries(fromJs)),JSON.stringify(oldFrom))
+  assert.equal(JSON.stringify(accessor.lowerObjectSpread(spreadJs)),JSON.stringify(oldSpread))
+  const runs=[]
+  const plans=[['values',artifact,p=>accessor.runObjectEnumeration(p,false)],['entries',artifact,p=>accessor.runObjectEnumeration(p,true)],
+    ['from',oldFrom,accessor.runFromEntries],['spread',oldSpread,accessor.runObjectSpread]]
+  const registry=createRegisteredArtifacts(plans.map(([owner,artifact,runner])=>({owner,artifact,profile:artifact.format,run(plan){
+    const result=runner(plan)
+    runs.push(owner)
+    return result
+  }})))
+  class Endpoint extends RpcTarget{
+    run(owner,format,plan,...extra){
+      assert.equal(extra.length,0,'no caller object, callback or enumeration choice')
+      return registry.run(owner,format,plan)
+    }
+  }
+  const native=pairs=>{
+    const trace=[],local=Symbol('local')
+    const o={z:1,get gate(){trace.push('get');delete this.later;this.added=9;return 7},later:3,'2':4,[local]:8}
+    Object.defineProperty(o,'hidden',{value:6})
+    const projected=pairs?Object.entries(o):Object.values(o)
+    return {trace,result:[projected,Object.keys(o),Object.hasOwn(o,'later'),Object.hasOwn(o,'added')]}
+  }
+  const {execFileSync}=await import('node:child_process')
+  const expected=JSON.parse(execFileSync('node',['--max-old-space-size=32','--input-type=module','-e',
+    'const run='+native.toString()+'; console.log(JSON.stringify([run(false),run(true)]));'],
+    {timeout:2000,maxBuffer:8192,env:{PATH:process.env.PATH}}))
+  assert.deepEqual(expected,[{trace:['get'],result:[[4,1,7],['2','z','gate','added'],false,true]},
+    {trace:['get'],result:[[['2',4],['z',1],['gate',7]],['2','z','gate','added'],false,true]}])
+  const saved=globalThis.fetch,endpoint=new Endpoint();let requests=0
+  globalThis.fetch=(url,init)=>{requests++;return newHttpBatchRpcResponse(new Request(url,init),endpoint)}
+  try{
+    const rpc=RPC(http('https://fixture.invalid/own-enumeration'))
+    const jobs=plans.map(([owner,plan])=>rpc.run(owner,plan.format,plan))
+    const rejected=[
+      assert.rejects(async()=>rpc.run('values',artifact.format,alternate),/artifact differs from receiver registration/),
+      assert.rejects(async()=>rpc.run('spread',artifact.format,artifact),/reader|profile/i),
+      assert.rejects(async()=>rpc.run('entries',artifact.format,artifact,false),/no caller object/)]
+    const [out]=await Promise.all([Promise.all(jobs),Promise.all(rejected)])
+    assert.equal(requests,1)
+    assert.deepEqual(copy(out.slice(0,2)),expected)
+    assert.deepEqual(copy(out[2]),previous.runFromEntries(oldFrom))
+    assert.deepEqual(copy(out[3]),spread.runObjectSpread(oldSpread))
+    assert.deepEqual(runs,plans.map(([owner])=>owner))
+  }finally{globalThis.fetch=saved}
+})

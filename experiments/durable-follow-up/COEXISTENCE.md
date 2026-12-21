@@ -2282,3 +2282,7 @@ The exact `ce79d9ea04ca7328f5cc6959e5b76adb3388583c` reader consumes unchanged T
 ### Hoisted declaration initialization versus lexical TDZ
 
 The exact `80970872eeedaefb601c488f1e704ceb80de11ad` reader sees initialized undefined in a bounded `var` cell before the source declaration. The declaration updates the already initialized cell. The parallel lexical fixture instead throws ReferenceError before those effects and never initializes the exported result. Native trace, wire trace, internal events and replay agree. Pending output is unavailable, invalid alternate source/artifact is refused, and earlier `var` and `let` retained-callback artifacts remain byte-identical in the same batch.
+
+### Own enumeration snapshots keys, not descriptors
+
+Exact `e7bee8a1eb0c7569e9d9dafb17f46c1939e51fea` and checked emit `99b10e2e80ffb74cd3af5a6a34485130567c1966`: entries and values take the initial own key order, call the fresh object's getter once, then skip the deleted key. The added key appears only in a later Object.keys query; symbols and hidden keys are not enumerated. Native output and local wire agree, only ground projections cross the boundary, and callers cannot supply an object, callback, or alternate registered choice. Earlier fromEntries and spread plans remain exact in the same batch.

@@ -2554,3 +2554,8 @@ rpc	80970872eeedaefb601c488f1e704ceb80de11ad	experiments/durable-follow-up/lexic
 rpc	80970872eeedaefb601c488f1e704ceb80de11ad	experiments/durable-follow-up/lexical-callable-fixtures/var-hoist/native.mjs	var-hoist-wire/lexical-callable-fixtures/var-hoist/native.mjs
 rpc	80970872eeedaefb601c488f1e704ceb80de11ad	experiments/durable-follow-up/language-completion.mjs	var-hoist-wire/language-completion.mjs
 rpc	80970872eeedaefb601c488f1e704ceb80de11ad	experiments/durable-follow-up/lexical-callable-fixtures/var-hoist/lexical.mjs	var-hoist-wire/lexical-callable-fixtures/var-hoist/lexical.mjs
+rpc	e7bee8a1eb0c7569e9d9dafb17f46c1939e51fea	experiments/durable-follow-up/portable-accessor.mjs	own-enumeration-wire/portable-accessor.mjs
+rpc	e7bee8a1eb0c7569e9d9dafb17f46c1939e51fea	experiments/durable-follow-up/portable-scalar-identity.mjs	own-enumeration-wire/portable-scalar-identity.mjs
+rpc	e7bee8a1eb0c7569e9d9dafb17f46c1939e51fea	experiments/durable-follow-up/portable-array-cursor.mjs	own-enumeration-wire/portable-array-cursor.mjs
+rpc	99b10e2e80ffb74cd3af5a6a34485130567c1966	experiments/durable-follow-up/portable-ts.mjs	own-enumeration-wire/portable-ts.mjs
+rpc	99b10e2e80ffb74cd3af5a6a34485130567c1966	experiments/durable-follow-up/portable-esm.mjs	own-enumeration-wire/portable-esm.mjs
