@@ -636,3 +636,21 @@ bookkeeping. The parent waits for both successful settlements; the rejected
 fixture leaves its export uninitialized while its unaffected sibling may
 complete. The existing generic dispatch and split-job scheduler serve this
 capability; there is no new transport command or host authority.
+
+Linked intrinsic sibling DAG v2 admits the same three-module topology with
+two statically terminal scalar chain rejections. Unlike v1's preserved
+single-failure profile, v2 records origin and value on each module when the
+failure first propagates to it. A later sibling still settles its own record
+but cannot replace its parent's prior failure. This follows ECMA-262 2026
+[AsyncModuleExecutionRejected](https://tc39.es/ecma262/2026/multipage/ecmascript-language-scripts-and-modules.html#sec-async-module-execution-rejected),
+which propagates recursively and does not replace the error of an evaluated
+module. It is not a preference for the first import or the first handler to
+throw: distinct chains reach module settlement after different jobs.
+
+Native controls reverse both equal-depth and unequal-adoption-depth sibling
+orders. In the equal-depth fixtures order changes the winner; with unequal
+adoption depth the faster rejection wins in either order. Both leaves
+retain their own errors, and the parent's rejection stays stable on repeat.
+No host receipts or transport commands are introduced; graphs outside
+this finite topology, including broader SCC competition, stay outside the
+profile.

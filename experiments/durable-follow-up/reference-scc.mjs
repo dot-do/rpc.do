@@ -14,7 +14,8 @@ export function runSccTransitions(entry, records, execute) {
   return machine.result()
 }
 
-export function createSccTransitionStepper(entry, records, execute, splitReactions = false, manualReplies = false, maxAwaits = 2) {
+export function createSccTransitionStepper(entry, records, execute, splitReactions = false, manualReplies = false, maxAwaits = 2, firstRejection = false) {
+  if (firstRejection && (!splitReactions || manualReplies || maxAwaits !== 2)) throw Error('Invalid first-rejection profile')
   if (maxAwaits !== 2 && !(maxAwaits === 3 && splitReactions && manualReplies)) throw Error('Invalid reference await budget')
   if (!Array.isArray(records) || !records.length || records.length > 16) throw Error('Invalid reference records')
   const map = new Map()
@@ -206,11 +207,14 @@ export function createSccTransitionStepper(entry, records, execute, splitReactio
       } while (member !== m)
     }
   }
-  function reject(m, error = 'FixtureRejection') {
-    if (m.phase === error) return
+  function reject(m, error = 'FixtureRejection', failure) {
+    if (firstRejection ? m.failure !== undefined : m.phase === error) return
     m.phase = error
+    // AsyncModuleExecutionRejected leaves an already evaluated parent's
+    // recorded error intact. Subsequent branches still settle themselves.
+    if (firstRejection) m.failure = failure ?? { origin: m.id, value: undefined }
     transitions.push(['reject', m.id])
-    for (const parent of m.parents) reject(parent, error)
+    for (const parent of m.parents) reject(parent, error, m.failure)
   }
   function fulfill(m) {
     if (splitReactions) m.phase = 'ok'
@@ -240,6 +244,8 @@ export function createSccTransitionStepper(entry, records, execute, splitReactio
     ...(m.pendingRace ? { pendingRace: structuredClone(m.pendingRace) } : {}),
     ...(m.aggregate ? { aggregate: structuredClone(m.aggregate) } : {}),
     ...(m.cleanupCompletion ? { cleanupCompletion: { ...m.cleanupCompletion } } : {}),
+    ...(m.failure ? { failure: { origin: m.failure.origin,
+      ...(m.failure.value !== undefined ? { value: structuredClone(m.failure.value) } : {}) } } : {}),
   }))
   let started = false, stepIndex = 0
   const describeJob = ([m, outcome, kind = 'settle', occurrence, scalar, increment, handlers, chain, stage, binding]) => ({
@@ -357,8 +363,8 @@ export function createSccTransitionStepper(entry, records, execute, splitReactio
         } else jobs.push([m, scalar === undefined ? 'FixtureRejection' : 'PromiseRejection', 'settle', undefined, scalar])
       } else if (ok === true) fulfill(m)
       else {
-        if (ok === 'PromiseRejection') rejection = scalar
-        reject(m, ok === false ? 'FixtureRejection' : ok)
+        if (ok === 'PromiseRejection' && !firstRejection) rejection = scalar
+        reject(m, ok === false ? 'FixtureRejection' : ok, firstRejection ? { origin: m.id, value: scalar } : undefined)
       }
     } else {
       if (reply !== undefined) throw Error('Fixture reply targets an inactive await owner')
@@ -372,7 +378,9 @@ export function createSccTransitionStepper(entry, records, execute, splitReactio
       throw Error('Reference scheduler still has queued jobs or pending inputs')
     const status = map.get(entry).phase
     if (status !== 'ok' && status !== 'FixtureRejection' && status !== 'ReferenceError' && status !== 'PromiseRejection') throw Error('Stalled reference scheduler')
-    return { status, ...(status === 'PromiseRejection' ? { rejection: structuredClone(rejection) } : {}), trace: trace.map((row) => [...row]),
+    const failure = map.get(entry).failure
+    return { status, ...(status === 'PromiseRejection' ? firstRejection ?
+      { rejection: structuredClone(failure.value), rejectionOrigin: failure.origin } : { rejection: structuredClone(rejection) } : {}), trace: trace.map((row) => [...row]),
       transitions: transitions.map((row) => [...row]), records: snapshotRecords() }
   }
   return { step, snapshot, result, deliverPendingInput }

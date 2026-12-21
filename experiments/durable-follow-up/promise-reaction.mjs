@@ -60,7 +60,7 @@ export function transitionIntrinsicPromiseJob({ kind, fulfilled, scalar, handler
 // Admission for a closed three-module, two-owner DAG. The exact same
 // structural check is applied to source and receiver module records; no
 // sender-supplied queue, owner schedule, or host delivery is accepted.
-export function intrinsicSiblingTopology(entry, modules) {
+export function intrinsicSiblingTopology(entry, modules, competing = false) {
   if (!Array.isArray(modules) || modules.length !== 3) return false
   const byId = new Map(modules.map(m => [m?.url, m]))
   const root = byId.get(entry)
@@ -79,7 +79,7 @@ export function intrinsicSiblingTopology(entry, modules) {
     for (const [yes, no] of stages) [outcome, value] = runScalarReaction(outcome, value, yes, no)
     if (!outcome) rejections++
   }
-  // The current reference result has one rejection channel. Competing
-  // terminal failures require independent first-rejection bookkeeping.
-  return rejections <= 1
+  // Version 1 retains its ordered single-failure domain. The competing
+  // profile explicitly selects the per-module first-failure state machine.
+  return competing ? rejections === 2 : rejections <= 1
 }
