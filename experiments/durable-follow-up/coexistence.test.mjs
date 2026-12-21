@@ -5686,3 +5686,102 @@ test('shared namespace descriptor gates async publication and preserves a zero-a
     assert.deepEqual(published,[['sync',8],['async',8]])
   }finally{globalThis.fetch=saved}
 })
+
+test('owned class argument must settle before allocation and only scalar receiver observations cross wire',async()=>{
+  const {lowerClass:lower,beginClass:begin,finishClass:finish}=await load('class-wire/portable-class.mjs')
+  const {emitTypeScriptModuleArtifact}=await load('class-wire/portable-ts.mjs')
+  const earlier=await load('generator-wire/portable-generator.mjs')
+  const priorPlan=earlier.lowerGenerator('export function* run(cell){try{yield cell;return cell;}finally{observe(cell);}}')
+  const typed=`
+    import type { Count, Readings } from "./types.js";
+    declare function pause(label: "delta"): Promise<Count>;
+    export async function run(): Promise<Readings> {
+      class Counter {
+        public value: Count = 3;
+        constructor(delta: Count) { this.value = this.value + delta; }
+        public read(): Count { return this.value; }
+      }
+      const a = new Counter(await pause("delta"));
+      const b = new Counter(8);
+      return [a.read(), b.read(), a === b];
+    }`
+  const {entry,javascript}=emitTypeScriptModuleArtifact({'./state.ts':'export {};',
+    './types.ts':'export type Count = number; export type Readings = [Count, Count, boolean];',
+    './entry.ts':typed}).moduleArtifact
+  const plan=lower(javascript[entry]),profile='portable-owned-class-argument/1'
+  const fixtures=new Map([['different',4],['same',8],['reject','unavailable']])
+  const active=new Map(),allocations=new Map(),published=[]
+  let requests=0
+  class Endpoint extends RpcTarget{
+    open(owner,reader,submitted){
+      assert(reader===profile&&fixtures.has(owner)&&!active.has(owner),'wrong constructor reader or owner')
+      assert.deepEqual(submitted,plan,'unregistered class artifact')
+      const frame=begin(plan)
+      active.set(owner,frame)
+      allocations.set(owner,frame.heap.length)
+      return {receipt:{owner,...frame.request},phase:'waiting',allocationCount:frame.heap.length}
+    }
+    deliver(owner,receipt,...extra){
+      const frame=active.get(owner)
+      assert(frame,'no owned constructor argument')
+      assert.equal(extra.length,0,'cannot supply an argument or heap')
+      assert.deepEqual(receipt,{owner,...frame.request},'wrong constructor argument receipt')
+      const value=fixtures.get(owner)
+      if(typeof value==='string'){
+        // Host fixture rejected before constructor entry; no language heap exists.
+        active.delete(owner)
+        return {status:'argument-rejected',reason:value,allocationCount:allocations.get(owner)}
+      }
+      const {heap,result}=finish(plan,{id:frame.request.id,value})
+      allocations.set(owner,heap.length)
+      active.delete(owner)
+      published.push(owner)
+      return {status:'ok',observations:result}
+    }
+    earlier(){
+      return earlier.stepGenerator(priorPlan,earlier.startGenerator(priorPlan,22),
+        {format:earlier.controlFormat,kind:'next',step:0,value:0}).result
+    }
+  }
+  const native=()=>{
+    let resolve,reject
+    const gate=new Promise((yes,no)=>{resolve=yes;reject=no})
+    const tape=[]
+    async function reference(){
+      class Counter{
+        value=(tape.push('field'),3)
+        constructor(delta){tape.push(['ctor',delta]);this.value+=delta}
+        read(){return this.value}
+      }
+      const a=new Counter(await gate),b=new Counter(8)
+      return [a.read(),b.read(),a===b]
+    }
+    const result=reference().then((observations)=>({status:'ok',observations}),reason=>({status:'argument-rejected',reason,allocationCount:0}))
+    return {resolve,reject,tape,result}
+  }
+  const refs=[native(),native(),native()]
+  const saved=globalThis.fetch,endpoint=new Endpoint()
+  globalThis.fetch=(url,init)=>{requests++;return newHttpBatchRpcResponse(new Request(url,init),endpoint)}
+  try{
+    const rpc=RPC(http('https://fixture.invalid/owned-class-argument'))
+    await assert.rejects(async()=>rpc.open('same','wrong',plan),/wrong constructor reader/)
+    const before=requests
+    const [a,b,c,p]=await Promise.all([...fixtures.keys()].map((owner)=>rpc.open(owner,profile,plan)).concat(rpc.earlier()))
+    assert.equal(requests-before,1)
+    assert.deepEqual(p,{done:false,value:22})
+    assert([a,b,c].every((x)=>x.phase==='waiting'&&x.allocationCount===0))
+    assert(refs.every(({tape})=>tape.length===0))
+    await assert.rejects(async()=>rpc.deliver('same',a.receipt),/wrong constructor argument receipt/)
+    await assert.rejects(async()=>rpc.deliver('different',a.receipt,8),/cannot supply/)
+    assert.deepEqual([...allocations.values()],[0,0,0]);assert.deepEqual(published,[])
+    const responses=await Promise.all([a,b,c].map(({receipt})=>rpc.deliver(receipt.owner,receipt)))
+    refs[0].resolve(4);refs[1].resolve(8);refs[2].reject('unavailable')
+    assert.deepEqual(responses,await Promise.all(refs.map(({result})=>result)))
+    assert.deepEqual(responses.slice(0,2).map(({observations})=>observations),[[7,11,false],[11,11,false]])
+    assert.deepEqual(refs.map(({tape})=>tape),[
+      ['field',['ctor',4],'field',['ctor',8]],['field',['ctor',8],'field',['ctor',8]],[],
+    ])
+    assert.deepEqual([...allocations.values()],[2,2,0]);assert.deepEqual(published,['different','same'])
+    await assert.rejects(async()=>rpc.deliver('different',a.receipt),/no owned constructor argument/)
+  }finally{globalThis.fetch=saved}
+})

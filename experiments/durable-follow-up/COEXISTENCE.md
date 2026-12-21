@@ -820,3 +820,12 @@ cross-pairing two valid descriptors/artifacts fails before either runner
 starts. A rated value of 6 and an old priced value of 1 are inspectable
 while the async namespace output remains unavailable. After owned resume,
 the typed price port publishes 8 and the trace matches the native witness.
+
+Exact `2711f37` base-class execution takes unchanged typed emission
+from `5c907cf`. Two owned argument receipts and a rejection lane open
+alongside the previous generator reader. Neither construction allocates
+before delivery. Equal-valued distinct receiver instances expose equal
+scalar readings but false receiver equality. Rejecting a fixture at
+the adapter exits before the constructor runner, just as the native
+await rejection precedes initialization. Only scalar results and
+receipts cross the wire, not receiver IDs, objects, or heap snapshots.
