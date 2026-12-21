@@ -915,3 +915,56 @@ test('typed pauseValue keeps actual undefined separate from null and missing rep
       { ...omitted, value: undefined }), /Outside/)
   }, ['portable-array-cursor.mjs'])
 })
+
+test('typed scalar reply v2 short-circuits without coercing selected operands', async () => {
+  await withBackend('c22cf0adfe252999d5109a0b6318e68ef011908b', async ({
+    lowerPause, valueReplyFormat, startSteppedPauseFunction, resumeSteppedPauseFunction,
+  }) => {
+    const options = { functionPort: true, settledAwait: true }
+    const emit = op => {
+      const { entry, javascript } = clone(emitTypeScriptModuleArtifact({
+        ...fixture, './types.ts': 'export type Value = number | string | boolean | null;',
+        './entry.ts': `
+          import type { Value } from "./types.js";
+          declare function observe(value: Value): void;
+          declare function pauseValue(label: "lhs" | "rhs"): Promise<Value>;
+          export async function run(cell: Value): Promise<Value> {
+            try { cell = (await pauseValue("lhs")) ${op} (await pauseValue("rhs")); return cell; }
+            finally { observe(cell); }
+          }`,
+      }).moduleArtifact)
+      assert.deepEqual(Object.keys(javascript), ['./entry.js'])
+      assert.ok(javascript[entry].includes(`(await pauseValue("lhs")) ${op} (await pauseValue("rhs"))`))
+      assert.doesNotMatch(javascript[entry], /import|declare|: Value|Promise</)
+      return javascript[entry]
+    }
+    const cases = [false, true, 0, -7, '', '0', null]
+    for (const op of ['||', '&&']) {
+      const plan = clone(lowerPause(emit(op), options))
+      for (const lhs of cases) for (const rhs of cases) {
+        const expected = [], actual = []
+        const pause = async label => { expected.push(label); return label === 'lhs' ? lhs : rhs }
+        const native = op === '||' ? (await pause('lhs')) || (await pause('rhs'))
+          : (await pause('lhs')) && (await pause('rhs'))
+        const resume = (edge, value) => {
+          assert.equal(edge.replyFormat, 'portable-scalar-reply/2')
+          actual.push(edge.label)
+          return resumeSteppedPauseFunction(plan, clone(edge.checkpoint), {
+            format: valueReplyFormat, kind: 'resolve', step: edge.step,
+            type: value === null ? 'null' : typeof value, value,
+          })
+        }
+        let result = resume(startSteppedPauseFunction(plan, 0), lhs)
+        if (result.kind === 'pause') result = resume(result, rhs)
+        assert.deepEqual(actual, expected)
+        assert.deepEqual(result, { result: { kind: 'return', value: native }, observations: [native] })
+      }
+      const first = startSteppedPauseFunction(plan, 0)
+      for (const value of [-0, NaN, Infinity, 1.1, '0']) {
+        assert.throws(() => resumeSteppedPauseFunction(plan, clone(first.checkpoint), {
+          format: valueReplyFormat, kind: 'resolve', step: first.step, type: 'number', value,
+        }), /Outside/)
+      }
+    }
+  }, ['portable-array-cursor.mjs'])
+})
