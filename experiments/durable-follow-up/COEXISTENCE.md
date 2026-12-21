@@ -922,3 +922,14 @@ defines the runtime comparison; erased explicit assertions demonstrate
 that distinction. Arbitrary object operands, string arithmetic and
 nested comparison coercion are outside the profile. Relabeling and
 substituting other valid registered operations fail before the runner.
+
+Exact `b05b8b7d` source-site correspondence is checked out of band by
+recompilation. Relocated sites, forged await ownership, and a supplied
+trace are rejected. Source offsets can change while the exact execution
+envelope stays identical; the original mapping nevertheless refuses the
+shifted evidence. A different source bundle verifies independently and
+can run only under its own receiver registration, not under the first
+registration. The wire accepts the exact registered envelope alone and
+does not accept or return mapping positions, source text, or authorization
+metadata. Verification never creates a fixture grant or installs a
+registration. This does not establish source origin or compiler proof.

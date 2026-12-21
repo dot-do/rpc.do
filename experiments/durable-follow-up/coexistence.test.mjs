@@ -6387,3 +6387,70 @@ test('transitive scoped JSON imports feed registered async namespace publication
     assert.deepEqual(results.map(({output})=>output?.value),[8,undefined,8])
   }finally{globalThis.fetch=saved}
 })
+
+test('out-of-band source mapping proves correspondence but cannot grant receiver-owned namespace authority',async()=>{
+  const {execFileSync}=await import('node:child_process')
+  const {compileNamespaceSourceMapping:compile,verifyNamespaceSourceMapping:verify}=await load('source-map-wire/linked-source-manifest.mjs')
+  const {runLinkedModuleEnvelope:run,linkedNamespaceJsonCapability:profile,describeLinkedModuleCapability:describe}
+    =await load('source-map-wire/linked-module-envelope.mjs')
+  const dir=resolve(root,'source-map-wire/namespace-async-fixtures')
+  const files=['entry.mjs','barrel.mjs','priced.mjs','rated.mjs','side.mjs','settings.json']
+  const source=Object.fromEntries(files.map((n)=>['./'+n,readFileSync(resolve(dir,'manifest',n),'utf8')]))
+  const entry='./entry.mjs',candidate=compile(source,entry)
+  const alternateSource={...source,'./settings.json':'{"count":5}'},alternate=compile(alternateSource,entry)
+  assert.deepEqual(verify(source,entry,candidate),candidate.manifest)
+  assert.deepEqual(verify(alternateSource,entry,alternate),alternate.manifest)
+  assert.throws(()=>verify(source,entry,alternate),/envelope mismatch/)
+  const forged=copy(candidate)
+  forged.manifest.sites.find(({kind})=>kind==='await').owner='./side.mjs'
+  assert.throws(()=>verify(source,entry,forged),/site mismatch/)
+  assert.throws(()=>verify(source,entry,{...candidate,trace:[['./side.mjs',99]]}),/Invalid source mapping pair/)
+  const shifted=compile({...source,'./priced.mjs':'// move tracked offset\n'+source['./priced.mjs']},entry)
+  assert.deepEqual(shifted.envelope,candidate.envelope)
+  assert.throws(()=>verify(source,entry,shifted),/site mismatch/)
+  assert.equal(describe(candidate.envelope).capability,profile)
+  assert.equal(describe(alternate.envelope).capability,profile)
+  assert.throws(()=>run(candidate.envelope,{manifest:candidate.manifest}),/Invalid owned namespace fixture replies/)
+  const exportRead={module:entry,export:'latest-price',cell:'./priced.mjs:price',type:'number'}
+  const fixtureReplies=['./rated.mjs','./priced.mjs'].map((owner)=>({owner,occurrence:1,fulfilled:true}))
+  const publications=[]
+  const records=createRegisteredArtifacts([['original',candidate],['alternate',alternate]].map(([owner,{envelope}])=>({
+    owner,profile:envelope.format,artifact:envelope,
+    run:(artifact)=>{
+      const result=run(artifact,{exportRead,fixtureReplies})
+      publications.push(owner)
+      return result
+    },
+  })))
+  let requests=0
+  class Endpoint extends RpcTarget{
+    execute(owner,capability,envelope,...evidence){
+      assert.equal(evidence.length,0,'source evidence cannot authorize receiver execution')
+      assert.equal(capability,profile,'wrong source-mapped capability')
+      // Registration is of the exact envelope, not the verifier's metadata.
+      return records.run(owner,envelope.format,envelope)
+    }
+  }
+  const saved=globalThis.fetch,endpoint=new Endpoint()
+  globalThis.fetch=(url,init)=>{requests++;return newHttpBatchRpcResponse(new Request(url,init),endpoint)}
+  try{
+    const rpc=RPC(http('https://fixture.invalid/registered-source-mapping'))
+    await assert.rejects(async()=>rpc.execute('unregistered',profile,candidate.envelope),/unregistered artifact owner/)
+    await assert.rejects(async()=>rpc.execute('unregistered',profile,candidate.envelope,candidate.manifest),/source evidence cannot authorize/)
+    await assert.rejects(async()=>rpc.execute('original',profile,alternate.envelope),/artifact differs/)
+    await assert.rejects(async()=>rpc.execute('original',profile,candidate.envelope,forged.manifest),/source evidence cannot authorize/)
+    await assert.rejects(async()=>rpc.execute('original',profile,{...candidate.envelope,trace:[['./side.mjs',99]]}),/artifact differs/)
+    assert.deepEqual(publications,[])
+    const before=requests
+    const [a,b]=await Promise.all([rpc.execute('original',profile,candidate.envelope),rpc.execute('alternate',profile,alternate.envelope)])
+    assert.equal(requests-before,1)
+    const native=JSON.parse(execFileSync('node',['--max-old-space-size=32',resolve(dir,'native-parallel.mjs'),'reverse','manifest'],
+      {timeout:2000,maxBuffer:8192,env:{PATH:process.env.PATH}}))
+    assert.deepEqual({trace:a.trace.map(([,value])=>value),latest:a.output.value},{trace:native.trace,latest:native.latest})
+    assert.notDeepEqual(a.trace,b.trace)
+    assert.deepEqual(a.output,b.output)
+    assert.deepEqual(Object.keys(a).sort(),['output','status','trace'])
+    assert.deepEqual(Object.keys(b).sort(),['output','status','trace'])
+    assert.deepEqual(publications,['original','alternate'])
+  }finally{globalThis.fetch=saved}
+})
