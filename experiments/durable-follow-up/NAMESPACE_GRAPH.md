@@ -573,3 +573,16 @@ join would relate module instantiation and real callable selection to the
 environments, and connect these rules to the actual evaluator step relation.
 This witness and the native regression establish neither that theorem nor
 source provenance, whole-module verification, or a production enforcement gate.
+
+Version 2 of the optional witness adds a narrow statement relation: initialize
+the lexical local, then evaluate one numeric throw in a try; the finally
+contains a numeric return that replaces that pending throw. The source and
+target projectors expose separate finite typed trees; their relation checks
+ordering, placement and scopes after each has passed its own grammar. The
+version 1 witness bytes and routine runtime admission are unchanged. Native
+and exact runtime journals distinguish initialization, payload, pending
+completion and cleanup return. This slice excludes catch, arbitrary effects,
+normal cleanup and nested finally. To prove it, extend the expression lemma
+to tagged source and target completions, then establish that related pending
+throws are replaced by the related return values under the same initialized
+environment. The witness is not that proof or an authorization token.
