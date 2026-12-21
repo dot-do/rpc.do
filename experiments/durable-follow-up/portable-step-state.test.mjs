@@ -1475,10 +1475,21 @@ test('intrinsic finally preserves or replaces settlement with native reaction ti
     const kinds=[]
     for (let i=0; i<50 && !state.outcome; i++) {
       if (state.frame.reaction) kinds.push(state.frame.reaction.kind)
+      if (state.frame.reaction?.kind === 'finally-frontier') {
+        const job = state.frame.reaction
+        assert.deepEqual(job.frontier, [{kind:'restore-original', settlement:{kind:method,value:4}}, {kind:'adopt-promise'}])
+        const forged = clone(state)
+        forged.frame.reaction.frontier.reverse()
+        assert.throws(() => stepExplicitState(plan,forged), /Outside/)
+        assert.throws(() => stepExplicitState(plan,clone(state),{kind:'resolve',value:0,step:0}), /Outside/)
+        const next = stepExplicitState(plan,clone(state)).state.frame.reaction
+        assert.equal(next.kind,'forward-adoption')
+        assert.equal(next.phase,job.phase+1)
+      }
       state=stepExplicitState(plan,clone(state)).state
     }
     assert.deepEqual(kinds, abrupt ? ['then','then','resume-await'] :
-      ['then','adopt-promise','forward-adoption','then','resume-await'])
+      ['then','finally-frontier','forward-adoption','then','resume-await'])
     assert.deepEqual(state.outcome,{result:{kind:'return',value},observations:[]})
     const control = 'export async function run(cell){try {return await Promise.'+method+
       '(cell);}finally {' + (abrupt ? 'throw 7;' : '99;') + '}}'

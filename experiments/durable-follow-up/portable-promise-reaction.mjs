@@ -54,6 +54,13 @@ function chainJob(pc, settled, remaining, site, sequence, phase) {
 }
 
 export function runThenReaction(job, need) {
+  if (job.kind === 'finally-frontier') {
+    const [{ settlement }, { kind }] = job.frontier
+    need(kind === 'adopt-promise')
+    const { pc, remaining, site, sequence, phase } = job
+    return { kind:'forward-adoption', pc, remaining, site, sequence,
+      phase:phase+1, id:`${site}:${sequence}:${phase+1}`, settled:settlement }
+  }
   if (job.kind === 'adopt-promise') return {
     ...job, kind: 'forward-adoption', phase: job.phase + 1,
     id: `${job.site}:${job.sequence}:${job.phase + 1}`,
@@ -64,8 +71,9 @@ export function runThenReaction(job, need) {
   if (selected?.op === 'finally-value') {
     need(job.remaining)
     const {pc, remaining, site, sequence, phase, settled} = job
-    return {kind:'adopt-promise', pc, remaining, site, sequence, phase:phase+1,
-      id:`${site}:${sequence}:${phase+1}`, settled}
+    return {kind:'finally-frontier', pc, remaining, site, sequence, phase:phase+1,
+      id:`${site}:${sequence}:${phase+1}`, settled,
+      frontier:[{kind:'restore-original', settlement:{...settled}}, {kind:'adopt-promise'}]}
   }
   const next = runRecipe(job, need)
   if (adopts(selected)) {

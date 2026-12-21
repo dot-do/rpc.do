@@ -459,9 +459,11 @@ recursive adoption, thenables, and a fifth attachment stay unsupported.
 A bounded intrinsic `.finally(() => literal)` preserves the original
 settlement; `.finally(() => { throw literal; })` replaces either kind
 with rejection. Both are zero-argument recipes. Normal cleanup models
-the owned adoption/forwarding boundary with the original settlement
-already captured; the internal scalar thunk is not separately
-observable in this closed profile. A native microtask pulse checks
+an explicit ordered frontier with a restore-original thunk and
+adopt-promise task. Both same-frontier records are consumed in one
+step, followed by a separate forwarding step. Replay verifies their
+order and admits no host intervention there. This is a closed frontier
+model, not a general queue that can interleave arbitrary jobs. A native microtask pulse checks
 three turns to the next handler for normal cleanup versus one for a
 direct cleanup throw. Language try/finally verifies the same completion
 rule without adding Promise chain reactions. Promise-valued callbacks,
