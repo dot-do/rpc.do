@@ -521,6 +521,7 @@ function admitTypedReply(reply, step, profile) {
       Object.hasOwn(tag.kind,'value')&&tag.kind.value==='undefined')
     return Object.freeze({format,kind,step,type,value:Object.freeze({kind:'undefined'})})
   } else need(type === 'null' && value === null || type === 'boolean' && typeof value === 'boolean' ||
+    profile===valueReplyFormat && type==='number' && integer(value) ||
     type === 'string' && (profile === scalarReplyFormat ? isBoundedArrayLengthString(value) : typeof value==='string'&&value.length<=128))
   return Object.freeze({format,kind,step,...(profile !== booleanReplyFormat ? {type} : {}),value})
 }

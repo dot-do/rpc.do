@@ -3023,3 +3023,38 @@ test('one versioned typed scalar reply serves both operands of common nullish ex
  assert.equal(resumeSteppedPauseFunction(eq,clone(edge.checkpoint),reply).result.value,true)
  assert.equal(resumeSteppedPauseFunction(eq,clone(edge.checkpoint),{...reply,type:'null',value:null}).result.value,false)
 })
+
+test('typed Boolean branches return the original operand and request RHS only on the selected path',async()=>{
+ const {valueReplyFormat,startSteppedPauseFunction,resumeSteppedPauseFunction}=await import('./portable-step-state.mjs')
+ const opts={functionPort:true,settledAwait:true}
+ const cases=[['boolean',false],['boolean',true],['number',0],['number',-7],['string',''],['string','0'],['null',null]]
+ for(const op of ['||','&&']){
+  const plan=clone(lowerPause("export async function run(cell){try{cell=(await pauseValue('lhs')) "+op+
+    " (await pauseValue('rhs'));return cell;}finally{observe(cell);}}",opts))
+  for(const left of cases)for(const right of cases){
+   const labels=[],observations=[]
+   const nativePause=async label=>{labels.push(label);return (label==='lhs'?left:right)[1]}
+   const native=async cell=>{try{
+    cell=op==='||'?(await nativePause('lhs'))||(await nativePause('rhs')):
+      (await nativePause('lhs'))&&(await nativePause('rhs'))
+    return cell
+   }finally{observations.push(cell)}}
+   const expected={result:{kind:'return',value:await native(0)},observations}
+   const visits=[]
+   const deliver=(edge,[type,value])=>{
+     assert.equal(edge.replyFormat,valueReplyFormat)
+     visits.push(edge.label)
+     return resumeSteppedPauseFunction(plan,clone(edge.checkpoint),{format:valueReplyFormat,kind:'resolve',step:edge.step,type,value})
+   }
+   const first=startSteppedPauseFunction(plan,0)
+   let result=deliver(first,left)
+   if(result.kind==='pause')result=deliver(result,right)
+   assert.deepEqual(visits,labels)
+   assert.deepEqual(result,expected)
+  }
+  const first=startSteppedPauseFunction(plan,0)
+  for(const value of [-0,NaN,Infinity,1.1,'0'])
+   assert.throws(()=>resumeSteppedPauseFunction(plan,clone(first.checkpoint),
+     {format:valueReplyFormat,kind:'resolve',step:first.step,type:'number',value}),/Outside/)
+ }
+})
