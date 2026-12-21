@@ -1940,3 +1940,30 @@ test('first parameter initialization cannot read a later binding, even with its 
   forged.modules.find(({ url }) => url === entry).steps.find(op => op[1] === entry + ':pair')[2].pop()
   assert.throws(() => createLinkedModuleStepper(forged, options), /linked ordinary callee within depth 4/)
 })
+
+test('nullable scalar parameters preserve null, false and zero without invoking the Boolean default', () => {
+  const files = new URL('./lexical-callable-fixtures/nullable-default/', import.meta.url), entry = './entry.mjs'
+  const sources = Object.fromEntries(['entry', 'side'].map(name => ['./' + name + '.mjs',
+    readFileSync(new URL(name + '.mjs', files), 'utf8')]))
+  const paired = compileNamespaceSourceMapping(sources, entry), { envelope } = paired
+  assert.match(verifyNamespaceSourceMapping(sources, entry, paired).capability, /\+bounded-nullable-default\+bounded-parameter-default\+/)
+  const options = { exportRead: { module: entry, export: 'latest', type: 'number', cell: entry + ':latest' } }
+  const machine = createLinkedModuleStepper(envelope, options), records = []
+  for (let r; (r = machine.step());) records.push(r)
+  const result = machine.result(), trace = result.trace.map(([, value]) => value)
+  const native = JSON.parse(execFileSync('node', ['--max-old-space-size=32', fileURLToPath(new URL('native.mjs', files))],
+    { timeout: 2000, maxBuffer: 8192, env: { PATH: process.env.PATH } }))
+  assert.deepEqual({ trace, latest: result.output.value }, native)
+  assert.deepEqual(trace, [9, 2, 37, 2, 17, 2, 27, 2, 47, 1])
+  const calls = records.flatMap(r => r.signals.filter(s => s.kind === 'bounded-ordinary-call'))
+  assert.deepEqual(calls.map(c => c.events.find(([op]) => op === 'argument-tuple')[2]), [[7], [7, null], [7, false], [7, 0], [6]])
+  assert.deepEqual(calls.map(c => c.events.filter(([op]) => op === 'default-parameter').map(([, , , value]) => value)),
+    [[true], [], [], [], [true]])
+  const forged = structuredClone(envelope)
+  const tree = forged.modules.find(({ url }) => url === entry).steps.find(op => op[1] === entry + ':nil')[2][1]
+  tree[3][1] = entry + ':guard'
+  assert.throws(() => createLinkedModuleStepper(forged, options), /linked ordinary callee within depth 4/)
+  assert.throws(() => compileNamespaceSourceMapping({ ...sources,
+    [entry]: sources[entry].replace('b === null ? a + 10 : b === false ? a + 20 : b === true ? a + 30 : a + 40', 'a + b') }, entry),
+  /bounded tuple callable/)
+})
