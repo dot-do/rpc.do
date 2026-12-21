@@ -771,3 +771,49 @@ test('typed derived class emit preserves base and derived initialization around 
     assert.throws(() => lowerDerivedClass(outside), /Outside/)
   }, 'portable-class.mjs')
 })
+
+test('typed private fields retain distinct runtime brands after assertion erasure', async () => {
+  await withGenerator('1e9952762d53609ef82bbdac484c3f739cab9eb7', ({
+    lowerPrivateClass, runPrivateClass,
+  }) => {
+    const typed = (first, second) => `
+      import type { Count } from "./types.js";
+      export function run(): (Count | boolean)[] {
+        class A { #x: Count = ${first}; static read(o: A): Count { return o.#x; } }
+        class B { #x: Count = ${second}; static read(o: B): Count { return o.#x; } }
+        const a = new A(), b = new B();
+        const out: (Count | boolean)[] = [A.read(a), B.read(b)];
+        try { A.read(b as unknown as A); } catch (error: unknown) { out.push(error instanceof TypeError); }
+        return out;
+      }`
+    const emit = source => {
+      const { entry, javascript } = clone(emitTypeScriptModuleArtifact({
+        './state.ts': 'export {};', './types.ts': 'export type Count = number;', './entry.ts': source,
+      }).moduleArtifact)
+      assert.deepEqual(Object.keys(javascript), ['./entry.js'])
+      assert.match(javascript[entry], /A\.read\(b\);/)
+      assert.match(javascript[entry], /return o\.#x;/)
+      assert.doesNotMatch(javascript[entry], /import|Count|: unknown| as /)
+      return javascript[entry]
+    }
+    const reference = (first, second) => {
+      class A { #x = first; static read(o) { return o.#x } }
+      class B { #x = second; static read(o) { return o.#x } }
+      const a = new A(), b = new B()
+      const out = [A.read(a), B.read(b)]
+      try { A.read(b) } catch (error) { out.push(error instanceof TypeError) }
+      return out
+    }
+    for (const [first, second] of [[4, 4], [9, 7]]) {
+      const plan = clone(lowerPrivateClass(emit(typed(first, second))))
+      const actual = runPrivateClass(plan)
+      assert.deepEqual(actual.result, reference(first, second))
+      assert.deepEqual(actual.result, [first, second, true])
+      assert.deepEqual(actual.heap.map(({ id, brand, value }) => [id, brand, value]),
+        [[0, 0, first], [1, 1, second]])
+      assert.throws(() => runPrivateClass({ ...plan, brands: [0, 0] }), /Outside/)
+    }
+    assert.throws(() => emit(typed(4, 4).replace('b as unknown as A', 'b')),
+      error => error.phase === 'typecheck' && error.codes.includes(2345))
+  }, 'portable-class.mjs')
+})
