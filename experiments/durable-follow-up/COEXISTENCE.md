@@ -2169,3 +2169,13 @@ the unmatched value takes default. Native output and effect order
 agree. Earlier sync and async loop artifacts/maps remain exact in
 the same batch. Removing the required scoped break or submitting foreign
 authority is refused.
+
+### Effectful case tests with a middle default
+
+Pin `5810ae09b0a912ccdc812ad8e6d052c8d689f0dd`. The discriminant
+runs once. Early match skips the late test but still falls through
+its body; late match tests past default then enters only the matched
+body; no match searches both then starts at middle default. Native
+ground traces and receiver test/body audits agree. The simpler switch
+remains byte-identical and runs with prior loops in the same batch.
+Forged case callees, mixed case shapes and caller authority fail.
