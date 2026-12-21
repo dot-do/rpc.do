@@ -4,6 +4,7 @@ import { resolve } from 'node:path'
 import { pathToFileURL } from 'node:url'
 import { test } from 'node:test'
 import { RpcTarget, newHttpBatchRpcResponse } from 'capnweb'
+import { createRegisteredArtifacts } from './registered-artifacts.mjs'
 import { RPC } from '../../src/index.ts'
 import { http } from '../../src/transports.ts'
 import { createDispatch, createPauseDispatch, protocol, pauseProfile, pauseProtocol, cleanupPauseProfile, cleanupPauseProtocol, cellPauseProtocol, cellPauseProfile } from './coexistence.mjs'
@@ -4494,7 +4495,9 @@ test('owned JSON bytes and import metadata negotiate separate readers in one loc
   const alternate=lowerJson(compileCurrentJson({...js,'./data.json':'{"count":37}'},'./entry.mjs'))
   assert.equal(describeJson(linked).hostPolicy,linkedJsonPolicy)
   assert.equal(describeJson(linked).deferredImports,0)
+  let linkedRuns=0
   const runLinkedJson=(plan)=>{
+    linkedRuns++
     const machine=stepJson(plan)
     const first=machine.step()
     assert.equal(first.job.kind,'start')
@@ -4507,6 +4510,13 @@ test('owned JSON bytes and import metadata negotiate separate readers in one loc
   const prior=compile({'./entry.mjs':"import * as n from './src.mjs'; observe(n.count);",
     './src.mjs':'export const count = 2;'},'./entry.mjs',{namespaces:true})
   const policies=new Map([[json,runJson],[linkedJson,runLinkedJson],[meta,runMeta],[plain,run]])
+  const registrations=createRegisteredArtifacts([{owner:'json-fixture',profile:linkedJson,artifact:linked,run:runLinkedJson}])
+  assert.equal(js['./data.json'],js['./other.json'])
+  const retarget=copy(linked)
+  const second=retarget.host.imports.find((request)=>request[3]==='second')
+  assert.equal(second[0],'./data.json')
+  second[0]='./other.json'
+  assert.equal(describeJson(retarget).capability,linkedJson,'retarget is still a valid artifact for the unpinned reader')
   const published=[]
   let requests=0
   class Endpoint extends RpcTarget{
@@ -4515,6 +4525,12 @@ test('owned JSON bytes and import metadata negotiate separate readers in one loc
       assert(policies.has(reader)&&reader===program.format,'wrong bundle reader')
       const result=policies.get(reader)(program)
       published.push(reader)
+      return result
+    }
+    checkRegistered(owner,reader,program,...extras){
+      assert.equal(extras.length,0,'cannot alter receiver registration')
+      const result=registrations.run(owner,reader,program)
+      published.push('registered:'+reader)
       return result
     }
   }
@@ -4546,18 +4562,29 @@ test('owned JSON bytes and import metadata negotiate separate readers in one loc
     await assert.rejects(async()=>rpc.check(plain,data),/wrong bundle reader/)
     await assert.rejects(async()=>rpc.check(json,{...metadata,format:json}))
     assert.deepEqual(published,[])
+    assert.equal(linkedRuns,3,'three invalid unpinned attempts were dispatched before their interpreters refused')
+    const beforePinned=linkedRuns
+    await assert.rejects(async()=>rpc.checkRegistered('json-fixture',linkedJson,retarget),/artifact differs/)
+    await assert.rejects(async()=>rpc.checkRegistered('json-fixture',linkedJson,alternate),/artifact differs/)
+    await assert.rejects(async()=>rpc.checkRegistered('another-owner',linkedJson,linked),/unregistered artifact owner/)
+    await assert.rejects(async()=>rpc.checkRegistered('json-fixture',json,linked),/unregistered artifact owner or profile/)
+    assert.equal(linkedRuns,beforePinned)
+    assert.deepEqual(published,[])
     const before=requests
-    const [d,l,a,m,p]=await Promise.all([rpc.check(json,data),rpc.check(linkedJson,linked),rpc.check(linkedJson,alternate),
-      rpc.check(meta,metadata),rpc.check(plain,prior)])
+    const [d,l,a,m,p,registered,unregisteredRetarget]=await Promise.all([rpc.check(json,data),
+      rpc.check(linkedJson,linked),rpc.check(linkedJson,alternate),rpc.check(meta,metadata),rpc.check(plain,prior),
+      rpc.checkRegistered('json-fixture',linkedJson,linked),rpc.check(linkedJson,retarget)])
     assert.equal(requests-before,1)
     assert.deepEqual(d,{status:'ok',trace:[8,true,true,true,false,false].map((v)=>['./entry.mjs',v])})
     assert.deepEqual(l,d)
+    assert.deepEqual(registered,d)
+    assert.deepEqual(unregisteredRetarget,{status:'ok',trace:[8,false,true,true,false,false].map((v)=>['./entry.mjs',v])})
     assert.deepEqual(a,{status:'ok',trace:[37,true,true,true,false,false].map((v)=>['./entry.mjs',v])})
     assert.deepEqual({status:d.status,trace:d.trace.map(([,v])=>v)},native(jsonDir,'valid'))
     assert.deepEqual(m,{status:'ok',trace:[['./dep.mjs','bundle:/dep.mjs'],['./dep.mjs',true],['./entry.mjs','bundle:/entry.mjs'],
       ['./entry.mjs',true],['./entry.mjs','bundle:/entry.mjs']]})
     assert.deepEqual(m.trace.map(([,v])=>v),native(metaDir))
     assert.deepEqual(p,{status:'ok',trace:[['./entry.mjs',2]]})
-    assert.deepEqual(published.sort(),[json,linkedJson,linkedJson,meta,plain].sort())
+    assert.deepEqual(published.sort(),[json,linkedJson,linkedJson,linkedJson,meta,plain,'registered:'+linkedJson].sort())
   }finally{globalThis.fetch=saved}
 })

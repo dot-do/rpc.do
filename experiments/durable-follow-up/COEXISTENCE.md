@@ -689,3 +689,13 @@ reader. Its ordinary start/terminal step computes observations directly
 from owned JSON bytes: unchanged source code observes 37 instead of 8
 when only the fixture bytes change. Closed host policy, attribute shape,
 and scalar operands are all validated before any result reaches the ledger.
+
+Closed-profile admission is not artifact identity. In the unpinned JSON
+fixture route, retargeting a default alias to another equal-byte bundle
+member is well formed and changes its identity comparison from true to
+false. The receiver-registered route instead admits only the structurally
+exact stored artifact for its named owner/profile and runs a copy of that
+registration. The admissible retarget and independently compiled alternate
+both fail this comparison before entering the runner or publishing. This
+local route does not authenticate callers, prove compiler provenance, or
+sign artifacts.
