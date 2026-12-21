@@ -26577,3 +26577,101 @@ test('owned module two-site resume retains allocation across distinct intrinsic 
     assert.equal(status,latest.result.status);assert.deepEqual(ran,[...lanes.keys()])
   }finally{globalThis.fetch=saved}
 })
+
+test('owned array cursor retains its live array binding without a public handle over mixed wire',async()=>{
+  const reader=await load('owned-cursor56-wire/linked-module-envelope.mjs')
+  const {compileStaticGraph:compile}=await load('owned-cursor56-wire/static-esm-graph.mjs')
+  const {default:ts}=await import('typescript')
+  const oldReader=await load('owned-resume55-wire/linked-module-envelope.mjs')
+  const {compileStaticGraph:compileOld}=await load('owned-resume55-wire/static-esm-graph.mjs')
+  const entry='./entry.mjs',dir='owned-cursor56-wire/lexical-callable-fixtures/owned-record/array-cursor-resume'
+  const read=(path,names)=>Object.fromEntries(names.map(name=>[name,readFileSync(resolve(root,path,name),'utf8')]))
+  const port=name=>({exportRead:{module:entry,export:name,cell:entry+':'+name,type:'number'}})
+  const options={ownedRecords:'array-cursor-resume'}
+  const capture=(runtime,compiler,source,options,selected)=>{
+    const envelope=runtime.lowerLinkedModuleEnvelope(compiler(source,entry,options))
+    const machine=runtime.createLinkedModuleStepper(envelope,selected),prefix=[]
+    for(let step;(step=machine.step());)prefix.push(step)
+    return {plan:{descriptor:runtime.describeLinkedModuleCapability(envelope),envelope},result:machine.result(),selected,
+      witness:{format:runtime.linkedReplayWitnessFormat,envelope,prefix:copy(prefix)}}
+  }
+  const priorSource=read('owned-resume55-wire/lexical-callable-fixtures/owned-record/class-array-multi-resume/success/emitted',[entry])
+  const previous={ownedRecords:'class-array-owned-resume'}
+  const prior=capture(reader,compile,priorSource,previous,port('latest'))
+  assert.equal(JSON.stringify(prior),JSON.stringify(capture(oldReader,compileOld,priorSource,previous,port('latest'))))
+  assert.equal(ts.version,'5.9.3')
+  const tsOptions={strict:true,types:[],lib:['lib.es2022.d.ts'],libReplacement:false,target:ts.ScriptTarget.ES2022,
+    module:ts.ModuleKind.ESNext,moduleResolution:ts.ModuleResolutionKind.Bundler,verbatimModuleSyntax:true,erasableSyntaxOnly:true,
+    isolatedModules:true,sourceMap:true,inlineSources:true,noEmitOnError:true}
+  const {execFileSync}=await import('node:child_process')
+  const lanes=new Map()
+  for(const [mode,expected] of [['success',9],['zero',0],['failure',undefined]]){
+    const program=ts.createProgram([resolve(root,dir,mode,'typed/entry.mts')],tsOptions)
+    assert.deepEqual(ts.getPreEmitDiagnostics(program),[])
+    const source={}
+    assert.equal(program.emit(undefined,(file,data)=>{if(file.endsWith('.mjs'))source[entry]=data}).emitSkipped,false)
+    assert.deepEqual(source,read(dir+'/'+mode+'/emitted',[entry]))
+    const native=JSON.parse(execFileSync('node',['--max-old-space-size=32',resolve(root,dir,'native.mjs'),mode],
+      {timeout:2000,maxBuffer:8192,env:{PATH:process.env.PATH}}))
+    assert.deepEqual(native.trace,expected===undefined?[5,'pulse']:[5,'pulse',expected])
+    const lane=capture(reader,compile,source,options,port('latest')),prefix=lane.witness.prefix
+    assert.equal(lane.plan.descriptor.capability,'portable-linked-module-owned-array-continuation/1')
+    assert.equal(prefix.length,3)
+    const [start,resume,settle]=prefix,rows=entry+':rows',cursor=entry+':it'
+    assert.deepEqual(start.after.ownedCursors,[{cell:cursor,array:rows,index:1}])
+    assert.deepEqual(start.after.cells.find(cell=>cell.id===cursor).contents,{kind:'owned-array-cursor'})
+    assert.deepEqual(resume.after.ownedCursors,[{cell:cursor,array:rows,index:expected===undefined?1:2}])
+    const array=step=>step.after.cells.find(cell=>cell.id===rows).contents.fields
+    assert.equal(array(start).find(([key])=>key==='length')[1].value,1)
+    assert.equal(array(resume).find(([key])=>key==='length')[1].value,expected===undefined?1:2)
+    assert.deepEqual(settle.after.intrinsicDependency.queue,[])
+    const signals=prefix.flatMap(step=>step.signals)
+    assert.deepEqual(signals.filter(signal=>signal.kind==='owned-array-allocation').map(signal=>[signal.cell,signal.length]),[[rows,1]])
+    assert.deepEqual(signals.filter(signal=>signal.kind==='owned-cursor-next').map(signal=>[signal.cell,signal.array,signal.index,signal.value.value]),
+      (expected===undefined?[5]:[5,expected]).map((value,i)=>[cursor,rows,i,value]))
+    assert.deepEqual(lane.result.trace.map(([,v])=>v),native.trace.filter(v=>typeof v==='number'))
+    assert.equal(lane.result.output?.value,native.output)
+    assert.equal(lane.result.rejection,native.reason)
+    assert.equal(settle.after.cells.find(cell=>cell.id===lane.selected.exportRead.cell).contents.kind,expected===undefined?'uninitialized':'number')
+    lanes.set(mode,lane)
+  }
+  lanes.set('prior',prior)
+  const latest=lanes.get('success'),failed=lanes.get('failure')
+  const forged=copy(latest.plan),body=forged.envelope.modules[0].steps
+  body.splice(body.findIndex(step=>step[0]==='promise-await'),0,body.find(step=>step[0]==='owned-cursor-next').slice())
+  assert.throws(()=>reader.createLinkedModuleStepper(forged.envelope),/Invalid linked owned array continuation/)
+  const host={exportRead:{module:entry,export:'it',cell:entry+':it',type:'iterator'}}
+  const changed=copy(latest.witness);changed.prefix[0].after.ownedCursors[0].index=0
+  const retargeted=copy(latest.witness);retargeted.prefix[0].after.ownedCursors[0].array=entry+':latest'
+  const ran=[]
+  function bind(name,plan){
+    const lane=lanes.get(name);assert(lane)
+    assert.deepEqual(plan,lane.plan,'wrong registered composed artifact');return lane
+  }
+  class Endpoint extends RpcTarget{
+    run(name,plan,selected){
+      const lane=bind(name,plan);assert.deepEqual(selected,lane.selected,'wrong scalar composition port')
+      const value=reader.runLinkedModuleDispatch(plan,selected);ran.push(name);return value
+    }
+    inspect(name,plan,witness){
+      const lane=bind(name,plan),accepted=reader.replayLinkedModulePrefix(plan.envelope,witness,lane.selected)
+      assert.deepEqual(accepted.result,lane.result);return accepted.result.status
+    }
+  }
+  const saved=globalThis.fetch,endpoint=new Endpoint();let requests=0
+  globalThis.fetch=(url,init)=>{requests++;return newHttpBatchRpcResponse(new Request(url,init),endpoint)}
+  try{
+    const rpc=RPC(http('https://fixture.invalid/owned-live-cursor-mixed'))
+    const [results,status]=await Promise.all([
+      Promise.all([...lanes].map(([name,lane])=>rpc.run(name,lane.plan,lane.selected))),
+      rpc.inspect('success',latest.plan,latest.witness),
+      assert.rejects(async()=>rpc.inspect('success',latest.plan,failed.witness),/envelope mismatch/),
+      assert.rejects(async()=>rpc.inspect('success',latest.plan,changed),/mismatch/i),
+      assert.rejects(async()=>rpc.inspect('success',latest.plan,retargeted),/mismatch/i),
+      assert.rejects(async()=>rpc.run('success',forged,latest.selected),/wrong registered composed artifact/),
+      assert.rejects(async()=>rpc.run('success',latest.plan,host),/wrong scalar composition port/),
+    ])
+    assert.equal(requests,1);assert.deepEqual(copy(results),[...lanes.values()].map(lane=>lane.result))
+    assert.equal(status,latest.result.status);assert.deepEqual(ran,[...lanes.keys()])
+  }finally{globalThis.fetch=saved}
+})
