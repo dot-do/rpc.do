@@ -10102,3 +10102,94 @@ test('owned cleanup preserves or overrides a pending source return over wire',as
     }
   }finally{globalThis.fetch=saved}
 })
+
+test('registered Map returns SameValueZero tags and ordered keys without a live iterator',async()=>{
+  const {lowerMap:lower,runMap:run}=await load('map-wire/portable-map.mjs')
+  const {emitTypeScriptModuleArtifact}=await load('map-wire/portable-ts.mjs')
+  const numeric=await load('numeric-wire/portable-numeric.mjs')
+    const typed = `
+      import type { Key } from "./types.js";
+      export function run(): unknown[] {
+        const m = new Map<Key, string>();
+        m.set(NaN, "first");
+        m.set(-0, "zero");
+        m.set("0", "string");
+        m.set(7, "tail");
+        m.set(0, "updated");
+        m.set(NaN, "second");
+        m.delete("0");
+        m.set("0", "reinserted");
+        return [m.size, m.get(-0), m.get(NaN), m.has("0"), m.get("missing"), Array.from(m.keys())];
+      }`
+    const emit = source => {
+      const { entry, javascript } = copy(emitTypeScriptModuleArtifact({
+        './state.ts': 'export {};', './types.ts': 'export type Key = number | string;',
+        './entry.ts': source,
+      }).moduleArtifact)
+      assert.deepEqual(Object.keys(javascript), ['./entry.js'])
+      assert.match(javascript[entry], /new Map\(/)
+      assert.doesNotMatch(javascript[entry], /import|Map</)
+      return javascript[entry]
+    }
+
+  const main=lower(emit(typed))
+  const retained=lower(emit(typed.replace('m.delete("0");','')))
+  assert.equal(main.format,retained.format)
+  assert.deepEqual(run(retained)[5],[{kind:'nan'},0,'0',7])
+  const forged=structuredClone(main)
+  forged.writes[0][1]=['number','invalid']
+  assert.throws(()=>run(forged),/Outside/)
+  assert.throws(()=>lower(emit(typed.replace('m.set(NaN, "first")','m.set({}, "first")').replace('new Map<Key, string>()','new Map<object | Key, string>()'))),/Outside/)
+  assert.throws(()=>lower(emit(typed.replace('new Map<Key, string>()','new Map<Key, string>([["initial", "ignored"]])'))),/Outside/)
+  const priorCases=[['zero','-0'],['nan','0/0'],['big','9007199254740993n+4n']].map(([owner,expr])=>({
+    owner,artifact:numeric.lowerNumeric('export function run(){return '+expr+';}'),
+  }))
+  const observed=[]
+  const registry=createRegisteredArtifacts([
+    {owner:'map',artifact:main,profile:main.format,run(a){const result=run(a);observed.push('map');return result}},
+    {owner:'retained',artifact:retained,profile:retained.format,run(a){const result=run(a);observed.push('retained');return result}},
+    ...priorCases.map(({owner,artifact})=>({owner,artifact,profile:artifact.format,run:numeric.runNumeric})),
+  ])
+  const native=remove=>{
+    const map=new Map()
+    for(const [key,value] of [[NaN,'first'],[-0,'zero'],['0','string'],[7,'tail'],[0,'updated'],[NaN,'second']])map.set(key,value)
+    if(remove)map.delete('0')
+    map.set('0','reinserted')
+    const keys=Array.from(map.keys())
+    if(!Object.is(keys[1],0))throw Error('Native stored key should be positive zero')
+    const tag=value=>Number.isNaN(value)?{kind:'nan'}:value===undefined?{kind:'undefined'}:value
+    return [map.size,map.get(-0),map.get(NaN),map.has('0'),tag(map.get('missing')),keys.map(tag)]
+  }
+  let requests=0
+  class Endpoint extends RpcTarget{
+    read(owner,reader,artifact,...extra){
+      assert.equal(extra.length,0,'no caller Map or iterator authority')
+      return registry.run(owner,reader,artifact)
+    }
+  }
+  const saved=globalThis.fetch,endpoint=new Endpoint()
+  globalThis.fetch=(url,init)=>{requests++;return newHttpBatchRpcResponse(new Request(url,init),endpoint)}
+  try{
+    const rpc=RPC(http('https://fixture.invalid/owned-map-same-value-zero'))
+    await assert.rejects(async()=>rpc.read('map',main.format,retained),/artifact differs/)
+    await assert.rejects(async()=>rpc.read('map',main.format,forged),/artifact differs/)
+    await assert.rejects(async()=>rpc.read('map',priorCases[0].artifact.format,main),/unregistered artifact owner or profile/)
+    await assert.rejects(async()=>rpc.read('map',main.format,main,{iterator:'caller'}),/no caller Map or iterator authority/)
+    assert.deepEqual(observed,[])
+    const before=requests
+    const all=await Promise.all([rpc.read('map',main.format,main),rpc.read('retained',retained.format,retained),
+      ...priorCases.map(({owner,artifact})=>rpc.read(owner,artifact.format,artifact))])
+    assert.equal(requests-before,1)
+    assert.deepEqual(copy(all.slice(2)),[['number','-0'],['number','NaN'],['bigint','9007199254740997']].map(([type,value])=>({
+      kind:'normal',value:{type,value},
+    })))
+    const {execFileSync}=await import('node:child_process')
+    const expected=JSON.parse(execFileSync('node',['--max-old-space-size=32','--input-type=module','-e',
+      'console.log(JSON.stringify([true,false].map('+native.toString()+')))'],
+      {timeout:2000,maxBuffer:8192,encoding:'utf8',env:{PATH:process.env.PATH}}))
+    assert.deepEqual(copy(all.slice(0,2)),expected)
+    assert.deepEqual(copy(all[0]),[4,'updated','second',true,{kind:'undefined'},[{kind:'nan'},0,7,'0']])
+    assert.equal(Object.is(all[0][5][1],0),true)
+    assert.deepEqual(observed,['map','retained'])
+  }finally{globalThis.fetch=saved}
+})

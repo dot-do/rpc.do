@@ -1329,3 +1329,16 @@ wins over both pending return and body rejection. All six native Node
 traces match, no captured parameter changes, and a caller cannot
 rewrite a pending completion or use another lane's cleanup permit.
 Prior `fd424425` body/finally still runs in the opening batch.
+
+### Map SameValueZero and insertion order
+
+Exact `a20d554` and `3b95768` exercise unchanged typed Map input
+through local Cap’n Web. NaN and signed-zero updates preserve their
+key positions; zero is canonicalized positive, and text "0" stays a
+distinct key. Delete/reinsert changes position compared with updating
+in place. Node matches the ordered key snapshots, tagged missing and
+NaN values, and scalar observations. Neither live Maps nor iterators
+are published. Unsupported iterable and object-key source refuse
+before execution; receiver registration rejects altered artifacts,
+invalid tags and state injection. The prior exact BigInt/NaN/−0
+numeric codec still runs in the same batch.

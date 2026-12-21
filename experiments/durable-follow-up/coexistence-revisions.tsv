@@ -1345,3 +1345,6 @@ rpc	5db81769b0318fc112ba9e935beb5ea002345115	experiments/durable-follow-up/lexic
 rpc	5db81769b0318fc112ba9e935beb5ea002345115	experiments/durable-follow-up/lexical-callable-fixtures/finally-return/entry-override.mjs	closure-return-wire/lexical-callable-fixtures/finally-return/entry-override.mjs
 rpc	5db81769b0318fc112ba9e935beb5ea002345115	experiments/durable-follow-up/lexical-callable-fixtures/finally-return/barrel-override.mjs	closure-return-wire/lexical-callable-fixtures/finally-return/barrel-override.mjs
 rpc	5db81769b0318fc112ba9e935beb5ea002345115	experiments/durable-follow-up/lexical-callable-fixtures/finally-return/producer-override.mjs	closure-return-wire/lexical-callable-fixtures/finally-return/producer-override.mjs
+rpc	a20d5544062690cb88540cf7e9aa11a0c9c14b4b	experiments/durable-follow-up/portable-map.mjs	map-wire/portable-map.mjs
+rpc	3b95768f940105c7b228009b69a287701315f7e0	experiments/durable-follow-up/portable-ts.mjs	map-wire/portable-ts.mjs
+rpc	3b95768f940105c7b228009b69a287701315f7e0	experiments/durable-follow-up/portable-esm.mjs	map-wire/portable-esm.mjs
