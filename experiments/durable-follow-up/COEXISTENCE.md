@@ -494,3 +494,9 @@ the independently pinned Values reducer across all four modes. Inspection
 replays ordered fixture journals without changing them or granting authority;
 its completion matches native controls. Values and Module retain distinct
 admission and late-delivery policies.
+
+A separately negotiated bounded-count Module profile and updated Values
+reader were exercised with three inputs delivered [2, 0, 1]. Both preserve
+operand ordering and match native all/any outcomes. Invalid count, mode,
+index and stale replies do not publish. Older pair readers still run; the
+optional terminal race audit test remains explicitly pair-only.

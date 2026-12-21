@@ -2871,7 +2871,7 @@ test('Promise.all wire profiles own input jobs and preserve first rejection', as
 test('pending race preserves arrival ownership across distinct Module and Function lifetimes',async()=>{
   const {execFileSync}=await import('node:child_process')
   const {compileStaticGraph:compile}=await load('two-chord/static-esm-graph.mjs')
-  const {linkedPendingRaceFormat:cap,linkedPendingAnyFormat:anyCap,linkedPendingAllFormat:allCap,linkedPendingAllSettledFormat:settledCap,
+  const {linkedPendingRaceFormat:cap,linkedPendingAnyFormat:anyCap,linkedPendingAllFormat:allCap,linkedPendingAllSettledFormat:settledCap,linkedPendingBoundedFormat:boundedCap,
     replayLinkedModulePrefix:replay,linkedReplayWitnessFormat,describeLinkedModuleCapability:describe,lowerLinkedModuleEnvelope:lower,
     createLinkedModuleStepper:stepper}=await load('two-chord/linked-module-envelope.mjs')
   const {reducePendingAggregate: moduleReduce}=await load('two-chord/settled-aggregate.mjs')
@@ -2882,8 +2882,8 @@ test('pending race preserves arrival ownership across distinct Module and Functi
   const modulePlan=(mode)=>lower(compile(Object.fromEntries(
     ['c','watch','sibling','m0','m1','m2','m3'].map((m)=>['./'+m+'.js',
       readFileSync(resolve(root,'two-chord/ring-esm-fixtures/pending-'+mode,m+'.js'),'utf8')])),
-    './c.js',{asyncDag:'fixture-pending-'+mode+'-scc',namespaces:true}))
-  const mp=modulePlan('race'), anyMp=modulePlan('any'), allMp=modulePlan('all'), settledMp=modulePlan('all-settled')
+    './c.js',{asyncDag:mode.startsWith('three-')?'fixture-pending-bounded-scc':'fixture-pending-'+mode+'-scc',namespaces:true}))
+  const mp=modulePlan('race'), anyMp=modulePlan('any'), allMp=modulePlan('all'), settledMp=modulePlan('all-settled'), threeMp=['all','any'].map((m)=>modulePlan('three-'+m))
   const fp=lowerPause("export async function run(cell){try{return await Promise.race([pause('a'),pause('b')]);}finally{observe(await pause('cleanup'));}}",
     {functionPort:true,settledAwait:true})
   const anyFp=lowerPause("export async function run(cell){try{return await Promise.any([pause('a'),pause('b')]);}finally{observe(await pause('cleanup'));}}",
@@ -2892,6 +2892,10 @@ test('pending race preserves arrival ownership across distinct Module and Functi
   const settledSource=(index,field)=>"export async function run(cell){return (await Promise.allSettled([pause('a'),pause('b')]))["+index+"]."+field+";}"
   const settledFps=[0,1].map((i)=>lowerPause(settledSource(i,'status'),{functionPort:true,settledAwait:true}))
   assert.throws(()=>lowerPause(settledSource(0,'reason'),{functionPort:true,settledAwait:true}),/Outside/)
+  const threeFp=['all','any'].map((mode)=>{
+    const chain="await Promise."+mode+"([pause('a'),pause('b'),pause('c')])"
+    return lowerPause("export async function run(cell){return "+(mode==='all'?'('+chain+')[2]':chain)+";}",{functionPort:true,settledAwait:true})
+  })
   const published=[]
   let drain, ownerTerminal
   const owner='fixture-audit-invocation'
@@ -2905,16 +2909,17 @@ test('pending race preserves arrival ownership across distinct Module and Functi
   }
   const spec=(inputIndex,fulfilled=true)=>({owner:'./m1.js',occurrence:1,inputIndex,fulfilled,value:inputIndex?7:42})
   class Endpoint extends RpcTarget{
-    capabilities(){return [cap,anyCap,allCap,settledCap,'fixture-function-pending-race/1','fixture-function-pending-any/1','fixture-function-pending-all/1','fixture-function-pending-all-settled/1','fixture-terminal-race-audit/1']}
+    capabilities(){return [cap,anyCap,allCap,settledCap,boundedCap,'fixture-function-pending-race/1','fixture-function-pending-any/1','fixture-function-pending-all/1','fixture-function-pending-all-settled/1','fixture-terminal-race-audit/1']}
     prefix(mode, journal) {
       const original=copy(journal)
       const m=moduleReduce(mode,journal)
-      assert.deepEqual(functionReduce(mode,journal,{functionReplies:true}),m)
+      assert.deepEqual(functionReduce(mode,journal,2,{functionReplies:true}),m)
       assert.deepEqual(journal,original)
       return m
     }
     module(plan,pendingReplies,version=cap,swap=false){
-      assert.equal(describe(plan).capability,version)
+      const described=describe(plan)
+      assert.equal(described.capability,version)
       const options={pendingReplies}
       const m=stepper(plan,options),jobs=[]
       for(let job=m.step();job;job=m.step())jobs.push(job)
@@ -2923,7 +2928,8 @@ test('pending race preserves arrival ownership across distinct Module and Functi
         changed[1].job.inputIndex=0
         return replay(plan,{format:linkedReplayWitnessFormat,envelope:plan,prefix:changed},options)
       }
-      const mode=new Map([[cap,'race'],[anyCap,'any'],[allCap,'all'],[settledCap,'allSettled']]).get(version)
+      const mode=new Map([[cap,'race'],[anyCap,'any'],[allCap,'all'],[settledCap,'allSettled']]).get(version)??described.pendingPlan?.mode
+      const count=described.pendingPlan?.count??2
       assert(mode)
       const reactionJobs=jobs.filter(({job})=>job.kind==='pending-input-reaction')
       const journal=[]
@@ -2931,12 +2937,31 @@ test('pending race preserves arrival ownership across distinct Module and Functi
         const {inputIndex,fulfilled,value}=pendingReplies[i]
         journal.push([inputIndex,fulfilled,value])
         const actual=after.records.find(({id})=>id==='./m1.js').pendingRace.aggregate
-        assert.deepEqual(actual,moduleReduce(mode,journal).state)
-        assert.deepEqual(actual,functionReduce(mode,journal,{functionReplies:true}).state)
+        assert.deepEqual(actual,moduleReduce(mode,journal,count).state)
+        assert.deepEqual(actual,functionReduce(mode,journal,count,{functionReplies:true}).state)
       }
       const result=m.result()
       published.push(result)
       return {jobs,result}
+    }
+    three(plan,mode,invalid) {
+      let edge=start(plan,0)
+      const requests=edge.requests
+      const remaining=[]
+      for(const index of [2,0,1]){
+        const reply={step:requests[index].step,kind:mode==='all'?'resolve':'reject',value:mode==='all'?[42,7,13][index]:'slot-'+index}
+        edge=resume(plan,copy(edge.checkpoint),reply)
+        remaining.push(edge.requests?.map(({label})=>label)??[])
+        if(index===2&&invalid==='stale')return resume(plan,copy(edge.checkpoint),reply)
+        if(index===2&&invalid==='count'){
+          const altered=copy(plan)
+          altered.instructions.find(([op])=>op.endsWith('Requests'))[1].push('extra')
+          return resume(altered,copy(edge.checkpoint),{...reply,step:requests[0].step})
+        }
+        if(index===2&&invalid==='index') return resume(plan,copy(edge.checkpoint),{...reply,step:requests[2].step+1})
+      }
+      published.push(edge)
+      return {edge,remaining}
     }
     settled(plan,both,invalid) {
       const first=start(plan,0)
@@ -3022,7 +3047,7 @@ test('pending race preserves arrival ownership across distinct Module and Functi
   globalThis.fetch=(url,init)=>newHttpBatchRpcResponse(new Request(url,init),endpoint)
   try{
     const rpc=RPC(http('https://fixture.invalid/pending-race'))
-    assert.deepEqual(await rpc.capabilities(),[cap,anyCap,allCap,settledCap,'fixture-function-pending-race/1','fixture-function-pending-any/1','fixture-function-pending-all/1','fixture-function-pending-all-settled/1','fixture-terminal-race-audit/1'])
+    assert.deepEqual(await rpc.capabilities(),[cap,anyCap,allCap,settledCap,boundedCap,'fixture-function-pending-race/1','fixture-function-pending-any/1','fixture-function-pending-all/1','fixture-function-pending-all-settled/1','fixture-terminal-race-audit/1'])
     for(const wrong of [{occurrence:2},{owner:'./watch.js'},{inputIndex:1}])
       await assert.rejects(async()=>rpc.module(mp,[spec(1),{...spec(0),...wrong}]),/Invalid pending input reply sequence/)
     for(const invalid of ['owner','internal','loser'])
@@ -3173,5 +3198,32 @@ test('pending race preserves arrival ownership across distinct Module and Functi
     }
     await assert.rejects(async()=>rpc.prefix('race',[[1,true,7],[1,false,42]]),/Invalid/)
     assert.equal(published.length,20)
+    const replies3=(ok)=>[2,0,1].map((inputIndex)=>({...spec(inputIndex,ok),value:[42,7,13][inputIndex]}))
+    for(const bad of ['stale','count','index'])await assert.rejects(async()=>rpc.three(threeFp[0],'all',bad),/Outside/)
+    await assert.rejects(async()=>rpc.module(threeMp[0],replies3(true).slice(0,2),boundedCap),/Invalid pending input reply sequence/)
+    await assert.rejects(async()=>rpc.module({...threeMp[0],format:anyCap},replies3(true),anyCap),/Invalid linked bounded pending aggregate await/)
+    assert.equal(published.length,20)
+    const triples=await Promise.all([rpc.module(threeMp[0],replies3(true),boundedCap),rpc.module(threeMp[1],replies3(false),boundedCap),
+      rpc.three(threeFp[0],'all',null),rpc.three(threeFp[1],'any',null)])
+    for(const [i,{jobs,result}] of triples.slice(0,2).entries()){
+      const native=JSON.parse(execFileSync('node',['--max-old-space-size=32',
+        resolve(root,'two-chord/ring-esm-fixtures/native-pending-three.mjs'),i===0?'all':'any'],
+        {timeout:2000,maxBuffer:8192,env:{PATH:process.env.PATH}}))
+      const {trace,...completion}=result, observed=trace.map(([,v])=>v)
+      const prefixes=[0,2,4,6].map(n=>jobs[n].after.records.find(({id})=>id==='./m1.js').pendingRace.aggregate.arrived)
+      assert.deepEqual(prefixes,[[],[2],[2,0],[2,0,1]])
+      assert.deepEqual({...completion,observed,before:[0,2,4].map(n=>observed.slice(0,jobs[n].after.observationCount)),
+        ...(i===0?{payload:jobs[7].job.payload}:{})},native)
+    }
+    for(const [i,{edge,remaining}] of triples.slice(2).entries()){
+      const send=[]
+      const promises=[0,1,2].map((n)=>new Promise((r,j)=>{send[n]=i===0?()=>r([42,7,13][n]):()=>j('slot-'+n)}))
+      const native=Promise[i===0?'all':'any'](promises).then(v=>({kind:'return',value:v[2]}),
+        error=>({kind:'throw',value:null,error:error.name,errors:error.errors}))
+      for(const index of [2,0,1]){send[index]();await Promise.resolve()}
+      assert.deepEqual(remaining,[['a','b'],['b'],[]])
+      assert.deepEqual(edge,{result:await native,observations:[]})
+    }
+    assert.equal(published.length,24)
   }finally{globalThis.fetch=saved}
 })
