@@ -75,3 +75,32 @@ export function describeSharedDeferredIntrinsicDag(entry, requests, modules) {
     subtree.some(m=>m.steps.some(op=>op[0]==='promise-chain-await'&&op[3].length>2)))return null
   return {targets,members:subtree.map(m=>m.url),...readiness}
 }
+
+// The eager consumer and the deferred target are independent roots of one
+// intrinsic graph. Their common direct dependency and entire lineage are
+// shared; the rest of the eager graph cannot request that lineage directly.
+export function describeEagerDeferredIntrinsicDag(entry,requests,modules){
+  if(requests.size!==2||!requests.has(entry)||new Set(requests.values()).size!==1)return null
+  const target=requests.get(entry), requester=[...requests.keys()].find(id=>id!==entry)
+  const byId=new Map(modules.map(m=>[m.url,m]))
+  const outer=byId.get(entry), sought=byId.get(target)
+  if(outer?.requests.length!==2||outer.requests[0]!==requester||
+      byId.get(requester)?.requests.length!==0||sought?.requests.length!==1)return null
+  const eagerRoot=outer.requests[1], eager=byId.get(eagerRoot)
+  if(new Set([entry,requester,target,eagerRoot]).size!==4||eager?.requests.length!==1||
+      eager.requests[0]!==sought.requests[0])return null
+  const seen=new Set(),todo=[eagerRoot,target]
+  while(todo.length){
+    const id=todo.pop(), m=byId.get(id)
+    if(seen.has(id))continue
+    if(!m||id===requester||id===entry)return null
+    seen.add(id);todo.push(...m.requests)
+  }
+  const component=modules.filter(m=>seen.has(m.url))
+  const virtual='@eager-deferred-roots'
+  const readiness=describeIntrinsicDependencyGraph(virtual,[{url:virtual,requests:[eagerRoot,target],steps:[]},...component])
+  if(!readiness||readiness.initiallyReady.length!==1||
+      readiness.owners.some(id=>id===eagerRoot||id===target)||
+      component.some(m=>m.steps.some(op=>op[0]==='promise-chain-await'&&op[3].length>2)))return null
+  return {target,eagerRoot,members:component.map(m=>m.url),...readiness}
+}

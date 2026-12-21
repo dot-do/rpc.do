@@ -1442,3 +1442,19 @@ its own later export and shares one cached ReferenceError identity across
 concurrent/late importers, while successful importers share the published
 namespace. Public replay retains its existing bounded prefix/next-step
 contract, and no host fixture reply or module resolver is introduced.
+
+`dynamic: 'eager-deferred-intrinsic'` admits an importer that requests a
+closed bundle target and an eager sibling that statically requests the
+target's same dependency. Initial source-order traversal starts the eager
+root's intrinsic evaluation; the separately queued import attaches the
+deferred root to that **active** evaluation before its first reaction
+drains. Both roots use one owner table, scalar store and internal FIFO,
+but retain separate body/export scopes. The eager consumer releases
+first, and a later import exposes the deferred target's already-cached
+namespace. Shared rejection keeps the leaf origin and exact reason for
+both paths, without either body publishing exports. The native control
+compares observable order, result, and both failure values; it does not
+inspect Node's nonstandard module-loading microtasks. The checked
+reference history separately establishes active parent attachment.
+Admission intentionally limits this to one joined eager/deferred root
+pair with two serial intrinsic owners; no general graph or loader policy.
