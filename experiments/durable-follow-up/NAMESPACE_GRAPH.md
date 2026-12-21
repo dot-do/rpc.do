@@ -1198,3 +1198,26 @@ A bounded syntax check and the 16-element array cap bound execution.
 No nested loops, user-defined iterator, observable IteratorClose,
 async iteration, arbitrary body execution or host authority enters via
 this profile. See [ForIn/OfBodyEvaluation](https://tc39.es/ecma262/2026/multipage/ecmascript-language-statements-and-declarations.html#sec-runtime-semantics-forin-div-ofbodyevaluation-lhs-stmt-iteratorrecord-iterationkind-lhskind-labelset).
+
+The opt-in `ownedRecords:'owned-iterator'` profile (`/26`) permits a
+closed private object with a real source `[Symbol.iterator]()` method.
+Each call opens a fresh record with one bounded lexical counter and
+captures the admitted `next` method. The returned iterator object is
+represented by checked data-only `next` and `return` method bodies:
+bounded integer locals, assignment, observation, conditional, yield/done,
+object completion and numeric throw. Records, receiver and the closing
+method never escape as public handles or per-run credentials.
+
+The existing `for...of` executes over that record and the ordinary
+Completion tags. A body break or modeled abrupt completion consults
+`return` once; neither natural exhaustion nor failure of `next`
+consults it. Close can replace break with its own throw, but cannot
+replace a pending throw; the close effect still occurs. This matches
+ECMA-262's [IteratorClose](https://tc39.es/ecma262/2026/multipage/abstract-operations.html#sec-iteratorclose)
+precedence and the Values close relation at `e1cdff1`. Native controls
+also distinguish body strict Set TypeError, source-authored numeric
+throw, and next failure. The same compiler artifact reaches private
+portable replay and in-process Cap’n Web. No custom mutation of method
+properties, user getters/proxies, arbitrary IteratorResult objects or
+coercions, general factory functions, iterator suspension, or policy
+abort-to-language-error conversion is admitted.

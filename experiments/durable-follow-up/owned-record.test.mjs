@@ -1482,3 +1482,55 @@ test('owned for-of drives the live Array cursor through guarded Set and ordinary
     assert.deepEqual(await RPC(http('https://fixture.invalid/owned-record')).run({ descriptor, envelope }, port), actual)
   } finally { globalThis.fetch = saved }
 })
+
+test('bounded owned IteratorRecord shares for-of and preserves IteratorClose completion precedence', async () => {
+  const base = new URL('./lexical-callable-fixtures/owned-record/', import.meta.url), entry = './entry.mjs'
+  const port = { exportRead: { module: entry, export: 'latest', type: 'number', cell: entry + ':latest' } }
+  const compile = source => lowerLinkedModuleEnvelope(compileStaticGraph({ [entry]: source }, entry, { ownedRecords: 'owned-iterator' }))
+  class Endpoint extends RpcTarget { run(request, options) { return runLinkedModuleDispatch(request, options) } }
+  const saved = globalThis.fetch
+  globalThis.fetch = (url, init) => {
+    assert.equal(String(url), 'https://fixture.invalid/owned-record')
+    return newHttpBatchRpcResponse(new Request(url, init), new Endpoint())
+  }
+  try {
+    for (const [id,path,expected,methods] of [
+      ['normal','normal',{trace:[0,1,20,0,1,2,2],latest:13}, ['open','next','return','open','next','next','next']],
+      ['pending','pending-throw',{trace:[0,1,20],reason:42}, ['open','next','return']],
+      ['break','break-throw',{trace:[0,1,20],reason:77}, ['open','next','return']],
+      ['set','set-throw',{trace:[0,1,20],reason:'TypeError'}, ['open','next','return']],
+      ['next','next-throw',{trace:[0,1,1],reason:31}, ['open','next','next']],
+    ]) {
+      const source = readFileSync(new URL('iterator-close/'+path+'.mjs', base), 'utf8')
+      const envelope = compile(source), descriptor = describeLinkedModuleCapability(envelope), records = []
+      assert.equal(descriptor.capability, 'portable-linked-module-owned-record/26')
+      const stepper = createLinkedModuleStepper(envelope, port)
+      for (let step; (step = stepper.step());) records.push(step)
+      const actual = stepper.result(), signals = records.flatMap(r=>r.signals)
+      const native = JSON.parse(execFileSync('node', ['--max-old-space-size=32',
+        fileURLToPath(new URL('native/iterator-close.mjs', base)), id],
+        { timeout: 2000, maxBuffer: 8192, env: { PATH: process.env.PATH } }))
+      assert.deepEqual(native, expected)
+      assert.deepEqual(signals.filter(s=>s.kind==='owned-iterator-call').map(s=>s.method), methods)
+      const completion = signals.find(s=>s.kind==='uncaught-synchronous-throw')?.completion
+      if (id==='pending') assert.equal(completion.origin.kind,'owned-for-of')
+      if (id==='set') assert.equal(completion.origin.kind,'owned-array-set')
+      if (id==='break' || id==='next') assert.equal(completion.origin.phase,id==='break'?'return':'next')
+      assert.deepEqual({trace:actual.trace.map(([,v])=>v),...(completion?{reason:completion.value ?? completion.reason}:{latest:actual.output.value})}, native)
+      assert.equal(Boolean(actual.output),!completion)
+      assert.deepEqual(replayLinkedModulePrefix(envelope, { format: linkedReplayWitnessFormat, envelope,
+        prefix: JSON.parse(JSON.stringify(records)) }, port).result, actual)
+      assert.deepEqual(await RPC(http('https://fixture.invalid/owned-record')).run({ descriptor, envelope }, port), actual)
+      const forged = structuredClone(envelope)
+      forged.modules[0].steps.find(s=>s[0]==='owned-iterator-def')[2][1].push(['set-counter',['number',2]])
+      assert.throws(() => createLinkedModuleStepper(forged, port), /Invalid linked owned IteratorRecord declaration/)
+      if (id==='normal') {
+        assert.throws(()=>compile(source.replace('const iterable','export const iterable')), /factory must remain private const/)
+        assert.throws(()=>compile(source+'\nobserve(iterable.next);'), /Invalid owned scalar projection/)
+        const wrong=structuredClone(envelope)
+        wrong.format='portable-linked-module-owned-record/25'
+        assert.throws(()=>createLinkedModuleStepper(wrong,port), /Invalid linked owned IteratorRecord declaration/)
+      }
+    }
+  } finally { globalThis.fetch = saved }
+})
