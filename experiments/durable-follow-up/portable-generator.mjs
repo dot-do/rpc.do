@@ -1,4 +1,5 @@
 import ts from 'typescript'
+import { groundUndefined, isGroundUndefined } from './ground-scalar-tag.mjs'
 import { isDeepStrictEqual, types } from 'node:util'
 import { applyEagerOperator } from './portable-operators.mjs'
 
@@ -11,10 +12,9 @@ const stateFormatV2='portable-generator-state/2'
 const stateFormatFor=plan=>plan.format===generatorPlanFormatV2?stateFormatV2:stateFormat
 const need=(ok)=>{if(!ok)throw Error('Outside the portable generator profile')}
 const scalar=(v)=>v===null||typeof v==='boolean'||Number.isSafeInteger(v)&&Math.abs(v)<=1_000_000&&!Object.is(v,-0)
-export const generatorUndefined=Object.freeze({kind:'undefined'})
+export const generatorUndefined=groundUndefined
 const noValue=generatorUndefined
-export const isGeneratorUndefined = v => v && typeof v==='object' && !types.isProxy(v) &&
-  Reflect.ownKeys(v).length===1 && Object.getOwnPropertyDescriptor(v,'kind')?.value==='undefined'
+export const isGeneratorUndefined = v => v && isGroundUndefined(v,{plain:false,enumerable:false})
 const exact=(v,keys)=>v && typeof v==='object' && Object.keys(v).sort().join()===keys
 const ident=(node,name)=>node && ts.isIdentifier(node) && node.text===name
 

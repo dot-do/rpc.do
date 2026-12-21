@@ -6,7 +6,7 @@ import { lowerOwnedIterator } from './owned-iterator-lowering.mjs'
 import { ownedRecordName } from './owned-record.mjs'
 import { resumableIteratorGraphFormat } from './owned-resumable-custom-iterator.mjs'
 import ts from 'typescript'
-import { loopMixedCatchGraphFormat, loopOwnedErrorGraphFormat, loopAwaitCatchFinallyGraphFormat, loopCatchFinallyGraphFormat, loopDoubleAwaitFinallyGraphFormat, loopNestedFinallyGraphFormat, loopAwaitFinallyGraphFormat, loopFinallyGraphFormat, loopGraphFormat } from './owned-resumable-for-of.mjs'
+import { loopExactCatchGraphFormat, loopMixedCatchGraphFormat, loopOwnedErrorGraphFormat, loopAwaitCatchFinallyGraphFormat, loopCatchFinallyGraphFormat, loopDoubleAwaitFinallyGraphFormat, loopNestedFinallyGraphFormat, loopAwaitFinallyGraphFormat, loopFinallyGraphFormat, loopGraphFormat } from './owned-resumable-for-of.mjs'
 const check=ok=>{if(!ok)throw Error('Invalid bounded owned async for-of')}
 const ident=(n,text)=>n&&ts.isIdentifier(n)&&(text===undefined||n.text===text)
 const name=n=>{check(ident(n));return n.text}
@@ -14,7 +14,7 @@ const number=n=>{check(n&&ts.isNumericLiteral(n)&&Number.isSafeInteger(Number(n.
 const ungroup=n=>ts.isParenthesizedExpression(n)?ungroup(n.expression):n
 const observe=e=>ts.isCallExpression(e)&&!e.questionDotToken&&!e.typeArguments&&ident(e.expression,'observe')&&e.arguments.length===1
 
-export function compileOwnedResumableForOf(sources,entry,boundIntrinsic,custom=false,ownedErrors=false,mixed=false){
+export function compileOwnedResumableForOf(sources,entry,boundIntrinsic,custom=false,ownedErrors=false,mixed=false,exact=false){
   const fromSync=custom==='async-from-sync'
   const asyncIterator=fromSync||custom==='async'
   const source=sources[entry]
@@ -68,10 +68,12 @@ export function compileOwnedResumableForOf(sources,entry,boundIntrinsic,custom=f
     }else if(ts.isForOfStatement(stmt)){
       check(!!stmt.awaitModifier===asyncIterator&&isConst(stmt.initializer)&&!stmt.initializer.declarations[0].initializer&&ts.isBlock(stmt.statement))
       const local=name(stmt.initializer.declarations[0].name), array=name(stmt.expression)
-      check(arrays.has(array)&&local!==array&&!['Promise','observe',...(ownedErrors?['Error','TypeError']:[]),...(mixed?['undefined']:[])].includes(local)&&!errorCells.has(local))
+      check(arrays.has(array)&&local!==array&&!['Promise','observe',...(ownedErrors?['Error','TypeError']:[]),...(mixed?['undefined']:[]),...(exact?['Object']:[])].includes(local)&&!errorCells.has(local))
       const primitive=n=>{
         const node=ungroup(n)
         if(!mixed)return undefined
+        if(exact&&ts.isPrefixUnaryExpression(node)&&node.operator===ts.SyntaxKind.MinusToken&&
+          ts.isNumericLiteral(node.operand)&&Number(node.operand.text)===0)return encodeCompletionPrimitive(-0,true)
         if(ident(node,'undefined')||ts.isVoidExpression(node)&&ts.isNumericLiteral(node.expression)&&Number(node.expression.text)===0)
           return encodeCompletionPrimitive(undefined)
         if(node.kind===ts.SyntaxKind.NullKeyword)return encodeCompletionPrimitive(null)
@@ -107,9 +109,13 @@ export function compileOwnedResumableForOf(sources,entry,boundIntrinsic,custom=f
         check(depth<=2)
         return [...body].map(st=>{
           if(ts.isIfStatement(st)){
-            const [a,b]=comparison(st.expression,catchName)
+            const call=ungroup(st.expression)
+            const same=exact&&catchName&&ts.isCallExpression(call)&&!call.questionDotToken&&!call.typeArguments?.length&&
+              ts.isPropertyAccessExpression(call.expression)&&!call.expression.questionDotToken&&ident(call.expression.expression,'Object')&&
+              ident(call.expression.name,'is')&&call.arguments.length===2
+            const [a,b]=same?call.arguments.map(n=>operand(n,catchName)):comparison(st.expression,catchName)
             const nested=child=>child?block(ts.isBlock(child)?child.statements:[child],depth+1,catchName):[]
-            return ['if-equal',a,b,nested(st.thenStatement),nested(st.elseStatement)]
+            return [same?'if-same':'if-equal',a,b,nested(st.thenStatement),nested(st.elseStatement)]
           }
           if(ts.isBreakStatement(st)||ts.isContinueStatement(st)){check(!st.label);return [ts.isBreakStatement(st)?'break':'continue']}
           if(ts.isThrowStatement(st)){
@@ -149,12 +155,12 @@ export function compileOwnedResumableForOf(sources,entry,boundIntrinsic,custom=f
         if(handler.catchClause){
           const clause=handler.catchClause, variable=clause.variableDeclaration
           const bound=name(variable?.name)
-          check(awaitCleanup&&bound!==array&&bound!==local&&!['Promise','observe',...(ownedErrors?['Error','TypeError']:[]),...(mixed?['undefined']:[])].includes(bound)&&!errorCells.has(bound)&&!variable.initializer&&!variable.type)
+          check(awaitCleanup&&bound!==array&&bound!==local&&!['Promise','observe',...(ownedErrors?['Error','TypeError']:[]),...(mixed?['undefined']:[]),...(exact?['Object']:[])].includes(bound)&&!errorCells.has(bound)&&!variable.initializer&&!variable.type)
           hasCatch=true
           const catchBody=block(clause.block.statements,0,bound)
           awaitCatch=catchBody.some(([kind])=>kind==='await')
           steps.push(['owned-array-for-await-body',array,block(protectedBody),arrays.get(array),finalBody,
-            arrays.get(array)*(awaitCatch?3:2),null,catchBody,...(ownedErrors?[mixed?'mixed-completion':'owned-error']:[])])
+            arrays.get(array)*(awaitCatch?3:2),null,catchBody,...(ownedErrors?[exact?'exact-completion':mixed?'mixed-completion':'owned-error']:[])])
         }else if(protectedBody.length===1&&ts.isTryStatement(protectedBody[0])){
           const inner=protectedBody[0]
           check(!inner.catchClause&&inner.finallyBlock&&awaitCleanup)
@@ -176,5 +182,5 @@ export function compileOwnedResumableForOf(sources,entry,boundIntrinsic,custom=f
       steps.push(['observe',ident(arg)?['binding',name(arg)]:['number',number(arg)]])
     }
   }
-  return {format:mixed?loopMixedCatchGraphFormat:ownedErrors?loopOwnedErrorGraphFormat:fromSync?asyncFromSyncGraphFormat:asyncIterator?asyncIteratorGraphFormat:custom?resumableIteratorGraphFormat:awaitCatch?loopAwaitCatchFinallyGraphFormat:hasCatch?loopCatchFinallyGraphFormat:awaitInner?loopDoubleAwaitFinallyGraphFormat:nestedCleanup?loopNestedFinallyGraphFormat:awaitCleanup?loopAwaitFinallyGraphFormat:cleanup?loopFinallyGraphFormat:loopGraphFormat,entry,modules:[{url:entry,imports:[],bindings,steps,exports:[],requests:[],namespaceImports:[],effectImports:[]}]}
+  return {format:exact?loopExactCatchGraphFormat:mixed?loopMixedCatchGraphFormat:ownedErrors?loopOwnedErrorGraphFormat:fromSync?asyncFromSyncGraphFormat:asyncIterator?asyncIteratorGraphFormat:custom?resumableIteratorGraphFormat:awaitCatch?loopAwaitCatchFinallyGraphFormat:hasCatch?loopCatchFinallyGraphFormat:awaitInner?loopDoubleAwaitFinallyGraphFormat:nestedCleanup?loopNestedFinallyGraphFormat:awaitCleanup?loopAwaitFinallyGraphFormat:cleanup?loopFinallyGraphFormat:loopGraphFormat,entry,modules:[{url:entry,imports:[],bindings,steps,exports:[],requests:[],namespaceImports:[],effectImports:[]}]}
 }

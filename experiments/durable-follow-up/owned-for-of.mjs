@@ -1,3 +1,4 @@
+import { compareGroundScalars } from './ground-scalar-tag.mjs'
 import { controlCompletion, normalCompletion, throwCompletion } from './language-completion.mjs'
 
 // Body blocks share the completion vocabulary of ordinary call control flow.
@@ -6,8 +7,8 @@ export function runOwnedForOfBody({ observe, evaluate, set, writeScalar }, body,
   function block(statements, bound) {
     for (const [tag, a, b, c, d] of statements) {
       const get = value => value[0] === 'iteration-value' ? bound : evaluate(value)
-      if (tag === 'if-equal') {
-        const done = block(get(a) === get(b) ? c : d, bound)
+      if (tag === 'if-equal' || tag === 'if-same') {
+        const done = block(compareGroundScalars(tag==='if-same'?'same-value':'strict-equality',get(a),get(b)) ? c : d, bound)
         if (done.kind !== 'normal') return done
       } else if (tag === 'observe') observe(get(a))
       else if (tag === 'set') set(a, b, () => get(c))

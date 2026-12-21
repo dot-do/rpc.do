@@ -1871,3 +1871,23 @@ completion. The public rejection differentiates null, false and zero,
 and projects undefined as a tagged scalar rather than omitted JSON; owned
 Errors retain the /9 name/cause projection. The mixed union only permits
 approved equality and rethrow, not unguarded object property projection.
+
+### Ground scalar tags versus completion envelopes
+
+Values Scalar/4 at `64473a119b8204fa468c9af74fbf3fc7b59c9f19` and
+the ESM transfer at `b71e95893020114eda13b7ce657fb0cc28f6e379` carry
+negative zero in the same `number-special` data tag. Generator V2 already
+uses the one-field undefined tag. Both are grounded scalar data, not
+resumption or export authority. The portable special-number codec retains
+the Values intern/decode and exact descriptor contract; a shared data-tag
+validator also serves the generator's legacy admission options. Completion
+arrays retain their /10 shape and presence rules as adapters; none of the
+previous Scalar or Generator envelopes are relabeled.
+
+The /11 catch admission adds only negative zero and approved
+`Object.is` lowering. Actual compiled source and native comparison show
+that both zero signs pass strict equality, while SameValue selects only
+the matching sign. Negative-zero rethrow uses the same Scalar/4 tag after
+catch and awaited cleanup, never an untagged JSON number. Old /8, /9 and
+/10 encodings remain unchanged. No general SameValue dispatcher, BigInt,
+new host calls, or raw Error output is admitted.
