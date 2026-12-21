@@ -11,6 +11,7 @@ export function runScalarReaction(fulfilled, scalar, onFulfilled, onRejected) {
   const selected = fulfilled ? onFulfilled : onRejected
   if (selected === null) return [fulfilled, scalar, 'pass']
   const [op, n] = selected
+  if (op === 'adopt-add') return [true, scalar + n, op]
   if (op === 'add') return [true, scalar + n, op]
   return [false, op === 'throw-input' ? scalar : n, op]
 }
@@ -20,3 +21,10 @@ export const isBoundedScalarChain = (stages) => Array.isArray(stages) && stages.
   stages.length <= maxIntrinsicReactionStages && Array.from(stages).every((pair) =>
     Array.isArray(pair) && pair.length === 2 && Array.from(pair).every(isScalarReaction))
 export const isTwoStageScalarChain = (stages) => isBoundedScalarChain(stages) && stages.length === 2
+
+const isAdoptRecipe = (recipe) => Array.isArray(recipe) && recipe.length === 2 &&
+  recipe[0] === 'adopt-add' && boundedPromiseInteger(recipe[1])
+export const isAdoptingScalarChain = (stages) => Array.isArray(stages) && stages.length >= 1 &&
+  stages.length <= maxIntrinsicReactionStages && Array.from(stages).every((pair) =>
+    Array.isArray(pair) && pair.length === 2 && Array.from(pair).every((recipe) => isScalarReaction(recipe) || isAdoptRecipe(recipe))) &&
+  stages.flat().filter(isAdoptRecipe).length === 1

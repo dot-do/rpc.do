@@ -461,3 +461,12 @@ validate even when dormant. A held-out native three-stage chain throws,
 passes the original rejection to the next reaction, then recovers, without
 releasing the module parent before settlement. No promise adoption,
 host evaluation or external replies are added.
+
+`portable-linked-module-intrinsic-adoption-scc/1` admits one bounded recipe
+of form `x => Promise.resolve(x + integer)` in an otherwise admitted chain.
+A selected recipe models a pristine already-fulfilled inner Promise with
+two separate owned jobs: `adopt` and `forward`; only the latter queues the
+next reaction or await resume. This does not execute a host Promise or
+arbitrary thenable. A native microtask ticker distinguishes two extra turns
+from the scalar-return control without changing the terminal scalar or
+module observation order. Older readers reject the extra recipe.

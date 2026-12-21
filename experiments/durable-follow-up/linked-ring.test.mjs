@@ -7,7 +7,7 @@ import { RpcTarget, newHttpBatchRpcResponse } from 'capnweb'
 import { RPC } from '../../src/index.ts'
 import { http } from '../../src/transports.ts'
 import { compileStaticGraph, runAsyncGraph } from './static-esm-graph.mjs'
-import { linkedEnvelopeFormat, linkedEnvelopeRingCapability, linkedEnvelopeBoundedRingCapability, linkedChordFormat, linkedChordTwoAwaitFormat, linkedChordParallelFormat, linkedTwoChordFormat, linkedFigureEightFormat, linkedStructuralSccFormat, linkedStructuralTwoAwaitFormat, linkedStructuralSequentialAwaitFormat, linkedStructuralTwoAwaitUnifiedFormat, linkedIntrinsicPromiseFormat, linkedIntrinsicThenFormat, linkedIntrinsicBranchFormat, linkedIntrinsicChainFormat, linkedBoundedChainFormat, describeLinkedModuleCapability, runLinkedModuleDispatch, lowerLinkedModuleEnvelope,
+import { linkedEnvelopeFormat, linkedEnvelopeRingCapability, linkedEnvelopeBoundedRingCapability, linkedChordFormat, linkedChordTwoAwaitFormat, linkedChordParallelFormat, linkedTwoChordFormat, linkedFigureEightFormat, linkedStructuralSccFormat, linkedStructuralTwoAwaitFormat, linkedStructuralSequentialAwaitFormat, linkedStructuralTwoAwaitUnifiedFormat, linkedIntrinsicPromiseFormat, linkedIntrinsicThenFormat, linkedIntrinsicBranchFormat, linkedIntrinsicChainFormat, linkedBoundedChainFormat, linkedAdoptingChainFormat, describeLinkedModuleCapability, runLinkedModuleDispatch, lowerLinkedModuleEnvelope,
   requiredLinkedEnvelopeCapability, runLinkedModuleEnvelope, createLinkedModuleStepper,
   replayLinkedModulePrefix, linkedReplayWitnessFormat } from './linked-module-envelope.mjs'
 
@@ -847,4 +847,38 @@ test('bounded chain replays three native stages and independently admits one thr
   const op = malformed.modules.find(({ url }) => url === './m1.js').steps.find(([tag]) => tag === 'promise-chain-await')
   op[3][2][0] = ['call', 1] // dormant even though this recipe would not be selected
   assert.throws(() => createLinkedModuleStepper(malformed), /Invalid linked intrinsic chain await/)
+})
+
+test('pristine intrinsic adoption owns two extra native turns before the downstream reaction', () => {
+  const fixture = (dir) => Object.fromEntries(['c', 'watch', 'sibling', 'm0', 'm1', 'm2', 'm3'].map((m) => [
+    './' + m + '.js', readFileSync(new URL('./ring-esm-fixtures/' + dir + '/' + m + '.js', import.meta.url), 'utf8'),
+  ]))
+  const compile = (src, asyncDag) => lowerLinkedModuleEnvelope(compileStaticGraph(src, './c.js', { asyncDag, namespaces: true }))
+  const source = fixture('adopt-ok')
+  const plan = compile(source, 'intrinsic-adoption-scc')
+  assert.equal(requiredLinkedEnvelopeCapability(plan), linkedAdoptingChainFormat)
+  const native = (mode) => JSON.parse(execFileSync('node', ['--max-old-space-size=32',
+    fileURLToPath(new URL('./ring-esm-fixtures/native-intrinsic-adoption.mjs', import.meta.url)), mode],
+  { timeout: 2000, maxBuffer: 8192, env: { PATH: process.env.PATH } }))
+  const machine = createLinkedModuleStepper(plan), prefix = []
+  for (const kind of ['start', 'then', 'adopt', 'forward', 'then', 'resume', 'settle']) {
+    const step = machine.step()
+    assert.equal(step.job.kind, kind)
+    assert.deepEqual(replayLinkedModulePrefix(plan, { format: linkedReplayWitnessFormat, envelope: plan, prefix }).next, step)
+    prefix.push(step)
+  }
+  const adopted = native('adopt'), scalar = native('scalar')
+  const control = compile(fixture('adopt-control'), 'intrinsic-bounded-chain-scc')
+  const direct = runLinkedModuleEnvelope(control)
+  assert.deepEqual(machine.result(), direct)
+  assert.deepEqual(direct.trace.map(([, n]) => n), adopted.observed)
+  assert.deepEqual(adopted.observed, scalar.observed)
+  assert.equal(adopted.bodyAt - scalar.bodyAt, prefix.filter(({ job }) => ['adopt', 'forward'].includes(job.kind)).length)
+  assert.equal(prefix[5].job.scalar, adopted.scalar)
+  assert.equal(prefix[5].job.scalar, 48)
+  for (const step of prefix.slice(0,6)) assert.equal(step.after.records.find(({ id }) => id === './m0.js').pending, 1)
+  assert.throws(() => createLinkedModuleStepper({ ...plan, format: linkedBoundedChainFormat }), /Invalid linked intrinsic chain await/)
+  for (const bad of ['other.resolve(x + 5)', 'Promise.reject(x + 5)', "Promise['resolve'](x + 5)", 'Promise.resolve({ then: x })']) {
+    assert.throws(() => compile({ ...source, './m1.js': source['./m1.js'].replace('Promise.resolve(x + 5)', bad) }, 'intrinsic-adoption-scc'))
+  }
 })
