@@ -22111,3 +22111,129 @@ test('owned /9 getter distinguishes holder, receiver and abrupt completion on mi
     assert.deepEqual(reviews,[])
   }finally{globalThis.fetch=saved}
 })
+
+test('owned /10 setters evaluate RHS once and preserve abrupt receiver writes on mixed wire',async()=>{
+  const {compileStaticGraph:compile}=await load('owned-setter-wire/static-esm-graph.mjs')
+  const reader=await load('owned-setter-wire/linked-module-envelope.mjs')
+  const oldCompiler=await load('owned-getter-wire/static-esm-graph.mjs')
+  const oldReader=await load('owned-getter-wire/linked-module-envelope.mjs')
+  const entry='./entry.mjs',dir='owned-setter-wire/lexical-callable-fixtures/owned-record'
+  const port={exportRead:{module:entry,export:'latest',cell:entry+':latest',type:'number'}}
+  const make=(text,ownedRecords='setter')=>reader.lowerLinkedModuleEnvelope(compile({[entry]:text},entry,{ownedRecords}))
+  const request=envelope=>({envelope,descriptor:reader.describeLinkedModuleCapability(envelope)})
+  const collect=(runtime,envelope)=>{
+    const machine=runtime.createLinkedModuleStepper(envelope,port),prefix=[]
+    for(let step;(step=machine.step());)prefix.push(step)
+    return {result:machine.result(),witness:{format:runtime.linkedReplayWitnessFormat,envelope,prefix:copy(prefix)}}
+  }
+  const {execFileSync}=await import('node:child_process')
+  const expected=mode=>JSON.parse(execFileSync('node',['--max-old-space-size=32',resolve(root,dir,'native/setter.mjs'),mode],
+    {timeout:2000,maxBuffer:8192,env:{PATH:process.env.PATH}}))
+  const rows=new Map(['success','abrupt','no-setter'].map(mode=>{
+    const source=readFileSync(resolve(root,dir,mode==='no-setter'?'accessor/no-setter.mjs':'setter/'+mode+'.mjs'),'utf8'),plan=request(make(source))
+    assert.equal(plan.descriptor.capability,'portable-linked-module-owned-record/10')
+    const {result,witness}=collect(reader,plan.envelope),signals=witness.prefix.flatMap(record=>record.signals)
+    assert.deepEqual(reader.replayLinkedModulePrefix(plan.envelope,witness,port).result,result)
+    const native=expected(mode)
+    assert.deepEqual(native,mode==='success'?{trace:[88,7,8,5,12,{kind:'undefined'},13,19,12],latest:5}:
+      mode==='abrupt'?{trace:[7],error:42}:{trace:[],error:'TypeError'})
+    const thrown=signals.find(signal=>signal.kind==='owned-setter-throw')
+    assert.deepEqual({trace:result.trace.map(([,value])=>value),...(result.output?{latest:result.output.value}:
+      {error:thrown?.completion.value??signals.find(signal=>signal.kind==='owned-getter-write-throw')?.error})},native)
+    const enters=signals.filter(signal=>signal.kind==='owned-setter-enter')
+    const writes=signals.filter(signal=>signal.kind==='owned-setter-write')
+    const final=witness.prefix.at(-1).after
+    const properties=name=>Object.fromEntries(final.cells.find(cell=>cell.id===entry+':'+name).contents.fields)
+    if(mode==='success'){
+      assert.deepEqual(enters.map(signal=>signal.argument.value),[7,11,13])
+      assert.deepEqual(writes.map(signal=>signal.value.value),[8,12,13])
+      assert.equal(new Set(enters.map(signal=>signal.holder)).size,1)
+      assert.equal(new Set(enters.map(signal=>signal.receiver)).size,2)
+      assert.deepEqual(enters.map(signal=>signal.receiver),writes.map(signal=>signal.receiver))
+      const rhs=signals.filter(signal=>signal.kind==='owned-getter-enter'&&signal.key==='fresh')
+      assert.equal(rhs.length,1)
+      assert(signals.indexOf(rhs[0])<signals.indexOf(enters[0]))
+      assert.deepEqual([properties('left').raw,properties('right').raw,properties('base').raw],
+        [19,12,5].map(value=>({kind:'number',value})))
+      const trace=result.trace.map(([,value])=>value)
+      assert.equal(trace[1],7)
+      assert.deepEqual(trace[5],{kind:'undefined'})
+      assert(!trace.includes(99))
+    }else{
+      assert.equal(result.status,'SourceThrow')
+      assert.equal(result.output,undefined)
+      assert.equal(final.cells.find(cell=>cell.id===port.exportRead.cell).contents.kind,'uninitialized')
+      if(mode==='abrupt'){
+        assert.deepEqual(thrown.completion,{kind:'throw',reason:'number',value:42})
+        assert.deepEqual(signals.filter(signal=>signal.kind.startsWith('owned-setter-')&&signal.kind!=='owned-setter-install')
+          .map(signal=>signal.kind),['owned-setter-enter','owned-setter-write','owned-setter-throw'])
+        assert.deepEqual(properties('child').raw,{kind:'number',value:9})
+        assert(!Object.hasOwn(properties('base'),'raw'))
+      }else{
+        assert.equal(enters.length,0)
+        assert.equal(signals.filter(signal=>signal.kind==='owned-getter-enter').length,0)
+      }
+    }
+    return [mode,{plan,result,witness}]
+  }))
+  for(const [name,file] of [['prior-getter','success.mjs'],['prior-no-setter','no-setter.mjs']]){
+    const earlier=readFileSync(resolve(root,'owned-getter-wire/lexical-callable-fixtures/owned-record/accessor',file),'utf8')
+    const old=oldReader.lowerLinkedModuleEnvelope(oldCompiler.compileStaticGraph({[entry]:earlier},entry,{ownedRecords:'accessor'}))
+    const prior=make(earlier,'accessor')
+    assert.equal(JSON.stringify(prior),JSON.stringify(old))
+    const priorRun=collect(reader,prior),oldRun=collect(oldReader,old)
+    assert.equal(JSON.stringify(priorRun.witness),JSON.stringify(oldRun.witness))
+    assert.deepEqual(priorRun.result,oldRun.result)
+    rows.set(name,{plan:request(prior),...priorRun})
+  }
+  const success=rows.get('success'),abrupt=rows.get('abrupt')
+  const malformed=copy(success.plan.envelope)
+  malformed.modules[0].steps.find(step=>step[0]==='owned-setter-install')[3][1][1][1]='bad-key'
+  assert.throws(()=>reader.createLinkedModuleStepper(malformed,port),/Invalid linked owned accessor installation/)
+  assert.throws(()=>make('const base={set x(v){other.raw=v;}};'),/Expected bounded setter own receiver write/)
+  const falseReceiver=copy(success.witness)
+  const refs=falseReceiver.prefix.flatMap(record=>record.signals).filter(signal=>signal.kind==='owned-setter-enter')
+  refs[0].receiver=refs[1].receiver
+  const ran=[],published=[],reviews=[]
+  function bind(name,plan){
+    const lane=rows.get(name)
+    assert(lane,'no registered setter lane')
+    assert.deepEqual(plan,lane.plan,'wrong registered owned setter artifact')
+    return lane
+  }
+  class Endpoint extends RpcTarget{
+    run(name,plan,options,...extra){
+      bind(name,plan)
+      assert.deepEqual(options,port,'no caller setter or raw handle')
+      assert.equal(extra.length,0,'no caller setter or receiver')
+      const result=reader.runLinkedModuleDispatch(plan,options)
+      ran.push(name)
+      if(result.output)published.push(name)
+      return result
+    }
+    review(name,plan,witness){
+      const lane=bind(name,plan)
+      const verdict=reader.replayLinkedModulePrefix(plan.envelope,witness,port).result
+      assert.deepEqual(verdict,lane.result)
+      reviews.push(name)
+      return verdict.status
+    }
+  }
+  const saved=globalThis.fetch,endpoint=new Endpoint();let requests=0
+  globalThis.fetch=(url,init)=>{requests++;return newHttpBatchRpcResponse(new Request(url,init),endpoint)}
+  try{
+    const rpc=RPC(http('https://fixture.invalid/owned-setter-lookup'))
+    const jobs=[...rows].map(([name,lane])=>rpc.run(name,lane.plan,port))
+    const denied=[
+      assert.rejects(async()=>rpc.run('success',{...success.plan,envelope:malformed},port),/wrong registered owned setter artifact/),
+      assert.rejects(async()=>rpc.run('success',success.plan,port,{getter:3}),/no caller setter/),
+      assert.rejects(async()=>rpc.review('success',success.plan,falseReceiver),/prefix mismatch/),
+      assert.rejects(async()=>rpc.review('abrupt',abrupt.plan,success.witness),/envelope mismatch/)]
+    const [results]=await Promise.all([Promise.all(jobs),Promise.all(denied)])
+    assert.equal(requests,1)
+    assert.deepEqual(copy(results),[...rows.values()].map(lane=>lane.result))
+    assert.deepEqual(ran,[...rows.keys()])
+    assert.deepEqual(published,['success','prior-getter'])
+    assert.deepEqual(reviews,[])
+  }finally{globalThis.fetch=saved}
+})

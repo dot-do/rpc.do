@@ -2378,3 +2378,7 @@ Exact `b2936ba07a0e1c36c164173167a6d4cfad29a94c` preserves the original receiver
 ### Owned getters: holder, receiver, and completion
 
 Exact `c6b136d317eb8abdc14cc414a1c2ee24d468f155` preserves one getter holder and three original receivers. Own undefined and missing properties do not call a getter. A later argument getter observes its receiver, then throws numeric 42; the earlier saved-member replacement remains installed, no function frame starts and no export initializes. An assignment to an inherited getter-only property throws without reading the getter. Native and mixed Cap’n Web outcomes agree, with independent native side-effect control for the abrupt case. Changed receiver or foreign replay and scope-invalid getter IR all refuse; no new caller capability. Data-only /8 artifact and complete replay bytes remain unchanged.
+
+### Bounded setters and the assignment result
+
+Exact `f583bd5eec2c94712c87ea21bf9f7c17fbc84651` matches native through mixed Cap’n Web. The RHS getter is evaluated once before the setter. One inherited holder supplies the setter to separate receivers with independent writes; assignment returns its RHS, not the setter's 99. A setter-only read produces undefined. A throwing setter writes raw=9 first, then throws numeric 42 and leaves the export uninitialized. A missing setter throws without reading a getter. Non-lexical writes, wrong receiver/foreign replay, and caller accessor inputs are refused. Existing /9 getter success and getter-only rejection retain exact artifacts, results, and serialized replay bytes.
