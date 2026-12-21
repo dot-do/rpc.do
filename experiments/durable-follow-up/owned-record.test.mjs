@@ -2186,3 +2186,65 @@ test('two intrinsic sites retain the same private body frame through precise fai
     }
   }finally{globalThis.fetch=saved}
 })
+
+test('private Array IteratorRecord resumes its live cursor rather than freezing length or restarting',async()=>{
+  const base=new URL('./lexical-callable-fixtures/owned-record/array-cursor-resume/',import.meta.url),entry='./entry.mjs'
+  const compile=code=>lowerLinkedModuleEnvelope(compileStaticGraph({[entry]:code},entry,{ownedRecords:'array-cursor-resume'}))
+  class Endpoint extends RpcTarget {run(request,options){return runLinkedModuleDispatch(request,options)}}
+  const saved=globalThis.fetch
+  globalThis.fetch=(url,init)=>{
+    assert.equal(String(url),'https://fixture.invalid/owned-array-cursor-resume')
+    return newHttpBatchRpcResponse(new Request(url,init),new Endpoint())
+  }
+  try{
+    for(const [fixture,expected] of [['success',9],['zero',0],['failure',undefined]]){
+      const code=readFileSync(new URL(fixture+'/emitted/entry.mjs',base),'utf8')
+      const options={strict:true,types:[],lib:['lib.es2022.d.ts'],libReplacement:false,target:ts.ScriptTarget.ES2022,
+        module:ts.ModuleKind.ESNext,moduleResolution:ts.ModuleResolutionKind.Bundler,verbatimModuleSyntax:true,erasableSyntaxOnly:true,
+        isolatedModules:true,sourceMap:true,inlineSources:true,noEmitOnError:true}
+      const program=ts.createProgram([fileURLToPath(new URL(fixture+'/typed/entry.mts',base))],options)
+      assert.equal(ts.version,'5.9.3')
+      assert.deepEqual(ts.getPreEmitDiagnostics(program),[])
+      let js
+      assert.equal(program.emit(undefined,(file,data)=>{if(file.endsWith('.mjs'))js=data}).emitSkipped,false)
+      assert.equal(js,code)
+      const envelope=compile(code),descriptor=describeLinkedModuleCapability(envelope)
+      assert.equal(descriptor.capability,'portable-linked-module-owned-array-continuation/1')
+      const native=JSON.parse(execFileSync('node',['--max-old-space-size=32',fileURLToPath(new URL('native.mjs',base)),fixture],
+        {timeout:2000,maxBuffer:8192,env:{PATH:process.env.PATH}}))
+      assert.deepEqual(native.trace,expected===undefined?[5,'pulse']:[5,'pulse',expected])
+      const port={exportRead:{module:entry,export:'latest',cell:entry+':latest',type:'number'}}
+      const machine=createLinkedModuleStepper(envelope,port),steps=[]
+      for(let step;(step=machine.step());){
+        steps.push(step)
+        if(step.after.intrinsicDependency.queue.length)assert.throws(()=>machine.result(),/still has queued/)
+      }
+      const result=machine.result(),rows=entry+':rows',cursor=entry+':it'
+      const [start,resume,settle]=steps
+      assert.equal(steps.length,3)
+      assert.deepEqual(start.after.ownedSuspension,{module:entry,site:descriptor.ownedComposition.awaitSites[0],occurrence:1})
+      assert.deepEqual(start.after.ownedCursors,[{cell:cursor,array:rows,index:1}])
+      assert.deepEqual(resume.after.ownedCursors,[{cell:cursor,array:rows,index:expected===undefined?1:2}])
+      assert.deepEqual(settle.after.intrinsicDependency.queue,[])
+      const all=steps.flatMap(s=>s.signals)
+      assert.deepEqual(all.filter(s=>s.kind==='owned-array-allocation').map(s=>[s.cell,s.length]),[[rows,1]])
+      assert.deepEqual(all.filter(s=>s.kind==='owned-cursor-next').map(s=>[s.cell,s.array,s.index,s.value.value]),
+        (expected===undefined?[5]:[5,expected]).map((n,i)=>[cursor,rows,i,n]))
+      assert.deepEqual(result.trace.map(([,v])=>v),native.trace.filter(v=>typeof v==='number'))
+      assert.equal(result.output?.value,native.output)
+      assert.equal(result.rejection,native.reason)
+      assert.equal(settle.after.cells.find(c=>c.id===port.exportRead.cell).contents.kind,expected===undefined?'uninitialized':'number')
+      assert.deepEqual(await RPC(http('https://fixture.invalid/owned-array-cursor-resume')).run({descriptor,envelope},port),result)
+      const replay={format:linkedReplayWitnessFormat,envelope,prefix:JSON.parse(JSON.stringify(steps))}
+      assert.deepEqual(replayLinkedModulePrefix(envelope,replay,port).result,result)
+      replay.prefix[0].after.ownedCursors[0].index=0
+      assert.throws(()=>replayLinkedModulePrefix(envelope,replay,port),/mismatch/i)
+      const forged=structuredClone(envelope)
+      const body=forged.modules[0].steps
+      body.splice(body.findIndex(s=>s[0]==='promise-await'),0,body.find(s=>s[0]==='owned-cursor-next').slice())
+      assert.throws(()=>createLinkedModuleStepper(forged),/Invalid linked owned array continuation/)
+      assert.throws(()=>compile(code.replace('const it = rows.values();','export const it = rows.values();')), /Invalid bounded owned/)
+      assert.throws(()=>compile(code.replace('export const latest = it.next().value;','const extra = it.next().value; export const latest = it.next().value;')), /Invalid bounded owned/)
+    }
+  }finally{globalThis.fetch=saved}
+})

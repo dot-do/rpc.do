@@ -1205,7 +1205,7 @@ export function createOwnedRecordHeap(invokeGetter = null, invokeSetter = null, 
     if (!arrays.has(ref)) throw Error('Not an admitted owned array')
     const port = { get length() { return read(ref, 'length') } }
     const cursor = { index: 0, done: false }, get = (_port, index) => read(ref, String(index))
-    return { next: () => advanceArrayCursor(port, cursor, undefined, get),
+    return { position: () => cursor.index, next: () => advanceArrayCursor(port, cursor, undefined, get),
       rest: () => drainArrayCursor(port, cursor, undefined, get) }
   }
   const arrayValues = ref => openArrayCursor(ref).rest()

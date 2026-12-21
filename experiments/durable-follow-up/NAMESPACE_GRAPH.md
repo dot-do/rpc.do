@@ -1714,3 +1714,17 @@ A /6 body must carry both an allocated instance and an allocated array from
 before the first site into the same actual post-second-site spread call.
 Native success and both rejection PCs distinguish a fresh reaction from
 prefix replay. The /5 bytes and public inspection stay unchanged.
+
+### Owned Array cursor continuation
+
+The bounded closed source admits a private Array `values()` cursor, one
+`next().value` on each side of an intrinsic scalar TLA, and a guarded
+extension of that same Array between the reads. The neutral module stepping
+lane retains one actual descriptor-heap Array and one existing Array cursor.
+The cursor's inspection index comes from its own state, not a trace counter.
+The post-resume read uses current length and indexed Get, so it returns the
+newly appended scalar (including zero). Rejection leaves the index at one
+and the export uninitialized. The receiver independently checks lifetimes
+and evaluates the fixed index and length constraints before execution.
+This is not general for-of suspension, user-defined iteration, arbitrary
+indexed mutation, or export of a cursor/Array reference.
