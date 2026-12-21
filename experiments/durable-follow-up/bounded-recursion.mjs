@@ -77,6 +77,7 @@ export function normalizeOrdinaryBody(b) {
   return null
 }
 
+export const boundedBigIntDecimal = value => typeof value === 'string' && value.trim() === value && /^(0|[1-9][0-9]{0,23})$/.test(value)
 export function boundedScalarString(value) {
   if (typeof value !== 'string' || value.length > 64) return false
   for (let i = 0; i < value.length; i++) {
@@ -104,6 +105,7 @@ export function isBoundedExpressionBody(b) {
     if (op === 'argument' && node.length === 1 && arity === 1 || op === 'number' && node.length === 2 && closureNumber(a)) return 'number'
     if (op === 'parameter' && node.length === 2 && arity === 2 && (a === 0 || a === 1)) return nullable && a === 1 ? 'nullable-scalar' : 'number'
     if (['undefined-value', 'undefined-global'].includes(op) && node.length === 1) return 'undefined'
+    if (op === 'bigint' && node.length === 2 && boundedBigIntDecimal(a)) return 'bigint'
     if (op === 'string' && node.length === 2 && boundedScalarString(a)) return 'string'
     if (isTypedScalar(node)) return node[1] === null ? 'null' : 'boolean'
     if (op === 'local' && node.length === 2 && typeof a === 'string' && locals.has(a) && a !== tdz) return 'number'
@@ -144,7 +146,7 @@ export function isBoundedExpressionBody(b) {
         child(c) === 'number' && !containsLocalRead(c, a)) return child(d)
     if (node.length === 3 && op === 'call' && typeof a === 'string' && a.length > 0 && a.length <= 64 && child(c) === 'number') return 'number'
     if (node.length === 4 && op === 'typed-call' && typeof a === 'string' && a.length > 0 && a.length <= 64 &&
-        ['boolean', 'null', 'string', 'undefined'].includes(c) && child(d) === 'number') return c
+        ['boolean', 'null', 'string', 'undefined', 'bigint'].includes(c) && child(d) === 'number') return c
     if (node.length === 3 && op === 'call-tuple' && typeof a === 'string' && a.length > 0 && a.length <= 64 &&
         Array.isArray(c) && c.length <= 2 &&
         (c.length === 0 || (omittedParameter(c[0]) || child(c[0]) === 'number') &&
@@ -152,12 +154,12 @@ export function isBoundedExpressionBody(b) {
     if (node.length === 3 && op === 'strict-scalar-equal') {
       const left = child(a), right = child(c)
       if (left === 'nullable-scalar' && (right === 'number' || isTypedScalar(c)) ||
-          ['boolean', 'null', 'string', 'undefined'].includes(left) && right === left) return 'boolean'
+          ['boolean', 'null', 'string', 'undefined', 'bigint'].includes(left) && right === left) return 'boolean'
     }
     if (node.length === 3 && ['add', 'less'].includes(op) && child(a) === 'number' && child(c) === 'number') return op === 'less' ? 'boolean' : 'number'
     if (node.length === 4 && op === 'choose' && child(a) === 'boolean') {
       const yes = child(c), no = child(d)
-      return yes === no && ['number', 'boolean', 'null', 'string', 'undefined'].includes(yes) ? yes : null
+      return yes === no && ['number', 'boolean', 'null', 'string', 'undefined', 'bigint'].includes(yes) ? yes : null
     }
     return null
   }
@@ -171,7 +173,7 @@ const containsTdzRead = node => hasLocalOp(node, 'tdz-local')
 const isTypedScalar = node => Array.isArray(node) && node.length === 2 && node[0] === 'scalar' &&
   (node[1] === null || typeof node[1] === 'boolean')
 const nullableScalar = value => value === null || typeof value === 'boolean' || Number.isSafeInteger(value)
-const expressionResultType = body => body?.[2] === 'boolean-result' ? 'boolean' : body?.[2] === 'null-result' ? 'null' : body?.[2] === 'string-result' ? 'string' : body?.[2] === 'undefined-result' ? 'undefined' : 'number'
+const expressionResultType = body => body?.[2] === 'boolean-result' ? 'boolean' : body?.[2] === 'null-result' ? 'null' : body?.[2] === 'string-result' ? 'string' : body?.[2] === 'undefined-result' ? 'undefined' : body?.[2] === 'bigint-result' ? 'bigint' : 'number'
 export const ordinaryResultType = body => isBoundedExpressionBody(body) ? expressionResultType(body) : 'number'
 export const usesUnshadowedUndefined = body => isBoundedExpressionBody(body) && hasLocalOp(body[1], 'undefined-global')
 export const usesTypedOrdinaryConsumer = body => isBoundedExpressionBody(body) && hasLocalOp(body[1], 'typed-call')
@@ -408,6 +410,7 @@ export function runBoundedOrdinaryCall(id, body, resolveEarlier, argument, deriv
             else locals.delete(a)
           }
         }
+        case 'bigint': return BigInt(a)
         case 'undefined-value':
         case 'undefined-global': return undefined
         case 'scalar':
@@ -436,7 +439,7 @@ export function runBoundedOrdinaryCall(id, body, resolveEarlier, argument, deriv
           const actual = evaluate(c)
           events.push(['argument', a, actual])
           const result = invoke(a, resolveEarlier(a), actual)
-          if (!(b === 'null' ? result === null : b === 'string' ? boundedScalarString(result) : b === 'undefined' ? result === undefined : typeof result === 'boolean')) throw Error('Invalid admitted scalar call result')
+          if (!(b === 'null' ? result === null : b === 'string' ? boundedScalarString(result) : b === 'undefined' ? result === undefined : b === 'bigint' ? typeof result === 'bigint' : typeof result === 'boolean')) throw Error('Invalid admitted scalar call result')
           return result
         }
         case 'call': {
@@ -450,9 +453,9 @@ export function runBoundedOrdinaryCall(id, body, resolveEarlier, argument, deriv
     try {
       const result = evaluate(tree)
       const expected = ordinaryResultType(body)
-      if (!(expected === 'null' ? result === null : expected === 'boolean' ? typeof result === 'boolean' : expected === 'string' ? boundedScalarString(result) : expected === 'undefined' ? result === undefined : Number.isSafeInteger(result)))
+      if (!(expected === 'null' ? result === null : expected === 'boolean' ? typeof result === 'boolean' : expected === 'string' ? boundedScalarString(result) : expected === 'undefined' ? result === undefined : expected === 'bigint' ? typeof result === 'bigint' && boundedBigIntDecimal(String(result)) : Number.isSafeInteger(result)))
         throw Error('Invalid typed ordinary result')
-      events.push(['return', id, result === undefined ? { kind: 'undefined' } : result])
+      events.push(['return', id, result === undefined ? { kind: 'undefined' } : typeof result === 'bigint' ? { kind: 'bigint', value: String(result) } : result])
       return result
     } catch (completion) {
       if (matches(completion, 'number')) events.push(['unwind-call-frame', id, completion.value])

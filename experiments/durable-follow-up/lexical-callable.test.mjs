@@ -2095,3 +2095,52 @@ test('ready undefined result survives portable data distinctly from an absent or
   assert.throws(() => compileNamespaceSourceMapping({ ...sources, [entry]: sources[entry].replace("import './side.mjs'", "import './side.mjs'\nconst undefined = 4") }, entry),
     /unshadowed undefined/)
 })
+
+test('bounded BigInt returns exact decimal data and strict comparisons survive replay and Cap’n Web', async () => {
+  const files = new URL('./lexical-callable-fixtures/bigint-result/', import.meta.url), entry = './entry.mjs'
+  const sources = Object.fromEntries(['entry', 'side'].map(name => ['./' + name + '.mjs',
+    readFileSync(new URL(name + '.mjs', files), 'utf8')]))
+  const paired = compileNamespaceSourceMapping(sources, entry), { envelope } = paired
+  const manifest = verifyNamespaceSourceMapping(sources, entry, paired)
+  assert.match(manifest.capability, /\+bounded-bigint-result\+bounded-typed-call\+bounded-typed-result\+/)
+  const native = JSON.parse(execFileSync('node', ['--max-old-space-size=32', fileURLToPath(new URL('native.mjs', files))],
+    { timeout: 2000, maxBuffer: 8192, env: { PATH: process.env.PATH } }))
+  const lower = { kind: 'bigint', value: '9007199254740992' }, higher = { kind: 'bigint', value: '9007199254740993' }
+  assert.deepEqual(native, { trace: [9, 1, lower, 2, higher, 1, true, 2, false, 2, 1], latest: higher, eligible: true })
+  const options = { exportRead: { module: entry, export: 'latest', type: 'bigint', cell: entry + ':latest' } }
+  const machine = createLinkedModuleStepper(envelope, options), records = []
+  for (let r; (r = machine.step());) records.push(r)
+  const result = machine.result()
+  assert.deepEqual(result.trace.map(([, v]) => v), native.trace)
+  assert.deepEqual(result.output.value, native.latest)
+  assert.deepEqual(records.at(-1).after.cells.find(c => c.id === options.exportRead.cell).contents, higher)
+  const prefix = JSON.parse(JSON.stringify(records))
+  assert.deepEqual(replayLinkedModulePrefix(envelope, { format: linkedReplayWitnessFormat, envelope, prefix }, options).result, result)
+
+  const saved = globalThis.fetch, url = 'https://fixture.invalid/bigint-result'
+  class Endpoint extends RpcTarget {
+    capabilities() { return [manifest.capability] }
+    run(plan, descriptor) {
+      assert.equal(requiredLinkedEnvelopeCapability(plan), manifest.capability)
+      return runLinkedModuleEnvelope(plan, descriptor)
+    }
+  }
+  const endpoint = new Endpoint()
+  globalThis.fetch = (input, init) => {
+    assert.equal(String(input), url)
+    return newHttpBatchRpcResponse(new Request(input, init), endpoint)
+  }
+  try {
+    const rpc = RPC(http(url))
+    assert.deepEqual(await rpc.capabilities(), [manifest.capability])
+    assert.deepEqual(await rpc.run(envelope, options), result)
+  } finally { globalThis.fetch = saved }
+  for (const invalid of [9007199254740992, '09007199254740992', '1\n', '9'.repeat(25)]) {
+    const forged = structuredClone(envelope)
+    const tree = forged.modules.find(({ url }) => url === entry).steps.find(op => op[1] === entry + ':exact')[2][1]
+    tree[2][2][1] = invalid
+    assert.throws(() => createLinkedModuleStepper(forged), /linked defining callable declaration/)
+  }
+  assert.throws(() => compileNamespaceSourceMapping({ ...sources,
+    [entry]: sources[entry].replace('9007199254740992n :', '9007199254740992n + 1n :') }, entry), /typed observable/)
+})
