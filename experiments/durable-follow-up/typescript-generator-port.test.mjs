@@ -2109,3 +2109,67 @@ test('unchanged typed object-key Map distinguishes equal shape from aliased iden
     assert.throws(() => lowerMap(outside), /Outside/)
   }, 'portable-map.mjs')
 })
+
+test('unchanged typed Map iterator observes its live insertion queue after an owned pause', async () => {
+  await withGenerator('6b54d657928b55a9e152d74adde42156b3436964', async ({
+    lowerMapIterator, beginMapIterator, finishMapIterator,
+  }) => {
+    const typed = `
+      import type { Key } from "./types.js";
+      declare function pause(label: "append"): Promise<Key>;
+      export async function run(): Promise<unknown[]> {
+        const m = new Map<Key, number>();
+        m.set("a", 1); m.set("b", 2); m.set("c", 3);
+        const it = m.keys();
+        const first: Key | undefined = it.next().value;
+        const key: Key = await pause("append");
+        m.delete("b");
+        m.set("b", 4);
+        m.set(key, 5);
+        return [first, it.next().value, it.next().value, it.next().value, it.next().done];
+      }`
+    const emit = source => {
+      const { entry, javascript } = clone(emitTypeScriptModuleArtifact({
+        './state.ts': 'export {};', './types.ts': 'export type Key = string | number;',
+        './entry.ts': source,
+      }).moduleArtifact)
+      assert.deepEqual(Object.keys(javascript), ['./entry.js'])
+      assert.match(javascript[entry], /const key = await pause\("append"\);/)
+      assert.doesNotMatch(javascript[entry], /import|declare|Map<|: Key/)
+      return javascript[entry]
+    }
+    const plan = clone(lowerMapIterator(emit(typed)))
+    const initial = beginMapIterator(plan)
+    assert.deepEqual(initial.request, { id: 0, label: 'append' })
+    assert.equal(initial.cursor, 1)
+    assert.deepEqual(initial.entries.map(({ key }) => key), ['a', 'b', 'c'])
+    let release
+    const wait = new Promise(resolve => { release = resolve })
+    async function native() {
+      const m = new Map([['a', 1], ['b', 2], ['c', 3]])
+      const it = m.keys(), first = it.next().value
+      const key = await wait
+      m.delete('b'); m.set('b', 4); m.set(key, 5)
+      return [first, it.next().value, it.next().value, it.next().value, it.next().done]
+    }
+    let result
+    const reference = native().then(value => { result = value })
+    await Promise.resolve()
+    assert.equal(result, undefined)
+    release(9)
+    await reference
+    const reply = { id: 0, value: 9 }
+    assert.deepEqual(finishMapIterator(plan, clone(initial), reply), result)
+    assert.deepEqual(result, ['a', 'c', 'b', 9, true])
+    assert.throws(() => finishMapIterator(plan, { ...initial, cursor: 0 }, reply), /Outside/)
+    assert.throws(() => finishMapIterator(plan, initial, { ...reply, id: 1 }), /Outside/)
+    const changed = clone(plan)
+    changed.values[4] = 99
+    assert.throws(() => finishMapIterator(changed, initial, reply), /Outside/)
+    assert.throws(() => emit(typed.replace('pause("append")', 'pause("missing")')),
+      error => error.phase === 'typecheck' && error.codes.includes(2345))
+    const escaped = emit(typed.replace(
+      'return [first, it.next().value, it.next().value, it.next().value, it.next().done];', 'return [it];'))
+    assert.throws(() => lowerMapIterator(escaped), /Outside/)
+  }, 'portable-map.mjs')
+})
