@@ -1751,3 +1751,14 @@ pending break, continue, or rejection; an authored cleanup break can replace
 a pending rejection. This is not catch support, awaited cleanup, external
 delivery, or generic nested handler execution. Previously negotiated /1 and
 /2 artifacts retain their existing meaning and inspection.
+
+The /4 reader admits one intrinsic scalar await at the top level of the
+protected body and one at the top level of cleanup. The pending completion
+and cleanup PC remain private through suspension. A queue reaction names the
+module PC, body/cleanup subsite and fresh occurrence; equal numeric offsets
+in the two regions do not alias. Cleanup fulfillment resumes its suffix
+before applying the original completion. Cleanup rejection skips that
+suffix and replaces the prior completion, preserving its own origin in
+the journal. The validated array length bounds both sites cumulatively,
+and no next item is read during cleanup. No catch, nested scopes, host
+receipt, public frame handle, or general Promise claim.

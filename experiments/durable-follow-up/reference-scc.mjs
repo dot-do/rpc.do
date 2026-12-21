@@ -110,8 +110,9 @@ export function createSccTransitionStepper(entry, records, execute, splitReactio
         awaits++
         continue
       }
-      if(Array.isArray(op)&&op[0]==='continue-owned-body'&&(op.length===3||op.length===4&&op[3]===true)&&execute&&splitReactions&&!manualReplies&&
-        Number.isSafeInteger(op[1])&&Number.isSafeInteger(op[2])&&op[2]>=2&&op[2]<=4&&!continuationBudget){
+      if(Array.isArray(op)&&op[0]==='continue-owned-body'&&(op.length===3||op.length===4&&op[3]===true||op.length===5&&op[3]===true&&op[4]===true)&&execute&&splitReactions&&!manualReplies&&
+        Number.isSafeInteger(op[1])&&Number.isSafeInteger(op[2])&&
+        (op.length===5?op[2]>=4&&op[2]<=8&&op[2]%2===0:op[2]>=2&&op[2]<=4)&&!continuationBudget){
         continuationBudget=op[2]
         continue
       }
@@ -257,7 +258,13 @@ export function createSccTransitionStepper(entry, records, execute, splitReactio
             throw Error('Invalid or exhausted private body continuation')
           m.pc-- // return to this instruction's live subframe, not its entry
           if(resumed)transitions.push(['resuspend',m.id,m.pc])
-          jobs.push([m,result.fulfilled,'resume',++m.occurrences,result.scalar,undefined,undefined,undefined,undefined,undefined,m.pc])
+          let subsite
+          if(onRejected===true){
+            if(!['body','cleanup'].includes(result.phase)||!Number.isSafeInteger(result.bodySite)||result.bodySite<0||result.bodySite>=8)
+              throw Error('Invalid private body await subsite')
+            subsite={phase:result.phase,bodySite:result.bodySite}
+          }
+          jobs.push([m,result.fulfilled,'resume',++m.occurrences,result.scalar,undefined,undefined,undefined,undefined,undefined,m.pc,subsite])
           return
         }
         if(result?.kind!=='complete')throw Error('Invalid private body completion')
@@ -354,7 +361,7 @@ export function createSccTransitionStepper(entry, records, execute, splitReactio
       ...(m.failure.value !== undefined ? { value: structuredClone(m.failure.value) } : {}) } } : {}),
   }))
   let started = false, stepIndex = 0
-  const describeJob = ([m, outcome, kind = 'settle', occurrence, scalar, increment, handlers, chain, stage, binding, continuationPc]) => ({
+  const describeJob = ([m, outcome, kind = 'settle', occurrence, scalar, increment, handlers, chain, stage, binding, continuationPc, subsite]) => ({
     kind, url: m.id, outcome, ...(manualReplies && kind === 'resume' ? { occurrence } : {}),
     ...(Array.isArray(scalar) ? { payload: structuredClone(scalar) } : scalar !== undefined ? { scalar: structuredClone(scalar) } : {}),
     ...(['aggregate-input', 'pending-input-reaction','computed-all-then','computed-all-input','computed-aggregate-then','computed-aggregate-input','computed-finally-thunk','computed-finally-adopt','computed-finally-forward','computed-async-return-adopt','computed-async-return-resume'].includes(kind) ? { inputIndex: increment } :
@@ -365,6 +372,7 @@ export function createSccTransitionStepper(entry, records, execute, splitReactio
     ...(chain && Number.isInteger(stage) ? { stage: stage + 1 } : {}),
     ...(binding !== undefined ? { bindingInstruction: binding } : {}),
     ...(continuationPc===undefined?{}:{continuationPc,occurrence}),
+    ...(subsite===undefined?{}:{subsite:{...subsite}}),
   })
   function snapshot() {
     return { step: stepIndex, records: snapshotRecords(),
@@ -560,7 +568,7 @@ export function createSccTransitionStepper(entry, records, execute, splitReactio
           else body(m, true)
         } else if(job.continuationPc!==undefined&&m.body[job.continuationPc]?.[3]===true){
           if(job.continuationPc!==m.pc||!boundedPromiseInteger(scalar))throw Error('Invalid rejected private body continuation')
-          body(m,true,{value:scalar})
+          body(m,true,{value:scalar,...(job.subsite?{site:{pc:job.continuationPc,occurrence:job.occurrence,...job.subsite}}:{})})
         } else jobs.push([m, scalar === undefined ? 'FixtureRejection' : 'PromiseRejection', 'settle', undefined, scalar])
       } else if (ok === true) fulfill(m)
       else {

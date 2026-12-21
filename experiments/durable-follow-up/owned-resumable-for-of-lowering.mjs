@@ -1,5 +1,5 @@
 import ts from 'typescript'
-import { loopFinallyGraphFormat, loopGraphFormat } from './owned-resumable-for-of.mjs'
+import { loopAwaitFinallyGraphFormat, loopFinallyGraphFormat, loopGraphFormat } from './owned-resumable-for-of.mjs'
 const check=ok=>{if(!ok)throw Error('Invalid bounded owned async for-of')}
 const ident=(n,text)=>n&&ts.isIdentifier(n)&&(text===undefined||n.text===text)
 const name=n=>{check(ident(n));return n.text}
@@ -13,7 +13,7 @@ export function compileOwnedResumableForOf(sources,entry,boundIntrinsic){
   const file=ts.createSourceFile(entry,source,ts.ScriptTarget.ESNext,true,ts.ScriptKind.JS)
   check(!file.parseDiagnostics.length&&file.statements.length<=12)
   const steps=[],bindings=[],arrays=new Map()
-  let cleanup=false
+  let cleanup=false,awaitCleanup=false
   const isConst=decl=>ts.isVariableDeclarationList(decl)&&(decl.flags&ts.NodeFlags.BlockScoped)===ts.NodeFlags.Const&&decl.declarations.length===1
   const member=n=>{
     check(n&&ts.isElementAccessExpression(n)&&!n.questionDotToken)
@@ -69,7 +69,10 @@ export function compileOwnedResumableForOf(sources,entry,boundIntrinsic){
         const handler=list[0]
         check(!handler.catchClause&&handler.finallyBlock)
         cleanup=true
-        steps.push(['owned-array-for-await-body',array,block(handler.tryBlock.statements),arrays.get(array),block(handler.finallyBlock.statements)])
+        const finalBody=block(handler.finallyBlock.statements)
+        awaitCleanup=finalBody.some(([kind])=>kind==='await')
+        steps.push(['owned-array-for-await-body',array,block(handler.tryBlock.statements),arrays.get(array),finalBody,
+          ...(awaitCleanup?[arrays.get(array)*2]:[])])
       }else steps.push(['owned-array-for-await-body',array,block(list),arrays.get(array)])
     }else{
       check(ts.isExpressionStatement(stmt)&&observe(stmt.expression))
@@ -77,5 +80,5 @@ export function compileOwnedResumableForOf(sources,entry,boundIntrinsic){
       steps.push(['observe',ident(arg)?['binding',name(arg)]:['number',number(arg)]])
     }
   }
-  return {format:cleanup?loopFinallyGraphFormat:loopGraphFormat,entry,modules:[{url:entry,imports:[],bindings,steps,exports:[],requests:[],namespaceImports:[],effectImports:[]}]}
+  return {format:awaitCleanup?loopAwaitFinallyGraphFormat:cleanup?loopFinallyGraphFormat:loopGraphFormat,entry,modules:[{url:entry,imports:[],bindings,steps,exports:[],requests:[],namespaceImports:[],effectImports:[]}]}
 }
