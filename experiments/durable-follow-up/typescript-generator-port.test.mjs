@@ -1529,3 +1529,55 @@ test('typed strict ESM distinguishes object integrity from static mutability', a
     assert.throws(() => lowerIntegrity(emit(typed('isExtensible'))), /Outside/)
   }, 'portable-accessor.mjs')
 })
+
+test('unchanged typed ESM composes a nonenumerable descriptor with seal and freeze', async () => {
+  await withGenerator('8b50af42ebdaf579e96b6edb21e680f5109860f0', ({ lowerIntegrity, runIntegrity }) => {
+    const typed = mode => `
+      import type { Shape } from "./types.js";
+      export function run(): unknown[] {
+        const o = {} as Shape;
+        Object.defineProperty(o, "p", { value: 3, writable: true, configurable: true, enumerable: false });
+        Object.${mode}(o);
+        let write: boolean = false, add: boolean = false, drop: boolean = false;
+        try { o.p = 8; } catch (error) { write = error instanceof TypeError; }
+        try { o.q = 5; } catch (error) { add = error instanceof TypeError; }
+        const status = [Object.isExtensible(o), Object.isSealed(o), Object.isFrozen(o)];
+        const value = o.p;
+        try { delete o.p; } catch (error) { drop = error instanceof TypeError; }
+        return [write, add, drop, status, value, Object.keys(o), Object.hasOwn(o, "q")];
+      }`
+    const emit = source => {
+      const { entry, javascript } = clone(emitTypeScriptModuleArtifact({
+        './state.ts': 'export {};', './types.ts': 'export interface Shape { p?: number; q?: number }',
+        './entry.ts': source,
+      }).moduleArtifact)
+      assert.deepEqual(Object.keys(javascript), ['./entry.js'])
+      assert.match(javascript[entry], /Object\.defineProperty\(o, "p", \{ value: 3, writable: true, configurable: true, enumerable: false \}\);/)
+      assert.doesNotMatch(javascript[entry], /import|Shape| as /)
+      return javascript[entry]
+    }
+    const reference = mode => {
+      const o = {}
+      Object.defineProperty(o, 'p', { value: 3, writable: true, configurable: true, enumerable: false })
+      Object[mode](o)
+      let write = false, add = false, drop = false
+      try { o.p = 8 } catch (error) { write = error instanceof TypeError }
+      try { o.q = 5 } catch (error) { add = error instanceof TypeError }
+      const status = [Object.isExtensible(o), Object.isSealed(o), Object.isFrozen(o)]
+      const value = o.p
+      try { delete o.p } catch (error) { drop = error instanceof TypeError }
+      return [write, add, drop, status, value, Object.keys(o), Object.hasOwn(o, 'q')]
+    }
+    for (const [mode, expected] of [
+      ['seal', [false, true, true, [false, true, false], 8, [], false]],
+      ['freeze', [true, true, true, [false, true, true], 3, [], false]],
+    ]) {
+      const plan = clone(lowerIntegrity(emit(typed(mode))))
+      assert.deepEqual(runIntegrity(plan), reference(mode))
+      assert.deepEqual(runIntegrity(plan), expected)
+      assert.throws(() => runIntegrity({ ...plan, enumerable: 0 }), /Outside/)
+    }
+    assert.throws(() => emit(typed('seal').replace(' as Shape', '')),
+      error => error.phase === 'typecheck' && error.codes.includes(2339))
+  }, 'portable-accessor.mjs')
+})
