@@ -25872,3 +25872,88 @@ test('computed return await keeps the original catch frame until queued resume o
     assert.deepEqual(ran,[...lanes.keys()])
   }finally{globalThis.fetch=saved}
 })
+
+test('neutral Promise phase store isolates two same-owner input slots over mixed wire',async()=>{
+  const reader=await load('intrinsic-phases49-wire/linked-module-envelope.mjs')
+  const {compileStaticGraph:compile}=await load('intrinsic-phases49-wire/static-esm-graph.mjs')
+  const oldReader=await load('intrinsic-await48-wire/linked-module-envelope.mjs')
+  const {compileStaticGraph:compileOld}=await load('intrinsic-await48-wire/static-esm-graph.mjs')
+  const entry='./entry.mjs',target='./entry.mjs',dir='intrinsic-phases49-wire/lexical-callable-fixtures/mixed-async-promise-phases'
+  const op=id=>({exportRead:{module:id,export:'latest',cell:id+':latest',type:'number'}})
+  const read=(path,names)=>Object.fromEntries(names.map(name=>['./'+name+'.mjs',readFileSync(resolve(root,path,name+'.mjs'),'utf8')]))
+  const options={asyncDag:'computed-aggregate-dag'}
+  const capture=(runtime,compiler,source,entry,options,port)=>{
+    const envelope=runtime.lowerLinkedModuleEnvelope(compiler(source,entry,options))
+    const machine=runtime.createLinkedModuleStepper(envelope,port),prefix=[]
+    for(let step;(step=machine.step());)prefix.push(step)
+    return {plan:{descriptor:runtime.describeLinkedModuleCapability(envelope),envelope},result:machine.result(),port,
+      witness:{format:runtime.linkedReplayWitnessFormat,envelope,prefix:copy(prefix)}}
+  }
+  const priorSource=read('intrinsic-await48-wire/lexical-callable-fixtures/computed-return-await/awaited',['entry','owner','sibling'])
+  const priorOptions={asyncDag:'computed-aggregate-dag'}
+  const prior=capture(reader,compile,priorSource,target,priorOptions,op(target))
+  assert.equal(JSON.stringify(prior),JSON.stringify(capture(oldReader,compileOld,priorSource,target,priorOptions,op(target))))
+  const {execFileSync}=await import('node:child_process')
+  const src=read(dir,['entry','owner','sibling'])
+  const success=capture(reader,compile,src,entry,options,op(entry))
+  const prefix=success.witness.prefix,first=prefix[0]
+  const owner=step=>step.after.records.find(record=>record.id==='./owner.mjs')
+  assert.deepEqual(first.signals.map(signal=>signal.value.value),[1,3,5,30,50,2])
+  assert.deepEqual(owner(first).computedAsyncCatch,[{inputIndex:1,phase:'await-return'}])
+  const adoption=witness=>witness.prefix.filter(step=>step.job.kind==='computed-async-return-adopt')
+  assert.deepEqual(adoption(success.witness).map(step=>[step.job.inputIndex,step.signals[0].value.value]),[[0,7],[1,70]])
+  const resumes=prefix.filter(step=>step.job.kind==='computed-async-return-resume')
+  assert.equal(resumes.length,1)
+  assert.equal(resumes[0].job.inputIndex,1)
+  assert.deepEqual(resumes[0].signals.map(signal=>signal.value.value),[54])
+  assert.equal(owner(resumes[0]).computedAsyncCatch,undefined)
+  assert.deepEqual(owner(prefix.at(-1)).computedAggregate.slots,[{fulfilled:false,payload:42},{fulfilled:true,payload:54}])
+  const native=JSON.parse(execFileSync('node',['--max-old-space-size=32',resolve(root,dir,'native.mjs')],
+    {timeout:2000,maxBuffer:8192,env:{PATH:process.env.PATH}}))
+  assert.deepEqual({trace:success.result.trace.map(([,v])=>v),latest:success.result.output.value},native)
+  const twin=capture(reader,compile,{...src,'./owner.mjs':src['./owner.mjs'].replace('value: 70','value: 71')},entry,options,op(entry))
+  assert.equal(twin.result.output.value,success.result.output.value)
+  assert.notDeepEqual(twin.result.trace,success.result.trace)
+  const priorBare=read('intrinsic-await48-wire/lexical-callable-fixtures/computed-return-await/bareful',['entry','owner','sibling'])
+  const priorBareRun=capture(reader,compile,priorBare,entry,priorOptions,op(entry))
+  assert.equal(JSON.stringify(priorBareRun),JSON.stringify(capture(oldReader,compileOld,priorBare,entry,priorOptions,op(entry))))
+  const lanes=new Map([['mixed',success],['twin',twin],['prior',prior],['prior-bare',priorBareRun]])
+  const wrong=copy(success.plan);wrong.descriptor.capability='portable-linked-module-computed-all-dag/1'
+  assert.throws(()=>reader.runLinkedModuleDispatch(wrong,success.port),/descriptor mismatch/)
+  const changed=copy(success.witness);adoption(changed)[0].job.inputIndex=1
+  const same=copy(success.witness);same.prefix=copy(twin.witness.prefix)
+  const host={fixtureReplies:[]}
+  assert.throws(()=>reader.createLinkedModuleStepper(success.plan.envelope,host),/does not admit fixture replies/)
+  const ran=[]
+  function bind(name,plan){
+    const lane=lanes.get(name);assert(lane)
+    assert.deepEqual(plan,lane.plan,'wrong registered computed async return artifact');return lane
+  }
+  class Endpoint extends RpcTarget{
+    run(name,plan,port){
+      const lane=bind(name,plan);assert.deepEqual(port,lane.port,'no external async return reply')
+      const value=reader.runLinkedModuleDispatch(plan,port);ran.push(name);return value
+    }
+    inspect(name,plan,witness){
+      const lane=bind(name,plan),accepted=reader.replayLinkedModulePrefix(plan.envelope,witness,lane.port)
+      return accepted.snapshot.queue.length
+    }
+  }
+  const saved=globalThis.fetch,endpoint=new Endpoint();let requests=0
+  globalThis.fetch=(url,init)=>{requests++;return newHttpBatchRpcResponse(new Request(url,init),endpoint)}
+  try{
+    const rpc=RPC(http('https://fixture.invalid/private-promise-phases-mixed'))
+    const [results,remaining]=await Promise.all([
+      Promise.all([...lanes].map(([name,lane])=>rpc.run(name,lane.plan,lane.port))),
+      rpc.inspect('mixed',success.plan,success.witness),
+      assert.rejects(async()=>rpc.inspect('mixed',success.plan,twin.witness),/envelope mismatch/),
+      assert.rejects(async()=>rpc.inspect('mixed',success.plan,changed),/prefix mismatch/),
+      assert.rejects(async()=>rpc.inspect('mixed',success.plan,same),/prefix mismatch/),
+      assert.rejects(async()=>rpc.run('mixed',wrong,success.port),/wrong registered computed async return artifact/),
+      assert.rejects(async()=>rpc.run('twin',twin.plan,host),/no external async return reply/),
+    ])
+    assert.equal(requests,1);assert.deepEqual(copy(results),[...lanes.values()].map(lane=>lane.result))
+    assert.equal(remaining,success.witness.prefix.at(-1).after.queue.length)
+    assert.deepEqual(ran,[...lanes.keys()])
+  }finally{globalThis.fetch=saved}
+})
