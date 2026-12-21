@@ -1040,3 +1040,12 @@ The pinned Node v26.9.0 trace is a diagnostic with a second conversion,
 not a parity claim or an alternate contract. The earlier computed read
 and ordinary += profiles share the batch. A different retained key
 or foreign receipt fails and no raw receiver reference is returned.
+
+Exact `7f2d5c83` keeps distinct immutable call arguments 2 and 5 while
+each body waits, then applies the same pure captured-cell transition to
+the actual owning activation. Same-turn staging and native microtask
+checkpoints agree. A right rejection applies no right write, and the
+earlier constant-closure reader coexists unchanged. Changing an external
+argument receipt or supplying a separate frame cannot change the owned
+arguments; a different valid source plan is also refused. The wire
+returns scalar observations only, not resumable frame state.

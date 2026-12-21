@@ -7342,3 +7342,99 @@ test('registered computed compound writes retain one converted property referenc
     assert.deepEqual(writes,['write','plain-add'])
   }finally{globalThis.fetch=saved}
 })
+
+test('held scalar closure arguments keep their call scope through shared same-turn wire transitions',async()=>{
+  const {execFileSync}=await import('node:child_process')
+  const {compileNamespaceSourceMapping:compile}=await load('argument-wire/linked-source-manifest.mjs')
+  const {createLinkedModuleStepper:stepper,requiredLinkedEnvelopeCapability:required}=await load('argument-wire/linked-module-envelope.mjs')
+  const {stepClosureAddition:propose}=await load('argument-wire/closure-transition.mjs')
+  const previousCompiler=await load('parallel-closure/linked-source-manifest.mjs'),previousReader=await load('parallel-closure/linked-module-envelope.mjs')
+  const fixture=(path,names)=>Object.fromEntries(names.map((n)=>['./'+n+'.mjs',readFileSync(resolve(root,path,n+'.mjs'),'utf8')]))
+  const dir='argument-wire/lexical-callable-fixtures/argument',entry='./entry.mjs',files=['entry','left','right']
+  const source=fixture(dir,files),plan=compile(source,entry).envelope,profile=required(plan)
+  const changed=compile({...source,'./left.mjs':source['./left.mjs'].replace('work(2)','work(5)')},entry).envelope
+  assert.notDeepEqual(changed,plan);assert.equal(required(changed),profile)
+  assert.match(profile,/\+scalar-call-frame$/)
+  const old=previousCompiler.compileNamespaceSourceMapping(fixture('parallel-closure/lexical-callable-fixtures/parallel',files),entry).envelope
+  const port={module:entry,export:'latest',type:'number',cell:entry+':latest'}
+  const left='./left.mjs',right='./right.mjs',names=['reverse','reject-right']
+  const opts=(name)=>({exportRead:port,fixtureReplyBatch:[right,left].map((owner)=>({
+    owner,occurrence:1,fulfilled:name!=='reject-right'||owner!==right,
+  }))})
+  const states=new Map(),pub=[]
+  let requests=0
+  class Endpoint extends RpcTarget{
+    open(name,reader,artifact){
+      assert(names.includes(name)&&reader===profile&&!states.has(name),'wrong registered argument owner or reader')
+      assert.deepEqual(artifact,plan,'wrong registered argument source plan')
+      const session={machine:stepper(plan,opts(name)),receipt:{name,cursor:0,arguments:[2,5]}}
+      states.set(name,session)
+      return session.receipt
+    }
+    advance(name,receipt,...extras){
+      const session=states.get(name)
+      assert.equal(extras.length,0,'caller frame has no authority')
+      assert(session,'unknown argument lane')
+      assert.deepEqual(receipt,session.receipt,'argument receipt differs from held call scope')
+      const record=session.machine.step()
+      assert(record,'no owned argument job')
+      session.receipt={...session.receipt,cursor:receipt.cursor+1}
+      return {receipt:session.receipt,kind:record.job.kind,
+        args:record.after.asyncClosureFrames.map(({argument})=>argument),
+        writes:record.signals.filter(({kind})=>kind==='write-parameter-cell').map(({before,after})=>({before,after})),
+        observed:record.signals.filter(({kind})=>kind==='observe').map(({value})=>value.value)}
+    }
+    result(name){
+      const result=states.get(name).machine.result()
+      if(result.output)pub.push(name)
+      return result
+    }
+    previous(){return previousReader.runLinkedModuleEnvelope(old,opts('reverse'))}
+  }
+  const saved=globalThis.fetch,endpoint=new Endpoint()
+  globalThis.fetch=(url,init)=>{requests++;return newHttpBatchRpcResponse(new Request(url,init),endpoint)}
+  try{
+    const rpc=RPC(http('https://fixture.invalid/scalar-closure-arguments'))
+    await assert.rejects(async()=>rpc.open('reverse',profile,changed),/wrong registered argument source plan/)
+    await assert.rejects(async()=>rpc.open('reverse',previousReader.requiredLinkedEnvelopeCapability(old),plan),/wrong registered argument owner or reader/)
+    const before=requests
+    const [a,b,p]=await Promise.all([rpc.open('reverse',profile,plan),rpc.open('reject-right',profile,plan),rpc.previous()])
+    assert.equal(requests-before,1)
+    assert.equal(p.output.value,14)
+    const started=await Promise.all([a,b].map((receipt)=>rpc.advance(receipt.name,receipt)))
+    assert.deepEqual(started.map(({args})=>args),[[2,5],[2,5]])
+    await assert.rejects(async()=>rpc.advance('reverse',{...started[0].receipt,arguments:[5,2]}),/receipt differs/)
+    await assert.rejects(async()=>rpc.advance('reverse',started[1].receipt),/receipt differs/)
+    await assert.rejects(async()=>rpc.advance('reverse',started[0].receipt,{argument:5}),/frame has no authority/)
+    const history=started.map((v)=>[v])
+    let edges=started
+    for(let i=0;i<6;i++){
+      edges=await Promise.all(edges.map(({receipt})=>rpc.advance(receipt.name,receipt)))
+      edges.forEach((edge,j)=>history[j].push(edge))
+      if(i===3){
+        await assert.rejects(async()=>rpc.result('reverse'),/queued jobs/)
+        assert.deepEqual(pub,[])
+      }
+    }
+    const results=await Promise.all(names.map((n)=>rpc.result(n)))
+    for(const [i,steps] of history.entries()){
+      assert.deepEqual(steps.map(({kind})=>kind),['start','deliver-namespace-fixture','deliver-namespace-fixture',
+        'resume-async-closure','resume-async-closure','resume-async-closure-caller','resume-async-closure-caller'])
+      const checkpoints=[],trace=[]
+      let firstMicrotask
+      for(const [k,{kind,observed}] of steps.entries()){
+        if(kind==='deliver-namespace-fixture')checkpoints.push([...trace])
+        trace.push(...observed)
+        if(k===4)firstMicrotask=[...trace]
+      }
+      const native=JSON.parse(execFileSync('node',['--max-old-space-size=32',
+        resolve(root,dir,'native.mjs'),names[i],'same-turn'],{timeout:2000,maxBuffer:8192,env:{PATH:process.env.PATH}}))
+      const result=results[i]
+      assert.deepEqual({checkpoints,firstMicrotask,trace,...(result.output?{latest:result.output.value}:{reason:'fixture'})},native)
+      const expected=(i?[[7,2]]:[[11,5],[7,2]]).map(([before,arg])=>propose(['argument','delta'],before,arg,'fulfill').write)
+      assert.deepEqual(steps.flatMap(({writes})=>writes),expected)
+    }
+    assert.deepEqual(pub,['reverse'])
+    assert(!Object.hasOwn(results[1],'output'))
+  }finally{globalThis.fetch=saved}
+})
