@@ -1378,3 +1378,16 @@ and delivery counts. A real catch permit cannot be used by the normal
 lane, forged binding and caller scheduling refuse, and malformed
 fixture admission is not a caught language error. Earlier finally and
 source-throw readers are retained in the same batch.
+
+### Live Map iteration over owned pause
+
+Pins `6b54d65` / `dffc741` preserve the iterator position after
+the first key a. The wire projects cursor 1 and the original key
+snapshot a,b,c but does not publish the iterator, table, or complete
+result. Receiver-owned replies 9 and 17 give a,c,b,9 and a,c,b,17
+respectively, then done. Native Node confirms neither settles before
+the reply. An authentic foreign permit, wrong/stale receipt,
+checkpoint mismatch, caller state, and attempts to export the iterator
+all refuse. Scalar and object-key Map readers coexist. The local
+runner reconstructs its validated checkpoint; this demonstrates
+neither persistence nor exactly-once delivery.

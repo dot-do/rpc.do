@@ -10549,3 +10549,118 @@ test('owned source catch admits its awaiting grant only for caught language comp
     }
   }finally{globalThis.fetch=saved}
 })
+
+test('owned Map iterator pause keeps live queue state and refuses foreign or stale permits',async()=>{
+  const {lowerMapIterator:lower,beginMapIterator:begin,finishMapIterator:finish}=await load('map-iterator-wire/portable-map.mjs')
+  const {emitTypeScriptModuleArtifact}=await load('map-iterator-wire/portable-ts.mjs')
+  const scalar=await load('map-wire/portable-map.mjs'),objects=await load('map-identity-wire/portable-map.mjs')
+    const typed = `
+      import type { Key } from "./types.js";
+      declare function pause(label: "append"): Promise<Key>;
+      export async function run(): Promise<unknown[]> {
+        const m = new Map<Key, number>();
+        m.set("a", 1); m.set("b", 2); m.set("c", 3);
+        const it = m.keys();
+        const first: Key | undefined = it.next().value;
+        const key: Key = await pause("append");
+        m.delete("b");
+        m.set("b", 4);
+        m.set(key, 5);
+        return [first, it.next().value, it.next().value, it.next().value, it.next().done];
+      }`
+    const emit = source => {
+      const { entry, javascript } = copy(emitTypeScriptModuleArtifact({
+        './state.ts': 'export {};', './types.ts': 'export type Key = string | number;',
+        './entry.ts': source,
+      }).moduleArtifact)
+      assert.deepEqual(Object.keys(javascript), ['./entry.js'])
+      assert.match(javascript[entry], /const key = await pause\("append"\);/)
+      assert.doesNotMatch(javascript[entry], /import|declare|Map<|: Key/)
+      return javascript[entry]
+    }
+
+  const plan=lower(emit(typed)),changed=lower(emit(typed.replace('m.set(key, 5)','m.set(key, 9)')))
+  assert.equal(changed.format,plan.format);assert.notDeepEqual(changed,plan)
+  assert.throws(()=>lower(emit(typed.replace('return [first, it.next().value, it.next().value, it.next().value, it.next().done];','return [it];'))),/Outside/)
+  const scalarPlan=scalar.lowerMap('export function run(){const m=new Map();m.set(-0,"zero");m.set("0","string");return [m.size,Array.from(m.keys())];}')
+  const objectPlan=objects.lowerMap('export function run(){const m=new Map();const a={n:4},b={n:4},alias=a;m.set(a,"a");m.set(b,"b");m.set(alias,"updated");return [m.size,m.get(a),m.get(b),Array.from(m.keys())];}')
+  const routes=new Map([['nine',9],['seventeen',17]]),waiting=new Map(),completed=[]
+  let requests=0
+  class Endpoint extends RpcTarget{
+    open(owner,reader,artifact,...fixture){
+      assert.equal(fixture.length,0,'no caller Map fixture')
+      assert(routes.has(owner)&&reader===plan.format&&!waiting.has(owner),'wrong Map iterator reader or owner')
+      assert.deepEqual(artifact,plan,'wrong registered Map iterator artifact')
+      const frame=begin(artifact),receipt={owner,reader,...frame.request}
+      waiting.set(owner,{frame,receipt})
+      return {receipt,first:frame.first,cursor:frame.cursor,keys:frame.entries.map(({key})=>key)}
+    }
+    resume(owner,receipt,...extra){
+      assert.equal(extra.length,0,'no caller iterator state or reply')
+      const held=waiting.get(owner)
+      assert(held?.receipt,'no active owned iterator request')
+      assert.deepEqual(receipt,held.receipt,'foreign Map iterator permit')
+      const result=finish(plan,held.frame,{id:held.receipt.id,value:routes.get(owner)})
+      held.receipt=null
+      completed.push(owner)
+      return result
+    }
+    previous(reader){
+      if(reader===scalarPlan.format)return scalar.runMap(scalarPlan)
+      assert.equal(reader,objectPlan.format)
+      return objects.runMap(objectPlan)
+    }
+  }
+  const native=async value=>{
+    let release,settled
+    const wait=new Promise(resolve=>{release=resolve})
+    async function consume(){
+      const m=new Map([['a',1],['b',2],['c',3]])
+      const it=m.keys(),first=it.next().value,key=await wait
+      m.delete('b');m.set('b',4);m.set(key,5)
+      return [first,it.next().value,it.next().value,it.next().value,it.next().done]
+    }
+    const pending=consume().then(result=>{settled=result})
+    await Promise.resolve()
+    if(settled!==undefined)throw Error('Native iterator finished before its reply')
+    release(value)
+    await pending
+    return settled
+  }
+  const saved=globalThis.fetch,endpoint=new Endpoint()
+  globalThis.fetch=(url,init)=>{requests++;return newHttpBatchRpcResponse(new Request(url,init),endpoint)}
+  try{
+    const rpc=RPC(http('https://fixture.invalid/owned-live-map-iterator'))
+    await assert.rejects(async()=>rpc.open('nine',scalarPlan.format,plan),/wrong Map iterator reader or owner/)
+    await assert.rejects(async()=>rpc.open('nine',plan.format,changed),/wrong registered Map iterator artifact/)
+    await assert.rejects(async()=>rpc.open('nine',plan.format,plan,{id:0,value:9}),/no caller Map fixture/)
+    const before=requests
+    const [a,b,old,identity]=await Promise.all([rpc.open('nine',plan.format,plan),rpc.open('seventeen',plan.format,plan),
+      rpc.previous(scalarPlan.format),rpc.previous(objectPlan.format)])
+    assert.equal(requests-before,1)
+    assert.deepEqual(copy(old),[2,[0,'0']])
+    assert.deepEqual(copy(identity),[2,'updated','b',[{kind:'object-key',id:0},{kind:'object-key',id:1}]])
+    for(const start of [a,b]){
+      assert.deepEqual(Object.keys(start).sort(),['cursor','first','keys','receipt'])
+      assert.deepEqual(copy([start.first,start.cursor,start.keys]),['a',1,['a','b','c']])
+      assert.deepEqual(copy([start.receipt.id,start.receipt.label]),[0,'append'])
+    }
+    const checkpoint=waiting.get('nine').frame
+    assert.throws(()=>finish(plan,{...checkpoint,cursor:0},{id:0,value:9}),/Outside/)
+    assert.throws(()=>finish(plan,checkpoint,{id:1,value:9}),/Outside/)
+    assert.throws(()=>finish(changed,checkpoint,{id:0,value:9}),/Outside/)
+    await assert.rejects(async()=>rpc.resume('nine',b.receipt),/foreign Map iterator permit/)
+    await assert.rejects(async()=>rpc.resume('nine',{...a.receipt,id:1}),/foreign Map iterator permit/)
+    await assert.rejects(async()=>rpc.resume('nine',a.receipt,{cursor:0,value:17}),/no caller iterator state or reply/)
+    assert.deepEqual(completed,[])
+    const [nine,seventeen]=await Promise.all([rpc.resume('nine',a.receipt),rpc.resume('seventeen',b.receipt)])
+    const {execFileSync}=await import('node:child_process')
+    const expected=JSON.parse(execFileSync('node',['--max-old-space-size=32','--input-type=module','-e',
+      'console.log(JSON.stringify(await Promise.all([9,17].map('+native.toString()+'))))'],
+      {timeout:2000,maxBuffer:8192,encoding:'utf8',env:{PATH:process.env.PATH}}))
+    assert.deepEqual(copy([nine,seventeen]),expected)
+    assert.deepEqual(copy([nine,seventeen]),[['a','c','b',9,true],['a','c','b',17,true]])
+    await assert.rejects(async()=>rpc.resume('nine',a.receipt),/no active owned iterator request/)
+    assert.deepEqual(completed,['nine','seventeen'])
+  }finally{globalThis.fetch=saved}
+})

@@ -1393,3 +1393,6 @@ rpc	b62594d5d03c1ffcf023eefa4062942b28154277	experiments/durable-follow-up/lexic
 rpc	b62594d5d03c1ffcf023eefa4062942b28154277	experiments/durable-follow-up/lexical-callable-fixtures/catch/entry-return.mjs	closure-catch-wire/lexical-callable-fixtures/catch/entry-return.mjs
 rpc	b62594d5d03c1ffcf023eefa4062942b28154277	experiments/durable-follow-up/lexical-callable-fixtures/catch/barrel-return.mjs	closure-catch-wire/lexical-callable-fixtures/catch/barrel-return.mjs
 rpc	b62594d5d03c1ffcf023eefa4062942b28154277	experiments/durable-follow-up/lexical-callable-fixtures/catch/producer-return.mjs	closure-catch-wire/lexical-callable-fixtures/catch/producer-return.mjs
+rpc	6b54d657928b55a9e152d74adde42156b3436964	experiments/durable-follow-up/portable-map.mjs	map-iterator-wire/portable-map.mjs
+rpc	dffc7417bc27a94421f39db9fc03ba6eea0f4a8d	experiments/durable-follow-up/portable-ts.mjs	map-iterator-wire/portable-ts.mjs
+rpc	dffc7417bc27a94421f39db9fc03ba6eea0f4a8d	experiments/durable-follow-up/portable-esm.mjs	map-iterator-wire/portable-esm.mjs
