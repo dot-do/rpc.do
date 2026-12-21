@@ -61,3 +61,34 @@ test('same-shaped object keys differ by identity and a source alias updates one 
  const forged=structuredClone(plan);forged.writes[0][1]=['ref',20]
  assert.throws(()=>runMap(forged),/Outside/)
 })
+
+test('live Map iterator skips deleted key and sees append/reinsert after owned pause',async()=>{
+ const {lowerMapIterator,beginMapIterator,finishMapIterator}=await import('./portable-map.mjs')
+ const source=`export async function run(){
+   const m=new Map();
+   m.set('a',1);m.set('b',2);m.set('c',3);
+   const it=m.keys();
+   const first=it.next().value;
+   const key=await pause('append');
+   m.delete('b');
+   m.set('b',4);
+   m.set(key,5);
+   return [first,it.next().value,it.next().value,it.next().value,it.next().done];
+ }`
+ const m=new Map([['a',1],['b',2],['c',3]])
+ const it=m.keys(),first=it.next().value
+ const plan=JSON.parse(JSON.stringify(lowerMapIterator(source)))
+ const initial=beginMapIterator(plan)
+ assert.deepEqual(initial.request,{id:0,label:'append'})
+ assert.equal(initial.cursor,1)
+ assert.deepEqual(initial.entries.map(x=>x.key),['a','b','c'])
+ const key=await Promise.resolve(9)
+ m.delete('b');m.set('b',4);m.set(key,5)
+ assert.deepEqual(finishMapIterator(plan,JSON.parse(JSON.stringify(initial)),{id:0,value:key}),
+   [first,it.next().value,it.next().value,it.next().value,it.next().done])
+ assert.throws(()=>finishMapIterator(plan,{...initial,cursor:0},{id:0,value:key}),/Outside/)
+ assert.throws(()=>finishMapIterator(plan,initial,{id:1,value:key}),/Outside/)
+ const changed=structuredClone(plan);changed.values[4]=99
+ assert.throws(()=>finishMapIterator(changed,initial,{id:0,value:key}),/Outside/)
+ assert.throws(()=>lowerMapIterator(source.replace('m.keys()','m.entries()')),/Outside/)
+})

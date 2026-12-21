@@ -102,6 +102,26 @@ function decode(row){
 const encode=value=>value===undefined?{kind:'undefined'}:Number.isNaN(value)?{kind:'nan'}:
   Object.is(value,-0)?{kind:'negative-zero'}:value
 const same=(a,b)=>a===b||Number.isNaN(a)&&Number.isNaN(b)
+function orderedTable(){
+  const entries=[]
+  const find=key=>entries.find(row=>row.active&&same(row.key,key))
+  return {
+    entries,find,
+    remove(key){const found=find(key);if(found)found.active=false},
+    set(key,value){
+      const found=find(key)
+      if(found)found.value=value
+      else entries.push({key:key===0?0:key,value,active:true})
+    },
+    next(cursor){
+      while(cursor<entries.length){
+        const row=entries[cursor++]
+        if(row.active)return {cursor,done:false,value:row.key}
+      }
+      return {cursor,done:true}
+    },
+  }
+}
 
 export function runMap(artifact){
   need(artifact&&typeof artifact==='object'&&!types.isProxy(artifact)&&
@@ -136,17 +156,101 @@ export function runMap(artifact){
     need(args.length===2&&(op==='get'||op==='has'))
     return [op,keyOf(key)]
   })
-  const entries=[],index=key=>entries.findIndex(([k])=>same(k,key))
+  const table=orderedTable()
   for(const [op,key,value] of writes){
-    const i=index(key)
-    if(op==='delete'){if(i!==-1)entries.splice(i,1)}
-    else if(i!==-1)entries[i][1]=value
-    else entries.push([key===0?0:key,value])
+    if(op==='delete')table.remove(key)
+    else table.set(key,value)
   }
+  const live=table.entries.filter(row=>row.active)
   return reads.map(([op,key])=>{
-    if(op==='size')return entries.length
-    if(op==='keys')return entries.map(([k])=>typeof k==='object'?{kind:'object-key',id:k.id}:encode(k))
-    const i=index(key)
-    return op==='has'?i!==-1:encode(entries[i]?.[1])
+    if(op==='size')return live.length
+    if(op==='keys')return live.map(({key:k})=>typeof k==='object'?{kind:'object-key',id:k.id}:encode(k))
+    const found=table.find(key)
+    return op==='has'?found!==undefined:encode(found?.value)
   })
+}
+
+const iteratorFormat='portable-map-iterator/1'
+const iteratorFrame='portable-map-iterator-frame/1'
+const label=x=>typeof x==='string'&&/^[a-z][a-z0-9-]{0,15}$/.test(x)
+function parse(source){
+  const file=ts.createSourceFile('map-iterator.mjs',source,ts.ScriptTarget.ESNext,true,ts.ScriptKind.JS)
+  need(!file.parseDiagnostics.length)
+  return file
+}
+const iteratorGrammar=parse(`export async function run(){
+  const m=new Map();
+  m.set('a',0);m.set('b',0);m.set('c',0);
+  const it=m.keys();
+  const first=it.next().value;
+  const key=await pause('append');
+  m.delete('b');
+  m.set('b',0);
+  m.set(key,0);
+  return [first,it.next().value,it.next().value,it.next().value,it.next().done];
+}`)
+
+export function lowerMapIterator(source){
+  need(typeof source==='string'&&source.length<=800)
+  const file=parse(source),strings=[],values=[]
+  function compare(want,got){
+    need(want.kind===got.kind)
+    if(ts.isStringLiteral(want)){strings.push(got.text);return}
+    if(ts.isNumericLiteral(want)){
+      need(/^(0|[1-9][0-9]{0,2})$/.test(got.getText()))
+      values.push(Number(got.text))
+      return
+    }
+    if(ts.isIdentifier(want))need(want.text===got.text)
+    const a=want.getChildren(iteratorGrammar),b=got.getChildren(file)
+    need(a.length===b.length)
+    for(let i=0;i<a.length;i++)compare(a[i],b[i])
+  }
+  compare(iteratorGrammar,file)
+  const [a,b,c,request,removed,reinserted]=strings
+  need(removed===b&&reinserted===b)
+  return admitIterator({format:iteratorFormat,keys:[a,b,c],values,label:request})
+}
+
+function admitIterator(artifact){
+  need(artifact&&typeof artifact==='object'&&!types.isProxy(artifact)&&
+    [Object.prototype,null].includes(Object.getPrototypeOf(artifact)))
+  const [format,rawKeys,rawValues,request]=fields(artifact,['format','keys','values','label'])
+  const keys=array(rawKeys,3,3),values=array(rawValues,5,5)
+  need(format===iteratorFormat&&keys.every(text)&&new Set(keys).size===3&&values.every(int)&&label(request))
+  return {format,keys,values,label:request}
+}
+function preIterator(plan){
+  const table=orderedTable()
+  for(let i=0;i<3;i++)table.set(plan.keys[i],plan.values[i])
+  const first=table.next(0)
+  return {table,frame:{format:iteratorFrame,plan:JSON.stringify(plan),request:{id:0,label:plan.label},first:first.value,cursor:first.cursor,
+    entries:table.entries.map(row=>({...row}))}}
+}
+
+export function beginMapIterator(artifact){
+  return preIterator(admitIterator(artifact)).frame
+}
+
+export function finishMapIterator(artifact,checkpoint,reply){
+  const plan=admitIterator(artifact),{table,frame}=preIterator(plan)
+  const [version,pin,request,first,cursor,entries]=fields(checkpoint,['format','plan','request','first','cursor','entries'])
+  const [requestId,requestLabel]=fields(request,['id','label'])
+  need(version===frame.format&&pin===frame.plan&&first===frame.first&&cursor===frame.cursor&&requestId===0&&requestLabel===plan.label)
+  array(entries,3,3).forEach((row,i)=>{
+    const [key,value,active]=fields(row,['key','value','active'])
+    need(key===plan.keys[i]&&value===plan.values[i]&&active===true)
+  })
+  const [id,key]=fields(reply,['id','value'])
+  need(id===0&&int(key))
+  table.remove(plan.keys[1])
+  table.set(plan.keys[1],plan.values[3])
+  table.set(key,plan.values[4])
+  const result=[first]
+  let pc=cursor
+  for(let i=0;i<3;i++){
+    const next=table.next(pc)
+    result.push(encode(next.value));pc=next.cursor
+  }
+  return [...result,table.next(pc).done]
 }
