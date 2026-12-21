@@ -1910,3 +1910,58 @@ test('typed Reflect.get separates two-hop property lookup from its explicit rece
     assert.throws(() => lowerReflectGet(outside), /Outside/)
   }, 'portable-accessor.mjs')
 })
+
+test('typed Reflect.set separates lookup and write receiver and does not turn refusal into throw', async () => {
+  await withGenerator('bf9a340c283f3dbe52f5e3ce8ccda640312838f7', ({ lowerReflectSet, runReflectSet }) => {
+    const typed = `
+      import type { Shape } from "./types.js";
+      export function run(): unknown[] {
+        const base: Shape = { data: 2, set via(n: number) { this.own = n + this.data; } };
+        const leaf = Object.create(base) as Shape, other: Shape = { data: 9 };
+        const setter = Reflect.set(leaf, "via", 4, other);
+        const shadow = Reflect.set(leaf, "data", 6, other);
+        const fixed = Object.create(base) as Shape;
+        Object.preventExtensions(fixed);
+        const noAdd = Reflect.set(leaf, "data", 7, fixed);
+        let threw: boolean = false;
+        try { fixed.data = 7; } catch (error) { threw = error instanceof TypeError; }
+        const locked = {} as Shape;
+        Object.defineProperty(locked, "data", { value: 11, writable: false });
+        const noWrite = Reflect.set(leaf, "data", 8, locked);
+        return [setter, shadow, noAdd, threw, noWrite, other.own, other.data, base.data,
+          Object.hasOwn(leaf, "own"), Object.hasOwn(fixed, "data"), locked.data];
+      }`
+    const emit = (source, shape = 'export interface Shape { data: number; via?: number; own?: number }') => {
+      const { entry, javascript } = clone(emitTypeScriptModuleArtifact({
+        './state.ts': 'export {};', './types.ts': shape, './entry.ts': source,
+      }).moduleArtifact)
+      assert.deepEqual(Object.keys(javascript), ['./entry.js'])
+      assert.match(javascript[entry], /Object\.create\(base\), other = \{ data: 9 \}/)
+      assert.doesNotMatch(javascript[entry], /import|Shape| as |: number/)
+      return javascript[entry]
+    }
+    const reference = () => {
+      const base = { data: 2, set via(n) { this.own = n + this.data } }
+      const leaf = Object.create(base), other = { data: 9 }
+      const setter = Reflect.set(leaf, 'via', 4, other), shadow = Reflect.set(leaf, 'data', 6, other)
+      const fixed = Object.create(base)
+      Object.preventExtensions(fixed)
+      const noAdd = Reflect.set(leaf, 'data', 7, fixed)
+      let threw = false
+      try { fixed.data = 7 } catch (error) { threw = error instanceof TypeError }
+      const locked = {}
+      Object.defineProperty(locked, 'data', { value: 11, writable: false })
+      const noWrite = Reflect.set(leaf, 'data', 8, locked)
+      return [setter, shadow, noAdd, threw, noWrite, other.own, other.data, base.data,
+        Object.hasOwn(leaf, 'own'), Object.hasOwn(fixed, 'data'), locked.data]
+    }
+    const plan = clone(lowerReflectSet(emit(typed)))
+    assert.deepEqual(runReflectSet(plan), reference())
+    assert.deepEqual(runReflectSet(plan), [true, true, false, true, false, 13, 6, 2, false, false, 11])
+    assert.throws(() => runReflectSet({ ...plan, receiver: null }), /Outside/)
+    assert.throws(() => emit(typed, 'export interface Shape { readonly data: number; via?: number; own?: number }'),
+      error => error.phase === 'typecheck' && error.codes.includes(2540))
+    const outside = emit(typed.replace('Reflect.set(leaf, "via", 4, other)', 'Reflect.set(leaf, "via", 4, leaf)'))
+    assert.throws(() => lowerReflectSet(outside), /Outside/)
+  }, 'portable-accessor.mjs')
+})
