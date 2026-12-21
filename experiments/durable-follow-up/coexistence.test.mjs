@@ -7718,3 +7718,134 @@ test('registered strict object integrity modes coexist with earlier own descript
     assert.deepEqual(observed,cases.map(({owner})=>owner))
   }finally{globalThis.fetch=saved}
 })
+
+test('registered grouped closure expression trees use the same owned transport with exact artifact identity',async()=>{
+  const {execFileSync}=await import('node:child_process')
+  const {compileNamespaceSourceMapping:compile}=await load('expression-wire/linked-source-manifest.mjs')
+  const {createLinkedModuleStepper:stepper,requiredLinkedEnvelopeCapability:required}=await load('expression-wire/linked-module-envelope.mjs')
+  const {stepClosureAddition:propose}=await load('expression-wire/closure-transition.mjs')
+  const priorCompiler=await load('argument-wire/linked-source-manifest.mjs'),priorReader=await load('argument-wire/linked-module-envelope.mjs')
+  const dir='expression-wire/lexical-callable-fixtures/expression',entry='./entry.mjs',files=['entry','left','right']
+  const fixture=(path)=>Object.fromEntries(files.map((n)=>['./'+n+'.mjs',readFileSync(resolve(root,path,n+'.mjs'),'utf8')]))
+  const source=fixture(dir),plan=compile(source,entry).envelope,profile=required(plan)
+  const trees=compile(source,entry).manifest.sites.filter(site=>site.kind==='factory-create').map(site=>site.captureWrite.expression)
+  const subject=['read','argument'],settled=['read','reply']
+  assert.deepEqual(trees,[
+    ['add',subject,['add',settled,['number',3]]],
+    ['add',['add',['number',5],settled],subject],
+  ])
+  const regrouped=compile({...source,'./left.mjs':source['./left.mjs'].replace('delta + (reply + 3)','(delta + reply) + 3')},entry).envelope
+  assert.equal(required(regrouped),profile)
+  assert.notDeepEqual(regrouped,plan)
+  const malformed=structuredClone(plan)
+  malformed.modules.find(({url})=>url==='./left.mjs').steps.find(([, ,op])=>op?.[0]==='factory-create')[2][2][3][0]='subtract'
+  assert.match(profile,/\+scalar-fixture-reply\+numeric-expression$/)
+  const prior=priorCompiler.compileNamespaceSourceMapping(fixture('argument-wire/lexical-callable-fixtures/argument'),entry).envelope
+  const exportRead={module:entry,export:'latest',type:'number',cell:entry+':latest'}
+  const left='./left.mjs',right='./right.mjs'
+  const own=(name)=>({exportRead,fixtureReplyBatch:[
+    name==='reject-right'?{owner:right,occurrence:1,fulfilled:false}:{owner:right,occurrence:1,fulfilled:true,value:9},
+    {owner:left,occurrence:1,fulfilled:true,value:4},
+  ]})
+  assert.throws(()=>stepper(malformed,own('reverse')),/defining callable/)
+  const altern=stepper(regrouped,own('reverse'))
+  while(altern.step()){}
+  assert.deepEqual(altern.result().output,{...exportRead,value:30})
+  const replyCompiler=await load('reply-wire/linked-source-manifest.mjs'),replyReader=await load('reply-wire/linked-module-envelope.mjs')
+  const constantCompiler=await load('parallel-closure/linked-source-manifest.mjs'),constantReader=await load('parallel-closure/linked-module-envelope.mjs')
+  const constant=constantCompiler.compileNamespaceSourceMapping(fixture('parallel-closure/lexical-callable-fixtures/parallel'),entry).envelope
+  const reply=replyCompiler.compileNamespaceSourceMapping(fixture('reply-wire/lexical-callable-fixtures/reply'),entry).envelope
+  for(const invalid of [null,'4',Infinity,10000]){
+    const malformed=own('reverse');malformed.fixtureReplyBatch[1].value=invalid
+    assert.throws(()=>stepper(plan,malformed),/inactive or stale/)
+  }
+  assert.throws(()=>compile({...source,[left]:source[left].replace('const reply','let reply')},entry),/bounded lexical factory/)
+  const live=new Map(),published=[]
+  let requests=0
+  class Endpoint extends RpcTarget{
+    open(owner,reader,artifact,...extra){
+      assert.equal(extra.length,0,'no caller reply schedule')
+      assert(reader===profile&&['reverse','reject-right'].includes(owner)&&!live.has(owner),'wrong scalar fixture reader or owner')
+      assert.deepEqual(artifact,plan,'wrong scalar fixture artifact')
+      live.set(owner,{machine:stepper(plan,own(owner)),receipt:{owner,cursor:0}})
+      return live.get(owner).receipt
+    }
+    advance(owner,receipt,...extra){
+      assert.equal(extra.length,0,'no caller scalar reply')
+      const state=live.get(owner)
+      assert(state,'unknown scalar fixture owner')
+      assert.deepEqual(receipt,state.receipt,'foreign scalar fixture receipt')
+      const transition=state.machine.step()
+      assert(transition,'missing owned scalar job')
+      state.receipt={owner,cursor:receipt.cursor+1}
+      return {receipt:state.receipt,kind:transition.job.kind,
+        captures:transition.after.capturedParameters.map(({value})=>value),
+        writes:transition.signals.filter(({kind})=>kind==='write-parameter-cell').map(({before,after})=>({before,after})),
+        observed:transition.signals.filter(({kind})=>kind==='observe').map(({value})=>value.value)}
+    }
+    result(owner){
+      const out=live.get(owner).machine.result()
+      if(out.output)published.push(owner)
+      return out
+    }
+    previousConstant(){return constantReader.runLinkedModuleEnvelope(constant,{exportRead,fixtureReplyBatch:[right,left].map(owner=>({
+      owner,occurrence:1,fulfilled:true,
+    }))})}
+    previousReply(){return replyReader.runLinkedModuleEnvelope(reply,own('reverse'))}
+    previous(){return priorReader.runLinkedModuleEnvelope(prior,{exportRead,fixtureReplyBatch:[right,left].map((owner)=>({
+      owner,occurrence:1,fulfilled:true,
+    }))})}
+  }
+  const saved=globalThis.fetch,endpoint=new Endpoint()
+  globalThis.fetch=(url,init)=>{requests++;return newHttpBatchRpcResponse(new Request(url,init),endpoint)}
+  try{
+    const rpc=RPC(http('https://fixture.invalid/owned-grouped-await-expression'))
+    await assert.rejects(async()=>rpc.open('reverse',profile,plan,own('reverse')),/no caller reply schedule/)
+    await assert.rejects(async()=>rpc.open('reverse',profile,prior),/wrong scalar fixture artifact/)
+    await assert.rejects(async()=>rpc.open('reverse',profile,regrouped),/wrong scalar fixture artifact/)
+    await assert.rejects(async()=>rpc.open('reverse',profile,malformed),/wrong scalar fixture artifact/)
+    const before=requests
+    const [a,b,p,r,c]=await Promise.all([rpc.open('reverse',profile,plan),rpc.open('reject-right',profile,plan),rpc.previous(),rpc.previousReply(),rpc.previousConstant()])
+    assert.equal(requests-before,1);assert.equal(p.output.value,16);assert.equal(r.output.value,25);assert.equal(c.output.value,14)
+    let edges=await Promise.all([a,b].map((receipt)=>rpc.advance(receipt.owner,receipt)))
+    const records=edges.map((edge)=>[edge])
+    for(let i=0;i<6;i++){
+      edges=await Promise.all(edges.map(({receipt})=>rpc.advance(receipt.owner,receipt)))
+      edges.forEach((e,n)=>records[n].push(e))
+      if(i===1){
+        for(const edge of edges){
+          assert.deepEqual(edge.captures,[7,11]);assert.deepEqual(edge.writes,[])
+          await assert.rejects(async()=>rpc.result(edge.receipt.owner),/queued jobs/)
+        }
+        await assert.rejects(async()=>rpc.advance('reverse',edges[1].receipt),/foreign scalar fixture receipt/)
+        await assert.rejects(async()=>rpc.advance('reverse',edges[0].receipt,{value:'9'}),/no caller scalar reply/)
+      }
+      if(i===3){
+        assert.deepEqual(edges.map(({captures})=>captures),[[16,30],[16,11]])
+        await assert.rejects(async()=>rpc.result('reverse'),/queued jobs/)
+        assert.deepEqual(published,[])
+      }
+    }
+    const [good,bad]=await Promise.all([rpc.result('reverse'),rpc.result('reject-right')])
+    assert.deepEqual(good.output,{...exportRead,value:30})
+    assert.equal(bad.status,'FixtureRejection')
+    assert(!Object.hasOwn(bad,'output'))
+    assert.deepEqual(published,['reverse'])
+    for(const [i,result] of [good,bad].entries()){
+      const trace=[],checkpoints=[]
+      let firstMicrotask
+      for(const [k,edge] of records[i].entries()){
+        if(edge.kind==='deliver-namespace-fixture')checkpoints.push([...trace])
+        trace.push(...edge.observed)
+        if(k===4)firstMicrotask=[...trace]
+      }
+      const native=JSON.parse(execFileSync('node',['--max-old-space-size=32',
+        resolve(root,dir,'native.mjs'),i?'reject-right':'reverse','same-turn'],
+      {timeout:2000,maxBuffer:8192,env:{PATH:process.env.PATH}}))
+      assert.deepEqual({checkpoints,firstMicrotask,trace,...(i?{reason:'fixture'}:{latest:result.output.value})},native)
+      const expected=(i?[[7,2,4,0]]:[[11,5,9,1],[7,2,4,0]]).map(([before,arg,reply,index])=>
+        propose(['numeric-expression','delta','reply',trees[index]],before,arg,'fulfill',reply).write)
+      assert.deepEqual(records[i].flatMap(({writes})=>writes),expected)
+    }
+  }finally{globalThis.fetch=saved}
+})

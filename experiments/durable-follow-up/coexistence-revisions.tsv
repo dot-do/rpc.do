@@ -1133,3 +1133,17 @@ rpc	b6c54c0648872678ff12b42c7b11b7c9fcf3c502	experiments/durable-follow-up/lexic
 rpc	ad56b94afd3972f508577ba57a82aa12c2cc7616	experiments/durable-follow-up/portable-accessor.mjs	integrity-wire/portable-accessor.mjs
 rpc	bf24c686fbadf46a5059811aa593cbe0dd4f1735	experiments/durable-follow-up/portable-ts.mjs	integrity-wire/portable-ts.mjs
 rpc	bf24c686fbadf46a5059811aa593cbe0dd4f1735	experiments/durable-follow-up/portable-esm.mjs	integrity-wire/portable-esm.mjs
+rpc	5ad5df27028d7a5d1f3f7e9c3067faa89d89a132	experiments/durable-follow-up/import-meta.mjs	expression-wire/import-meta.mjs
+rpc	5ad5df27028d7a5d1f3f7e9c3067faa89d89a132	experiments/durable-follow-up/json-import.mjs	expression-wire/json-import.mjs
+rpc	5ad5df27028d7a5d1f3f7e9c3067faa89d89a132	experiments/durable-follow-up/static-esm-graph.mjs	expression-wire/static-esm-graph.mjs
+rpc	5ad5df27028d7a5d1f3f7e9c3067faa89d89a132	experiments/durable-follow-up/linked-module-envelope.mjs	expression-wire/linked-module-envelope.mjs
+rpc	5ad5df27028d7a5d1f3f7e9c3067faa89d89a132	experiments/durable-follow-up/linked-source-manifest.mjs	expression-wire/linked-source-manifest.mjs
+rpc	5ad5df27028d7a5d1f3f7e9c3067faa89d89a132	experiments/durable-follow-up/module-scalar.mjs	expression-wire/module-scalar.mjs
+rpc	5ad5df27028d7a5d1f3f7e9c3067faa89d89a132	experiments/durable-follow-up/promise-reaction.mjs	expression-wire/promise-reaction.mjs
+rpc	5ad5df27028d7a5d1f3f7e9c3067faa89d89a132	experiments/durable-follow-up/settled-aggregate.mjs	expression-wire/settled-aggregate.mjs
+rpc	5ad5df27028d7a5d1f3f7e9c3067faa89d89a132	experiments/durable-follow-up/reference-scc.mjs	expression-wire/reference-scc.mjs
+rpc	5ad5df27028d7a5d1f3f7e9c3067faa89d89a132	experiments/durable-follow-up/closure-transition.mjs	expression-wire/closure-transition.mjs
+rpc	5ad5df27028d7a5d1f3f7e9c3067faa89d89a132	experiments/durable-follow-up/lexical-callable-fixtures/expression/entry.mjs	expression-wire/lexical-callable-fixtures/expression/entry.mjs
+rpc	5ad5df27028d7a5d1f3f7e9c3067faa89d89a132	experiments/durable-follow-up/lexical-callable-fixtures/expression/left.mjs	expression-wire/lexical-callable-fixtures/expression/left.mjs
+rpc	5ad5df27028d7a5d1f3f7e9c3067faa89d89a132	experiments/durable-follow-up/lexical-callable-fixtures/expression/native.mjs	expression-wire/lexical-callable-fixtures/expression/native.mjs
+rpc	5ad5df27028d7a5d1f3f7e9c3067faa89d89a132	experiments/durable-follow-up/lexical-callable-fixtures/expression/right.mjs	expression-wire/lexical-callable-fixtures/expression/right.mjs

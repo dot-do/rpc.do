@@ -1079,3 +1079,14 @@ reader stays in the same batch with an uncalled getter. A structurally valid
 alternate mode, malformed artifact, wrong reader, and caller-proposed object
 state all fail without observations. This covers the bounded own-data
 fixture, not general object-internal methods or descriptor authority.
+
+### Registered grouped closure numeric expressions
+
+Exact module checkpoint `5ad5df27` uses the normalized bounded addition tree
+inside owned closure frames. Two authored groupings are checked at their source
+sites and their wire traces match the pinned strict Node fixture, including
+partial rejection and delayed publication. A valid regrouping landing the same
+scalar output cannot substitute for the registered artifact. The prior constant,
+argument-only, and argument-plus-reply runners remain independently selectable
+in the same batch. This is not arbitrary arithmetic, coercion, or a grant for
+caller-supplied reply schedules or state.
