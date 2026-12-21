@@ -471,3 +471,46 @@ test('typed ESM member calls keep this across an awaited receiver write', async 
     assert.throws(() => emit(typed('c')), error => error.phase === 'typecheck' && error.codes.includes(2684))
   })
 })
+
+test('typed lexical shadowing erases unchanged while TDZ and const errors stop at checking', async () => {
+  await withBackend('86cd1ca06d44b79129e71dacdcb0fa3448370d72', async ({
+    lowerPause, scalarReplyFormat, startSteppedPauseFunction, resumeSteppedPauseFunction,
+  }) => {
+    const sources = (body) => ({
+      ...fixture,
+      './types.ts': 'export type Cell = number | null;',
+      './entry.ts': `
+        import type { Cell } from "./types.js";
+        declare function observe(value: Cell): void;
+        declare function pauseScalar(label: "init"): Promise<Cell>;
+        declare function pause(label: "before" | "rhs"): Promise<number>;
+        export async function run(cell: Cell): Promise<Cell> {
+          try { { ${body} } return cell; }
+          catch { observe(cell); return 99; } finally { observe(cell); }
+        }`,
+    })
+    for (const [body, codes] of [
+      ['await pause("before"); observe(cell); let cell: Cell = 7;', [2448, 2454]],
+      ['const cell: Cell = 7; cell = await pause("rhs");', [2588]],
+    ]) {
+      assert.throws(() => emitTypeScriptModuleArtifact(sources(body)),
+        error => error.phase === 'typecheck' && codes.every(code => error.codes.includes(code)))
+    }
+    const { entry, javascript } = clone(emitTypeScriptModuleArtifact(sources(
+      'let cell: Cell = await pauseScalar("init"); observe(cell);',
+    )).moduleArtifact)
+    assert.deepEqual(Object.keys(javascript), ['./entry.js'])
+    assert.match(javascript[entry], /let cell = await pauseScalar\("init"\);/)
+    assert.doesNotMatch(javascript[entry], /import|declare|: Cell/)
+    const plan = clone(lowerPause(javascript[entry], { functionPort: true, settledAwait: true }))
+    const init = startSteppedPauseFunction(plan, 4)
+    assert.equal(init.label, 'init')
+    assert.deepEqual(init.checkpoint.frame.lexical, { kind: 'let', initialized: false })
+    const reply = { format: scalarReplyFormat, kind: 'resolve', step: init.step, type: 'null', value: null }
+    const bad = clone(init.checkpoint)
+    bad.frame.lexical = { kind: 'let', initialized: true, value: null }
+    assert.throws(() => resumeSteppedPauseFunction(plan, bad, reply), /Outside/)
+    assert.deepEqual(resumeSteppedPauseFunction(plan, clone(init.checkpoint), reply),
+      { result: { kind: 'return', value: 4 }, observations: [null, 4] })
+  })
+})
