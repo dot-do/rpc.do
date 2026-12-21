@@ -1,0 +1,12 @@
+const a = [10,,12];
+const alias = a;
+observe(a[1]);
+alias[4] = 15;
+observe(a.length);
+observe(a[3]);
+Object.defineProperty(a,'length',{value:2});
+observe(a[2]);
+observe(Reflect.defineProperty(a,'4',{value:19,enumerable:true,configurable:true}));
+observe(a.length);
+observe(Reflect.ownKeys(a)[1] === '4');
+export const latest = a[4];

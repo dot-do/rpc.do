@@ -1241,3 +1241,55 @@ test('ordinary [[Extensible]], seal and freeze share bounded data descriptor tra
     assert.throws(() => compile('const o={};Object.preventExtensions(o,1);'), /Expected bounded integrity operation arity/)
   } finally { globalThis.fetch = saved }
 })
+
+test('owned arrays reuse bounded data descriptors and commit partial ArraySetLength failure', async () => {
+  const base = new URL('./lexical-callable-fixtures/owned-record/', import.meta.url), entry = './entry.mjs'
+  const port = { exportRead: { module: entry, export: 'latest', type: 'number', cell: entry + ':latest' } }
+  const compile = source => lowerLinkedModuleEnvelope(compileStaticGraph({ [entry]: source }, entry, { ownedRecords: 'array-exotic' }))
+  class Endpoint extends RpcTarget {
+    run(request, options) { return runLinkedModuleDispatch(request, options) }
+  }
+  const saved = globalThis.fetch
+  globalThis.fetch = (url, init) => {
+    assert.equal(String(url), 'https://fixture.invalid/owned-record')
+    return newHttpBatchRpcResponse(new Request(url, init), new Endpoint())
+  }
+  try {
+    const u = { kind: 'undefined' }
+    for (const [fixture, expected] of [
+      ['reflect', { trace: [false, 2, 11, u, u, true, false, false, true, false, 44], latest: 2 }],
+      ['strict', { trace: [4], error: 'TypeError' }],
+      ['growth', { trace: [u, 5, u, u, true, 5, true], latest: 19 }],
+    ]) {
+      const source = readFileSync(new URL('array-exotic/' + fixture + '.mjs', base), 'utf8')
+      const envelope = compile(source), descriptor = describeLinkedModuleCapability(envelope)
+      assert.equal(descriptor.capability, 'portable-linked-module-owned-record/21')
+      const stepper = createLinkedModuleStepper(envelope, port), records = []
+      for (let step; (step = stepper.step());) records.push(step)
+      const actual = stepper.result(), signals = records.flatMap(r => r.signals)
+      const native = JSON.parse(execFileSync('node', ['--max-old-space-size=32',
+        fileURLToPath(new URL('native/array-exotic.mjs', base)), fixture],
+        { timeout: 2000, maxBuffer: 8192, env: { PATH: process.env.PATH } }))
+      assert.deepEqual(native, expected)
+      assert.deepEqual({ trace: actual.trace.map(([, value]) => value), ...(actual.output ? { latest: actual.output.value } :
+        { error: signals.find(s => s.kind === 'owned-data-descriptor-error')?.error }) }, native)
+      const array = stepper.snapshot().cells.find(c => c.id === entry + ':a').contents
+      assert.equal(array.kind, 'owned-array')
+      const length = array.fields.find(([k]) => k === 'length')[1]
+      assert.deepEqual(length.attributes, { writable: fixture === 'growth', configurable: false, enumerable: false })
+      if (fixture !== 'growth') {
+        assert.deepEqual(array.fields.map(([k, f]) => [k, f.value]),
+          [['length', 2], ['0', fixture === 'reflect' ? 44 : 10], ['1', 11]])
+        assert.equal(array.fields[2][1].attributes.configurable, false)
+      }
+      assert.deepEqual(replayLinkedModulePrefix(envelope, { format: linkedReplayWitnessFormat, envelope,
+        prefix: JSON.parse(JSON.stringify(records)) }, port).result, actual)
+      assert.deepEqual(await RPC(http('https://fixture.invalid/owned-record')).run({ descriptor, envelope }, port), actual)
+      const corrupt = structuredClone(envelope)
+      corrupt.modules[0].steps.find(s => s[0] === 'owned-array-def')[2][0] = ['object', 7]
+      assert.throws(() => createLinkedModuleStepper(corrupt, port), /Invalid linked owned array declaration/)
+    }
+    assert.throws(() => compile('const a=[{}];'), /Expected bounded array element/)
+    assert.throws(() => compile('const a=[1];const b=[...a];'), /Expected bounded array element/)
+  } finally { globalThis.fetch = saved }
+})

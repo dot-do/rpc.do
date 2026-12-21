@@ -1089,3 +1089,30 @@ success and independent failure fixtures cover prior observable effects
 and scopes; replay reconstructs flags/slot data. No accessor/object-valued
 integrity generalization, unfreeze, ambient Object/proxy or wire
 command change.
+
+The /21 profile connects bounded ESM array allocations and ordinary
+reference/descriptor operations through the owned heap. An array uses
+the same scalar slot descriptor carrier plus a non-enumerable,
+non-configurable own `length` data slot. Indexed creation extends
+length or rejects when locked; holes are absent slots, not an
+undefined value. Only literal bounded arrays, scalar indexed fields
+or `length`, local aliases and bounded descriptor operations are
+admitted. No host array/prototype, coercion of general length inputs,
+species, spread/iterator, accessor/nonscalar array elements or wire
+command.
+
+The shared pure ArraySetLength helper extracts the Values
+d992ea7/aa39d3b descending-delete and deferred-lock recurrence into
+the owned data-descriptor carrier. Its independent comparison with
+the pinned Values wrapper matches all four Reflect/Object
+by lock/no-lock overlapping cases. The older narrow wrapper rejects
+all locked-length operations; the shared implementation distinguishes
+allowed SameValue Define from strict Set or growth on locked length.
+This follows the pinned [ECMA-262 2026 ArraySetLength](https://tc39.es/ecma262/2026/multipage/ordinary-and-exotic-objects-behaviours.html#sec-arraysetlength)
+and array exotic DefineOwnProperty stages. A protected index leaves
+successful high-index deletions committed, settles length at the
+protected index plus one, and honors the requested lock. Native
+Reflect returns false and can observe the partial array; Object.defineProperty
+throws without rolling back and suppresses publication. An independent
+native matrix and real sparse growth/shrink fixtures verify both the
+pure reduction and linked replays.
