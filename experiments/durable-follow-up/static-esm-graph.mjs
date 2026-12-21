@@ -257,7 +257,7 @@ function closureCleanupParts(stmt) {
   return body && cleanup ? { reply: body, cleanup, main: stmt.tryBlock.statements[1], update: stmt.finallyBlock.statements[1] } : null
 }
 function closureCatchReturn([initial, scope], argument, capture) {
-  if (!ts.isTryStatement(scope) || !scope.catchClause || scope.finallyBlock || scope.tryBlock.statements.length !== 2 ||
+  if (!ts.isTryStatement(scope) || !scope.catchClause || scope.tryBlock.statements.length !== 2 ||
       scope.catchClause.block.statements.length !== 2) return null
   const [protectedAwait, body] = scope.tryBlock.statements, [catchAwait, returned] = scope.catchClause.block.statements
   const first = boundIntermediateAwait(protectedAwait), second = boundIntermediateAwait(catchAwait)
@@ -273,10 +273,22 @@ function closureCatchReturn([initial, scope], argument, capture) {
     if (node?.[0] === 'read' && node[1] === 'local') return ['read', 'caught']
     return Array.isArray(node) ? node.map(caughtSlot) : node
   }
-  return ['catch-return-program', argument, first, local,
+  let tail
+  if (scope.finallyBlock) {
+    if (scope.finallyBlock.statements.length !== 2) return null
+    const [awaited, update] = scope.finallyBlock.statements
+    const cleaned = boundIntermediateAwait(awaited), returning = ts.isReturnStatement(update)
+    if (!cleaned || [argument, capture, local, first, second, caught].includes(cleaned)) return null
+    const assignment = ts.isExpressionStatement(update) && update.expression
+    const expression = returning ? update.expression : assignment && ts.isBinaryExpression(assignment) &&
+      assignment.operatorToken.kind === ts.SyntaxKind.EqualsToken && ts.isIdentifier(assignment.left) &&
+      assignment.left.text === local && assignment.right
+    tail = [returning ? 'finally-return' : 'finally', cleaned, closureNumericTree(expression, argument, cleaned, local)]
+  }
+  return [tail ? 'catch-finally-program' : 'catch-return-program', argument, first, local,
     [['let', closureNumericTree(binding.initializer, argument, first, local)],
       [ts.isThrowStatement(body) ? 'throw' : 'return', closureNumericTree(body.expression, argument, first, local)]],
-    ['read', 'local'], ['catch-return', caught, second, caughtSlot(closureNumericTree(returned.expression, argument, second, caught))]]
+    ['read', 'local'], ['catch-return', caught, second, caughtSlot(closureNumericTree(returned.expression, argument, second, caught))], ...(tail ? [tail] : [])]
 }
 function closureCleanupReturn(statements, argument, capture) {
   const [initial, scope] = statements
@@ -979,13 +991,13 @@ function link(plan) {
       const capture = namespaceGraph && step[0] === 'eval-default-callable' && tuple(step[1], 2) && step[1][0] === 'capture' && name(step[1][1])
       const factory = namespaceGraph && step[0] === 'eval-default-callable' && tuple(step, 3) && name(target) &&
         ((tuple(step[1], 2) || (tuple(step[1], 3) && number(step[1][2]) || tuple(step[1], 4) && !['pause', 'eval', 'arguments'].includes(step[1][1]) &&
-          [0, 1].includes(step[1][3]) && isClosureDelta(step[1][2]) && step[1][2]?.[1] !== step[1][1] && step[1][2]?.[2] !== step[1][1] && (!['local-program', 'suspended-local-program', 'staged-local-program', 'branch-local-program', 'join-branch-local-program', 'loop-local-program', 'cleanup-local-program', 'return-cleanup-program', 'catch-return-program'].includes(step[1][2]?.[0]) || step[1][2][3] !== step[1][1]) && (step[1][2]?.[0] !== 'staged-local-program' ||
+          [0, 1].includes(step[1][3]) && isClosureDelta(step[1][2]) && step[1][2]?.[1] !== step[1][1] && step[1][2]?.[2] !== step[1][1] && (!['local-program', 'suspended-local-program', 'staged-local-program', 'branch-local-program', 'join-branch-local-program', 'loop-local-program', 'cleanup-local-program', 'return-cleanup-program', 'catch-return-program', 'catch-finally-program'].includes(step[1][2]?.[0]) || step[1][2][3] !== step[1][1]) && (step[1][2]?.[0] !== 'staged-local-program' ||
           step[1][3] === 1 && closureStageBindings(step[1][2]).every(([binding]) => binding !== step[1][1])) &&
           (!['branch-local-program', 'join-branch-local-program'].includes(step[1][2]?.[0]) || step[1][3] === 1 &&
           step[1][2][6][2] !== step[1][1] && step[1][2]?.[7] !== step[1][1]) &&
           (step[1][2]?.[0] !== 'loop-local-program' || step[1][3] === 1 && step[1][2][6][2] !== step[1][1]) &&
-          (!['cleanup-local-program', 'return-cleanup-program'].includes(step[1][2]?.[0]) || step[1][3] === 1 && step[1][2][6][1] !== step[1][1]) && (step[1][2]?.[0] !== 'catch-return-program' ||
-          step[1][3] === 1 && step[1][2][6][1] !== step[1][1] && step[1][2][6][2] !== step[1][1]))) && step[1][0] === 'factory-create' && name(step[1][1]) ||
+          (!['cleanup-local-program', 'return-cleanup-program'].includes(step[1][2]?.[0]) || step[1][3] === 1 && step[1][2][6][1] !== step[1][1]) && (!['catch-return-program', 'catch-finally-program'].includes(step[1][2]?.[0]) ||
+          step[1][3] === 1 && step[1][2][6][1] !== step[1][1] && step[1][2][6][2] !== step[1][1] && step[1][2]?.[7]?.[1] !== step[1][1]))) && step[1][0] === 'factory-create' && name(step[1][1]) ||
          tuple(step[1], 3) && step[1][0] === 'factory-call' && name(step[1][1]) && number(step[1][2]))
       check((factory || (named || tuple(step, 2)) && (number(step[1]) || capture)) && def && !def.callable &&
         (factory ? !def.mutable && (step[1][0] !== 'factory-create' || !def.exported) : named ? !def.exported && bounded(m.exports) && m.exports.some((item) =>

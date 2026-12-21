@@ -942,3 +942,48 @@ test('a scoped catch binds source-throw or numeric fixture-rejection payload and
     ] }), /inactive or stale/)
   }
 })
+
+test('catch and finally compose with one later site on both protected-body paths', () => {
+  const files = new URL('./lexical-callable-fixtures/catch-finally/', import.meta.url)
+  const entry = './entry.mjs', owner = './producer.mjs'
+  for (const mode of ['return', 'throw', 'fixture', 'catch-reject', 'cleanup-reject', 'override']) {
+    const suffix = ['return', 'override'].includes(mode) ? '-' + mode : ''
+    const sources = Object.fromEntries(['entry', 'producer', 'barrel', 'side'].map(name => ['./' + name + '.mjs',
+      readFileSync(new URL(name + (name === 'producer' ? suffix : '') + '.mjs', files), 'utf8')]))
+    const paired = compileNamespaceSourceMapping(sources, entry), { envelope } = paired
+    assert.match(requiredLinkedEnvelopeCapability(envelope), /\+owned-catch\+owned-finally-join$/)
+    const source = verifyNamespaceSourceMapping(sources, entry, paired).sites.find(({ kind }) => kind === 'factory-create')
+    assert.deepEqual(source.completion.sites, [[1, 'reply'], [2, 'transform'], [3, 'cleanup']])
+    const exportRead = { module: entry, export: 'latest', type: 'number', cell: entry + ':latest' }
+    const fixtureReplies = (mode === 'return' ? [1, 3] : [1, 2, 3]).map((site, index) => {
+      const fulfilled = !(mode === 'fixture' && site === 1 || ['catch-reject', 'override'].includes(mode) && site === 2 ||
+        mode === 'cleanup-reject' && site === 3)
+      return { owner, site, occurrence: index + 1, fulfilled,
+        ...(fulfilled ? { value: [4, 2, 5][site - 1] } : site === 1 ? { value: 7 } : {}) }
+    })
+    const options = { exportRead, fixtureReplies }, machine = createLinkedModuleStepper(envelope, options), records = []
+    for (let r; (r = machine.step());) records.push(r)
+    const result = machine.result(), observations = [], checkpoints = []
+    for (const { job, signals } of records) {
+      if (job.kind === 'deliver-namespace-fixture') checkpoints.push([...observations])
+      observations.push(...signals.filter(({ kind }) => kind === 'observe').map(({ value }) => value.value))
+    }
+    const native = JSON.parse(execFileSync('node', ['--max-old-space-size=32',
+      fileURLToPath(new URL('native.mjs', files)), mode],
+    { timeout: 2000, maxBuffer: 8192, env: { PATH: process.env.PATH } }))
+    assert.deepEqual({ checkpoints, trace: result.trace.map(([, value]) => value), awaits: checkpoints.length,
+      ...(result.output ? { latest: result.output.value } : { reason: result.completion.site === 3 ? 'cleanup-await' : 'catch-await' }) }, native)
+    const index = records.findIndex(({ signals }) => signals.some(({ kind }) => kind === 'enter-closure-finally'))
+    assert.equal(records[index].after.asyncClosureFrames[0].site, 3)
+    assert.equal(records[index].after.asyncClosureFrames[0].occurrence, mode === 'return' ? 2 : 3)
+    assert.equal(records[index].after.cells.find(({ id }) => id === exportRead.cell).contents.kind, 'uninitialized')
+    assert.equal(records.slice(0, index + 1).some(({ signals }) => signals.some(({ kind }) => kind === 'write-async-closure-result')), false)
+    const witness = { format: linkedReplayWitnessFormat, envelope, prefix: records.slice(0, index + 1) }
+    assert.deepEqual(replayLinkedModulePrefix(envelope, witness, options).next, records[index + 1])
+    const forged = structuredClone(witness)
+    forged.prefix.at(-1).after.asyncClosureFrames[0].site = 2
+    assert.throws(() => replayLinkedModulePrefix(envelope, forged, options), /prefix mismatch/)
+    assert.throws(() => createLinkedModuleStepper(envelope, { exportRead,
+      fixtureReplies: [...fixtureReplies.slice(0, -1), { ...fixtureReplies.at(-1), site: 2 }] }), /inactive or stale/)
+  }
+})

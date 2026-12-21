@@ -17,7 +17,8 @@ export function normalizeClosureDelta(value) {
     return { tree: ['add', ['read', 'argument'], ['read', 'reply']], argument: true, reply: true }
   }
   const staged = value[0] === 'staged-local-program'
-  const catcher = value[0] === 'catch-return-program'
+  const handledFinally = value[0] === 'catch-finally-program'
+  const catcher = handledFinally || value[0] === 'catch-return-program'
   const pendingReturn = value[0] === 'return-cleanup-program' || catcher
   const cleanup = pendingReturn || value[0] === 'cleanup-local-program'
   const loop = value[0] === 'loop-local-program'
@@ -25,7 +26,7 @@ export function normalizeClosureDelta(value) {
   const branch = join || value[0] === 'branch-local-program'
   const preAwait = cleanup || loop || branch || staged || value[0] === 'suspended-local-program'
   const local = preAwait || value[0] === 'local-program'
-  if (local ? value.length !== (join ? 8 : staged || branch || loop || cleanup ? 7 : 6) || !closureArgumentName(value[3]) || [value[1], value[2]].includes(value[3]) ||
+  if (local ? value.length !== (join || handledFinally ? 8 : staged || branch || loop || cleanup ? 7 : 6) || !closureArgumentName(value[3]) || [value[1], value[2]].includes(value[3]) ||
       !Array.isArray(value[4]) || value[4].length !== 2 : value.length !== 4 || value[0] !== 'numeric-expression') return null
   const stages = closureStageBindings(value)
   let nodes = 0, conditional = false, catchReady = false
@@ -98,6 +99,12 @@ export function normalizeClosureDelta(value) {
     catchReady = true
     if (walk(edge[3], 0, false) !== 'number') return null
     catchReady = false
+    if (handledFinally) {
+      const tail = value[7]
+      if (!Array.isArray(tail) || tail.length !== 3 || !['finally', 'finally-return'].includes(tail[0]) ||
+          !closureArgumentName(tail[1]) || [value[1], value[2], value[3], edge[1], edge[2]].includes(tail[1]) ||
+          walk(tail[2], 0, true) !== 'number') return null
+    }
   } else if (cleanup) {
     const edge = value[6]
     if (!Array.isArray(edge) || edge.length !== 3 || (edge[0] !== 'finally' && !(pendingReturn && ['finally-return', 'finally-throw'].includes(edge[0]))) || !closureArgumentName(edge[1]) ||
@@ -108,7 +115,7 @@ export function normalizeClosureDelta(value) {
   const priorReads = new Set(reads)
   if (branch || loop || cleanup) reads.clear()
   return walk(tree, 0, local) === 'number' && (branch || loop || cleanup ? (join || !reads.has('reply')) && new Set([...priorReads, ...reads]).size === 2 : reads.size === 2) ?
-    { tree, argument: true, reply: true, ...(local ? { local: value[4], ...(preAwait ? { preAwait: true } : {}) } : {}), ...(conditional ? { conditional: true } : {}), ...(staged ? { stages: stages.map(([, expression]) => expression) } : {}), ...(branch ? { branch: value[6][1], ...(join ? { joins: true } : {}) } : {}), ...(catcher ? { catcher: value[6][3], bodyKind: value[4][1][0] } : cleanup ? { cleanup: value[6][2], ...(pendingReturn ? { pendingReturn: true, bodyKind: value[4][1][0],
+    { tree, argument: true, reply: true, ...(local ? { local: value[4], ...(preAwait ? { preAwait: true } : {}) } : {}), ...(conditional ? { conditional: true } : {}), ...(staged ? { stages: stages.map(([, expression]) => expression) } : {}), ...(branch ? { branch: value[6][1], ...(join ? { joins: true } : {}) } : {}), ...(catcher ? { catcher: value[6][3], bodyKind: value[4][1][0], ...(handledFinally ? { tail: value[7] } : {}) } : cleanup ? { cleanup: value[6][2], ...(pendingReturn ? { pendingReturn: true, bodyKind: value[4][1][0],
     ...(value[6][0] !== 'finally' ? { overrideKind: value[6][0] === 'finally-throw' ? 'throw' : 'return' } : {}) } : {}) } : {}), ...(loop ? { loop: value[6][1], ...(value[6].length === 4 ? { control: value[6][3] } : {}) } : {}) } : null
 }
 export const isClosureDelta = (value) => normalizeClosureDelta(value) !== null
@@ -208,6 +215,25 @@ export function stepClosureCatch(delta, { site, argument, retained, caught, fulf
   return site === 1 && model.bodyKind === 'throw' ?
     { completion: { kind: 'throw', value, origin: { kind: 'source', site } }, next: 2 } :
     { completion: { kind: 'return', value }, next: null }
+}
+
+export function stepClosureCatchFinally(delta, input) {
+  const model = normalizeClosureDelta(delta)
+  if (!model?.tail) throw Error('Invalid composed cleanup')
+  if (input.site !== 3) {
+    const step = stepClosureCatch(delta, input)
+    return { local: input.retained, completion: step.completion, next: step.next ?? 3 }
+  }
+  const { argument, retained, caught: prior, fulfillment, reply } = input
+  const pending = prior?.kind === 'return' && Number.isSafeInteger(prior.value) ||
+    prior?.kind === 'fixture-rejection' && prior.site === 2
+  if (!pending || !closureNumber(argument) || !Number.isSafeInteger(retained) || typeof fulfillment !== 'boolean' ||
+      (fulfillment ? !closureNumber(reply) : reply !== undefined)) throw Error('Invalid joined cleanup completion')
+  if (!fulfillment) return { local: retained, completion: { kind: 'fixture-rejection', site: 3 }, next: null }
+  const value = closureEvaluator(argument, reply, () => retained, null)(model.tail[2])
+  return model.tail[0] === 'finally-return' ?
+    { local: retained, completion: { kind: 'return', value }, next: null } :
+    { local: value, completion: prior, next: null }
 }
 
 export function stepClosureAddition(delta, captured, argument, completion, reply, retained, skipEffect = false) {

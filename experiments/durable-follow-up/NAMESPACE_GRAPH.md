@@ -279,3 +279,13 @@ but retain different origins. A return bypasses the handler; catch's
 own rejected await propagates. Invalid options, malformed artifacts and
 runtime faults are not admitted language throws. A handler plus finally
 in the same source construct is not supported by this focused slice.
+
+The admitted catch and finally transitions can now compose in one source
+closure. Protected normal return bypasses the catch site and reaches the
+same cleanup site as either a caught return or catch-await rejection.
+The cleanup keeps its stable source-site identity even as its dynamic
+ordinal changes. A normal cleanup preserves the pending completion;
+an admitted cleanup return can replace it; a cleanup fixture rejection
+propagates with site 3. The caller's publication remains gated until
+the cleanup completes. Existing standalone catch/finally encodings remain
+unchanged.
