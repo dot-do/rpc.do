@@ -23375,3 +23375,96 @@ test('owned /20 integrity operations retain exact post-state and refusals over m
     assert.deepEqual(ran,[...lanes.keys()]);assert.deepEqual(accepted,['success','new-own'])
   }finally{globalThis.fetch=saved}
 })
+
+test('owned /21 array exotic abrupt shrink commits deletions and locks length over mixed wire',async()=>{
+  const reader=await load('owned-array21-wire/linked-module-envelope.mjs')
+  const {compileStaticGraph:compile}=await load('owned-array21-wire/static-esm-graph.mjs')
+  const oldReader=await load('owned-integrity20-wire/linked-module-envelope.mjs')
+  const {compileStaticGraph:compileOld}=await load('owned-integrity20-wire/static-esm-graph.mjs')
+  const entry='./entry.mjs',dir='owned-array21-wire/lexical-callable-fixtures/owned-record'
+  const priorSource=readFileSync(resolve(root,'owned-integrity20-wire/lexical-callable-fixtures/owned-record/integrity/success.mjs'),'utf8')
+  const port={exportRead:{module:entry,export:'latest',cell:entry+':latest',type:'number'}}
+  const priorPort=port
+  const make=(source,ownedRecords='array-exotic')=>reader.lowerLinkedModuleEnvelope(compile({[entry]:source},entry,{ownedRecords}))
+  const capture=(runtime,envelope,selected=port)=>{
+    const machine=runtime.createLinkedModuleStepper(envelope,selected),prefix=[]
+    for(let step;(step=machine.step());)prefix.push(step)
+    return {plan:{descriptor:runtime.describeLinkedModuleCapability(envelope),envelope},result:machine.result(),selected,
+      witness:{format:runtime.linkedReplayWitnessFormat,envelope,prefix:copy(prefix)}}
+  }
+  const old=capture(oldReader,oldReader.lowerLinkedModuleEnvelope(compileOld({[entry]:priorSource},entry,{ownedRecords:'integrity'})),priorPort)
+  const prior=capture(reader,make(priorSource,'integrity'),priorPort)
+  assert.equal(JSON.stringify(prior),JSON.stringify(old))
+  const {execFileSync}=await import('node:child_process')
+  const lanes=new Map()
+  const u={kind:'undefined'}
+  for(const [name,expected] of [
+    ['reflect',{trace:[false,2,11,u,u,true,false,false,true,false,44],latest:2}],
+    ['strict',{trace:[4],error:'TypeError'}],
+    ['growth',{trace:[u,5,u,u,true,5,true],latest:19}],
+  ]){
+    const row=capture(reader,make(readFileSync(resolve(root,dir,'array-exotic',name+'.mjs'),'utf8')))
+    assert.equal(row.plan.descriptor.capability,'portable-linked-module-owned-record/21')
+    const native=JSON.parse(execFileSync('node',['--max-old-space-size=32',resolve(root,dir,'native/array-exotic.mjs'),name],
+      {timeout:2000,maxBuffer:8192,env:{PATH:process.env.PATH}}))
+    const signals=row.witness.prefix.flatMap(record=>record.signals)
+    const error=signals.find(signal=>signal.kind==='owned-data-descriptor-error')
+    assert.deepEqual(native,expected)
+    assert.deepEqual({trace:row.result.trace.map(([,value])=>value),...(name==='strict'?{error:error.error}:{latest:row.result.output.value})},native)
+    const array=row.witness.prefix.at(-1).after.cells.find(cell=>cell.id===entry+':a').contents
+    assert.equal(array.kind,'owned-array')
+    const len=array.fields.find(([key])=>key==='length')[1]
+    assert.deepEqual(len.attributes,{writable:name==='growth',configurable:false,enumerable:false})
+    if(name==='growth'){
+      assert.equal(len.value,5)
+      assert(!array.fields.some(([key])=>key==='1'||key==='2'||key==='3'))
+    }else{
+      assert.deepEqual(array.fields.map(([key,value])=>[key,value.value]),[['length',2],['0',name==='reflect'?44:10],['1',11]])
+      assert.equal(array.fields[2][1].attributes.configurable,false)
+    }
+    if(name==='strict')assert.equal(row.result.output,undefined)
+    lanes.set(name,row)
+  }
+  lanes.set('prior',prior)
+  const success=lanes.get('reflect'),strict=lanes.get('strict')
+  const forged=copy(success.plan)
+  forged.envelope.modules[0].steps.find(step=>step[0]==='owned-array-def')[2][0]=['object',7]
+  assert.throws(()=>reader.createLinkedModuleStepper(forged.envelope,port),/Invalid linked owned array declaration/)
+  const mismatch=copy(strict.witness)
+  mismatch.prefix.at(-1).after.cells.find(cell=>cell.id===entry+':a').contents.fields[0][1].value=4
+  const ran=[],accepted=[]
+  function bind(name,plan){
+    const row=lanes.get(name);assert(row)
+    assert.deepEqual(plan,row.plan,'wrong registered descriptor artifact');return row
+  }
+  class Endpoint extends RpcTarget{
+    run(name,plan,options){
+      const row=bind(name,plan);assert.deepEqual(options,row.selected,'no raw array handle output')
+      const result=reader.runLinkedModuleDispatch(plan,row.selected);ran.push(name);return result
+    }
+    inspect(name,plan,witness){
+      const row=bind(name,plan)
+      const result=reader.replayLinkedModulePrefix(plan.envelope,witness,row.selected).result
+      assert.deepEqual(result,row.result);accepted.push(name);return result.status
+    }
+  }
+  const saved=globalThis.fetch,endpoint=new Endpoint();let requests=0
+  globalThis.fetch=(url,init)=>{requests++;return newHttpBatchRpcResponse(new Request(url,init),endpoint)}
+  try{
+    const rpc=RPC(http('https://fixture.invalid/owned-array-exotic'))
+    const [results,status,equivalent]=await Promise.all([
+      Promise.all([...lanes].map(([name,row])=>rpc.run(name,row.plan,row.selected))),
+      rpc.inspect('reflect',success.plan,success.witness),
+      rpc.inspect('strict',strict.plan,strict.witness),
+      assert.rejects(async()=>rpc.run('reflect',forged,port),/wrong registered descriptor artifact/),
+      assert.rejects(async()=>rpc.run('strict',success.plan,port),/wrong registered descriptor artifact/),
+      assert.rejects(async()=>rpc.inspect('strict',strict.plan,success.witness),/envelope mismatch/),
+      assert.rejects(async()=>rpc.inspect('strict',strict.plan,mismatch),/prefix mismatch/),
+      assert.rejects(async()=>rpc.run('reflect',success.plan,{exportRead:{...port.exportRead,type:'array'}}),/no raw array handle output/),
+    ])
+    assert.equal(requests,1)
+    assert.deepEqual(copy(results),[...lanes.values()].map(row=>row.result))
+    assert.equal(status,success.result.status);assert.equal(equivalent,strict.result.status)
+    assert.deepEqual(ran,[...lanes.keys()]);assert.deepEqual(accepted,['reflect','strict'])
+  }finally{globalThis.fetch=saved}
+})
