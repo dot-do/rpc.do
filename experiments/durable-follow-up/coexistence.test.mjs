@@ -33327,3 +33327,96 @@ test('optional retained completion-owner and iteration-cell checks preserve exis
     assert.deepEqual(seen,records.flatMap(r=>[[r.owner,r.bytes],[r.owner,r.bytes]]).concat(records.map(r=>[r.owner,r.alternate])))
   }finally{globalThis.fetch=saved}
 })
+
+test('optional exact lexical TDZ origin and recovery identity do not alter registered bytes',async()=>{
+  const encode=plan=>new TextEncoder().encode(JSON.stringify(plan))
+  const decode=bytes=>JSON.parse(new TextDecoder('utf-8',{fatal:true}).decode(bytes))
+  const lane='hoisted-capture-diagnostic'
+  const {compileNamespaceSourceMapping:compile}=await load(lane+'/linked-source-manifest.mjs')
+  const reader=await load(lane+'/linked-module-envelope.mjs')
+  const {readHoistedCaptureCut:readCut,runHoistedCaptureReference:reference,liftHoistedCaptureTrace:lift}=
+    await load(lane+'/hoisted-capture-cut.mjs')
+  const {execFileSync}=await import('node:child_process')
+  const records=[]
+  for(const [owner,prior,folder,name] of [
+    ['callable-tdz','function-hoist-wire','function-hoist','lexical'],
+    ['capture-tdz','function-capture-tdz-wire','function-capture-tdz','entry'],
+    ['recover','function-recovery-wire','function-capture-recovery','entry'],
+  ]){
+    const entry='./'+name+'.mjs',dir='lexical-callable-fixtures/'+folder
+    const read=prefix=>Object.fromEntries([entry,'./side.mjs'].map(file=>[file,readFileSync(resolve(root,prefix,dir,file),'utf8')]))
+    const [{compileNamespaceSourceMapping:older},oldReader]=await Promise.all(
+      [prior+'/linked-source-manifest.mjs',prior+'/linked-module-envelope.mjs'].map(load))
+    const source=read(lane)
+    assert.deepEqual(source,read(prior))
+    const artifact=compile(source,entry),old=older(source,entry),bytes=encode(artifact.envelope),format=artifact.manifest.capability
+    assert.deepEqual(bytes,encode(old.envelope));assert.deepEqual(artifact.manifest,old.manifest)
+    const run=(engine,program)=>{
+      const machine=engine.createLinkedModuleStepper(program,{exportRead:{module:entry,export:'latest',type:'number',cell:entry+':latest'}}),records=[]
+      for(let step;(step=machine.step());)records.push(step)
+      return {records,result:machine.result()}
+    }
+    const project=result=>({trace:result.trace.map(([,n])=>n),...(result.output?{latest:result.output.value}:{error:result.status})})
+    const check=(payload,claimed=undefined)=>{
+      const {program}=readCut(payload),model=reference(payload),actual=run(reader,program)
+      assert.deepEqual(project(actual.result),project(run(oldReader,program).result))
+      const witness=claimed??actual
+      assert.deepEqual(project(witness.result),project(actual.result))
+      lift(model,witness)
+      return actual
+    }
+    const evidence=check(bytes),alternate=encode(Object.fromEntries(Object.entries(decode(bytes)).reverse()))
+    assert.notDeepEqual(alternate,bytes);assert.deepEqual(project(check(alternate).result),project(evidence.result))
+    const wrong=structuredClone(evidence),signals=wrong.records.flatMap(r=>r.signals)
+    if(owner==='recover'){
+      const calls=signals.filter(s=>s.kind==='bounded-ordinary-call')
+      assert.equal(calls.length,2)
+      calls[1].events[8][1]+='-foreign-helper'
+    }else{
+      signals.find(s=>s.kind==='uncaught-synchronous-throw').completion.origin.kind=
+        owner==='callable-tdz'?'captured-lexical-binding':'local-function-declaration'
+    }
+    const outcome=JSON.parse(execFileSync('node',['--max-old-space-size=32',resolve(root,lane,dir,'native.mjs'),name],
+       {timeout:2000,maxBuffer:8192,env:{PATH:process.env.PATH}}))
+    assert.deepEqual(project(evidence.result),outcome)
+    records.push({owner,bytes,format,check,evidence,alternate,wrong,outcome,run,project,oldReader})
+  }
+  assert.deepEqual(records[0].outcome,records[1].outcome)
+  assert.equal(records[2].outcome.latest,11)
+  const ran=[],seen=[]
+  const registry=createRegisteredArtifacts(records.map(item=>({
+    owner:item.owner,profile:item.format,artifact:{format:item.format,bytes:item.bytes},run(payload){
+      assert.deepEqual(payload.bytes,item.bytes);ran.push(item.owner)
+      return item.project(item.run(item.oldReader,decode(payload.bytes)).result)
+    },
+  })))
+  class Endpoint extends RpcTarget{
+    run(owner,format,bytes,...extra){
+      assert.equal(extra.length,0);assert(bytes instanceof Uint8Array);seen.push([owner,bytes])
+      return registry.run(owner,format,{format,bytes})
+    }
+  }
+  const saved=globalThis.fetch,endpoint=new Endpoint();let requests=0,submissions=0
+  globalThis.fetch=(url,init)=>{requests++;return newHttpBatchRpcResponse(new Request(url,init),endpoint)}
+  try{
+    const client=RPC(http('https://fixture.invalid/optional-hoisted-capture'))
+    const submit=(r,diagnostic=undefined)=>{
+      const bytes=diagnostic?.bytes??r.bytes
+      if(diagnostic)r.check(bytes,diagnostic.witness)
+      submissions++;return client.run(r.owner,r.format,bytes)
+    }
+    for(const r of records){
+      assert.deepEqual(r.project(r.wrong.result),r.outcome)
+      assert.throws(()=>submit(r,{witness:r.wrong}),/TDZ origin differs|private identity or TDZ trace differs/)
+    }
+    assert.equal(requests,0);assert.equal(submissions,0);assert.deepEqual(seen,[])
+    const [accepted]=await Promise.all([
+      Promise.all(records.flatMap(r=>[submit(r,{witness:r.evidence}),submit(r)])),
+      ...records.map(r=>assert.rejects(async()=>submit(r,{bytes:r.alternate}),/artifact differs from receiver registration/)),
+    ])
+    assert.equal(requests,1)
+    assert.deepEqual(copy(accepted),records.flatMap(r=>[r.outcome,r.outcome]))
+    assert.deepEqual(ran,records.flatMap(r=>[r.owner,r.owner]))
+    assert.deepEqual(seen,records.flatMap(r=>[[r.owner,r.bytes],[r.owner,r.bytes]]).concat(records.map(r=>[r.owner,r.alternate])))
+  }finally{globalThis.fetch=saved}
+})
