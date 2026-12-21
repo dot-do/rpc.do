@@ -15218,3 +15218,120 @@ test('typed ordinary ESM results publish false and null as actual present values
     assert.deepEqual(published,[...lanes.keys()])
   }finally{globalThis.fetch=saved}
 })
+
+test('checked ordinary ESM false and null drive the same stepped Values array-length reply',async()=>{
+  const {execFileSync}=await import('node:child_process')
+  const {emitTypeScriptModuleArtifact}=await load('typed-scalar-composition/portable-ts.mjs')
+  const {compileNamespaceSourceMapping:compile,verifyNamespaceSourceMapping:verify}=await load('scalar-result-wire/linked-source-manifest.mjs')
+  const {createLinkedModuleStepper:moduleStepper}=await load('scalar-result-wire/linked-module-envelope.mjs')
+  const {lowerPause}=await load('stepped-function/portable-pause.mjs')
+  const {startSteppedPauseFunction:start,resumeSteppedPauseFunction:resume}=await load('stepped-function/portable-step-state.mjs')
+  const typed=`import "./state.mjs";
+    import type { Count } from "./types.mjs";
+    declare function observe(value: Count | boolean | null): void;
+    const decide = (n: Count): boolean => n < 2;
+    const absent = (n: Count): null => n < 2 ? null : null;
+    observe(decide(1));
+    observe(decide(2));
+    observe(absent(1));
+    export const latest: null = absent(0);
+    export const eligible: boolean = decide(2);`
+  const {entry,javascript}=emitTypeScriptModuleArtifact({
+    './entry.mts':typed,'./state.mts':'declare function observe(value: number): void; observe(9);',
+    './types.mts':'export type Count = number;',
+  }).moduleArtifact
+  assert.deepEqual(Object.keys(javascript).sort(),['./entry.mjs','./state.mjs'])
+  const paired=compile(javascript,entry),modulePlan=paired.envelope,capability=verify(javascript,entry,paired).capability
+  assert.match(capability,/\+bounded-typed-result\+/)
+  const functionPlan=lowerPause("export async function run(cell){try{const a=[cell,null,8], b=a; cell = (b.length = await pauseScalar('rhs')); observe(a.length); await pause('check'); return cell;}finally{observe(cell);}}",{functionPort:true,settledAwait:true})
+  const ports=new Map([['boolean',{module:entry,export:'eligible',cell:entry+':eligible',type:'boolean'}],
+    ['null',{module:entry,export:'latest',cell:entry+':latest',type:'null'}]])
+  const live=new Map(),publication=[]
+  class Endpoint extends RpcTarget{
+    open(owner,reader,compiled,program,...extra){
+      assert.equal(extra.length,0,'no caller scalar or port')
+      const exportRead=ports.get(owner)
+      assert(exportRead&&reader===capability&&!live.has(owner),'wrong composition reader or owner')
+      assert.deepEqual(compiled,modulePlan,'wrong registered module artifact')
+      assert.deepEqual(program,functionPlan,'wrong registered Values artifact')
+      const runner=moduleStepper(modulePlan,{exportRead})
+      assert.deepEqual(runner.snapshot().cells.find(cell=>cell.id===exportRead.cell).contents,{kind:'uninitialized'})
+      while(runner.step()){}
+      const {trace,output}=runner.result()
+      assert(Object.hasOwn(output,'value')&&output.type===exportRead.type)
+      const edge=start(functionPlan,4),receipt={owner,stage:1,step:edge.step}
+      live.set(owner,{output,edge,receipt})
+      return {receipt,edge,export:output,trace:trace.map(([,value])=>value)}
+    }
+    advance(owner,receipt,...extra){
+      assert.equal(extra.length,0,'no caller scalar or checkpoint')
+      const state=live.get(owner)
+      assert(state?.receipt,'no owned Values edge')
+      assert.deepEqual(receipt,state.receipt,'wrong Values permit')
+      const {edge,output}=state
+      if(receipt.stage===1){
+        assert.equal(edge.replyFormat,'portable-scalar-reply/1')
+        const reply={format:edge.replyFormat,kind:'resolve',step:edge.step,type:output.type,value:output.value}
+        state.edge=resume(functionPlan,edge.checkpoint,reply)
+        state.receipt={owner,stage:2,step:state.edge.step}
+        return {receipt:state.receipt,edge:state.edge}
+      }
+      const out=resume(functionPlan,edge.checkpoint,{kind:'resolve',step:edge.step,value:8})
+      state.receipt=null
+      publication.push(owner)
+      return out
+    }
+  }
+  const native=async()=>{
+    const trace=[], observe=value=>trace.push(value), decide=n=>n<2, absent=n=>n<2?null:null
+    observe(9);observe(decide(1));observe(decide(2));observe(absent(1))
+    const cases=[]
+    for(const raw of [decide(2),absent(0)]){
+      const tape=[]
+      let release
+      const hold=new Promise(resolve=>{release=resolve}),array=[4,null,8]
+      let cell=4
+      const pending=(async()=>{try{cell=(array.length=await hold);tape.push(array.length);await Promise.resolve(8);return cell}finally{tape.push(cell)}})()
+      const before=array.length
+      release(raw)
+      const result=await pending
+      cases.push({before,after:array.length,result,tape})
+    }
+    return {trace,cases}
+  }
+  const expected=JSON.parse(execFileSync('node',['--max-old-space-size=32','--input-type=module','-e',
+    'console.log(JSON.stringify(await ('+native.toString()+')()))'],
+    {timeout:2000,maxBuffer:8192,encoding:'utf8',env:{PATH:process.env.PATH}}))
+  const saved=globalThis.fetch,endpoint=new Endpoint();let requests=0
+  globalThis.fetch=(url,init)=>{requests++;return newHttpBatchRpcResponse(new Request(url,init),endpoint)}
+  try{
+    const rpc=RPC(http('https://fixture.invalid/ordinary-esm-values-scalar'))
+    await assert.rejects(async()=>rpc.open('boolean',capability,modulePlan,functionPlan,0),/no caller scalar or port/)
+    await assert.rejects(async()=>rpc.open('boolean',capability,modulePlan,{...functionPlan,format:'unregistered'}),/wrong registered Values artifact/)
+    const before=requests
+    const started=copy(await Promise.all([...ports].map(([owner])=>rpc.open(owner,capability,modulePlan,functionPlan))))
+    assert.equal(requests-before,1)
+    for(const [i,edge] of started.entries()){
+      assert.deepEqual(edge.export,{...ports.get(edge.receipt.owner),value:expected.cases[i].result})
+      assert.deepEqual(edge.trace,expected.trace)
+      assert.equal(edge.edge.checkpoint.heap.objects[0].length,expected.cases[i].before)
+    }
+    assert.deepEqual(started[0].edge,started[1].edge)
+    const [bool,nil]=started
+    await assert.rejects(async()=>rpc.advance('boolean',nil.receipt),/wrong Values permit/)
+    await assert.rejects(async()=>rpc.advance('boolean',bool.receipt,{type:'null',value:null}),/no caller scalar or checkpoint/)
+    assert.deepEqual(publication,[])
+    const settled=copy(await Promise.all(started.map(({receipt})=>rpc.advance(receipt.owner,receipt))))
+    for(const [i,step] of settled.entries()){
+      const {owner}=step.receipt
+      assert.equal(step.edge.checkpoint.heap.objects[0].length,expected.cases[i].after)
+      assert.deepEqual(step.edge.checkpoint.replies,[{format:'portable-scalar-reply/1',kind:'resolve',
+        step:started[i].edge.step,type:owner,value:expected.cases[i].result}])
+    }
+    assert.deepEqual(publication,[])
+    await assert.rejects(async()=>rpc.advance('boolean',bool.receipt),/wrong Values permit/)
+    const result=copy(await Promise.all(settled.map(({receipt})=>rpc.advance(receipt.owner,receipt))))
+    assert.deepEqual(result,expected.cases.map(({result,tape})=>({result:{kind:'return',value:result},observations:tape})))
+    assert.deepEqual(publication,['boolean','null'])
+  }finally{globalThis.fetch=saved}
+})

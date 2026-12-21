@@ -1927,3 +1927,15 @@ Native trace independently distinguishes true, false, and null.
 Numeric misuse and forged result typing fail admission, with no
 caller coercion or selection. Older numeric and nullable tuple readers
 coexist byte-identically and match native projections.
+
+### Checked ordinary ESM results feed a single stepped Values Program
+
+The pinned TypeScript compiler lowers unchanged Boolean and null ESM
+emissions through the `87775ce8` Module runner. Both receiver-owned
+live ports deliver their actual present scalar through the same
+`portable-scalar-reply/1` Values Program, not as a selector. The held
+array starts at length 3 in both runs, then length becomes 0; the
+assignment result and observation preserve raw false or null. No
+caller port, scalar, checkpoint, or cross-lane/stale permit is accepted.
+A separately authored native fixture checks trace and values. Existing
+intrinsic-bound-source tests remain unchanged.

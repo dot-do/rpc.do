@@ -1966,3 +1966,5 @@ rpc	87775ce8daf9e611b3111abbc247a77c11a609ad	experiments/durable-follow-up/lexic
 rpc	87775ce8daf9e611b3111abbc247a77c11a609ad	experiments/durable-follow-up/lexical-callable-fixtures/scalar-result/side.mjs	scalar-result-wire/lexical-callable-fixtures/scalar-result/side.mjs
 rpc	87775ce8daf9e611b3111abbc247a77c11a609ad	experiments/durable-follow-up/lexical-callable-fixtures/scalar-result/native.mjs	scalar-result-wire/lexical-callable-fixtures/scalar-result/native.mjs
 rpc	87775ce8daf9e611b3111abbc247a77c11a609ad	experiments/durable-follow-up/language-completion.mjs	scalar-result-wire/language-completion.mjs
+rpc	6c58785c004bb970e24ffd84ed3e6e2f6aebd0a8	experiments/durable-follow-up/portable-ts.mjs	typed-scalar-composition/portable-ts.mjs
+rpc	6c58785c004bb970e24ffd84ed3e6e2f6aebd0a8	experiments/durable-follow-up/portable-esm.mjs	typed-scalar-composition/portable-esm.mjs
