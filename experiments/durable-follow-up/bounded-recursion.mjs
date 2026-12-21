@@ -73,12 +73,13 @@ export function normalizeOrdinaryBody(b) {
   }
   if (isBoundedOrdinaryPair(b)) return add(call(b[1], b[2]), call(b[3], b[4]))
   if (isBoundedOrdinaryChoice(b)) return choose(b[1], call(b[2], b[3]), call(b[4], b[5]))
-  if (isBoundedExpressionBody(b)) return b[1]
+  if (isBoundedExpressionBody(b)) return b[3] ? ['default-parameter', b[3], b[1]] : b[1]
   return null
 }
 
 export function isBoundedExpressionBody(b) {
-  if (!Array.isArray(b) || (b.length !== 2 && !(b.length === 3 && b[2] === 2)) || b[0] !== 'bounded-ordinary-expression') return false
+  if (!Array.isArray(b) || (b.length !== 2 && !([3, 4].includes(b.length) && b[2] === 2)) ||
+      b[0] !== 'bounded-ordinary-expression' || b.length === 4 && !isPriorParameterDefault(b[3])) return false
   const arity = b[2] ?? 1
   let count = 0, writes = 0
   const check = (node, depth, locals = new Map(), tdz = null, caught = false) => {
@@ -123,7 +124,7 @@ export function isBoundedExpressionBody(b) {
         child(c) === 'number' && !containsLocalRead(c, a)) return child(d)
     if (node.length === 3 && op === 'call' && typeof a === 'string' && a.length > 0 && a.length <= 64 && child(c) === 'number') return 'number'
     if (node.length === 3 && op === 'call-tuple' && typeof a === 'string' && a.length > 0 && a.length <= 64 &&
-        Array.isArray(c) && c.length === 2 && child(c[0]) === 'number' && child(c[1]) === 'number') return 'number'
+        Array.isArray(c) && (c.length === 1 || c.length === 2 && child(c[1]) === 'number') && child(c[0]) === 'number') return 'number'
     if (node.length === 3 && ['add', 'less'].includes(op) && child(a) === 'number' && child(c) === 'number') return op === 'less' ? 'boolean' : 'number'
     if (node.length === 4 && op === 'choose' && child(a) === 'boolean' && child(c) === 'number' && child(d) === 'number') return 'number'
     return null
@@ -135,6 +136,15 @@ function containsLocalRead(node, name) {
   return Array.isArray(node) && (node[0] === 'local' && node[1] === name || node.slice(1).some(n => containsLocalRead(n, name)))
 }
 const containsTdzRead = node => hasLocalOp(node, 'tdz-local')
+const isParamZero = node => Array.isArray(node) && node.length === 2 && node[0] === 'parameter' && node[1] === 0
+const isNumericLiteral = node => Array.isArray(node) && node.length === 2 && node[0] === 'number' && closureNumber(node[1])
+function isPriorParameterDefault(node) {
+  return isNumericLiteral(node) || Array.isArray(node) && node.length === 3 && node[0] === 'add' &&
+    isParamZero(node[1]) && isNumericLiteral(node[2])
+}
+export const ordinaryHasDefault = body => isBoundedExpressionBody(body) && body.length === 4
+export const ordinarySiteMatches = (cell, arity, tuple) => cell &&
+  (tuple ? cell.ordinaryArity === 2 && (arity === 2 || arity === 1 && cell.ordinaryDefault) : cell.ordinaryArity === arity)
 export const ordinaryArity = body => isBoundedExpressionBody(body) && body[2] === 2 ? 2 : 1
 export const usesOrdinaryTuple = body => isBoundedExpressionBody(body) && (body[2] === 2 || hasLocalOp(body[1], 'call-tuple'))
 export const usesOrdinaryRethrow = body => isBoundedExpressionBody(body) && hasLocalOp(body[1], 'throw-number-at')
@@ -164,12 +174,13 @@ function ordinarySummary(tree, callWeight, choice) {
     return ordinarySummary(b, callWeight, choice) + weight
   }
   if (op === 'call-tuple') {
-    const weight = callWeight(a, 2)
-    return ordinarySummary(b[0], callWeight, choice) + ordinarySummary(b[1], callWeight, choice) + weight
+    const weight = callWeight(a, b.length, true)
+    return ordinarySummary(b[0], callWeight, choice) + (b.length === 2 ? ordinarySummary(b[1], callWeight, choice) : 0) + weight
   }
   if (['let', 'let-mutable', 'let-shadow', 'set', 'catch-number'].includes(op)) return ordinarySummary(b, callWeight, choice) + ordinarySummary(c, callWeight, choice)
   if (op === 'choose') return ordinarySummary(a, callWeight, choice) +
     choice(ordinarySummary(b, callWeight, choice), ordinarySummary(c, callWeight, choice))
+  if (op === 'default-parameter') return ordinarySummary(a, callWeight, choice) + ordinarySummary(b, callWeight, choice)
   if (op === 'observe-value' || op === 'throw-number') return ordinarySummary(a, callWeight, choice)
   if (op === 'throw-number-at') return ordinarySummary(b, callWeight, choice)
   if (op === 'const-write-error') return ordinarySummary(b, callWeight, choice)
@@ -178,7 +189,7 @@ function ordinarySummary(tree, callWeight, choice) {
 }
 export function ordinaryCallSites(body) {
   const targets = []
-  ordinarySummary(normalizeOrdinaryBody(body), (id, arity) => { targets.push([id, arity]); return 0 }, Math.max)
+  ordinarySummary(normalizeOrdinaryBody(body), (id, arity, tuple = false) => { targets.push([id, arity, tuple]); return 0 }, Math.max)
   return targets
 }
 export const ordinaryCallees = body => ordinaryCallSites(body).map(([id]) => id)
@@ -213,17 +224,27 @@ export function runBoundedOrdinaryCall(id, body, resolveEarlier, argument, deriv
     const tree = normalizeOrdinaryBody(body)
     const arity = ordinaryArity(body)
     const validArgs = arity === 1 ? Number.isSafeInteger(argument) :
-      Array.isArray(argument) && argument.length === 2 && Number.isSafeInteger(argument[0]) && Number.isSafeInteger(argument[1])
+      Array.isArray(argument) && (argument.length === 1 && ordinaryHasDefault(body) ||
+        argument.length === 2 && Number.isSafeInteger(argument[1])) && Number.isSafeInteger(argument[0])
     if (!fuel-- || active.has(id) || frames.length >= 4 || !tree || !validArgs) throw Error('Invalid bounded ordinary call graph')
     active.add(id)
     events.push(['enter', id, argument])
-    const frame = { id, argument, locals: new Map() }
+    const frame = { id, argument: arity === 2 ? [...argument] : argument, locals: new Map() }
     const { locals } = frame
     frames.push(frame)
     function evaluate([op, a, b, c]) {
       switch (op) {
         case 'argument': return argument
-        case 'parameter': return argument[a]
+        case 'parameter':
+          if (!Number.isSafeInteger(frame.argument[a])) throw Error('Uninitialized bounded parameter')
+          return frame.argument[a]
+        case 'default-parameter':
+          if (frame.argument.length === 1) {
+            const value = evaluate(a)
+            frame.argument.push(value)
+            events.push(['default-parameter', id, 1, value])
+          }
+          return evaluate(b)
         case 'local':
           if (!locals.has(a) || locals.get(a).uninitialized) throw Error('Uninitialized bounded local')
           return locals.get(a).value
@@ -331,8 +352,7 @@ export function runBoundedOrdinaryCall(id, body, resolveEarlier, argument, deriv
         }
         case 'call-tuple': {
           const first = evaluate(b[0])
-          const second = evaluate(b[1])
-          const actual = Object.freeze([first, second])
+          const actual = Object.freeze(b.length === 2 ? [first, evaluate(b[1])] : [first])
           events.push(['argument-tuple', a, actual])
           return invoke(a, resolveEarlier(a), actual)
         }
