@@ -246,3 +246,47 @@ test('freezing own accessors keeps setter callable but freezes ordinary data wri
  assert.throws(()=>lowerFrozenAccessor(source.replace('captured=n+this.p','outside(n)')),/Outside/)
  assert.throws(()=>runFrozenAccessor({...plan,ordinary:Infinity}),/Outside/)
 })
+
+test('frozen computed accessor retains receiver across awaited compound write',async()=>{
+ const {lowerFrozenAccessor,beginFrozenAccessor,finishFrozenAccessor}=await import('./portable-accessor.mjs')
+ const source=`export async function run(fail){
+   let captured=2;
+   const o={p:4,get q(){return captured;},set q(n){captured=n+this.p;}};
+   Object.freeze(o);
+   let blocked=false;
+   try{o.p=5;}catch(error){blocked=error instanceof TypeError;}
+   const key={[Symbol.toPrimitive](hint){observe(hint);if(fail)throw 17;return 'q';}};
+   let errorCode=0;
+   try{o[key]+=await pause('rhs');}catch(error){errorCode=error;}
+   const d=Object.getOwnPropertyDescriptor(o,'q');
+   return [blocked,o.p,o.q,d.configurable,typeof d.set,Object.isFrozen(o),errorCode];
+ }`
+ const plan=JSON.parse(JSON.stringify(lowerFrozenAccessor(source)))
+ async function native(fail,reject){
+  const trace=[]
+  let captured=2
+  const o={p:4,get q(){trace.push('get');return captured},set q(n){trace.push('set');captured=n+this.p}}
+  Object.freeze(o)
+  let blocked=false
+  try{o.p=5}catch(error){blocked=error instanceof TypeError}
+  const key={[Symbol.toPrimitive](hint){trace.push(hint);if(fail)throw 17;return 'q'}}
+  let errorCode=0
+  try{o[key]+=await (async()=>{trace.push('rhs');if(reject)throw 9;return 8})()}catch(error){errorCode=error}
+  const d=Object.getOwnPropertyDescriptor(o,'q')
+  return {result:[blocked,o.p,o.q,d.configurable,typeof d.set,Object.isFrozen(o),errorCode],trace}
+ }
+ for(const [fail,reject] of [[false,false],[false,true],[true,false]]){
+   const pre=beginFrozenAccessor(plan,fail)
+   if(pre.request){
+     assert.equal(pre.prior,2)
+     assert.deepEqual(pre.reference,{receiver:0,key:'q'})
+     assert.equal(pre.captured,2)
+   }
+   const end=pre.request?finishFrozenAccessor(plan,JSON.parse(JSON.stringify(pre)),reject?{id:0,reject:9}:{id:0,value:8}):pre
+   const {result,trace}=end
+   assert.deepEqual({result,trace},await native(fail,reject))
+ }
+ const pre=beginFrozenAccessor(plan,false)
+ assert.throws(()=>finishFrozenAccessor(plan,{...pre,captured:6},{id:0,value:8}),/Outside/)
+ assert.throws(()=>finishFrozenAccessor(plan,{...pre,reference:{receiver:1,key:'q'}},{id:0,value:8}),/Outside/)
+})

@@ -395,7 +395,9 @@ export function runIntegrity(artifact){
 }
 
 const frozenAccessorFormat='portable-frozen-accessor/1'
-const frozenAccessorGrammar=parse(`export function run(){
+const frozenAwaitAccessorFormat='portable-frozen-accessor/2'
+const frozenFrame='portable-frozen-accessor-frame/1'
+const frozenAccessorSource=`export function run(){
   let captured=0;
   const o={p:0,get q(){return captured;},set q(n){captured=n+this.p;}};
   Object.freeze(o);
@@ -404,11 +406,20 @@ const frozenAccessorGrammar=parse(`export function run(){
   o.q=0;
   const d=Object.getOwnPropertyDescriptor(o,'q');
   return [blocked,o.p,o.q,d.configurable,typeof d.set,Object.isFrozen(o)];
-}`)
+}`
+const frozenAccessorGrammar=parse(frozenAccessorSource)
+const frozenAwaitAccessorGrammar=parse(frozenAccessorSource.replace('function run()','async function run(fail)')
+  .replace('  o.q=0;',`  const key={[Symbol.toPrimitive](hint){observe(hint);if(fail)throw 0;return 'q';}};
+  let errorCode=0;
+  try{o[key]+=await pause('rhs');}catch(error){errorCode=error;}`)
+  .replace('Object.isFrozen(o)]','Object.isFrozen(o),errorCode]'))
 
 export function lowerFrozenAccessor(source){
-  need(typeof source==='string'&&source.length<=700)
+  need(typeof source==='string'&&source.length<=900)
   const file=parse(source),numbers=[]
+  const awaited=file.statements[0]?.modifiers?.some(m=>m.kind===ts.SyntaxKind.AsyncKeyword)
+  const grammar=awaited?frozenAwaitAccessorGrammar:frozenAccessorGrammar
+  let requestLabel
   function compare(want,got){
     need(want.kind===got.kind)
     if(ts.isNumericLiteral(want)){
@@ -417,19 +428,31 @@ export function lowerFrozenAccessor(source){
       return
     }
     if(ts.isIdentifier(want))need(want.text===got.text)
-    const a=want.getChildren(frozenAccessorGrammar),b=got.getChildren(file)
+    if(ts.isStringLiteral(want)){
+      if(want.text==='rhs'){need(label(got.text));requestLabel=got.text}
+      else need(want.text===got.text)
+    }
+    const a=want.getChildren(grammar),b=got.getChildren(file)
     need(a.length===b.length)
     for(let i=0;i<a.length;i++)compare(a[i],b[i])
   }
-  compare(frozenAccessorGrammar,file)
-  const [captured,ordinary,attempt,next]=numbers
-  return Object.freeze({format:frozenAccessorFormat,captured,ordinary,attempt,next})
+  compare(grammar,file)
+  const [captured,ordinary,attempt,fourth,fifth]=numbers
+  return Object.freeze({format:awaited?frozenAwaitAccessorFormat:frozenAccessorFormat,captured,ordinary,attempt,
+    ...(awaited?{reason:fourth,initialError:fifth,label:requestLabel}:{next:fourth})})
 }
 
-export function runFrozenAccessor(artifact){
+function admitFrozenAccessor(artifact,awaited){
   const p=copy(artifact)
-  need(exact(p,'attempt,captured,format,next,ordinary')&&p.format===frozenAccessorFormat&&
-    [p.captured,p.ordinary,p.attempt,p.next].every(v=>integer(v)&&v>=0&&v<=999))
+  const bounded=v=>integer(v)&&v>=0&&v<=999
+  need((awaited?exact(p,'attempt,captured,format,initialError,label,ordinary,reason')&&p.format===frozenAwaitAccessorFormat&&
+    bounded(p.reason)&&bounded(p.initialError)&&label(p.label):
+    exact(p,'attempt,captured,format,next,ordinary')&&p.format===frozenAccessorFormat&&bounded(p.next))&&
+    [p.captured,p.ordinary,p.attempt].every(bounded))
+  return p
+}
+
+function frozenAccessorMachine(p,trace){
   const step=ownMachine(),cells=[p.captured]
   const get={kind:'function',op:'read-cell',cell:0}
   const set={kind:'function',op:'set-cell-with-own-data',cell:0,key:'p'}
@@ -439,14 +462,59 @@ export function runFrozenAccessor(artifact){
   function invoke(effect){
     need(effect.kind==='invoke'&&effect.receiver===0)
     const {op,cell,key}=effect.recipe
-    if(op==='read-cell')return cells[cell]
+    if(op==='read-cell'){trace.push('get');return cells[cell]}
     need(op==='set-cell-with-own-data')
     const prior=step('read',key)
     need(prior.kind==='normal'&&typeof prior.value==='number')
+    trace.push('set')
     cells[cell]=effect.arg+prior.value
   }
   const blocked=caughtTypeError(step('write','p',p.attempt))
-  invoke(step('write','q',p.next))
-  const d=step('inspect','q')
-  return [blocked,step('read','p').value,invoke(step('read','q')),d.configurable,d.setter.kind,step('status')[2]]
+  return {
+    read:({receiver,key})=>{need(receiver===0&&key==='q');return invoke(step('read',key))},
+    write:({receiver,key},next)=>{need(receiver===0&&key==='q');invoke(step('write',key,next))},
+    result(){
+      const d=step('inspect','q')
+      return [blocked,step('read','p').value,invoke(step('read','q')),d.configurable,d.setter.kind,step('status')[2]]
+    },
+  }
+}
+
+export function runFrozenAccessor(artifact){
+  const p=admitFrozenAccessor(artifact,false),machine=frozenAccessorMachine(p,[])
+  machine.write({receiver:0,key:'q'},p.next)
+  return machine.result()
+}
+
+function frozenPre(p,fail){
+  need(typeof fail==='boolean')
+  const trace=[],machine=frozenAccessorMachine(p,trace)
+  const base={format:frozenFrame,plan:p,trace}
+  trace.push('string')
+  if(fail)return {machine,state:{...base,request:null,result:[...machine.result(),p.reason]}}
+  const reference={receiver:0,key:'q'}
+  const prior=machine.read(reference)
+  trace.push('rhs')
+  return {machine,state:{...base,reference,prior,captured:p.captured,request:{id:0,label:p.label},result:null}}
+}
+
+export function beginFrozenAccessor(artifact,fail){
+  return frozenPre(admitFrozenAccessor(artifact,true),fail).state
+}
+
+export function finishFrozenAccessor(artifact,checkpoint,delivery){
+  const p=admitFrozenAccessor(artifact,true)
+  const {machine,state}=frozenPre(p,false)
+  need(isDeepStrictEqual(copy(checkpoint),state))
+  const event=copy(delivery)
+  need(event?.id===0)
+  let error=p.initialError
+  if(exact(event,'id,reject')){
+    need(integer(event.reject))
+    error=event.reject
+  }else{
+    need(exact(event,'id,value')&&integer(event.value))
+    machine.write(state.reference,state.prior+event.value)
+  }
+  return {format:frozenFrame,plan:p,trace:state.trace,request:null,result:[...machine.result(),error]}
 }
