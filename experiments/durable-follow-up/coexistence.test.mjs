@@ -23897,3 +23897,94 @@ test('owned /26 IteratorClose completion precedence survives actual mixed wire',
     assert.deepEqual(ran,[...lanes.keys()]);assert.deepEqual(verified,['pending'])
   }finally{globalThis.fetch=saved}
 })
+
+test('owned /27 Values generator suspension and cleanup coexist over actual mixed wire',async()=>{
+  const reader=await load('owned-generator27-wire/linked-module-envelope.mjs')
+  const {compileStaticGraph:compile}=await load('owned-generator27-wire/static-esm-graph.mjs')
+  const oldReader=await load('owned-iterator26-wire/linked-module-envelope.mjs')
+  const {compileStaticGraph:compileOld}=await load('owned-iterator26-wire/static-esm-graph.mjs')
+  const entry='./entry.mjs',dir='owned-generator27-wire/lexical-callable-fixtures/owned-record'
+  const port={exportRead:{module:entry,export:'latest',cell:entry+':latest',type:'number'}}
+  const priorSource=readFileSync(resolve(root,'owned-iterator26-wire/lexical-callable-fixtures/owned-record/iterator-close/normal.mjs'),'utf8')
+  const make=(text,ownedRecords='owned-generator-iterator')=>reader.lowerLinkedModuleEnvelope(compile({[entry]:text},entry,{ownedRecords}))
+  const capture=(runtime,envelope)=>{
+    const machine=runtime.createLinkedModuleStepper(envelope,port),prefix=[]
+    for(let step;(step=machine.step());)prefix.push(step)
+    return {plan:{descriptor:runtime.describeLinkedModuleCapability(envelope),envelope},result:machine.result(),
+      witness:{format:runtime.linkedReplayWitnessFormat,envelope,prefix:copy(prefix)}}
+  }
+  const prior=capture(reader,make(priorSource,'owned-iterator'))
+  const old=capture(oldReader,oldReader.lowerLinkedModuleEnvelope(compileOld({[entry]:priorSource},entry,{ownedRecords:'owned-iterator'})))
+  assert.equal(JSON.stringify(prior),JSON.stringify(old))
+  const {execFileSync}=await import('node:child_process')
+  const lanes=new Map()
+  const signals=witness=>witness.prefix.flatMap(step=>step.signals)
+  const controls=witness=>signals(witness).filter(signal=>signal.kind==='owned-generator-control')
+  const {lowerGenerator}=await load('owned-generator27-values/portable-generator.mjs')
+  for(const file of ['portable-generator.mjs','portable-operators.mjs']){
+    assert.deepEqual(readFileSync(resolve(root,'owned-generator27-wire',file)),readFileSync(resolve(root,'owned-generator27-values',file)))
+  }
+  const valuesPlan=lowerGenerator('export function* run(cell){try{yield cell+1;yield cell+2;return cell+99;}finally{observe(cell);}}')
+  for (const [name,expected,events] of [
+    ['normal',{trace:[11,10,21,22,20],latest:7},[
+      ['open','start',0],['next','yield',0],['return','done',0],
+      ['open','start',0],['next','yield',0],['next','yield',1],['next','done',2],
+    ]],
+    ['throw',{trace:[31,32,30],reason:42},[
+      ['open','start',0],['next','yield',0],['next','yield',1],['return','done',1],
+    ]],
+  ]){
+    const source=readFileSync(resolve(root,dir,'generator-iterator',name+'.mjs'),'utf8')
+    const lane=capture(reader,make(source))
+    assert.equal(lane.plan.descriptor.capability,'portable-linked-module-owned-record/27')
+    assert.equal(JSON.stringify(lane.plan.envelope.modules[0].steps.find(step=>step[0]==='owned-generator-def')[2]),JSON.stringify(valuesPlan))
+    const native=JSON.parse(execFileSync('node',['--max-old-space-size=32',resolve(root,dir,'native/generator-iterator.mjs'),name],
+      {timeout:2000,maxBuffer:8192,env:{PATH:process.env.PATH}}))
+    assert.deepEqual(native,expected)
+    assert.deepEqual(controls(lane.witness).map(signal=>[signal.method,signal.status,signal.pc]),events)
+    const terminal=signals(lane.witness).find(signal=>signal.kind==='uncaught-synchronous-throw')?.completion
+    assert.deepEqual({trace:lane.result.trace.map(([,value])=>value),...(terminal?
+      {reason:terminal.value}:{latest:lane.result.output.value})},native)
+    if(terminal)assert.equal(terminal.origin.kind,'owned-for-of')
+    assert.equal(Boolean(lane.result.output),!terminal)
+    assert.doesNotMatch(JSON.stringify(lane.result),/owned-generator-control|portable-generator-state/)
+    lanes.set(name,lane)
+  }
+  lanes.set('prior',prior)
+  const normal=lanes.get('normal'),pending=lanes.get('throw')
+  const malformed=copy(normal.plan)
+  malformed.envelope.modules[0].steps.find(step=>step[0]==='owned-generator-def')[2].code[0][2]=true
+  assert.throws(()=>reader.createLinkedModuleStepper(malformed.envelope,port),/Invalid linked owned generator declaration/)
+  const falseClose=copy(pending.witness);controls(falseClose).at(-1).method='next'
+  const ran=[],verified=[]
+  function bind(name,plan){
+    const lane=lanes.get(name);assert(lane)
+    assert.deepEqual(plan,lane.plan,'wrong registered generator artifact');return lane
+  }
+  class Endpoint extends RpcTarget{
+    run(name,plan,options){
+      bind(name,plan);assert.deepEqual(options,port,'no raw generator port')
+      const value=reader.runLinkedModuleDispatch(plan,options);ran.push(name);return value
+    }
+    inspect(name,plan,witness){
+      const lane=bind(name,plan),value=reader.replayLinkedModulePrefix(plan.envelope,witness,port).result
+      assert.deepEqual(value,lane.result);verified.push(name);return value.status
+    }
+  }
+  const saved=globalThis.fetch,endpoint=new Endpoint();let requests=0
+  globalThis.fetch=(url,init)=>{requests++;return newHttpBatchRpcResponse(new Request(url,init),endpoint)}
+  try{
+    const rpc=RPC(http('https://fixture.invalid/owned-generator-iteration'))
+    const [results,status]=await Promise.all([
+      Promise.all([...lanes].map(([name,lane])=>rpc.run(name,lane.plan,port))),
+      rpc.inspect('throw',pending.plan,pending.witness),
+      assert.rejects(async()=>rpc.inspect('throw',pending.plan,falseClose),/prefix mismatch/),
+      assert.rejects(async()=>rpc.inspect('prior',prior.plan,pending.witness),/envelope mismatch/),
+      assert.rejects(async()=>rpc.run('normal',malformed,port),/wrong registered generator artifact/),
+      assert.rejects(async()=>rpc.run('normal',normal.plan,{exportRead:{...port.exportRead,type:'generator'}}),/no raw generator port/),
+    ])
+    assert.equal(requests,1)
+    assert.deepEqual(copy(results),[...lanes.values()].map(lane=>lane.result));assert.equal(status,pending.result.status)
+    assert.deepEqual(ran,[...lanes.keys()]);assert.deepEqual(verified,['throw'])
+  }finally{globalThis.fetch=saved}
+})
