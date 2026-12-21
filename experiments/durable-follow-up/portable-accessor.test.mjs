@@ -318,3 +318,32 @@ test('nonconfigurable data redefinition uses SameValue and can lock but cannot u
  }
  assert.throws(()=>lowerRedefinition(source('undefined','-0',true)),/Outside/)
 })
+
+test('own names and Reflect keys distinguish canonical indices, strings and symbol identity',async()=>{
+ const {lowerOwnKeys,runOwnKeys}=await import('./portable-accessor.mjs')
+ const source=`export function run(){
+   const a=Symbol('same'),b=Symbol('same'),c=Symbol.for('same'),d=Symbol.for('same');
+   const o={};
+   Object.defineProperty(o,'z',{value:0,enumerable:true});
+   Object.defineProperty(o,a,{value:0,enumerable:true});
+   Object.defineProperty(o,'10',{value:0,enumerable:true});
+   Object.defineProperty(o,'01',{value:0,enumerable:true});
+   Object.defineProperty(o,b,{value:0,enumerable:true});
+   Object.defineProperty(o,'2',{value:0,enumerable:false});
+   Object.defineProperty(o,c,{value:0,enumerable:true});
+   Object.defineProperty(o,'4294967295',{value:0,enumerable:true});
+   Object.defineProperty(o,'4294967294',{value:0,enumerable:true});
+   return [Object.getOwnPropertyNames(o),Object.keys(o),Reflect.ownKeys(o).map(k=>k===a?'a':k===b?'b':k===c?'c':k),c===d];
+ }`
+ const a=Symbol('same'),b=Symbol('same'),c=Symbol.for('same'),d=Symbol.for('same')
+ const o={}
+ for(const [key,enumerable] of [['z',true],[a,true],['10',true],['01',true],[b,true],['2',false],[c,true],
+   ['4294967295',true],['4294967294',true]])Object.defineProperty(o,key,{value:0,enumerable})
+ const expected=[Object.getOwnPropertyNames(o),Object.keys(o),Reflect.ownKeys(o).map(k=>k===a?'a':k===b?'b':k===c?'c':k),c===d]
+ const artifact=JSON.parse(JSON.stringify(lowerOwnKeys(source)))
+ assert.deepEqual(runOwnKeys(artifact),expected)
+ assert.deepEqual(runOwnKeys(lowerOwnKeys(source.replace("d=Symbol.for('same')","d=Symbol.for('other')"))).slice(0,3),expected.slice(0,3))
+ assert.equal(runOwnKeys(lowerOwnKeys(source.replace("d=Symbol.for('same')","d=Symbol.for('other')")))[3],false)
+ assert.throws(()=>lowerOwnKeys(source.replace("'01'","'10'")),/Outside/)
+ assert.throws(()=>lowerOwnKeys(source.replace('Reflect.ownKeys','Reflect.get')),/Outside/)
+})

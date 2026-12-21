@@ -297,7 +297,18 @@ function ownTransition(object,[op,key,value]){
   if(op==='delete')return deleteOwn(object,key)
   if(op==='inspect')return own.has(key)?{...own.get(key)}:null
   if(op==='has')return own.has(key)
-  if(op==='keys')return [...own].filter(([,d])=>d.enumerable).map(([name])=>name)
+  if(op==='keys'||op==='names'||op==='ownKeys'){
+    const indices=[],strings=[],symbols=[]
+    for(const [name,d] of own){
+      if(op==='keys'&&!d.enumerable)continue
+      if(typeof name!=='string'){
+        if(op==='ownKeys')symbols.push(name)
+      }else if(/^(0|[1-9][0-9]{0,9})$/.test(name)&&Number(name)<4294967295)indices.push(name)
+      else strings.push(name)
+    }
+    indices.sort((a,b)=>Number(a)-Number(b))
+    return [...indices,...strings,...symbols]
+  }
   if(op==='status'){
     const sealed=!object.extensible&&[...own.values()].every(d=>!d.configurable)
     return [object.extensible,sealed,sealed&&[...own.values()].every(d=>d.kind!=='data'||!d.writable)]
@@ -582,4 +593,66 @@ export function runRedefinition(artifact){
   const descriptor=step('inspect','p')
   return [caughtTypeError(completion),locked,unlocked,Object.is(descriptor.value,NaN),
     Object.is(descriptor.value,-0),descriptor.writable]
+}
+
+const ownKeysFormat='portable-own-keys/1'
+const ownKeysGrammar=parse(`export function run(){
+  const a=Symbol('same'),b=Symbol('same'),c=Symbol.for('same'),d=Symbol.for('same');
+  const o={};
+  Object.defineProperty(o,'z',{value:0,enumerable:true});
+  Object.defineProperty(o,a,{value:0,enumerable:true});
+  Object.defineProperty(o,'10',{value:0,enumerable:true});
+  Object.defineProperty(o,'01',{value:0,enumerable:true});
+  Object.defineProperty(o,b,{value:0,enumerable:true});
+  Object.defineProperty(o,'2',{value:0,enumerable:false});
+  Object.defineProperty(o,c,{value:0,enumerable:true});
+  Object.defineProperty(o,'4294967295',{value:0,enumerable:true});
+  Object.defineProperty(o,'4294967294',{value:0,enumerable:true});
+  return [Object.getOwnPropertyNames(o),Object.keys(o),Reflect.ownKeys(o).map(k=>k===a?'a':k===b?'b':k===c?'c':k),c===d];
+}`)
+const shortKey=x=>typeof x==='string'&&/^[a-zA-Z0-9_-]{1,16}$/.test(x)
+function admitOwnKeys(artifact){
+  const p=copy(artifact)
+  need(exact(p,'format,keys,symbols')&&p.format===ownKeysFormat&&Array.isArray(p.keys)&&p.keys.length===6&&
+    p.keys.every(shortKey)&&new Set(p.keys).size===6&&Array.isArray(p.symbols)&&p.symbols.length===4&&p.symbols.every(shortKey))
+  return p
+}
+
+export function lowerOwnKeys(source){
+  need(typeof source==='string'&&source.length<=1200)
+  const file=parse(source),keys=[],symbols=[]
+  function compare(want,got){
+    need(want.kind===got.kind)
+    if(ts.isIdentifier(want)||ts.isNumericLiteral(want))need(want.text===got.text)
+    if(ts.isStringLiteral(want)){
+      if(ts.isCallExpression(want.parent)){
+        const fn=want.parent.expression.getText(ownKeysGrammar)
+        if(fn==='Symbol'||fn==='Symbol.for')symbols.push(got.text)
+        else if(fn==='Object.defineProperty')keys.push(got.text)
+        else need(want.text===got.text)
+      }else need(want.text===got.text)
+    }
+    const a=want.getChildren(ownKeysGrammar),b=got.getChildren(file)
+    need(a.length===b.length)
+    for(let i=0;i<a.length;i++)compare(a[i],b[i])
+  }
+  compare(ownKeysGrammar,file)
+  return admitOwnKeys({format:ownKeysFormat,keys,symbols})
+}
+
+export function runOwnKeys(artifact){
+  const p=admitOwnKeys(artifact)
+  const [nameA,nameB,nameC,nameD]=p.symbols
+  const a={mode:'local',id:0,description:nameA},b={mode:'local',id:1,description:nameB}
+  const registry=new Map()
+  const registered=key=>{
+    if(!registry.has(key))registry.set(key,{mode:'registered',key})
+    return registry.get(key)
+  }
+  const c=registered(nameC),d=registered(nameD)
+  const [k0,k1,k2,k3,k4,k5]=p.keys
+  const step=ownMachine()
+  for(const key of [k0,a,k1,k2,b,k3,c,k4,k5])
+    step('define',key,{kind:'data',value:0,writable:false,configurable:false,enumerable:key!==k3})
+  return [step('names'),step('keys'),step('ownKeys').map(k=>k===a?'a':k===b?'b':k===c?'c':k),c===d]
 }
