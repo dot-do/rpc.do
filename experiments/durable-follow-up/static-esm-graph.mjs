@@ -484,6 +484,7 @@ function boundedCallTree(node, parameter, enclosing, depth = 0, localNames = new
   check(false, 'Expected bounded expression tree')
 }
 function lowerOrdinaryTree([op, a, b, c, d], map) {
+  if (op === 'while-count') return [op, a, b, lowerOrdinaryTree(c, map)]
   if (op === 'for-count') return [op, a, lowerOrdinaryTree(b, map), c, lowerOrdinaryTree(d, map)]
   if (op === 'call') return [op, map(a), lowerOrdinaryTree(b, map)]
   if (op === 'call-spread-rest') return [op, map(a), lowerOrdinaryTree(b, map), ...(c ? [c] : [])]
@@ -995,6 +996,30 @@ export function compileStaticGraph(sources, entry, { asyncDag = false, reexports
                     steps.push(['catch-tdz', null, stmt])
                     continue
                   }
+                  if (ts.isWhileStatement(stmt)) {
+                    const guard = stmt.expression, block = stmt.statement
+                    const statements = ts.isBlock(block) ? block.statements : []
+                    const [update, decrement] = statements
+                    const assignment = localAssignment(update)
+                    const step = decrement && ts.isExpressionStatement(decrement) && decrement.expression
+                    check(ts.isBinaryExpression(guard) && guard.operatorToken.kind === ts.SyntaxKind.LessThanToken &&
+                      ts.isNumericLiteral(guard.left) && Number(guard.left.text) === 0 && ts.isIdentifier(guard.right) &&
+                      statements.length === 2 && assignment && step && ts.isPostfixUnaryExpression(step) &&
+                      step.operator === ts.SyntaxKind.MinusMinusToken && ts.isIdentifier(step.operand) &&
+                      step.operand.text === guard.right.text && assignment.left.text !== guard.right.text,
+                    'Expected one bounded while accumulator and a decrement')
+                    const counter = guard.right.text
+                    const init = steps.find(([op, name]) => op === 'let' && name === counter)?.[2]
+                    const condition = init && ts.isConditionalExpression(init) && init.condition
+                    check(condition && ts.isBinaryExpression(condition) && condition.operatorToken.kind === ts.SyntaxKind.LessThanToken &&
+                      ts.isIdentifier(condition.left) && condition.left.text === parameter.name.text &&
+                      ts.isNumericLiteral(condition.right) && [1, 2, 3].includes(Number(condition.right.text)) &&
+                      ts.isIdentifier(init.whenTrue) && init.whenTrue.text === parameter.name.text &&
+                      ts.isNumericLiteral(init.whenFalse) && Number(init.whenFalse.text) === Number(condition.right.text),
+                    'Expected a source-clamped while counter')
+                    steps.push(['while-set', assignment.left.text, assignment.right, { counter, cap: Number(condition.right.text) }])
+                    continue
+                  }
                   if (ts.isForStatement(stmt)) {
                     const init = stmt.initializer, condition = stmt.condition, increment = stmt.incrementor
                     const decl = init && ts.isVariableDeclarationList(init) && init.flags & ts.NodeFlags.Let &&
@@ -1057,11 +1082,15 @@ export function compileStaticGraph(sources, entry, { asyncDag = false, reexports
                   steps.push(['let', decl.name.text, decl.initializer])
                 }
                 const live = new Set(), lowered = [], mutable = new Set()
-                check(steps.filter(([op]) => op === 'set' || op === 'if-set' || op === 'for-set').length <= 1, 'Expected at most one bounded local assignment')
-                for (const [op, name] of steps) {
-                  if (op === 'set' || op === 'if-set' || op === 'for-set') {
+                check(steps.filter(([op]) => op === 'set' || op === 'if-set' || op === 'for-set' || op === 'while-set').length <= 1, 'Expected at most one bounded local assignment')
+                for (const [op, name, , detail] of steps) {
+                  if (op === 'set' || op === 'if-set' || op === 'for-set' || op === 'while-set') {
                     check(names.get(name) === true, 'Expected an assignable let binding, not const')
                     mutable.add(name)
+                    if (op === 'while-set') {
+                      check(names.get(detail.counter) === true, 'Expected mutable while counter')
+                      mutable.add(detail.counter)
+                    }
                   }
                 }
                 function lower(expr, forbidden = null, effect = 'assignment', scoped = null) {
@@ -1082,6 +1111,13 @@ export function compileStaticGraph(sources, entry, { asyncDag = false, reexports
                   return validate(tree)
                 }
                 for (const [op, name, expr, condition] of steps) {
+                  if (op === 'while-set') {
+                    const { counter, cap } = condition
+                    check(live.has(counter) && live.has(name), 'Expected initialized while counter and accumulator')
+                    lowered.push(['block', null, ['while-count', counter, cap,
+                      ['set', name, lower(expr), ['number', 0]]]])
+                    continue
+                  }
                   if (op === 'for-set') {
                     const { idx, limit, cap, guards } = condition
                     check(!names.has(idx) && live.has(name), 'Expected fresh counter and initialized accumulator')

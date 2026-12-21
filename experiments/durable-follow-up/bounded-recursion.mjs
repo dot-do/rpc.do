@@ -166,6 +166,11 @@ export function isBoundedExpressionBody(b) {
       if (['number', 'iteration-completion'].includes(
         check(node[4], depth + 1, new Map([...locals, [a, false]]), tdz, caught, true))) return 'number'
     }
+    if (op === 'while-count' && node.length === 4 && !loop && !caught && locals.get(a) === true &&
+        Number.isInteger(c) && c >= 1 && c <= 3 && Array.isArray(d) && d[0] === 'set' && d[1] !== a) {
+      maximum = Math.max(maximum, 30)
+      if (check(d, depth + 1, locals, tdz, caught, true) === 'number') return 'number'
+    }
     if (op === 'loop-control' && node.length === 2 && loop && (a === 'break' || a === 'continue')) return 'iteration-completion'
     if (op === 'block' && node.length === 3 && child(a) === 'number') return child(c)
     if (op === 'set' && node.length === 4 && ++writes === 1 && a !== tdz && locals.get(a) === true &&
@@ -252,6 +257,7 @@ export const usesOrdinaryConstCatch = body => isBoundedExpressionBody(body) && h
 export const usesOrdinaryTdzCatch = body => isBoundedExpressionBody(body) && hasLocalOp(body[1], 'catch-tdz')
 export const usesOrdinaryShadow = body => isBoundedExpressionBody(body) && hasLocalOp(body[1], 'let-shadow')
 export const usesOrdinaryLoopControl = body => isBoundedExpressionBody(body) && hasLocalOp(body[1], 'loop-control')
+export const usesOrdinaryWhile = body => isBoundedExpressionBody(body) && hasLocalOp(body[1], 'while-count')
 export const usesOrdinaryFor = body => isBoundedExpressionBody(body) && hasLocalOp(body[1], 'for-count')
 export const usesOrdinaryLocalWrite = body => isBoundedExpressionBody(body) && hasLocalOp(body[1], 'set')
 export const usesOrdinaryLocalBinding = body => isBoundedExpressionBody(body) && (hasLocalOp(body[1], 'let') || hasLocalOp(body[1], 'let-mutable'))
@@ -285,6 +291,7 @@ function ordinarySummary(tree, callWeight, choice) {
   if (['let', 'let-mutable', 'let-shadow', 'set', 'catch-number'].includes(op)) return ordinarySummary(b, callWeight, choice) + ordinarySummary(c, callWeight, choice)
   if (op === 'choose') return ordinarySummary(a, callWeight, choice) +
     choice(ordinarySummary(b, callWeight, choice), ordinarySummary(c, callWeight, choice))
+  if (op === 'while-count') return b * ordinarySummary(c, callWeight, choice)
   if (op === 'for-count') return ordinarySummary(b, callWeight, choice) + c * ordinarySummary(tree[4], callWeight, choice)
   if (op === 'default-parameter') return ordinarySummary(a, callWeight, choice) + ordinarySummary(b, callWeight, choice)
   if (op === 'observe-value' || op === 'throw-number') return ordinarySummary(a, callWeight, choice)
@@ -355,6 +362,33 @@ export function runBoundedOrdinaryCall(id, body, resolveEarlier, argument, deriv
 
     const { locals } = frame
     frames.push(frame)
+    function runCountedLoop({ mode, counter, limit, cap, body }) {
+      const ascending = mode === 'for'
+      const cell = locals.get(counter)
+      if (!Number.isInteger(cap) || cap < 1 || cap > 3 ||
+          (ascending ? !Number.isSafeInteger(limit) || cell : !cell?.mutable ||
+            !Number.isSafeInteger(cell.value) || cell.value < 0 || cell.value > cap))
+        throw Error('Invalid bounded ordinary loop')
+      let index = 0, budget = cap
+      while (ascending ? index < limit && index < cap : cell.value > 0) {
+        if (budget-- <= 0) throw Error('Ordinary loop budget exhausted')
+        const current = ascending ? index : cell.value
+        if (ascending) locals.set(counter, { mutable: false, value: current })
+        events.push([ascending ? 'for-iteration' : 'while-iteration', id, counter, current, budget])
+        let completion
+        try { completion = evaluate(body) } finally { if (ascending) locals.delete(counter) }
+        if (completion?.kind === 'break' || completion?.kind === 'continue') {
+          events.push(['for-loop-control', id, counter, current, completion.kind])
+          if (completion.kind === 'break') break
+        }
+        if (ascending) index++
+        else {
+          cell.value--
+          events.push(['while-decrement', id, counter, current, cell.value])
+        }
+      }
+      return 0
+    }
     function evaluate([op, a, b, c, d]) {
       switch (op) {
         case 'argument': return frame.formals[0]
@@ -478,24 +512,8 @@ export function runBoundedOrdinaryCall(id, body, resolveEarlier, argument, deriv
           return value
         }
         case 'loop-control': return loopCompletion(a)
-        case 'for-count': {
-          const limit = evaluate(b), cap = c
-          if (!Number.isSafeInteger(limit) || !Number.isInteger(cap) || cap < 1 || cap > 3 || locals.has(a))
-            throw Error('Invalid bounded ordinary loop')
-          let budget = cap
-          for (let index = 0; index < limit && index < cap; index++) {
-            if (budget-- <= 0) throw Error('Ordinary loop budget exhausted')
-            locals.set(a, { mutable: false, value: index })
-            events.push(['for-iteration', id, a, index, budget])
-            let completion
-            try { completion = evaluate(d) } finally { locals.delete(a) }
-            if (completion?.kind === 'break' || completion?.kind === 'continue') {
-              events.push(['for-loop-control', id, a, index, completion.kind])
-              if (completion.kind === 'break') break
-            }
-          }
-          return 0
-        }
+        case 'for-count': return runCountedLoop({ mode: 'for', counter: a, limit: evaluate(b), cap: c, body: d })
+        case 'while-count': return runCountedLoop({ mode: 'while', counter: a, cap: b, body: c })
         case 'block': evaluate(a); return evaluate(b)
         case 'let':
         case 'let-mutable':
