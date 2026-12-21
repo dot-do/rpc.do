@@ -1981,3 +1981,14 @@ the consumer cannot open its undefined route before that cell is ready.
 The actual published tag drives the existing checked Scalar/2 program,
 with raw string, false and null separately retained. The native nullish
 outcomes and pause labels match and prior Scalar/1 remains unchanged.
+
+### Checked ordinary BigInt live exports
+
+Pins `500b9133a7843e5c05670df5eb1dade5bd4c45b1` and `3c237a3`.
+Checked emitted bytes feed the canonical ESM runner unchanged. The
+two adjacent BigInt values that would collapse to one Number remain
+distinct canonical decimal tags and produce different strict comparison
+results. The independently authored native control confirms the trace
+and exact tagged live value. Bad decimal encodings, unmodeled BigInt
+arithmetic and wrong output types fail. Earlier Boolean, undefined
+and numeric plans and maps retain exact bytes and coexist in the batch.
