@@ -741,3 +741,11 @@ same live value but is not the same namespace. The wire returns only the
 native-matched scalar observations. Standalone re-exports and the prior
 namespace reader coexist with canonical in one batch; invalid target,
 absent path, and incompatible reader fail without publication.
+
+The separate owned delegation lane at exact `485671cf` runs beside the
+earlier typed generator lane. The same wire control reaches the inner
+catch when it exists, otherwise the inner cleanup precedes the outer
+catch. Normal and forced return use the right completion and cleanup order.
+Native controls check results and invocation-scoped deltas. Altered nested
+state and another invocation's cursor never enter the runner, and no nested
+frame is returned to the caller.

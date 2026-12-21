@@ -834,3 +834,5 @@ rpc	161f7422e3274a80456ee9148ddcf6535b1aa588	experiments/durable-follow-up/expor
 rpc	161f7422e3274a80456ee9148ddcf6535b1aa588	experiments/durable-follow-up/exported-namespace-fixtures/forward.js	linked-ns-export/exported-namespace-fixtures/forward.js
 rpc	161f7422e3274a80456ee9148ddcf6535b1aa588	experiments/durable-follow-up/exported-namespace-fixtures/mirror.js	linked-ns-export/exported-namespace-fixtures/mirror.js
 rpc	161f7422e3274a80456ee9148ddcf6535b1aa588	experiments/durable-follow-up/exported-namespace-fixtures/native.mjs	linked-ns-export/exported-namespace-fixtures/native.mjs
+rpc	485671cf9c14d53cac5cba748328ab03ac923d5c	experiments/durable-follow-up/portable-generator.mjs	delegate-wire/portable-generator.mjs
+rpc	485671cf9c14d53cac5cba748328ab03ac923d5c	experiments/durable-follow-up/portable-operators.mjs	delegate-wire/portable-operators.mjs

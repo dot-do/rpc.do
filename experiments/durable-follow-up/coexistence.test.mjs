@@ -4775,16 +4775,26 @@ test('owned wire generator runs typed yield, caught throw and active return with
     './types.ts':'export type Count = number;','./entry.ts':typed}).moduleArtifact
   assert.deepEqual(Object.keys(javascript),[entry])
   const compiled=lowerGenerator(javascript[entry])
+  const delegated=await load('delegate-wire/portable-generator.mjs')
   const profile='portable-generator-owned-fixture/1'
+  const delegation='portable-generator-owned-delegate-fixture/1'
+  const handler='catch(error){cell=yield error;return cell+2;}'
+  const makeDelegate=(inner,outer)=>delegated.lowerGenerator('export function* run(cell){function* inner(cell){try{yield cell;return cell;}'+
+    (inner?handler:'')+'finally{observe(cell);}}try{cell=yield* inner(cell);return cell+1;}'+(outer?handler:'')+'finally{observe(cell);}}')
+  const delegatedPlans=new Map([['inner',makeDelegate(true,false)],['outer',makeDelegate(false,true)],
+    ['forced',makeDelegate(false,false)],['normal',makeDelegate(false,false)]])
   const runs=new Map(),observed=[]
   let requests=0
   class Endpoint extends RpcTarget{
     start(reader,owner,plan,input,...extras){
       assert.equal(extras.length,0,'no caller checkpoint')
-      assert.equal(reader,profile,'wrong generator reader')
-      assert(['a','b','c'].includes(owner)&&!runs.has(owner),'wrong generator owner')
-      assert.deepEqual(plan,compiled,'wrong generator plan')
-      runs.set(owner,{state:startGenerator(compiled,input),cursor:0})
+      const registered=delegatedPlans.get(owner)
+      assert.equal(reader,registered?delegation:profile,'wrong generator reader')
+      assert((registered||['a','b','c'].includes(owner))&&!runs.has(owner),'wrong generator owner')
+      const authorized=registered??compiled
+      assert.deepEqual(plan,authorized,'wrong generator plan')
+      const engine=registered?delegated:{startGenerator,stepGenerator,controlFormat}
+      runs.set(owner,{state:engine.startGenerator(authorized,input),plan:authorized,engine,cursor:0})
       return {owner,cursor:0}
     }
     step(owner,ticket,kind,value,...extras){
@@ -4792,7 +4802,7 @@ test('owned wire generator runs typed yield, caught throw and active return with
       const active=runs.get(owner)
       assert(active,'wrong generator owner')
       assert.deepEqual(ticket,{owner,cursor:active.cursor},'wrong generator ticket')
-      const next=stepGenerator(compiled,active.state,{format:controlFormat,kind,value,step:active.state.journal.length})
+      const next=active.engine.stepGenerator(active.plan,active.state,{format:active.engine.controlFormat,kind,value,step:active.state.journal.length})
       const delta=next.state.observations.slice(active.state.observations.length)
       active.state=next.state
       active.cursor++
@@ -4809,17 +4819,35 @@ test('owned wire generator runs typed yield, caught throw and active return with
     }
     return model(input)
   }
+  function nativeDelegate(input,tape,innerCatch,outerCatch){
+    function* inner(cell){
+      try{yield cell;return cell}
+      catch(error){if(!innerCatch)throw error;cell=yield error;return cell+2}
+      finally{tape.push(cell)}
+    }
+    function* outer(cell){
+      try{cell=yield* inner(cell);return cell+1}
+      catch(error){if(!outerCatch)throw error;cell=yield error;return cell+2}
+      finally{tape.push(cell)}
+    }
+    return outer(input)
+  }
   const saved=globalThis.fetch,endpoint=new Endpoint()
   globalThis.fetch=(url,init)=>{requests++;return newHttpBatchRpcResponse(new Request(url,init),endpoint)}
   try{
     const rpc=RPC(http('https://fixture.invalid/owned-generator'))
     await assert.rejects(async()=>rpc.start('unrecognized','a',compiled,4),/wrong generator reader/)
     const before=requests
-    const [a,b,c,p]=await Promise.all([rpc.start(profile,'a',compiled,4),rpc.start(profile,'b',compiled,10),
-      rpc.start(profile,'c',compiled,40),rpc.sibling()])
+    const names=[...delegatedPlans.keys()]
+    const [a,b,c,p,...delegateTickets]=await Promise.all([rpc.start(profile,'a',compiled,4),rpc.start(profile,'b',compiled,10),
+      rpc.start(profile,'c',compiled,40),rpc.sibling(),...names.map((owner)=>rpc.start(delegation,owner,delegatedPlans.get(owner),4))])
     assert.equal(requests-before,1)
     assert.equal(p,17)
     const witnesses=[4,10,40].map((input)=>{const tape=[];return {machine:native(input,tape),tape,tapeIndex:0}})
+    for(const [i] of names.entries()){
+      const tape=[]
+      witnesses.push({machine:nativeDelegate(4,tape,i===0,i===1),tape,tapeIndex:0})
+    }
     function expected(index,kind,value){
       const w=witnesses[index]
       let result
@@ -4851,6 +4879,20 @@ test('owned wire generator runs typed yield, caught throw and active return with
     check(a3,0,'next',9)
     check(b3,1,'next',8)
     assert.deepEqual(observed,[['b',10],['a',9]])
+    const allSuspended=await Promise.all(delegateTickets.map((ticket)=>rpc.step(ticket.owner,ticket,'next',99)))
+    const cursors=allSuspended.map((reply,i)=>check(reply,i+3,'next',99))
+    const bad=copy(runs.get('inner').state);bad.frame.delegate.frame.cell=17
+    await assert.rejects(async()=>rpc.step('inner',cursors[0],'throw',6,bad),/no caller checkpoint/)
+    await assert.rejects(async()=>rpc.step('inner',cursors[1],'throw',6),/wrong generator ticket/)
+    const controls=[['throw',6],['throw',6],['return',7],['next',8]]
+    const advanced=await Promise.all(cursors.map((ticket,i)=>rpc.step(ticket.owner,ticket,...controls[i])))
+    const current=advanced.map((reply,i)=>check(reply,i+3,...controls[i]))
+    assert.deepEqual(advanced.map(({delta})=>delta),[[],[4],[4,4],[4,4]])
+    const endings=await Promise.all(current.slice(0,2).map((ticket)=>rpc.step(ticket.owner,ticket,'next',9)))
+    endings.forEach((reply,i)=>check(reply,i+3,'next',9))
+    assert.deepEqual(endings.map(({result,delta})=>[result,delta]),[
+      [{done:true,value:12},[9,11]],[{done:true,value:11},[9]],
+    ])
   }finally{globalThis.fetch=saved}
 })
 
