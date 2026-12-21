@@ -161,3 +161,34 @@ test('independent earlier-default lexical pattern admits pure and observed sourc
  assert.throws(()=>runBindingDefaults({...artifact,holes:3}),/Outside/)
  assert.throws(()=>runBindingDefaults(artifact,false),/Outside/)
 })
+
+test('array length redefinition deletes higher slots, stops at protected slot and locks when requested',async()=>{
+ const {lowerProtectedArrayLength,runProtectedArrayLength}=await import('./portable-array-spread.mjs')
+ const input=`export function run(reflect,writable){
+   const a=[1,2,3,4];
+   Object.defineProperty(a,'1',{configurable:false});
+   let outcome=null,threw=false;
+   if(reflect)outcome=Reflect.defineProperty(a,'length',{value:0,writable:writable});
+   else try{Object.defineProperty(a,'length',{value:0,writable:writable});}catch(e){threw=e instanceof TypeError;}
+   const stopped=[a.length,1 in a,2 in a,3 in a,Object.getOwnPropertyDescriptor(a,'length').writable];
+   let blocked=false;
+   try{a.length=3;}catch(e){blocked=e instanceof TypeError;}
+   return [outcome,threw,stopped,blocked,a.length,2 in a,a[1]];
+ }`
+ function native(reflect,writable){
+   const a=[1,2,3,4]
+   Object.defineProperty(a,'1',{configurable:false})
+   let outcome=null,threw=false
+   if(reflect)outcome=Reflect.defineProperty(a,'length',{value:0,writable:writable})
+   else try{Object.defineProperty(a,'length',{value:0,writable:writable})}catch(e){threw=e instanceof TypeError}
+   const stopped=[a.length,1 in a,2 in a,3 in a,Object.getOwnPropertyDescriptor(a,'length').writable]
+   let blocked=false
+   try{a.length=3}catch(e){blocked=e instanceof TypeError}
+   return [outcome,threw,stopped,blocked,a.length,2 in a,a[1]]
+ }
+ const plan=JSON.parse(JSON.stringify(lowerProtectedArrayLength(input)))
+ for(const reflect of [false,true])for(const writable of [false,true])
+   assert.deepEqual(runProtectedArrayLength(plan,reflect,writable),native(reflect,writable))
+ assert.throws(()=>lowerProtectedArrayLength(input.replace('configurable:false','configurable:true')),/Outside/)
+ assert.throws(()=>runProtectedArrayLength(plan,true,0),/Outside/)
+})

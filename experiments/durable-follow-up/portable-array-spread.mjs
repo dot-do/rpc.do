@@ -401,3 +401,72 @@ function runOrderedArrayBinding(holes,defaults,observations,outer){
   }
   return {result:bindings,trace}
 }
+
+const protectedLengthFormat='portable-protected-array-length/1'
+const protectedLengthGrammar=parse(`export function run(reflect,writable){
+  const a=[11,12,13,14];
+  Object.defineProperty(a,'1',{configurable:false});
+  let outcome=null,threw=false;
+  if(reflect)outcome=Reflect.defineProperty(a,'length',{value:10,writable:writable});
+  else try{Object.defineProperty(a,'length',{value:10,writable:writable});}catch(e){threw=e instanceof TypeError;}
+  const stopped=[a.length,1 in a,2 in a,3 in a,Object.getOwnPropertyDescriptor(a,'length').writable];
+  let blocked=false;
+  try{a.length=15;}catch(e){blocked=e instanceof TypeError;}
+  return [outcome,threw,stopped,blocked,a.length,2 in a,a[1]];
+}`)
+
+export function lowerProtectedArrayLength(source){
+  need(typeof source==='string'&&source.length<=1050)
+  const file=parse(source),values=[]
+  function compare(want,got){
+    need(want.kind===got.kind)
+    if(ts.isNumericLiteral(want)){
+      const token=want.getText(protectedLengthGrammar)
+      if(['10','11','12','13','14','15'].includes(token)){
+        need(/^(0|[1-9][0-9]{0,2})$/.test(got.getText()))
+        values.push(Number(got.text))
+      }else need(token===got.getText())
+      return
+    }
+    if(ts.isIdentifier(want)||ts.isStringLiteral(want))need(want.text===got.text)
+    const a=want.getChildren(protectedLengthGrammar),b=got.getChildren(file)
+    need(a.length===b.length)
+    for(let i=0;i<a.length;i++)compare(a[i],b[i])
+  }
+  compare(protectedLengthGrammar,file)
+  const [a,b,c,d,reflectLength,objectLength,after]=values
+  need([reflectLength,objectLength,after].every(x=>x<=4))
+  return Object.freeze({format:protectedLengthFormat,a,b,c,d,reflectLength,objectLength,after})
+}
+
+// ArraySetLength's descending deletion is observable even when the operation
+// fails. A requested lock is deferred until the deleting phase is over.
+function setProtectedLength(state,requested,writable){
+  if(!state.writable)return false
+  if(requested<state.length){
+    for(let index=state.length-1;index>=requested;index--){
+      if(state.slots.get(index)?.configurable===false){
+        state.length=index+1
+        state.writable=writable
+        return false
+      }
+      state.slots.delete(index)
+    }
+  }
+  state.length=requested
+  state.writable=writable
+  return true
+}
+
+export function runProtectedArrayLength(artifact,reflect,writable){
+  const [format,a,b,c,d,reflectLength,objectLength,after]=fields(artifact,
+    ['format','a','b','c','d','reflectLength','objectLength','after'])
+  need(format===protectedLengthFormat&&[a,b,c,d,reflectLength,objectLength,after].every(integer)&&
+    [reflectLength,objectLength,after].every(x=>x<=4)&&typeof reflect==='boolean'&&typeof writable==='boolean')
+  const state={length:4,writable:true,slots:new Map([a,b,c,d].map((value,index)=>[index,{value,configurable:index!==1}]))}
+  const succeeded=setProtectedLength(state,reflect?reflectLength:objectLength,writable)
+  const outcome=reflect?succeeded:null,threw=!reflect&&!succeeded
+  const stopped=[state.length,state.slots.has(1),state.slots.has(2),state.slots.has(3),state.writable]
+  const blocked=!setProtectedLength(state,after,state.writable)
+  return [outcome,threw,stopped,blocked,state.length,state.slots.has(2),state.slots.get(1).value]
+}
