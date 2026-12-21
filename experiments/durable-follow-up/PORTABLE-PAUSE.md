@@ -774,5 +774,8 @@ cursor, not property enumeration. Elisions advance it; holes and
 completion supply undefined, but present null bypasses a default.
 A paused default retains the array ID and cursor, and later advance
 reads the then-current slot, including a preceding alias write.
-Array rest, arbitrary iterables, and iterator close callbacks are
-not modeled.
+A final bounded rest target `...r` drains the live remaining array
+slots, turning source holes into present undefined records rather
+than holes on the new array. Literal presence, length, scalar reads
+of defined slots, and comparison to undefined are supported.
+Arbitrary iterables and IteratorClose callbacks are not modeled.

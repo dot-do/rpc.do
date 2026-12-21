@@ -48,6 +48,7 @@ function admit(plan) {
   let methodOpen = false
   let arrayLength = 0
   let arrayIterator = -1
+  let arrayRest = false
   let optionalOps = false
   let closures = false
   let closureCalls = 0
@@ -76,19 +77,26 @@ function admit(plan) {
         depth++
         continue
       }
-      if (['arrayIteratorStart','arrayIteratorAdvance','arrayIteratorEnd'].includes(op)) {
-        need(rows === plan.instructions && arrayLength > 0 && row.length === (op === 'arrayIteratorEnd' ? 1 : 2) && depth === 0)
+      if (['arrayIteratorStart','arrayIteratorAdvance','arrayIteratorEnd','arrayIteratorRest'].includes(op)) {
+        need(rows === plan.instructions && arrayLength > 0 && row.length === (['arrayIteratorEnd','arrayIteratorRest'].includes(op) ? 1 : 2) && depth === 0)
         if (op === 'arrayIteratorStart') {
           need(arrayIterator === -1 && (arg === 0 || arg === 1))
           arrayIterator=0
-        } else if (op === 'arrayIteratorEnd') {
-          need(arrayIterator >= 1)
+        } else if (op === 'arrayIteratorEnd' || op === 'arrayIteratorRest') {
+          need(arrayIterator >= (op === 'arrayIteratorRest' ? 0 : 1))
+          arrayRest=op === 'arrayIteratorRest'
           arrayIterator=-2
         } else {
           need(arrayIterator >= 0 && arrayIterator < 3 && ['elide','take'].includes(arg))
           arrayIterator++
           if (arg === 'take') depth++
         }
+        continue
+      }
+      if (['arrayRestRead','arrayRestLength','arrayRestHas','arrayRestUndefined'].includes(op)) {
+        need(rows === plan.instructions && arrayRest && (op === 'arrayRestLength' ? row.length === 1 :
+          row.length === 2 && Number.isInteger(arg) && arg >= 0 && arg <= 2))
+        depth++
         continue
       }
       if (['heapRestCopy','heapRestRead','heapRestHas','heapRestRefSame'].includes(op)) {
@@ -650,6 +658,21 @@ function advance(plan, state, reply) {
         if(slot.present) value=slot.value
       } else cursor.done=true
       if(arg==='take') operands.push(value)
+    } else if (op === 'arrayIteratorRest') {
+      const cursor=state.frame.arrayIterator
+      const array=state.heap.objects[cursor.id]
+      const entries=cursor.done ? [] : array.slots.slice(cursor.index,array.length)
+        .map(slot=>slot.present ? slot.value : undefinedScalar)
+      state.heap.arrayRest={id:state.heap.objects.length,entries}
+      delete state.frame.arrayIterator
+    } else if (op === 'arrayRestLength') operands.push(state.heap.arrayRest.entries.length)
+    else if (op === 'arrayRestHas') operands.push(arg < state.heap.arrayRest.entries.length)
+    else if (op === 'arrayRestUndefined') operands.push(arg >= state.heap.arrayRest.entries.length ||
+      isUndefinedScalar(state.heap.arrayRest.entries[arg]))
+    else if (op === 'arrayRestRead') {
+      const value=state.heap.arrayRest.entries[arg]
+      need(value !== undefined && !isUndefinedScalar(value))
+      operands.push(value)
     } else if (op === 'arrayIteratorEnd') delete state.frame.arrayIterator
     else if (op === 'heapRestCopy') {
       const [source,excluded]=arg

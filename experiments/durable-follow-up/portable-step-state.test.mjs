@@ -2882,3 +2882,35 @@ test('array destructuring advances elisions and reads later slots after paused d
   const rest="export async function run(cell){try{const a=[cell],b=a; ([...cell]=a);return cell;}finally{observe(cell);}}"
   assert.throws(()=>lowerPause(rest,options),/Outside/)
 })
+
+test('array rest drains live slots and turns source holes into own undefined values', async () => {
+  const {startSteppedPauseFunction,resumeSteppedPauseFunction}=await import('./portable-step-state.mjs')
+  const options={functionPort:true,settledAwait:true}
+  const source="export async function run(cell){try{const a=[null,cell,8],b=a; let r; delete b[0]; delete b[2]; ([cell=(b[1]=await pause('fill')),...r]=a); observe(1 in r); return r[0];}finally{observe(await pause('cleanup'));}}"
+  const plan=clone(lowerPause(source,options))
+  const tape=[],labels=[]
+  const observe=v=>tape.push(v)
+  const pause=async label=>{labels.push(label);return label==='fill'?7:9}
+  const native=async(cell)=>{
+    try{const a=[null,cell,8],b=a;let r;delete b[0];delete b[2]
+      ;([cell=(b[1]=await pause('fill')),...r]=a)
+      observe(1 in r);return r[0]
+    }finally{observe(await pause('cleanup'))}
+  }
+  const expected={result:{kind:'return',value:await native(4)},observations:tape}
+  const first=startSteppedPauseFunction(plan,4)
+  assert.equal(first.label,labels[0])
+  assert.equal(first.checkpoint.frame.arrayIterator.index,1)
+  assert.equal(first.checkpoint.heap.arrayRest,undefined)
+  const after=resumeSteppedPauseFunction(plan,clone(first.checkpoint),{step:first.step,kind:'resolve',value:7})
+  assert.equal(after.label,labels[1])
+  assert.deepEqual(after.checkpoint.heap.arrayRest.entries,[7,{kind:'portable-undefined'}])
+  const reply={step:after.step,kind:'resolve',value:9}
+  const forged=clone(after.checkpoint);forged.heap.arrayRest.entries[1]=null
+  assert.throws(()=>resumeSteppedPauseFunction(plan,forged,reply),/Outside/)
+  assert.deepEqual(resumeSteppedPauseFunction(plan,clone(after.checkpoint),reply),expected)
+  const hasUndefined=lowerPause(source.replace('return r[0]','return r[1] === undefined'),options)
+  const a=startSteppedPauseFunction(hasUndefined,4)
+  const b=resumeSteppedPauseFunction(hasUndefined,a.checkpoint,{step:a.step,kind:'resolve',value:7})
+  assert.deepEqual(b.checkpoint.pending,{kind:'return',value:true})
+})

@@ -247,6 +247,16 @@ export function lowerPause(source, { functionPort = false, sync = false, settled
     need(ts.isNumericLiteral(node) && /^[0-2]$/.test(node.getText()))
     return Number(node.text)
   }
+  function arrayRestIndex(node) {
+    need(ts.isNumericLiteral(node) && /^[0-2]$/.test(node.getText()))
+    return Number(node.text)
+  }
+  function arrayRestMember(n) {
+    if (!heapArrayLength || !restReady || !ts.isElementAccessExpression(n) || !named(n.expression,'r')) return null
+    need(!n.questionDotToken)
+    return arrayRestIndex(n.argumentExpression)
+  }
+
   function heapArrayElement(n) {
     if (!heapArrayLength || !ts.isElementAccessExpression(n)) return null
     const binding = heapBinding(n.expression)
@@ -344,6 +354,11 @@ export function lowerPause(source, { functionPort = false, sync = false, settled
       }
       need(ref !== null)
       instructions.push(['heapDelete',ref])
+    } else if (arrayRestMember(n) !== null) {
+      instructions.push(['arrayRestRead',arrayRestMember(n)])
+    } else if (heapArrayLength && restReady && ts.isPropertyAccessExpression(n) && named(n.expression,'r')) {
+      need(!n.questionDotToken && n.name.text === 'length')
+      instructions.push(['arrayRestLength'])
     } else if (restReady && ts.isPropertyAccessExpression(n) && named(n.expression,'r')) {
       need(!n.questionDotToken && n.name.text === heapField)
       instructions.push(['heapRestRead',heapField])
@@ -440,6 +455,15 @@ export function lowerPause(source, { functionPort = false, sync = false, settled
 
       const lhsClosure = closureBinding(n.left)
       const rhsClosure = closureBinding(n.right)
+      if (op === 'in' && heapArrayLength && restReady && named(n.right,'r')) {
+        instructions.push(['arrayRestHas',arrayRestIndex(n.left)])
+        return
+      }
+      if (op === '===' && heapArrayLength && restReady) {
+        const index = named(n.right,'undefined') ? arrayRestMember(n.left) :
+          named(n.left,'undefined') ? arrayRestMember(n.right) : null
+        if(index !== null){instructions.push(['arrayRestUndefined',index]);return}
+      }
       if (op === 'in' && restReady && named(n.right,'r')) {
         need(ts.isStringLiteral(n.left) && isOwnHeapField(n.left.text))
         instructions.push(['heapRestHas',n.left.text])
@@ -723,8 +747,9 @@ export function lowerPause(source, { functionPort = false, sync = false, settled
       if (heapArrayLength && pattern && ts.isBinaryExpression(pattern) &&
           pattern.operatorToken.kind === ts.SyntaxKind.EqualsToken && ts.isArrayLiteralExpression(pattern.left)) {
         const binding=heapBinding(pattern.right)
-        const elements=pattern.left.elements
-        need(binding >= 0 && elements.length >= 1 && elements.length <= 3)
+        const elements=Array.from(pattern.left.elements)
+        const rest=elements.length && ts.isSpreadElement(elements.at(-1)) ? elements.pop() : null
+        need(binding >= 0 && elements.length <= 3 && (rest ? restDeclared && !restReady && named(rest.expression,'r') : elements.length >= 1))
         code.push(['arrayIteratorStart',binding])
         for(const entry of elements){
           if(ts.isOmittedExpression(entry)){code.push(['arrayIteratorAdvance','elide']);continue}
@@ -737,7 +762,8 @@ export function lowerPause(source, { functionPort = false, sync = false, settled
           branch[1]=code.length
           code.push(['setCell'],['drop'])
         }
-        code.push(['arrayIteratorEnd'])
+        if(rest){code.push(['arrayIteratorRest']);restReady=true}
+        else code.push(['arrayIteratorEnd'])
         return
       }
       if (heapField && pattern && ts.isBinaryExpression(pattern) &&
@@ -875,7 +901,7 @@ export function lowerPause(source, { functionPort = false, sync = false, settled
       for (const jump of breaks) jump[1] = exit[1]
     }
     for (const [i, stmt] of items.entries()) {
-      if (heapField && !isCleanup && ts.isVariableStatement(stmt)) {
+      if ((heapField || heapArrayLength) && !isCleanup && ts.isVariableStatement(stmt)) {
         const list=stmt.declarationList
         const [decl]=list.declarations
         need(!restDeclared && !stmt.modifiers?.length && (list.flags & ts.NodeFlags.BlockScoped) === ts.NodeFlags.Let &&
@@ -1176,9 +1202,12 @@ function validatePlan(plan, functionPort = false, settledAwait = false) {
       } else if (op === 'setCell') {
         need(row.length === 1 && (functionPort || plan.initial !== null) && depth >= 1)
         next(depth)
-      } else if (['arrayIteratorStart','arrayIteratorAdvance','arrayIteratorEnd'].includes(op)) {
-        need(functionPort && settledAwait && row.length === (op === 'arrayIteratorEnd' ? 1 : 2))
+      } else if (['arrayIteratorStart','arrayIteratorAdvance','arrayIteratorEnd','arrayIteratorRest'].includes(op)) {
+        need(functionPort && settledAwait && row.length === (['arrayIteratorEnd','arrayIteratorRest'].includes(op) ? 1 : 2))
         next(depth + (op === 'arrayIteratorAdvance' && arg === 'take' ? 1 : 0))
+      } else if (['arrayRestRead','arrayRestLength','arrayRestHas','arrayRestUndefined'].includes(op)) {
+        need(functionPort && settledAwait && row.length === (op === 'arrayRestLength' ? 1 : 2))
+        next(depth+1)
       } else if (['heapRestCopy','heapRestRead','heapRestHas','heapRestRefSame'].includes(op)) {
         need(functionPort && settledAwait && row.length === 2)
         next(depth+(op === 'heapRestCopy' ? 0 : 1))
