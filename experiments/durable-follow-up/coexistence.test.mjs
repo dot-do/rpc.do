@@ -18585,3 +18585,87 @@ test('two owned async loop labels diverge only after shared wire cleanup',async(
     }
   }finally{globalThis.fetch=saved}
 })
+
+test('shared SameValue and Map SameValueZero stay distinct beside owned Scalar/3 on wire',async()=>{
+  const {lowerNumeric,runNumeric}=await load('shared-identity-wire/portable-numeric.mjs')
+  const {lowerMap,runMap}=await load('shared-identity-wire/portable-map.mjs')
+  const priorMap=await load('map-wire/portable-map.mjs')
+  const {emitTypeScriptModuleArtifact:emit}=await load('shared-identity-wire/portable-ts.mjs')
+  const {lowerPause}=await load('exact-scalar-wire/portable-pause.mjs')
+  const {startSteppedPauseFunction:start,resumeSteppedPauseFunction:resume,exactValueReplyFormat:scalar3}
+    =await load('exact-scalar-wire/portable-step-state.mjs')
+  const typed=body=>{
+    const {entry,javascript}=emit({'./state.ts':'export {};','./types.ts':'export type Result=boolean | unknown[];',
+      './entry.ts':`import type { Result } from "./types.js"; export function run(): Result { ${body} }`}).moduleArtifact
+    assert.deepEqual(Object.keys(javascript),['./entry.js'])
+    return javascript[entry]
+  }
+  const expressions=['Object.is(0 / 0, 0 / 0)','(0 / 0) === (0 / 0)','Object.is(0, -0)','0 === -0',
+    'Object.is(-0, -0)','Object.is(0, 0n)','Object.is("0", 0)','Object.is(null, undefined)']
+  const lanes=new Map(expressions.map((expression,index)=>[String(index),lowerNumeric(typed('return '+expression+';'))]))
+  const mapJs=typed('const m = new Map<number | string, number>(); m.set(NaN, 1); m.set(-0, 2); m.set("0", 4); m.set(NaN, 5); m.set(0, 6); return [m.size, m.get(NaN), m.get(-0), m.get("0")];')
+  const map=lowerMap(mapJs),oldMap=priorMap.lowerMap(mapJs)
+  assert.equal(JSON.stringify(map),JSON.stringify(oldMap))
+  lanes.set('map',map)
+  assert.throws(()=>lowerNumeric(typed('return Object.is({}, {});')),/Outside/)
+  const signed=lowerPause('export async function run(cell) { return await pauseExactValue("left"); }',
+    {functionPort:true,settledAwait:true})
+  const negative={kind:'number-special',value:'negative-zero'}
+  const completed=[]
+  let live
+  class Endpoint extends RpcTarget{
+    run(owner,format,plan,...extra){
+      const approved=lanes.get(owner)
+      assert.equal(extra.length,0,'no caller identity hooks')
+      assert(approved&&approved.format===format,'wrong identity reader')
+      assert.deepEqual(plan,approved,'wrong registered identity artifact')
+      const result=owner==='map'?runMap(plan):runNumeric(plan)
+      completed.push(owner)
+      return result
+    }
+    openScalar(format,plan){
+      assert.equal(format,scalar3)
+      assert.deepEqual(plan,signed,'wrong registered Scalar/3 artifact')
+      const edge=start(signed,0)
+      assert.equal(edge.replyFormat,scalar3)
+      live=edge
+      return {format,step:edge.step}
+    }
+    settleScalar(grant,...extra){
+      assert.equal(extra.length,0,'no caller number or alternate receipt')
+      assert(live&&grant.format===scalar3&&grant.step===live.step,'wrong Scalar/3 receipt')
+      const result=resume(signed,live.checkpoint,{format:scalar3,kind:'resolve',step:live.step,
+        type:'number-special',value:negative})
+      live=null
+      return result
+    }
+  }
+  const native=()=>{
+    const m=new Map();m.set(NaN,1);m.set(-0,2);m.set('0',4);m.set(NaN,5);m.set(0,6)
+    return {comparisons:[Object.is(NaN,NaN),NaN===NaN,Object.is(0,-0),0===-0,Object.is(-0,-0),
+      Object.is(0,0n),Object.is('0',0),Object.is(null,undefined)],map:[m.size,m.get(NaN),m.get(-0),m.get('0')]}
+  }
+  const {execFileSync}=await import('node:child_process')
+  const expected=JSON.parse(execFileSync('node',['--max-old-space-size=32','--input-type=module','-e',
+    'console.log(JSON.stringify(('+native.toString()+')()))'],{timeout:2000,maxBuffer:8192,env:{PATH:process.env.PATH}}))
+  const saved=globalThis.fetch,endpoint=new Endpoint();let requests=0
+  globalThis.fetch=(url,init)=>{requests++;return newHttpBatchRpcResponse(new Request(url,init),endpoint)}
+  try{
+    const rpc=RPC(http('https://fixture.invalid/shared-scalar-identity'))
+    const plan=lanes.get('0')
+    const jobs=[...lanes].map(([owner,artifact])=>rpc.run(owner,artifact.format,artifact))
+      .concat(rpc.openScalar(scalar3,signed))
+    const rejected=[
+      assert.rejects(async()=>rpc.run('0',map.format,map),/wrong identity reader/),
+      assert.rejects(async()=>rpc.run('0',plan.format,lanes.get('1')),/wrong registered identity artifact/)]
+    const [results]=await Promise.all([Promise.all(jobs),Promise.all(rejected)])
+    assert.equal(requests,1)
+    const grant=copy(results.pop()),mapResult=copy(results.pop())
+    assert.deepEqual(mapResult,expected.map)
+    assert.deepEqual(copy(results),expected.comparisons.map(value=>({kind:'normal',value:{type:'boolean',value}})))
+    assert.deepEqual(completed,[...lanes.keys()])
+    await assert.rejects(async()=>rpc.settleScalar(grant,{kind:'number-special',value:'nan'}),/no caller number/)
+    assert.deepEqual(copy(await rpc.settleScalar(grant)),{result:{kind:'return',value:negative},observations:[]})
+    await assert.rejects(async()=>rpc.settleScalar(grant),/wrong Scalar\/3 receipt/)
+  }finally{globalThis.fetch=saved}
+})

@@ -2246,3 +2246,7 @@ The exact `400371a1b6fb9db16c76b8297ea787f4c621cfe1` runner retains the lexical 
 ### Two owned async loop targets
 
 The exact `e1c868ec9e8910260adabba56d6e3aba83712101` reader keeps an inner continue and an outer break pending through the same cleanup site. Native snapshots and terminal outcomes agree in success, body rejection, cleanup rejection, and 2×2 exhaustion. A ninth reply is outside the bounded profile. A prior cleanup receipt and a sibling receipt cannot advance the current occurrence. Only the early controlled prefix was replayed; this does not establish longest-trace replay. Prior single-owner async and nested synchronous profiles remain exact and run in the same batch.
+
+### Shared scalar identity rules
+
+The exact values `04c64e93244bb33a4d6447cabfd273bfaee80e53` and typed fixture revision `d3b4dd4852e09f64c5ca45389b1091409b89c2ac` preserve three different rules in one local Cap’n Web batch. Strict equality makes NaN unequal to itself and equates signed zeros. SameValue (`Object.is`) does the opposite in those two cases. Map SameValueZero groups both NaN and signed zeros, but does not conflate numeric and string zero; the pinned old Map artifact is byte-identical. The prior owned Scalar/3 continuation still returns the negative-zero tag. Wrong readers or valid-but-different registered artifacts are refused. These are bounded scalar comparisons, not generic Object semantics.

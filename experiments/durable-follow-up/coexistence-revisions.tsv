@@ -2429,3 +2429,8 @@ rpc	e1c868ec9e8910260adabba56d6e3aba83712101	experiments/durable-follow-up/lexic
 rpc	e1c868ec9e8910260adabba56d6e3aba83712101	experiments/durable-follow-up/lexical-callable-fixtures/nested-async-labels/native.mjs	nested-async-wire/lexical-callable-fixtures/nested-async-labels/native.mjs
 rpc	e1c868ec9e8910260adabba56d6e3aba83712101	experiments/durable-follow-up/bounded-recursion.mjs	nested-async-wire/bounded-recursion.mjs
 rpc	e1c868ec9e8910260adabba56d6e3aba83712101	experiments/durable-follow-up/language-completion.mjs	nested-async-wire/language-completion.mjs
+rpc	04c64e93244bb33a4d6447cabfd273bfaee80e53	experiments/durable-follow-up/portable-numeric.mjs	shared-identity-wire/portable-numeric.mjs
+rpc	04c64e93244bb33a4d6447cabfd273bfaee80e53	experiments/durable-follow-up/portable-map.mjs	shared-identity-wire/portable-map.mjs
+rpc	04c64e93244bb33a4d6447cabfd273bfaee80e53	experiments/durable-follow-up/portable-scalar-identity.mjs	shared-identity-wire/portable-scalar-identity.mjs
+rpc	d3b4dd4852e09f64c5ca45389b1091409b89c2ac	experiments/durable-follow-up/portable-ts.mjs	shared-identity-wire/portable-ts.mjs
+rpc	d3b4dd4852e09f64c5ca45389b1091409b89c2ac	experiments/durable-follow-up/portable-esm.mjs	shared-identity-wire/portable-esm.mjs
