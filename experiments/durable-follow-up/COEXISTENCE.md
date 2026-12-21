@@ -527,3 +527,8 @@ The Module does not export or release its parent on rejection; Values passes
 the exact reason through the ordered await to catch and cleanup. Native
 controls supervise the promise separately; host unhandled-rejection
 reporting is outside this fixture guarantee.
+
+A bounded plain-heap Function keeps two aliases pointing at the same ID
+across a portable wire snapshot. Resume updates that record and matches
+the authored native result. Forged bindings, ID and field contents or host
+objects fail before publication; this is not a general heap model.
