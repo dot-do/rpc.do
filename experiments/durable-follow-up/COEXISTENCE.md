@@ -510,3 +510,8 @@ The sequential Module capability now runs alongside the Values groups.
 A late first-group loser drains without filling any second-group slot;
 the upstream parent remains blocked until final settlement. Premature or
 stale occurrence, and rewritten Values history, fail without publication.
+
+The Values overlap fixture stores a future-group settlement without
+advancing the awaited PC, capture, or observation tape. The current reply
+then consumes both in source order and matches native completion. Duplicate
+or swapped group state cannot publish. Module overlap is not yet exercised.

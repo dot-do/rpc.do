@@ -2901,7 +2901,9 @@ test('pending race preserves arrival ownership across distinct Module and Functi
   const seqReplies=[[1,1,7],[1,0,42],[2,1,13],[2,0,99]].map(([occurrence,inputIndex,value])=>
     ({owner:'./m1.js',occurrence,inputIndex,value,fulfilled:true}))
   const sequencePlan=lowerPause("export async function run(cell){try {cell = await Promise.race([pause('a'),pause('b')]); observe(cell); return cell + (await Promise.all([pause('a'),pause('b')]))[1];}finally{observe(await pause('cleanup'));}}",{functionPort:true,settledAwait:true})
+  const overlapPlan=lowerPause("export async function run(cell){try{const a=Promise.race([pause('x'),pause('y')]), b=Promise.race([pause('x'),pause('y')]);cell = await a; observe(cell); return cell + await b;}finally{observe(await pause('cleanup'));}}",{functionPort:true,settledAwait:true})
   const published=[]
+  let overlap
   let sequence
   let drain, ownerTerminal
   const owner='fixture-audit-invocation'
@@ -2929,6 +2931,19 @@ test('pending race preserves arrival ownership across distinct Module and Functi
       const result=m.result()
       published.push(result)
       return {sites:descriptor.pendingSites,jobs,result}
+    }
+    startOverlap() {
+      assert(!overlap)
+      overlap=start(overlapPlan,1)
+      return copy(overlap)
+    }
+    resumeOverlap(reply,witness) {
+      assert.equal(overlap?.kind,'pause')
+      const next=resume(overlapPlan,copy(witness??overlap.checkpoint),reply)
+      if(witness)assert.fail('unowned snapshot accepted')
+      overlap=next
+      if(next.kind!=='pause')published.push(next)
+      return copy(next)
     }
     startSequence() {
       assert(!sequence)
@@ -3307,5 +3322,39 @@ test('pending race preserves arrival ownership across distinct Module and Functi
     assert.deepEqual(result,{result:{kind:'return',value:await completion},observations:tape})
     assert.deepEqual(result,{result:{kind:'return',value:12},observations:[5,9]})
     assert.equal(published.length,26)
+    const initialOverlap=await rpc.startOverlap()
+    assert.deepEqual(initialOverlap.requests.map(({label,group})=>[label,group]),[['x',0],['y',0],['x',1],['y',1]])
+    const incoming={step:initialOverlap.requests[3].step,kind:'resolve',value:7}
+    const deferred=await rpc.resumeOverlap(incoming)
+    assert.equal(deferred.step,initialOverlap.step)
+    assert.equal(deferred.checkpoint.frame.pc,initialOverlap.checkpoint.frame.pc)
+    assert.deepEqual(deferred.requests,initialOverlap.requests.slice(0,2))
+    assert.deepEqual(deferred.checkpoint.overlap[1].settled,incoming)
+    assert.deepEqual(deferred.checkpoint.cells,{entry:1})
+    assert.deepEqual(deferred.checkpoint.tape,[])
+    await assert.rejects(async()=>rpc.resumeOverlap(incoming),/Outside/)
+    const swapped=copy(deferred.checkpoint)
+    swapped.overlap.reverse()
+    const current={step:deferred.requests[0].step,kind:'resolve',value:5}
+    await assert.rejects(async()=>rpc.resumeOverlap(current,swapped),/Outside/)
+    assert.equal(published.length,26)
+    const afterOverlap=await rpc.resumeOverlap(current)
+    assert.equal(afterOverlap.label,'cleanup')
+    const completed=await rpc.resumeOverlap({step:afterOverlap.step,kind:'resolve',value:9})
+    const overlapRequests=[],overlapTape=[]
+    const delay=()=>new Promise(r=>overlapRequests.push(r))
+    const nativeOverlap=async()=>{
+      try{
+        const a=Promise.race([delay(),delay()]),b=Promise.race([delay(),delay()])
+        const cell=await a;overlapTape.push(cell);return cell+await b
+      }finally{overlapTape.push(await delay())}
+    }
+    const nativeCompletion=nativeOverlap()
+    overlapRequests[3](7);await Promise.resolve()
+    overlapRequests[0](5)
+    for(let n=0;overlapRequests.length<5&&n<10;n++)await Promise.resolve()
+    overlapRequests[4](9)
+    assert.deepEqual(completed,{result:{kind:'return',value:await nativeCompletion},observations:overlapTape})
+    assert.equal(published.length,27)
   }finally{globalThis.fetch=saved}
 })
