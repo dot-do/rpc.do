@@ -1,0 +1,173 @@
+import ts from 'typescript'
+import { isDeepStrictEqual, types } from 'node:util'
+import { applyEagerOperator } from './portable-operators.mjs'
+
+const planFormat='portable-async-generator/1'
+const stateFormat='portable-async-generator-state/1'
+export const eventFormat='portable-async-generator-event/1'
+const need=(ok)=>{if(!ok)throw Error('Outside the portable async-generator profile')}
+const exact=(v,keys)=>v && typeof v==='object'&&Object.keys(v).sort().join()===keys
+const integer=(v)=>Number.isSafeInteger(v)&&Math.abs(v)<=1_000_000&&!Object.is(v,-0)
+const label=(v)=>typeof v==='string'&&/^[a-z][a-z0-9-]{0,15}$/.test(v)
+const ident=(n,name)=>n&&ts.isIdentifier(n)&&n.text===name
+const noValue=Object.freeze({kind:'undefined'})
+
+export function lowerAsyncGenerator(source){
+  need(typeof source==='string'&&source.length<=512)
+  const file=ts.createSourceFile('async-generator.mjs',source,ts.ScriptTarget.ESNext,true,ts.ScriptKind.JS)
+  const [fn]=file.statements
+  need(!file.parseDiagnostics.length&&file.statements.length===1&&ts.isFunctionDeclaration(fn)&&ident(fn.name,'run')&&
+    fn.asteriskToken&&!fn.type&&!fn.typeParameters&&fn.modifiers?.map(m=>m.kind).join()===
+      [ts.SyntaxKind.ExportKeyword,ts.SyntaxKind.AsyncKeyword].join()&&fn.parameters.length===1&&fn.body?.statements.length===1)
+  const [parameter]=fn.parameters
+  need(ident(parameter.name,'cell')&&!parameter.initializer&&!parameter.type&&!parameter.dotDotDotToken&&!parameter.questionToken)
+  const [body]=fn.body.statements
+  need(ts.isTryStatement(body)&&!body.catchClause&&body.finallyBlock?.statements.length===1)
+  const [cleanup]=body.finallyBlock.statements
+  need(ts.isExpressionStatement(cleanup)&&ts.isCallExpression(cleanup.expression)&&!cleanup.expression.questionDotToken&&
+    !cleanup.expression.typeArguments&&ident(cleanup.expression.expression,'observe')&&
+    cleanup.expression.arguments.length===1&&ident(cleanup.expression.arguments[0],'cell'))
+  function expression(node,depth=0){
+    need(node&&depth<=4)
+    if(ident(node,'cell'))return ['cell']
+    if(ts.isParenthesizedExpression(node))return expression(node.expression,depth+1)
+    if(ts.isNumericLiteral(node)&&/^(0|[1-9][0-9]{0,5})$/.test(node.getText()))return ['value',Number(node.text)]
+    need(ts.isBinaryExpression(node)&&node.operatorToken.kind===ts.SyntaxKind.PlusToken)
+    return ['+',expression(node.left,depth+1),expression(node.right,depth+1)]
+  }
+  const statements=body.tryBlock.statements
+  const code=statements.map((stmt,index)=>{
+    if(index===statements.length-1){
+      need(ts.isReturnStatement(stmt))
+      return ['return',expression(stmt.expression)]
+    }
+    need(ts.isExpressionStatement(stmt))
+    let root=stmt.expression,store=false
+    if(ts.isBinaryExpression(root)){
+      need(root.operatorToken.kind===ts.SyntaxKind.EqualsToken&&ident(root.left,'cell'))
+      store=true;root=root.right
+    }
+    if(index===0){
+      need(store&&ts.isAwaitExpression(root)&&ts.isCallExpression(root.expression))
+      const call=root.expression
+      need(!call.questionDotToken&&!call.typeArguments&&ident(call.expression,'pause')&&call.arguments.length===1&&
+        ts.isStringLiteral(call.arguments[0])&&label(call.arguments[0].text))
+      return ['await',call.arguments[0].text]
+    }
+    need(ts.isYieldExpression(root)&&!root.asteriskToken)
+    return ['yield',expression(root.expression),store]
+  })
+  const plan={format:planFormat,code}
+  admit(plan)
+  return plan
+}
+
+function admit(plan){
+  need(exact(plan,'code,format')&&plan.format===planFormat&&Array.isArray(plan.code)&&plan.code.length>=3&&plan.code.length<=4)
+  function term(row,depth=0){
+    need(Array.isArray(row)&&depth<=4)
+    if(row[0]==='cell')need(row.length===1)
+    else if(row[0]==='value')need(row.length===2&&integer(row[1]))
+    else {need(row[0]==='+'&&row.length===3);term(row[1],depth+1);term(row[2],depth+1)}
+  }
+  for(const [i,row] of plan.code.entries()){
+    need(Array.isArray(row))
+    if(i===0)need(row.length===2&&row[0]==='await'&&label(row[1]))
+    else if(i===plan.code.length-1){need(row.length===2&&row[0]==='return');term(row[1])}
+    else {need(row.length===3&&row[0]==='yield'&&typeof row[2]==='boolean');term(row[1])}
+  }
+}
+
+const pin=(plan)=>JSON.stringify([plan.format,plan.code])
+const initial=(plan,input)=>({format:stateFormat,plan:pin(plan),input,frame:{pc:0,cell:input,status:'start'},
+  queue:[],jobs:[],results:[],observations:[],journal:[],nextId:0})
+
+function admitEvent(event){
+  need(event&&typeof event==='object'&&!types.isProxy(event)&&
+    (Object.getPrototypeOf(event)===Object.prototype||Object.getPrototypeOf(event)===null))
+  const descriptors=Object.getOwnPropertyDescriptors(event)
+  need(Reflect.ownKeys(descriptors).every(k=>typeof k==='string'&&Object.hasOwn(descriptors[k],'value')&&descriptors[k].enumerable))
+  const value=Object.fromEntries(Object.entries(descriptors).map(([k,d])=>[k,d.value]))
+  need(value.format===eventFormat)
+  if(value.kind==='tick')need(exact(value,'format,kind'))
+  else if(value.kind==='next')need(exact(value,'format,id,kind,value')&&Number.isInteger(value.id)&&integer(value.value))
+  else need(exact(value,'format,kind,step,value')&&value.kind==='fixture-resolve'&&value.step===0&&integer(value.value))
+  return Object.freeze(value)
+}
+
+export function startAsyncGenerator(plan,input){
+  admit(plan);need(integer(input));return initial(plan,input)
+}
+
+function transition(plan,state,event){
+  const frame=state.frame
+  const current=()=>state.queue[0]
+  const schedule=()=>{if(current())state.jobs.push({kind:'run-next',id:current().id})}
+  if(event.kind==='next'){
+    need(event.id===state.nextId&&state.nextId<5&&state.queue.length<2)
+    state.nextId++
+    state.queue.push({id:event.id,value:event.value})
+    if(state.queue.length===1)schedule()
+  } else if(event.kind==='fixture-resolve'){
+    need(frame.status==='await'&&state.jobs.length===0&&current())
+    state.jobs.push({kind:'resume-fixture',id:current().id,value:event.value})
+    frame.status='await-received'
+  } else {
+    need(state.jobs.length===1&&current())
+    const job=state.jobs.shift()
+    need(job.id===current().id)
+    const evaluate=([op,arg,right])=>{
+      if(op==='cell')return frame.cell
+      if(op==='value')return arg
+      const result=applyEagerOperator('+',evaluate(arg),evaluate(right),need)
+      need(integer(result));return result
+    }
+    const advance=()=>{
+      const [op,operand]=plan.code[frame.pc]
+      const value=evaluate(operand)
+      if(op==='return'){
+        state.observations.push(frame.cell)
+        frame.status='done'
+        state.jobs.push({kind:'settle-next',id:job.id,done:true,value})
+      } else {
+        frame.status='yield-pending'
+        state.jobs.push({kind:'yield-reaction',id:job.id,value})
+      }
+    }
+    if(job.kind==='run-next'){
+      if(frame.status==='start')frame.status='await'
+      else if(frame.status==='done')state.jobs.push({kind:'settle-next',id:job.id,done:true,value:noValue})
+      else {
+        need(frame.status==='yield')
+        if(plan.code[frame.pc][2])frame.cell=current().value
+        frame.pc++;advance()
+      }
+    } else if(job.kind==='resume-fixture'){
+      need(frame.status==='await-received')
+      frame.cell=job.value
+      frame.pc++;advance()
+    } else if(job.kind==='yield-reaction'){
+      need(frame.status==='yield-pending')
+      frame.status='yield'
+      state.jobs.push({kind:'settle-next',id:job.id,done:false,value:job.value})
+    } else {
+      need(job.kind==='settle-next')
+      state.results.push({id:job.id,done:job.done,value:job.value})
+      state.queue.shift()
+      schedule()
+    }
+  }
+  state.journal.push(event)
+}
+
+export function stepAsyncGenerator(plan,snapshot,event){
+  admit(plan)
+  need(exact(snapshot,'format,frame,input,jobs,journal,nextId,observations,plan,queue,results')&&
+    snapshot.format===stateFormat&&snapshot.plan===pin(plan)&&integer(snapshot.input)&&
+    Array.isArray(snapshot.journal)&&snapshot.journal.length<32)
+  const state=initial(plan,snapshot.input)
+  for(const prior of snapshot.journal)transition(plan,state,admitEvent(prior))
+  need(isDeepStrictEqual(state,snapshot))
+  transition(plan,state,admitEvent(event))
+  return {state,request:state.frame.status==='await'?{step:0,label:plan.code[0][1]}:null}
+}

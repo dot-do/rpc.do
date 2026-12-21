@@ -829,3 +829,14 @@ its catch may yield, and a throw escaping the delegate flows through
 outer catch/finally after inner cleanup. Missing iterator methods,
 foreign iterators, recursive delegation, and dynamic method dispatch
 are outside the profile.
+
+The standalone `portable-async-generator/1` profile recognizes an
+actual bounded async generator with one fixture await, one or two
+scalar yields, scalar return, and a fixed finally observation. Its
+owned event interface separates next enqueue, fixture resolution,
+and scheduler ticks; up to two requests can be outstanding. A
+competing next cannot settle before the active request. Internal
+resume, yield reaction, and next settlement are distinct replayable
+jobs. This is a clockless fixture scheduler, not general Promise
+microtasks; async delegation, injected throw/return, rejection, and
+arbitrary await expressions are not included.
