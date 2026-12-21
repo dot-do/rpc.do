@@ -1,0 +1,19 @@
+declare function observe(x: number): void;
+class Point {
+  declare raw: number;
+  constructor(x: number) { this.raw = x; }
+  size(x: number, y: number) { return this.raw + x + y; }
+}
+function pair(a: number = 4, b = a + 3) {
+  return a + a + b + arguments.length;
+}
+const point = new Point(7);
+const empty: [] = [];
+const hole: [number?] = [,];
+observe(point.size(2, 1));
+await Promise.resolve(1);
+point.raw = 0;
+export const omitted = pair(point.raw, ...empty);
+export const withHole = pair(point.raw, ...hole);
+observe(point.size(3, 1));
+observe(withHole);

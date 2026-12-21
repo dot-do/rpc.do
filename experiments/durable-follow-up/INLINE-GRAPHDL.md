@@ -139,3 +139,30 @@ Set `ORDINARY_PROGRAM_CUT_ROOT` to the matching primitives
 `bun test experiments/durable-follow-up/intrinsic-tla-program-cut-adapter.test.mjs`.
 No general module cycles, arbitrary promises, external effects or
 durable recovery are covered.
+
+### Retained private owned receiver and array cut
+
+Primitives local `40c96b470c5357c9e52fbc3967d46906da1c99c8` independently
+interprets `portable-program/closed-linked-owned-resume/1`, an exact
+restricted shape of the existing linked owned-class/array composition v5
+payload. The direct TypeScript 5.9.3 fixture uses one lexical class receiver,
+an empty array and a sparse one-slot array allocated before one intrinsic
+await. The actual receiver is mutated only on fulfillment. Both later
+member calls resolve the same allocation, and spreading uses the retained
+array cells. The arrays are not mutated, and spread creates a fresh private
+cursor: this evidence does not claim cursor survival across suspension.
+The failed branch preserves the pre-await receiver state and observes only
+the prefix. A separately tracked settlement gates the one public scalar port.
+
+The reference shares bounded inert capsule operations, but has its own
+private frame, owned Maps, array slots and narrow typed evaluator. The RPC
+adapter projects actual allocated receiver and observed member-reference
+IDs to local diagnostic ordinals. Array continuity is checked by one
+pre-await allocation per immutable lexical binding and later spread of the
+same binding, not by claiming a target-exposed cursor identity. No opaque
+handle is returned; the RPC batch compares received bytes, and publishes
+only Number result/rejection and Number observations. This is a v5 subset,
+not general JavaScript classes, arrays, or ESM, and has no host callbacks,
+receipt authority, registration or additional transport commands.
+Use `ORDINARY_PROGRAM_CUT_ROOT` as above, then run
+`bun test experiments/durable-follow-up/owned-resume-program-cut-adapter.test.mjs`.
