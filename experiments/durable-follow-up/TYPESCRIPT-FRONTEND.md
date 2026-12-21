@@ -268,3 +268,18 @@ same body must execute before the dependent module. The pinned
 Cap’n Web paths, without native evaluation. Reachability follows emitted
 requests, not labels such as "types"; admitted runtime profiles still decide
 whether to accept the resulting graph.
+
+A typed record alias now exercises the mutable heap supported by pinned
+Values `5010113`. Exact TS-emitted source preserves `a === b`, the suspended
+field update, and the later read through the original alias. The checkpoint
+contains two bindings to one object, not duplicated records. Resuming with
+`-4` or `7` returns 0 or 11; the same identity observation and finally value
+remain unchanged. A forged alias checkpoint is refused.
+
+Regular numeric enums remain unsupported by this portable backend: strict
+erasable mode rejects them, while explicit TS emit preserves the IIFE,
+ordered reverse mappings for two aliases sharing numeric key 2, and a
+computed member's call. Portable lowering explicitly refuses those emitted
+bytes. Optional chain and nullish coalescing syntax also retain their real JS
+tokens and are explicitly outside this pinned profile. No native execution
+of the enum, optional chain, or any generated fixture is involved.
