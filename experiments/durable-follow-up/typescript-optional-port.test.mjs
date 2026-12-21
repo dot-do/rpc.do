@@ -514,3 +514,54 @@ test('typed lexical shadowing erases unchanged while TDZ and const errors stop a
       { result: { kind: 'return', value: 4 }, observations: [null, 4] })
   })
 })
+
+test('typed destructuring reads own null and later mutations in unchanged emitted order', async () => {
+  await withBackend('915f7575f9058ba4694aefc4075e5c71d6031043', async ({
+    lowerPause, startSteppedPauseFunction, resumeSteppedPauseFunction,
+  }) => {
+    const typed = (fallback, key = 'score') => `
+      import type { Row, Cell } from "./types.js";
+      declare function observe(value: Cell): void;
+      declare function pause(label: "missing" | "must-skip"): Promise<number>;
+      export async function run(cell: Cell): Promise<Cell> {
+        try {
+          const a: Row = { score: null }, b: Row = a;
+          ({ missing: cell = ${fallback}, ${key}: cell = await pause("must-skip") } = a);
+          return cell;
+        } finally { observe(cell); }
+      }`;
+    const emit = (source) => {
+      const { entry, javascript } = clone(emitTypeScriptModuleArtifact({
+        ...fixture, './entry.ts': source,
+        './types.ts': 'export type Cell = number | null; export interface Row { score: Cell; missing?: number }',
+      }).moduleArtifact)
+      assert.deepEqual(Object.keys(javascript), ['./entry.js'])
+      assert.doesNotMatch(javascript[entry], /Row|Cell|import|declare/)
+      return javascript[entry]
+    }
+    const options = { functionPort: true, settledAwait: true }
+    for (const [fallback, expected] of [
+      ['await pause("missing")', null],
+      ['(b.score = await pause("missing"))', 9],
+    ]) {
+      const js = emit(typed(fallback))
+      assert.match(js, /\(\{ missing: cell = .*score: cell = await pause\("must-skip"\) \} = a\);/)
+      const plan = clone(lowerPause(js, options))
+      const first = startSteppedPauseFunction(plan, 4)
+      assert.equal(first.label, 'missing')
+      assert.deepEqual(first.checkpoint.cells, { entry: 4 })
+      assert.equal(first.checkpoint.heap.objects[0].value, null)
+      const bad = clone(first.checkpoint)
+      bad.heap.objects[0].value = 5
+      const reply = { kind: 'resolve', value: 9, step: first.step }
+      assert.throws(() => resumeSteppedPauseFunction(plan, bad, reply), /Outside/)
+      assert.deepEqual(resumeSteppedPauseFunction(plan, clone(first.checkpoint), reply),
+        { result: { kind: 'return', value: expected }, observations: [expected] })
+    }
+    const computed = emit(typed('await pause("missing")', '["score"]'))
+    assert.match(computed, /\["score"\]: cell/)
+    assert.throws(() => lowerPause(computed, options), /Outside/)
+    assert.throws(() => emit(typed('await pause("undeclared")')),
+      error => error.phase === 'typecheck' && error.codes.includes(2345))
+  })
+})
