@@ -270,7 +270,8 @@ test('one namespace graph runs independent held await owners even when entry rej
   assert.throws(() => createLinkedModuleStepper(plan, stale), /Invalid owned namespace fixture replies/)
   const coupled = structuredClone(plan)
   coupled.modules.find(({ url }) => url === './rated.mjs').requests.push('./priced.mjs')
-  assert.throws(() => createLinkedModuleStepper(coupled, stale), /two independent namespace await owners/)
+  assert.equal(describeLinkedModuleCapability(coupled).namespaceFeatures.suspension, 'owned-dependent-awaits')
+  assert.throws(() => runLinkedModuleDispatch({ descriptor: info, envelope: coupled }, stale), /descriptor mismatch/)
   class Endpoint extends RpcTarget {
     capabilities() { return [linkedNamespaceGraphFormat] }
     run(data, opts) { return runLinkedModuleEnvelope(data, opts) }
@@ -284,6 +285,73 @@ test('one namespace graph runs independent held await owners even when entry rej
     const rpc = RPC(http('https://fixture.invalid/namespace-parallel'))
     assert.deepEqual(await rpc.capabilities(), [linkedNamespaceGraphFormat])
     await assert.rejects(async () => rpc.run(plan, stale), /Invalid owned namespace fixture replies/)
+    for (const { options, expected } of results) assert.deepEqual(await rpc.run(plan, options), expected)
+  } finally { globalThis.fetch = saved }
+})
+
+test('a transitive namespace dependency gates the second await owner and root publication', async () => {
+  const dir = new URL('./namespace-async-fixtures/dependent/', import.meta.url)
+  const src = Object.fromEntries(['entry', 'priced', 'rated', 'left', 'right', 'side'].map((name) => [
+    './' + name + '.mjs', readFileSync(new URL(name + '.mjs', dir), 'utf8'),
+  ]))
+  const plan = lowerLinkedModuleEnvelope(compileStaticGraph(src, './entry.mjs', { namespaceGraph: true }))
+  const firstOwner = './priced.mjs', secondOwner = './rated.mjs'
+  const info = describeLinkedModuleCapability(plan)
+  assert.equal(info.capability, linkedNamespaceGraphFormat)
+  assert.deepEqual(info.namespaceFeatures.dependency, { owner: secondOwner, after: firstOwner })
+  assert.equal(info.namespaceFeatures.suspension, 'owned-dependent-awaits')
+  const port = { module: './entry.mjs', export: 'latest-price', cell: './left.mjs:price', type: 'number' }
+  const reply = (owner, fulfilled) => ({ owner, occurrence: 1, fulfilled })
+  const results = []
+  for (const fixture of ['resolve', 'reject-first', 'reject-second']) {
+    const fixtureReplies = fixture === 'reject-first' ? [reply(firstOwner, false)] :
+      [reply(firstOwner, true), reply(secondOwner, fixture !== 'reject-second')]
+    const options = { exportRead: port, fixtureReplies }
+    const machine = createLinkedModuleStepper(plan, options), prefix = [], observed = [], checkpoints = []
+    for (let next; (next = machine.step()); prefix.push(next)) {
+      assert.deepEqual(replayLinkedModulePrefix(plan, { format: linkedReplayWitnessFormat, envelope: plan, prefix }, options).next, next)
+      if (next.job.kind === 'deliver-namespace-fixture') checkpoints.push([...observed])
+      observed.push(...next.signals.filter(({ kind }) => kind === 'observe').map(({ value }) => value.value))
+      if (next.job.kind === 'start') {
+        assert.deepEqual(next.after.suspendedAwaits, [{ owner: firstOwner, occurrence: 1 }])
+        assert.equal(next.after.modules.find(({ url }) => url === secondOwner).status, 'waiting')
+        assert.throws(() => machine.result(), /queued jobs or suspended owners/)
+      }
+      if (next.job.kind === 'pause' && next.job.url === firstOwner) {
+        assert.deepEqual(next.after.suspendedAwaits, fixture === 'reject-first' ? [] : [{ owner: secondOwner, occurrence: 1 }])
+      }
+    }
+    const { trace, status, output } = machine.result()
+    const native = JSON.parse(execFileSync('node', ['--max-old-space-size=32',
+      fileURLToPath(new URL('./namespace-async-fixtures/native-dependent.mjs', import.meta.url)), fixture],
+    { timeout: 2000, maxBuffer: 8192, env: { PATH: process.env.PATH } }))
+    assert.deepEqual({ checkpoints, trace: trace.map(([, n]) => n),
+      ...(output ? { latest: output.value } : { reason: status === 'FixtureRejection' ? 'fixture' : status }) }, native)
+    assert.deepEqual(checkpoints[0], [1, 3])
+    if (fixture === 'reject-first') {
+      assert.equal(prefix.at(-1).after.cells.find(({ id }) => id === './rated.mjs:rating').contents.kind, 'uninitialized')
+      assert.equal(Object.hasOwn(machine.result(), 'output'), false)
+    }
+    results.push({ options, expected: machine.result() })
+  }
+  const early = { exportRead: port, fixtureReplies: [reply(secondOwner, true), reply(firstOwner, true)] }
+  assert.throws(() => createLinkedModuleStepper(plan, early), /inactive or stale owner/)
+  assert.throws(() => createLinkedModuleStepper(plan,
+    { exportRead: port, fixtureReplies: [reply(firstOwner, false), reply(secondOwner, true)] }), /inactive or stale owner/)
+
+  class Endpoint extends RpcTarget {
+    capabilities() { return [linkedNamespaceGraphFormat] }
+    run(data, opts) { return runLinkedModuleEnvelope(data, opts) }
+  }
+  const saved = globalThis.fetch, endpoint = new Endpoint()
+  globalThis.fetch = (url, init) => {
+    assert.equal(String(url), 'https://fixture.invalid/namespace-dependent')
+    return newHttpBatchRpcResponse(new Request(url, init), endpoint)
+  }
+  try {
+    const rpc = RPC(http('https://fixture.invalid/namespace-dependent'))
+    assert.deepEqual(await rpc.capabilities(), [linkedNamespaceGraphFormat])
+    await assert.rejects(async () => rpc.run(plan, early), /inactive or stale owner/)
     for (const { options, expected } of results) assert.deepEqual(await rpc.run(plan, options), expected)
   } finally { globalThis.fetch = saved }
 })

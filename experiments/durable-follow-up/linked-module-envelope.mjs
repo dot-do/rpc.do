@@ -580,7 +580,7 @@ function admit(envelope) {
   else if (asyncOpen) assert(pauses === 1 && imports === 0 && pausedModules.has(openAwaitOwner),
     'Async open SCC requires one await owned by the final DFS member')
   if (namespaceCallable) assert(namespaceCalls > 0, 'Expected actual linked namespace callable composition')
-  let namespaceConsumers, namespaceAwaitOwners
+  let namespaceConsumers, namespaceAwaitOwners, namespaceAwaitDependency
   if (namespaceAsync) {
     // This descriptor is evidence of a linked read route, not authority or
     // a guarantee the consumer ran. Release order remains scheduler-owned.
@@ -596,10 +596,12 @@ function admit(envelope) {
     namespaceConsumers = [...consumers].sort(([a], [b]) => a < b ? -1 : a > b ? 1 : 0).map(([, edge]) => edge)
     if (namespaceGraph && pauses === 2) {
       const owners = [...pausedModules].sort()
-      assert(!root && !imports && owners.length === 2 && owners.every((owner, index) =>
-        rootScope.has(owner) && !lineage(owner).has(owners[1 - index]) &&
-        namespaceConsumers.some(({ producer }) => producer === owner)),
-      'Expected two independent namespace await owners with downstream live reads')
+      assert(!root && !imports && owners.length === 2 && owners.every((owner) =>
+        rootScope.has(owner) && namespaceConsumers.some(({ producer }) => producer === owner)),
+      'Expected two reachable namespace await owners with downstream live reads')
+      const [first, second] = owners
+      if (lineage(first).has(second)) namespaceAwaitDependency = { owner: first, after: second }
+      else if (lineage(second).has(first)) namespaceAwaitDependency = { owner: second, after: first }
       namespaceAwaitOwners = owners
     } else assert(!root && !imports && (namespaceGraph && pauses === 0 || pauses === 1 && namespaceConsumers.length),
       'Expected one owned async producer with a downstream live namespace read after its write')
@@ -697,7 +699,7 @@ function admit(envelope) {
       assert(!m.requests.includes(envelope.entry), 'Deferred profile forbids static dependencies on entry')
     }
   }
-  return { modules, cells, scope: lineage(envelope.entry), namespaceConsumers, namespaceAwaitOwners, namespaceKeysUsed, namespaceRoute, joinTarget, jsonHost, imports, pauses, scheduled, chordTopology, awaitPlan, pendingPlan, pendingSites, pendingCount, pendingOwner: pendingGroups || pendingSequence || pendingBounded || pendingAllSettled || pendingAll || pendingAny || pendingRace ? [...pausedModules][0] : null, sccSize: ring.size, cycleRoot: new Map([...modules.keys()].map((url) => [url, ring.has(url) ? root : url])) }
+  return { modules, cells, scope: lineage(envelope.entry), namespaceConsumers, namespaceAwaitOwners, namespaceAwaitDependency, namespaceKeysUsed, namespaceRoute, joinTarget, jsonHost, imports, pauses, scheduled, chordTopology, awaitPlan, pendingPlan, pendingSites, pendingCount, pendingOwner: pendingGroups || pendingSequence || pendingBounded || pendingAllSettled || pendingAll || pendingAny || pendingRace ? [...pausedModules][0] : null, sccSize: ring.size, cycleRoot: new Map([...modules.keys()].map((url) => [url, ring.has(url) ? root : url])) }
 }
 
 export function requiredLinkedEnvelopeCapability(envelope) {
@@ -716,7 +718,7 @@ function capabilityFor(format, { imports, pauses, sccSize }) {
 
 export function createLinkedModuleStepper(envelope, options = undefined) {
   if (Object.hasOwn(chordModes, envelope?.format)) return createChordStepper(envelope, options)
-  const { modules, cells, scope, scheduled, cycleRoot, namespaceRoute, joinTarget, jsonHost, namespaceAwaitOwners } = admit(envelope)
+  const { modules, cells, scope, scheduled, cycleRoot, namespaceRoute, joinTarget, jsonHost, namespaceAwaitOwners, namespaceAwaitDependency } = admit(envelope)
   const entry = envelope.entry
   // Do not retain arrays owned by the caller across step boundaries. Only
   // admitted, bounded module records are copied into machine-owned state.
@@ -727,12 +729,19 @@ export function createLinkedModuleStepper(envelope, options = undefined) {
   let exportRead, fixtureReply, namespaceReplies
   if (namespaceAwaitOwners) {
     assert((shape(options, 'fixtureReplies') || shape(options, 'exportRead,fixtureReplies')) &&
-      tuple(options.fixtureReplies, 2) &&
-      options.fixtureReplies.every((reply) => shape(reply, 'fulfilled,occurrence,owner') &&
-        reply.occurrence === 1 && typeof reply.fulfilled === 'boolean' && namespaceAwaitOwners.includes(reply.owner)) &&
-      new Set(options.fixtureReplies.map(({ owner }) => owner)).size === 2,
+      bounded(options.fixtureReplies, 2) && options.fixtureReplies.length >= 1,
     'Invalid owned namespace fixture replies')
-    namespaceReplies = options.fixtureReplies.map((reply) => ({ ...reply }))
+    // Preflight the script against graph-derived eligibility. Actual
+    // delivery also checks the machine's live suspension occurrence.
+    const eligible = new Set(namespaceAwaitOwners.filter((owner) => namespaceAwaitDependency?.owner !== owner))
+    namespaceReplies = options.fixtureReplies.map((reply) => {
+      assert(shape(reply, 'fulfilled,occurrence,owner') && reply.occurrence === 1 &&
+        typeof reply.fulfilled === 'boolean' && eligible.delete(reply.owner),
+      'Invalid owned namespace fixture replies: inactive or stale owner')
+      if (reply.owner === namespaceAwaitDependency?.after && reply.fulfilled) eligible.add(namespaceAwaitDependency.owner)
+      return { ...reply }
+    })
+    assert(!eligible.size, 'Invalid owned namespace fixture replies: missing eligible owner')
   }
   if (joinTarget) {
     assert(shape(options, 'fixtureReply') && shape(options.fixtureReply, 'fulfilled,module') &&
@@ -1369,7 +1378,7 @@ export function runLinkedChordDispatch(request, options = undefined) {
 export const linkedModuleDispatchFormat = 'portable-linked-module-dispatch/1'
 export function describeLinkedModuleCapability(envelope) {
   const admission = admit(envelope)
-  const { imports, pauses, sccSize, chordTopology, awaitPlan, pendingPlan, pendingSites, namespaceConsumers, namespaceAwaitOwners, namespaceKeysUsed } = admission
+  const { imports, pauses, sccSize, chordTopology, awaitPlan, pendingPlan, pendingSites, namespaceConsumers, namespaceAwaitOwners, namespaceAwaitDependency, namespaceKeysUsed } = admission
   const capability = capabilityFor(envelope.format, admission)
   const mode = Object.hasOwn(chordModes, capability) ? chordModes[capability] : null
   if (mode) assert((mode.awaits === null || pauses === mode.awaits) && (mode.topology === null || chordTopology === mode.topology), 'Chord matrix admission mismatch')
@@ -1386,8 +1395,9 @@ export function describeLinkedModuleCapability(envelope) {
     ...(namespaceConsumers ? { namespaceConsumers } : {}),
     ...(capability === linkedNamespaceGraphFormat ? { namespaceFeatures: {
       names: 'utf16-well-formed', ownKeys: namespaceKeysUsed,
-      suspension: namespaceAwaitOwners ? 'owned-parallel-awaits' : pauses === 0 ? 'none' : 'owned-single-await',
+      suspension: namespaceAwaitDependency ? 'owned-dependent-awaits' : namespaceAwaitOwners ? 'owned-parallel-awaits' : pauses === 0 ? 'none' : 'owned-single-await',
       ...(namespaceAwaitOwners ? { owners: namespaceAwaitOwners } : {}),
+      ...(namespaceAwaitDependency ? { dependency: namespaceAwaitDependency } : {}),
     } } : {}),
     ...(awaitPlan ? { awaitPlan } : {}),
     ...(pendingPlan ? { pendingPlan } : {}),
