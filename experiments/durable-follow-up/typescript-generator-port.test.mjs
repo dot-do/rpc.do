@@ -2470,3 +2470,68 @@ test('typed object spread copies enumerable symbol identities without exposing r
     assert.throws(() => lowerSymbolSpread(raw), /Outside/)
   }, 'portable-accessor.mjs')
 })
+
+test('typed live Array.values distinguishes sparse undefined before done and sticks after exhaustion', async () => {
+  await withGenerator('23c56c4a8f2b8a6a417ea8b45918773ccea8c3a1', async ({
+    lowerLiveArrayIterator, beginLiveArrayIterator, finishLiveArrayIterator,
+  }) => {
+    const typed = `
+      import type { Slot } from "./types.js";
+      declare function pause(label: "length"): Promise<number>;
+      export async function run(): Promise<unknown[]> {
+        const source: Slot[] = [4, , 6], alias: Slot[] = source;
+        const it: ArrayIterator<Slot> = source.values();
+        const first = it.next().value;
+        const length: number = await pause("length");
+        alias.length = length;
+        alias.push(9);
+        const a = it.next(), b = it.next(), c = it.next();
+        alias.push(8);
+        const later = it.next();
+        return [first, a.value, a.done, b.value, b.done, c.value, c.done, later.value, later.done];
+      }`
+    const emit = source => {
+      const { entry, javascript } = clone(emitTypeScriptModuleArtifact({
+        './state.ts': 'export {};', './types.ts': 'export type Slot = number | undefined;', './entry.ts': source,
+      }).moduleArtifact)
+      assert.deepEqual(Object.keys(javascript), ['./entry.js'])
+      assert.match(javascript[entry], /const length = await pause\("length"\);/)
+      assert.doesNotMatch(javascript[entry], /import|Slot|ArrayIterator<|declare/)
+      return javascript[entry]
+    }
+    const plan = clone(lowerLiveArrayIterator(emit(typed)))
+    const frame = beginLiveArrayIterator(plan)
+    assert.deepEqual(frame.request, { id: 0, label: 'length' })
+    assert.equal(frame.index, 1)
+    const absent = { kind: 'undefined' }
+    for (const value of [0, 1, 2, 3, 4]) {
+      let release
+      const wait = new Promise(resolve => { release = resolve })
+      async function reference() {
+        const source = [4, , 6], alias = source, it = source.values(), first = it.next().value
+        alias.length = await wait
+        alias.push(9)
+        const a = it.next(), b = it.next(), c = it.next()
+        alias.push(8)
+        const later = it.next()
+        return [first, a.value, a.done, b.value, b.done, c.value, c.done, later.value, later.done]
+          .map(slot => slot === undefined ? absent : slot)
+      }
+      let expected
+      const native = reference().then(result => { expected = result })
+      await Promise.resolve()
+      assert.equal(expected, undefined)
+      release(value)
+      await native
+      const actual = finishLiveArrayIterator(plan, clone(frame), { id: 0, value })
+      assert.deepEqual(actual, expected)
+      if (value === 2) assert.deepEqual(actual, [4, absent, false, 9, false, absent, true, absent, true])
+      if (value === 4) assert.deepEqual(actual, [4, absent, false, 6, false, absent, false, 9, false])
+    }
+    assert.throws(() => finishLiveArrayIterator(plan, { ...frame, index: 0 }, { id: 0, value: 2 }), /Outside/)
+    assert.throws(() => finishLiveArrayIterator(plan, frame, { id: 0, value: 5 }), /Outside/)
+    assert.throws(() => emit(typed.replace('pause("length")', 'pause("other")')),
+      error => error.phase === 'typecheck' && error.codes.includes(2345))
+    assert.throws(() => lowerLiveArrayIterator(emit(typed.replace('source.values()', 'source.keys()'))), /Outside/)
+  }, 'portable-array-spread.mjs', ['portable-array-cursor.mjs'])
+})
