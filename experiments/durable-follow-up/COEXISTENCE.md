@@ -2558,3 +2558,7 @@ Pin `e1885242387856e0a9eaf0eb383f1d7a910041fb`. One socketless Cap’n Web batch
 ### Owned lexical Error catch /9
 
 Pin `bfc28e4f30ab24cecdaec43f3eb3f0af314b292c`. Four strict TS 5.9.3 byte-exact fixtures match fixed native Node observations. In one socketless Cap’n Web batch, distinct authored TypeErrors with equal name/cause select distinct lexical identities. The selected internal record survives the catch await and rethrow into pending cleanup; cleanup rejection overrides it with 99. Public rejection is only a ground projection, with no object, identity, stack, or message. Same public descriptor with a substituted history or bound identity fails diagnostic replay; wrong family or private cell port fails registered dispatch. Prior Async-from-Sync /2 artifact and replay remain byte exact. No general Error support or formal proof.
+
+### Mixed primitive and private Error catch /10
+
+Pin `f9ff7c5a75c2d129dbeb4a410b2b9c09ad52db6d`. Eight strict TS 5.9.3 byte-identical fixtures match independent Node pulses and ordered catches. One socketless Cap’n Web batch carries present tagged undefined, null, false, or zero through an awaited catch, either to its exact terminal rejection or on to the authored Error rethrow, without a scalar success export. Deleting the undefined binding or substituting an authentic equal-terminal-result null prefix fails replay. Invalid primitive tag/payload and raw catch observation fail before wire; wrong reader/private port fails registered dispatch. Prior /9 bytes, result, and history remain exact.
