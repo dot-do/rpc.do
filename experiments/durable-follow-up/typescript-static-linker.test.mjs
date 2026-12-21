@@ -603,3 +603,93 @@ test('typed ordinary strings retain exact Unicode values through canonical linke
     rmSync(scratch, { recursive: true, force: true })
   }
 })
+
+test('unchanged typed undefined ESM export is ready and own, not missing or uninitialized', async () => {
+  const revision = 'ff285011913900efbeaea436a2e02bb3f426307f'
+  const scratch = mkdtempSync(join(repository, '.typed-undefined-linker-'))
+  try {
+    const pinned = name => execFileSync('git', ['--no-replace-objects', 'show',
+      revision + ':experiments/durable-follow-up/' + name], { cwd: repository, timeout: 2000, maxBuffer: 1048576 })
+    for (const name of [
+      'linked-source-manifest.mjs', 'static-esm-graph.mjs', 'linked-module-envelope.mjs',
+      'closure-transition.mjs', 'bounded-recursion.mjs', 'json-import.mjs', 'import-meta.mjs',
+      'module-scalar.mjs', 'settled-aggregate.mjs', 'promise-reaction.mjs',
+      'reference-scc.mjs', 'language-completion.mjs',
+    ]) writeFileSync(join(scratch, name), pinned(name), { flag: 'wx' })
+    const authored = mkdtempSync(join(scratch, 'known-native-'))
+    for (const name of ['entry.mjs', 'side.mjs', 'native.mjs']) {
+      writeFileSync(join(authored, name), pinned('lexical-callable-fixtures/undefined-result/' + name), { flag: 'wx' })
+    }
+    const { compileNamespaceSourceMapping, verifyNamespaceSourceMapping } =
+      await import(pathToFileURL(join(scratch, 'linked-source-manifest.mjs')))
+    const { createLinkedModuleStepper, replayLinkedModulePrefix, linkedReplayWitnessFormat } =
+      await import(pathToFileURL(join(scratch, 'linked-module-envelope.mjs')))
+    const typed = `
+      import "./state.mjs";
+      import type { Count } from "./types.mjs";
+      declare function observe(value: Count | boolean | undefined): void;
+      const missing = (n: Count): undefined => { observe(n); return void 0; };
+      const literal = (n: Count): undefined => undefined;
+      const same = (n: Count): boolean => missing(n + 1) === undefined ? true : false;
+      observe(missing(1)); observe(literal(2)); observe(same(1));
+      export const latest: undefined = missing(0);
+      export const eligible: boolean = same(2);
+    `
+    const emit = source => emitTypeScriptModuleArtifact({
+      './entry.mts': source, './state.mts': 'declare function observe(value: number): void; observe(9);',
+      './types.mts': 'export type Count = number;',
+    }).moduleArtifact
+    const { entry, javascript } = emit(typed)
+    assert.deepEqual(Object.keys(javascript).sort(), ['./entry.mjs', './state.mjs'])
+    assert.match(javascript[entry], /return void 0;/)
+    assert.match(javascript[entry], /export const latest = missing\(0\);/)
+    assert.doesNotMatch(javascript[entry], /declare|Count|: undefined|: boolean/)
+    const paired = compileNamespaceSourceMapping(javascript, entry)
+    const { envelope } = paired
+    const manifest = verifyNamespaceSourceMapping(javascript, entry, paired)
+    assert.match(manifest.capability, /\+bounded-undefined-result\+bounded-typed-call\+bounded-typed-result\+/)
+    assert.deepEqual(manifest.sites.filter(site => site.kind === 'callable-call').map(site => site.result),
+      ['undefined', 'undefined', 'boolean', 'undefined', 'boolean'])
+    // The approved hand-authored native files, not the TypeScript emit, run
+    // here to observe the actual own property on the ESM namespace.
+    const native = JSON.parse(execFileSync('node', ['--max-old-space-size=32', join(authored, 'native.mjs')],
+      { timeout: 2000, maxBuffer: 8192, encoding: 'utf8', env: { PATH: process.env.PATH } }))
+    const tag = { kind: 'undefined' }
+    assert.deepEqual(native, { trace: [9, 1, tag, tag, 2, true, 0, 3], latest: tag, eligible: true, has: true })
+    const makeOptions = (key, type) => ({ exportRead: { module: entry, export: key, type, cell: entry + ':' + key } })
+    const drain = machine => {
+      const records = []
+      for (let i = 0; i < 64; i++) {
+        const record = machine.step()
+        if (!record) return records
+        records.push(record)
+      }
+      assert.fail('portable execution exceeded fixture step bound')
+    }
+    for (const [key, type] of [['latest', 'undefined'], ['eligible', 'boolean']]) {
+      const options = makeOptions(key, type)
+      const machine = createLinkedModuleStepper(envelope, options)
+      const contents = snapshot => snapshot.cells.find(({ id }) => id === options.exportRead.cell).contents
+      assert.deepEqual(contents(machine.snapshot()), { kind: 'uninitialized' })
+      const records = drain(machine)
+      const result = machine.result()
+      const roundTrip = JSON.parse(JSON.stringify(result))
+      assert.deepEqual(roundTrip.trace.map(([, value]) => value), native.trace)
+      assert.equal(Object.hasOwn(roundTrip.output, 'value'), native.has)
+      assert.deepEqual(roundTrip.output.value, native[key])
+      assert.deepEqual(contents(records.at(-1).after), type === 'undefined' ? tag : { kind: type, value: native[key] })
+      const replay = replayLinkedModulePrefix(envelope,
+        { format: linkedReplayWitnessFormat, envelope, prefix: JSON.parse(JSON.stringify(records)) }, options)
+      assert.equal(replay.next, null)
+      assert.deepEqual(replay.result, result)
+    }
+    assert.throws(() => createLinkedModuleStepper(envelope, makeOptions('absent', 'undefined')), /Export missing/)
+    const wrong = createLinkedModuleStepper(envelope, makeOptions('latest', 'boolean'))
+    drain(wrong)
+    assert.throws(() => wrong.result(), /Export read scalar type mismatch/)
+    assert.throws(() => emit(typed.replace('latest: undefined', 'latest: null')),
+      error => error.phase === 'typecheck' && error.codes.includes(2322))
+  } finally {
+    rmSync(scratch, { recursive: true, force: true })
+  }
+})
