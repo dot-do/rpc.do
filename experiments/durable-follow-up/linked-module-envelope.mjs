@@ -186,7 +186,8 @@ function admit(envelope) {
     for (const op of m.steps) {
       if (op?.[0] !== 'hoist-default-callable' && op?.[0] !== 'eval-default-callable') continue
       const cell = cells.get(op[1])
-      assert(defaultCallable && tuple(op, 3) && op[1] === m.url + ':default' && own.has(op[1]) &&
+      assert(defaultCallable && tuple(op, 3) && own.has(op[1]) &&
+        (op[0] === 'hoist-default-callable' || op[1] === m.url + ':default') &&
         !cell.mutable && !cell.callable && Number.isInteger(op[2]) && op[2] >= 0 && op[2] <= 9999 &&
         m.exports.some((pair) => tuple(pair, 2) && pair[0] === 'default' && pair[1] === op[1]),
       'Invalid linked defining callable declaration')
@@ -474,8 +475,10 @@ function admit(envelope) {
       else if (tag === 'observe') {
         assert(tuple(op, 2), 'Invalid observe')
         if (dest?.[0] === 'call-default') {
-          assert(defaultCallable && tuple(dest, 2) && visible.has(dest[1]) && !own.has(dest[1]) &&
-            m.aliases.some(([, id]) => id === dest[1]) && cells.get(dest[1]).callable, 'Expected linked imported default callable')
+          const id = dest[1], cell = cells.get(id)
+          assert(defaultCallable && tuple(dest, 2) && visible.has(id) && cell?.callable &&
+            (own.has(id) ? id !== url + ':default' && cell.callable === 'hoist-default-callable' :
+              m.aliases.some(([, target]) => target === id)), 'Expected linked local declaration or imported default callable')
         } else if (dest?.[0] === 'json-host-scalar') {
           assert(jsonHost && tuple(dest, 2), 'Invalid linked JSON host operand')
         } else if (['import-meta-url', 'import-meta-same'].includes(dest?.[0])) {

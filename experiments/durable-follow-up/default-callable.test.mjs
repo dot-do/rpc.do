@@ -14,6 +14,7 @@ test('an indirect default function is callable during cyclic instantiation, whil
   const plans = []
   for (const [variant, expected] of [
     ['hoisted', { status: 'ok', trace: [['./consumer.mjs', 2], ['./consumer.mjs', 7], ['./entry.mjs', 3], ['./entry.mjs', 4]] }],
+    ['named', { status: 'ok', trace: [['./consumer.mjs', 2], ['./consumer.mjs', 7], ['./consumer.mjs', 7], ['./entry.mjs', 3], ['./entry.mjs', 7], ['./entry.mjs', 4]] }],
     ['lexical', { status: 'ReferenceError', trace: [['./consumer.mjs', 2]] }],
     ['duplicate', { status: 'SyntaxError', trace: [] }],
     ['late', { status: 'ok', trace: [['./callable.mjs', 3], ['./callable.mjs', 4], ['./entry.mjs', 2], ['./entry.mjs', 7]] }],
@@ -39,8 +40,14 @@ test('an indirect default function is callable during cyclic instantiation, whil
       const initial = machine.snapshot()
       const owner = variant === 'late' ? './callable.mjs' : './entry.mjs'
       assert.equal(initial.modules.find(({ url }) => url === owner).status, 'unstarted')
-      assert.equal(initial.cells.find(({ id }) => id === owner + ':default').contents.kind,
-        variant === 'hoisted' ? 'default-callable' : 'uninitialized')
+      assert.equal(initial.cells.find(({ id }) => id === owner + (variant === 'named' ? ':choose' : ':default')).contents.kind,
+        ['named', 'hoisted'].includes(variant) ? 'default-callable' : 'uninitialized')
+      if (variant === 'named') {
+        const linkedEntry = envelope.modules.find(({ url }) => url === './entry.mjs')
+        assert.deepEqual(linkedEntry.exports, [['also', './entry.mjs:choose'], ['default', './entry.mjs:choose']])
+        assert.deepEqual(linkedEntry.cells, [['./entry.mjs:choose', false]])
+        assert.throws(() => compile({ ...src, './entry.mjs': src['./entry.mjs'] + 'choose = 8;' }), /Invalid write/)
+      }
       const first = machine.step()
       assert.deepEqual(replayLinkedModulePrefix(envelope, { format: linkedReplayWitnessFormat, envelope, prefix: [] }).next, first)
       assert.deepEqual(machine.result(), expected)

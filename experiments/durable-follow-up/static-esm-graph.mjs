@@ -152,6 +152,7 @@ function boundAggregateProjection(source, statusOnly) {
   return [inputs, selector]
 }
 
+const callableBinding = (step) => step[2] ?? 'default'
 const key = (module, local) => module + ':' + local
 const dependencies = (m) => m.requests ?? m.imports.map(([source]) => source)
 const kind = (node, k) => node?.kind === ts.SyntaxKind[k]
@@ -286,13 +287,21 @@ export function compileStaticGraph(sources, entry, { asyncDag = false, reexports
           }
         } else check(c.name)
       } else if (defaultCallable && ts.isFunctionDeclaration(stmt)) {
-        check(!stmt.name && !stmt.asteriskToken && !stmt.type && !stmt.typeParameters &&
+        check(!stmt.asteriskToken && !stmt.type && !stmt.typeParameters &&
           stmt.parameters.length === 0 && stmt.modifiers?.length === 2 &&
           stmt.modifiers[0].kind === ts.SyntaxKind.ExportKeyword && stmt.modifiers[1].kind === ts.SyntaxKind.DefaultKeyword &&
           stmt.body?.statements.length === 1 && ts.isReturnStatement(stmt.body.statements[0]) &&
-          kind(stmt.body.statements[0].expression, 'NumericLiteral'), 'Expected bounded anonymous default function')
-        bindings.push(['default', false, true])
-        steps.push(['hoist-default-callable', value(stmt.body.statements[0].expression)[1]])
+          kind(stmt.body.statements[0].expression, 'NumericLiteral'), 'Expected bounded default function')
+        const literal = value(stmt.body.statements[0].expression)[1]
+        if (stmt.name) {
+          const localName = id(stmt.name)
+          bindings.push([localName, false, false])
+          exports.push(['local', 'default', localName])
+          steps.push(['hoist-default-callable', literal, localName])
+        } else {
+          bindings.push(['default', false, true])
+          steps.push(['hoist-default-callable', literal])
+        }
       } else if (namespaces && ts.isExportAssignment(stmt)) {
         check(!stmt.isExportEquals)
         bindings.push(['default', false, true])
@@ -609,8 +618,11 @@ function link(plan) {
     }
     if (plan.format === defaultCallableGraphFormat) for (const step of m.steps) {
       if (step?.[0] !== 'hoist-default-callable' && step?.[0] !== 'eval-default-callable') continue
-      const def = local.get('default')?.cell
-      check(tuple(step, 2) && number(step[1]) && def?.exported && !def.mutable && !def.callable,
+      const target = callableBinding(step), def = local.get(target)?.cell
+      const named = step[0] === 'hoist-default-callable' && tuple(step, 3) && name(step[2])
+      check((named || tuple(step, 2)) && number(step[1]) && def && !def.mutable && !def.callable &&
+        (named ? !def.exported && bounded(m.exports) && m.exports.some((item) =>
+          tuple(item, 3) && item[0] === 'local' && item[1] === 'default' && item[2] === target) : def.exported),
         'Invalid defining callable declaration')
       def.callable = step[0]
     }
@@ -805,9 +817,10 @@ function link(plan) {
       check(Array.isArray(op) && op.length > 0, 'Invalid instruction')
       if (op[0] === 'dynamic-import' || op[0] === 'dynamic-import-catch' || op[0] === 'dynamic-import-join') continue // Entire instruction validated above.
       if (op[0] === 'hoist-default-callable' || op[0] === 'eval-default-callable') {
-        check(plan.format === defaultCallableGraphFormat && local.get('default')?.cell.callable === op[0] &&
-          !init.has('default'), 'Invalid default callable initialization')
-        init.add('default')
+        const target = callableBinding(op)
+        check(plan.format === defaultCallableGraphFormat && local.get(target)?.own &&
+          local.get(target).cell.callable === op[0] && !init.has(target), 'Invalid default callable initialization')
+        init.add(target)
       } else if (op[0] === 'namespace-write-catch') {
         check(plan.format === namespaceReflectionGraphFormat && tuple(op, 4) && ns.has(op[1]) &&
           exportedName(op[2]) && number(op[3]), 'Invalid caught namespace assignment')
@@ -862,8 +875,9 @@ function link(plan) {
         check(tuple(op, 2))
         if (op[1]?.[0] === 'call-default') {
           const binding = local.get(op[1][1])
-          check(plan.format === defaultCallableGraphFormat && tuple(op[1], 2) && binding?.own === false &&
-            binding.cell.callable, 'Expected an imported default callable')
+          check(plan.format === defaultCallableGraphFormat && tuple(op[1], 2) && name(op[1][1]) &&
+            binding?.cell.callable && (!binding.own || binding.cell.callable === 'hoist-default-callable'),
+          'Expected a local declaration or imported default callable')
         } else if (['import-meta-url', 'import-meta-same'].includes(op[1]?.[0])) {
           check(plan.format === importMetaGraphFormat && tuple(op[1], 1), 'Invalid import.meta observation')
         } else checkValue(op[1])
@@ -959,7 +973,7 @@ export function runStaticGraph(plan) {
       const { m, local } = graph.get(url)
       for (const dep of dependencies(m)) instantiate(dep)
       const op = m.steps.find(([tag]) => tag === 'hoist-default-callable')
-      if (op) Object.assign(local.get('default').cell, { initialized: true, value: op[1] })
+      if (op) Object.assign(local.get(callableBinding(op)).cell, { initialized: true, value: op[1] })
     }
     instantiate(plan.entry)
   }
@@ -1218,7 +1232,7 @@ export function describeLinkedModuleOverlap(plan, { syncOpen = false } = {}) {
         check(kind === 'namespace-get', 'No operand adapter')
         return ['cell', ids.get(ns.get(x).get(member))]
       }
-      if (tag === 'hoist-default-callable' || tag === 'eval-default-callable') return [tag, ids.get(local.get('default').cell), a]
+      if (tag === 'hoist-default-callable' || tag === 'eval-default-callable') return [tag, ids.get(local.get(b ?? 'default').cell), a]
       if (tag === 'observe') return [tag, lowerValue(a)]
       if (tag === 'pause') return [tag, a]
       if (tag === 'promise-bind-projection-await') return [tag, a, ids.get(local.get(b).cell), d, e]
