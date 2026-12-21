@@ -2493,3 +2493,6 @@ Exact `a57566a1b568c7b4d8299336653829741dff704e` coexists with byte-identical co
 
 ### Computed intrinsic Promise executor
 Exact `7e79cfafa27efaa5a3a7996bb3e34d6242980ef5` coexists with byte-identical computed finally in one socketless Cap’n Web batch. Native and modeled effects of private executors run before sibling observation and any queued reactions, while the eventual result cell remains uninitialized. The first settlement wins, including pre-callback throw vs post-rejection throw. An alternate rejection-then-throw plan yields the same scalar 42 as the native pre-callback throw fixture, but cannot substitute its history. Invalid executor recipe and external receipt are refused.
+
+### Owned async return adoption
+Exact `5092cbf8b3b3d20b3d9d059a40bd60e50c034aa9` coexists with byte-identical private executor in one socketless Cap’n Web batch. Native four-way traces match a synchronous function prefix and getter, queued invocation of the saved method before caller continuation, and fulfillment, rejection, recovery or getter throw. Getter throw never invokes the saved callable. Admitted getter-throw and callable rejection can project the same reason 42 while retaining different diagnostic histories; substitution fails. External reply, wrong reader and distinct foreign proof are refused.
