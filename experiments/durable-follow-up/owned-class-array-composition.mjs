@@ -90,7 +90,7 @@ export function describeOwnedClassArrayComposition(entry,modules,linked=false){
 // the same private heap admits independently typed lifetimes. A numeric
 // class slot can be an ordered argument of an array-spread/default call,
 // without adding any inter-module route for the receiver or callable.
-export function describeOwnedLocalClassArrayComposition(entry,modules,linked=false,provider=null,constructorImport=false,resumable=false){
+export function describeOwnedLocalClassArrayComposition(entry,modules,linked=false,provider=null,constructorImport=false,resumable=0){
   if(!Array.isArray(modules)||modules.length!==1)return null
   const m=modules[0],{steps,exports}=m??{}
   const empty=value=>Array.isArray(value)&&value.length===0
@@ -111,8 +111,10 @@ export function describeOwnedLocalClassArrayComposition(entry,modules,linked=fal
     return true
   }
   const typed=(cell,kind)=>cells.get(cell)?.kind===kind
-  let scalarJoins=0,constructorScalarReads=0,awaitSite=-1,postAwaitWrites=0,postAwaitReads=0
-  const earlyInstances=new Set()
+  let scalarJoins=0,constructorScalarReads=0,postAwaitWrites=0,postAwaitReads=0
+  const awaitSites=[]
+  const earlyInstances=new Set(),earlyArrays=new Set()
+  let retainedFinalSpread=false
   const classShapes=new Map(), instanceShapes=new Map()
   // The scheduler's current body callback models scalar values or TDZ, not
   // arbitrary abrupt owned operations. This slice admits only initialized
@@ -148,13 +150,13 @@ export function describeOwnedLocalClassArrayComposition(entry,modules,linked=fal
       const fromImport=constructorImport&&Array.isArray(arg)&&arg.length===2&&arg[0]===(linked?'cell':'binding')&&typed(arg[1],'imported-scalar')
       if(!typed(value,'class')||(!integer(arg)&&!fromImport)||!record(cell,'instance')||++counts.instances>4)return null
       if(fromImport){constructorScalarReads++;scalarJoins++}
-      if(awaitSite<0)earlyInstances.add(cell)
+      if(!awaitSites.length)earlyInstances.add(cell)
       if(resumable)instanceShapes.set(cell,classShapes.get(value))
     }else if(resumable&&tag==='promise-await'){
-      if(awaitSite>=0||op.length!==3||typeof cell!=='boolean'||!integer(value)||!earlyInstances.size)return null
-      awaitSite=index
+      if(awaitSites.length>=resumable||op.length!==3||typeof cell!=='boolean'||!integer(value)||!earlyInstances.size)return null
+      awaitSites.push(index)
     }else if(resumable&&tag==='owned-set-effect'){
-      if(awaitSite<0||op.length!==2||!Array.isArray(cell)||cell.length!==4||cell[0]!=='owned-set'||
+      if(!awaitSites.length||op.length!==2||!Array.isArray(cell)||cell.length!==4||cell[0]!=='owned-set'||
         !earlyInstances.has(cell[1])||instanceShapes.get(cell[1])?.key!==cell[2]||!numeric(cell[3])||++postAwaitWrites>4)return null
     }else if(tag==='owned-record-def'){
       const body=op[3]
@@ -170,6 +172,7 @@ export function describeOwnedLocalClassArrayComposition(entry,modules,linked=fal
       }
       counts.arraySlots+=size
       if(size>8||counts.arraySlots>24||!record(cell,'array',size))return null
+      if(!awaitSites.length)earlyArrays.add(cell)
     }else if(tag==='init'||tag==='observe'){
       const operand=tag==='init'?value:cell
       if(!Array.isArray(operand))return null
@@ -185,17 +188,21 @@ export function describeOwnedLocalClassArrayComposition(entry,modules,linked=fal
         }else if(kind==='owned-spread-call'&&operand.length===3&&typed(owner,'default-callable')&&
           Array.isArray(member)&&member.length>=1&&member.length<=2&&member.some(a=>a?.[0]==='owned-array-spread')){
           if(++counts.spreadCalls>8)return null
-          let width=0
+          let width=0, retainedArray=false, retainedReceiver=false
           for(const arg of member){
             if(numeric(arg))width++
-            else if(Array.isArray(arg)&&arg.length===2&&arg[0]==='owned-array-spread'&&typed(arg[1],'array'))width+=cells.get(arg[1]).length
+            else if(Array.isArray(arg)&&arg.length===2&&arg[0]==='owned-array-spread'&&typed(arg[1],'array')){
+              width+=cells.get(arg[1]).length
+              retainedArray||=earlyArrays.has(arg[1])
+            }
             else if(Array.isArray(arg)&&arg.length===3&&arg[0]==='owned-property'&&typed(arg[1],'instance')){
               if(resumable&&instanceShapes.get(arg[1])?.key!==arg[2])return null
               counts.classArgumentReads++;width++
-              if(awaitSite>=0&&earlyInstances.has(arg[1]))postAwaitReads++
+              if(awaitSites.length&&earlyInstances.has(arg[1])){postAwaitReads++;retainedReceiver=true}
             }else return null
           }
           if(width>2)return null
+          if(awaitSites.length===resumable&&retainedArray&&retainedReceiver)retainedFinalSpread=true
         }else return null
       }
       if(tag==='init'&&!record(cell,'scalar'))return null
@@ -205,8 +212,8 @@ export function describeOwnedLocalClassArrayComposition(entry,modules,linked=fal
   if(!Array.isArray(exported)||!exported.length||exported.some(id=>!typed(id,'scalar'))||
      !counts.classCalls||!counts.classArgumentReads||!counts.instances||!counts.arrays)return null
   if(provider&&!scalarJoins||constructorImport&&!constructorScalarReads)return null
-  if(resumable&&(awaitSite<0||!postAwaitWrites||!postAwaitReads))return null
-  return {module:entry,...counts,...(resumable?{awaitSite,postAwaitWrites,postAwaitReads}:{}),...(provider?{scalarJoins}: {}),...(constructorImport?{constructorScalarReads}:{})}
+  if(resumable&&(awaitSites.length!==resumable||!postAwaitWrites||!postAwaitReads||resumable>1&&!retainedFinalSpread))return null
+  return {module:entry,...counts,...(resumable?{...(resumable===1?{awaitSite:awaitSites[0]}:{awaitSites}),postAwaitWrites,postAwaitReads}:{}),...(provider?{scalarJoins}: {}),...(constructorImport?{constructorScalarReads}:{})}
 }
 
 export function describeOwnedIntrinsicClassArrayComposition(entry,modules,linked=false,constructorImport=false){

@@ -1705,3 +1705,12 @@ from hole/undefined and witnesses a microtask between body phases. This is
 not a generic interleaving of arbitrary owned statements and TLA: additional
 awaits, imports, arbitrary abrupt owned methods, and external receipts are
 not admitted. Previous /1–/4 readers are unchanged.
+
+The same source selection admits a second bounded intrinsic site under /6.
+The ordered sites are derived from the normalized body. Each internal resume
+consumes its current suspension, advances from that site's successor, and
+either parks at the next validated PC or queues the sole module settlement.
+A /6 body must carry both an allocated instance and an allocated array from
+before the first site into the same actual post-second-site spread call.
+Native success and both rejection PCs distinguish a fresh reaction from
+prefix replay. The /5 bytes and public inspection stay unchanged.

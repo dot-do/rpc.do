@@ -2116,3 +2116,73 @@ test('same-module owned data survives genuine intrinsic suspension with no repla
     }
   }finally{globalThis.fetch=saved}
 })
+
+test('two intrinsic sites retain the same private body frame through precise failure PCs',async()=>{
+  const base=new URL('./lexical-callable-fixtures/owned-record/class-array-multi-resume/',import.meta.url),entry='./entry.mjs'
+  const compile=code=>lowerLinkedModuleEnvelope(compileStaticGraph({[entry]:code},entry,{ownedRecords:'class-array-owned-resume'}))
+  class Endpoint extends RpcTarget {run(request,options){return runLinkedModuleDispatch(request,options)}}
+  const saved=globalThis.fetch
+  globalThis.fetch=(url,init)=>{
+    assert.equal(String(url),'https://fixture.invalid/owned-multi-resume')
+    return newHttpBatchRpcResponse(new Request(url,init),new Endpoint())
+  }
+  try{
+    for(const [fixture,order,reason] of [
+      ['success',[10,'pulse-1',11,'pulse-2',4,5],undefined],
+      ['first-reject',[10,'pulse-1','pulse-2'],41],
+      ['second-reject',[10,'pulse-1',11,'pulse-2'],42],
+    ]){
+      const code=readFileSync(new URL(fixture+'/emitted/entry.mjs',base),'utf8')
+      const options={strict:true,types:[],lib:['lib.es2022.d.ts'],libReplacement:false,target:ts.ScriptTarget.ES2022,
+        module:ts.ModuleKind.ESNext,moduleResolution:ts.ModuleResolutionKind.Bundler,verbatimModuleSyntax:true,erasableSyntaxOnly:true,
+        isolatedModules:true,sourceMap:true,inlineSources:true,noEmitOnError:true}
+      const program=ts.createProgram([fileURLToPath(new URL(fixture+'/typed/entry.mts',base))],options)
+      assert.equal(ts.version,'5.9.3')
+      assert.deepEqual(ts.getPreEmitDiagnostics(program),[])
+      let js
+      assert.equal(program.emit(undefined,(file,data)=>{if(file.endsWith('.mjs'))js=data}).emitSkipped,false)
+      assert.equal(js,code)
+      const envelope=compile(code),descriptor=describeLinkedModuleCapability(envelope)
+      assert.equal(descriptor.capability,'portable-linked-module-owned-class-array-composition/6')
+      const sites=envelope.modules[0].steps.flatMap(([op],i)=>op==='promise-await'?[i]:[])
+      assert.deepEqual(descriptor.ownedComposition.awaitSites,sites)
+      const native=JSON.parse(execFileSync('node',['--max-old-space-size=32',fileURLToPath(new URL('native.mjs',base)),fixture],
+        {timeout:2000,maxBuffer:8192,env:{PATH:process.env.PATH}}))
+      assert.deepEqual([native.trace,native.reason],[order,reason])
+      const port={exportRead:{module:entry,export:'latest',cell:entry+':latest',type:'number'}}
+      const machine=createLinkedModuleStepper(envelope,port),steps=[]
+      for(let step;(step=machine.step());){
+        steps.push(step)
+        if(step.after.intrinsicDependency.queue.length)assert.throws(()=>machine.result(),/still has queued/)
+      }
+      const result=machine.result(),expectedCount=reason===41?1:2
+      assert.equal(steps.length,expectedCount+2)
+      const all=steps.flatMap(s=>s.signals),owners=sites.slice(0,expectedCount).map((site,i)=>({module:entry,site,occurrence:i+1}))
+      assert.deepEqual(steps.flatMap(s=>s.after.ownedSuspension?[s.after.ownedSuspension]:[]),owners)
+      assert.deepEqual(all.filter(s=>s.kind==='resume-owned-module'),
+        owners.map((owner,i)=>({kind:'resume-owned-module',...owner,fulfilled:reason===undefined||i<expectedCount-1})))
+      assert.equal(all.filter(s=>s.kind==='owned-constructor-enter').length,1)
+      assert.equal(all.filter(s=>s.kind==='owned-array-allocation').length,1)
+      assert.deepEqual(all.filter(s=>s.kind==='owned-array-spread').map(s=>s.cell),Array(reason===41?0:reason===42?1:2).fill(entry+':hole'))
+      assert.deepEqual(all.filter(s=>s.kind==='owned-record-write').map(s=>[s.cell,s.value.value]),
+        (reason===41?[]:reason===42?[2]:[2,0]).map(n=>[entry+':point',n]))
+      const receivers=all.filter(s=>s.kind==='owned-member-reference').map(s=>s.receiver)
+      assert.deepEqual(receivers,Array(reason===undefined?2:1).fill(all.find(s=>s.kind==='owned-constructor-enter').receiver))
+      assert.deepEqual(result.trace.map(([,v])=>v),order.filter(v=>typeof v==='number'))
+      assert.equal(result.output?.value,native.output)
+      assert.equal(result.rejection,reason)
+      assert.equal(steps.at(-1).after.cells.find(c=>c.id===port.exportRead.cell).contents.kind,reason===undefined?'number':'uninitialized')
+      assert.deepEqual(await RPC(http('https://fixture.invalid/owned-multi-resume')).run({descriptor,envelope},port),result)
+      const replay={format:linkedReplayWitnessFormat,envelope,prefix:JSON.parse(JSON.stringify(steps))}
+      assert.deepEqual(replayLinkedModulePrefix(envelope,replay,port).result,result)
+      if(expectedCount===2){
+        replay.prefix[1].after.ownedSuspension.site=sites[0]
+        assert.throws(()=>replayLinkedModulePrefix(envelope,replay,port),/mismatch/i)
+      }
+      const v5=structuredClone(envelope)
+      v5.format='portable-linked-module-owned-class-array-composition/5'
+      assert.throws(()=>createLinkedModuleStepper(v5),/Invalid linked bounded owned/)
+      assert.throws(()=>compile(code.replace('const hole = [,];','').replace('await Promise.'+(reason===42?'reject(42)':'resolve(12)')+';','$& const hole = [,];')),/Invalid bounded owned|Invalid owned/)
+    }
+  }finally{globalThis.fetch=saved}
+})
