@@ -441,6 +441,27 @@ export function lowerProtectedArrayLength(source){
 
 // ArraySetLength's descending deletion is observable even when the operation
 // fails. A requested lock is deferred until the deleting phase is over.
+function descriptorArray(values,protectedIndex=-1){
+  return {length:values.length,writable:true,slots:new Map(values.map((value,index)=>
+    [index,{value,configurable:index!==protectedIndex,writable:true,enumerable:true}]))}
+}
+
+function defineNewArrayIndex(state,index,descriptor){
+  need(!state.slots.has(index))
+  if(index>=state.length&&!state.writable)return false
+  state.slots.set(index,{...descriptor})
+  if(index>=state.length)state.length=index+1
+  return true
+}
+
+function assignArrayIndex(state,index,value){
+  const prior=state.slots.get(index)
+  if(!prior)return defineNewArrayIndex(state,index,{value,writable:true,configurable:true,enumerable:true})
+  if(!prior.writable)return false
+  prior.value=value
+  return true
+}
+
 function setProtectedLength(state,requested,writable){
   if(!state.writable)return false
   if(requested<state.length){
@@ -463,10 +484,63 @@ export function runProtectedArrayLength(artifact,reflect,writable){
     ['format','a','b','c','d','reflectLength','objectLength','after'])
   need(format===protectedLengthFormat&&[a,b,c,d,reflectLength,objectLength,after].every(integer)&&
     [reflectLength,objectLength,after].every(x=>x<=4)&&typeof reflect==='boolean'&&typeof writable==='boolean')
-  const state={length:4,writable:true,slots:new Map([a,b,c,d].map((value,index)=>[index,{value,configurable:index!==1}]))}
+  const state=descriptorArray([a,b,c,d],1)
   const succeeded=setProtectedLength(state,reflect?reflectLength:objectLength,writable)
   const outcome=reflect?succeeded:null,threw=!reflect&&!succeeded
   const stopped=[state.length,state.slots.has(1),state.slots.has(2),state.slots.has(3),state.writable]
   const blocked=!setProtectedLength(state,after,state.writable)
   return [outcome,threw,stopped,blocked,state.length,state.slots.has(2),state.slots.get(1).value]
+}
+
+const indexedFormat='portable-array-index-define/1'
+const indexedGrammar=parse(`export function run(writable){
+  const a=[11];
+  Object.defineProperty(a,'length',{writable:writable});
+  const reflected=Reflect.defineProperty(a,'2',{value:12,configurable:true});
+  let threw=false,assignmentThrew=false;
+  try{Object.defineProperty(a,'3',{value:13,configurable:true});}catch(e){threw=e instanceof TypeError;}
+  try{a[4]=14;}catch(e){assignmentThrew=e instanceof TypeError;}
+  a[0]=15;
+  const reflectedDescriptor=Object.getOwnPropertyDescriptor(a,'2'),ordinaryDescriptor=Object.getOwnPropertyDescriptor(a,'4');
+  return [reflected,threw,assignmentThrew,a.length,1 in a,2 in a,3 in a,4 in a,a[0],
+    reflectedDescriptor===undefined?null:reflectedDescriptor.writable,ordinaryDescriptor===undefined?null:ordinaryDescriptor.writable];
+}`)
+
+export function lowerArrayIndexDefine(source){
+  need(typeof source==='string'&&source.length<=1150)
+  const file=parse(source),values=[]
+  function compare(want,got){
+    need(want.kind===got.kind)
+    if(ts.isNumericLiteral(want)){
+      const token=want.getText(indexedGrammar)
+      if(['11','12','13','14','15'].includes(token)){
+        need(/^(0|[1-9][0-9]{0,2})$/.test(got.getText()))
+        values.push(Number(got.text))
+      }else need(token===got.getText())
+      return
+    }
+    if(ts.isIdentifier(want)||ts.isStringLiteral(want))need(want.text===got.text)
+    const a=want.getChildren(indexedGrammar),b=got.getChildren(file)
+    need(a.length===b.length)
+    for(let i=0;i<a.length;i++)compare(a[i],b[i])
+  }
+  compare(indexedGrammar,file)
+  const [initial,reflected,defined,assigned,changed]=values
+  return Object.freeze({format:indexedFormat,initial,reflected,defined,assigned,changed})
+}
+
+export function runArrayIndexDefine(artifact,writable){
+  const [format,initial,reflected,defined,assigned,changed]=fields(artifact,
+    ['format','initial','reflected','defined','assigned','changed'])
+  need(format===indexedFormat&&[initial,reflected,defined,assigned,changed].every(integer)&&typeof writable==='boolean')
+  const a=descriptorArray([initial])
+  need(setProtectedLength(a,a.length,writable))
+  const descriptor=value=>({value,writable:false,configurable:true,enumerable:false})
+  const reflectedResult=defineNewArrayIndex(a,2,descriptor(reflected))
+  const threw=!defineNewArrayIndex(a,3,descriptor(defined))
+  const assignmentThrew=!assignArrayIndex(a,4,assigned)
+  need(assignArrayIndex(a,0,changed))
+  const own=index=>a.slots.has(index)
+  return [reflectedResult,threw,assignmentThrew,a.length,own(1),own(2),own(3),own(4),a.slots.get(0).value,
+    a.slots.get(2)?.writable??null,a.slots.get(4)?.writable??null]
 }

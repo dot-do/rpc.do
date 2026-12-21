@@ -192,3 +192,35 @@ test('array length redefinition deletes higher slots, stops at protected slot an
  assert.throws(()=>lowerProtectedArrayLength(input.replace('configurable:false','configurable:true')),/Outside/)
  assert.throws(()=>runProtectedArrayLength(plan,true,0),/Outside/)
 })
+
+test('indexed definitions update length or fail when length is locked, while existing writable index still updates',async()=>{
+ const {lowerArrayIndexDefine,runArrayIndexDefine}=await import('./portable-array-spread.mjs')
+ const input=`export function run(writable){
+   const a=[11];
+   Object.defineProperty(a,'length',{writable:writable});
+   const reflected=Reflect.defineProperty(a,'2',{value:12,configurable:true});
+   let threw=false,assignmentThrew=false;
+   try{Object.defineProperty(a,'3',{value:13,configurable:true});}catch(e){threw=e instanceof TypeError;}
+   try{a[4]=14;}catch(e){assignmentThrew=e instanceof TypeError;}
+   a[0]=15;
+   const reflectedDescriptor=Object.getOwnPropertyDescriptor(a,'2'),ordinaryDescriptor=Object.getOwnPropertyDescriptor(a,'4');
+   return [reflected,threw,assignmentThrew,a.length,1 in a,2 in a,3 in a,4 in a,a[0],
+     reflectedDescriptor===undefined?null:reflectedDescriptor.writable,ordinaryDescriptor===undefined?null:ordinaryDescriptor.writable];
+ }`
+ function native(writable){
+  const a=[11]
+  Object.defineProperty(a,'length',{writable})
+  const reflected=Reflect.defineProperty(a,'2',{value:12,configurable:true})
+  let threw=false,assignmentThrew=false
+  try{Object.defineProperty(a,'3',{value:13,configurable:true})}catch(e){threw=e instanceof TypeError}
+  try{a[4]=14}catch(e){assignmentThrew=e instanceof TypeError}
+  a[0]=15
+  const reflectedDescriptor=Object.getOwnPropertyDescriptor(a,'2'),ordinaryDescriptor=Object.getOwnPropertyDescriptor(a,'4')
+  return [reflected,threw,assignmentThrew,a.length,1 in a,2 in a,3 in a,4 in a,a[0],
+    reflectedDescriptor===undefined?null:reflectedDescriptor.writable,ordinaryDescriptor===undefined?null:ordinaryDescriptor.writable]
+ }
+ const plan=JSON.parse(JSON.stringify(lowerArrayIndexDefine(input)))
+ for(const writable of [false,true])assert.deepEqual(runArrayIndexDefine(plan,writable),native(writable))
+ assert.throws(()=>lowerArrayIndexDefine(input.replace("Reflect.defineProperty(a,'2'","Reflect.defineProperty(a,'02'")),/Outside/)
+ assert.throws(()=>runArrayIndexDefine({...plan,reflected:{}},true),/Outside/)
+})
