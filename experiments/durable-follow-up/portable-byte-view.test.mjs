@@ -23,3 +23,31 @@ test('byte views alias their one buffer, wrap assignments, and ignore out-of-ran
  assert.throws(()=>runByteView(forged),/Outside/)
 
 })
+
+test('DataView byte order shares backing with Uint8Array and bounds failures are catchable',async()=>{
+ const {lowerDataView,runDataView}=await import('./portable-byte-view.mjs')
+ const source=`export function run(){
+   const buffer=new ArrayBuffer(5), whole=new Uint8Array(buffer), view=new DataView(buffer,1,3);
+   view.setUint16(0,4660,true);
+   const little=view.getUint16(0,true),big=view.getUint16(0,false);
+   let readFailed=false,writeFailed=false;
+   try{view.getUint16(2,false);}catch(error){readFailed=error instanceof RangeError;}
+   try{view.setUint16(2,999,false);}catch(error){writeFailed=error instanceof RangeError;}
+   return [little,big,whole[1],whole[2],whole[5],readFailed,writeFailed,view.byteOffset,view.byteLength];
+ }`
+ const buffer=new ArrayBuffer(5),whole=new Uint8Array(buffer),view=new DataView(buffer,1,3)
+ view.setUint16(0,4660,true)
+ const little=view.getUint16(0,true),big=view.getUint16(0,false)
+ let readFailed=false,writeFailed=false
+ try{view.getUint16(2,false)}catch(error){readFailed=error instanceof RangeError}
+ try{view.setUint16(2,999,false)}catch(error){writeFailed=error instanceof RangeError}
+ const artifact=JSON.parse(JSON.stringify(lowerDataView(source)))
+ assert.deepEqual(runDataView(artifact),{bytes:Array.from(whole),result:[little,big,whole[1],whole[2],
+   {kind:'undefined'},readFailed,writeFailed,view.byteOffset,view.byteLength]})
+ assert.deepEqual(runDataView(lowerDataView(source.replace('4660,true','4660,false'))).result.slice(0,4),[13330,4660,18,52])
+ assert.deepEqual(runDataView(lowerDataView(source.replace('getUint16(2,false)','getUint16(1,false)')
+   .replace('setUint16(2,999,false)','setUint16(1,999,false)'))),{
+     bytes:[0,52,3,231,0],result:[4660,13330,52,3,{kind:'undefined'},false,false,1,3]})
+ assert.throws(()=>lowerDataView(source.replace('true);','Boolean(1));')),/Outside/)
+ assert.throws(()=>runDataView({...artifact,write:[0,10,1]}),/Outside/)
+})

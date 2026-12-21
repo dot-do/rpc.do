@@ -64,17 +64,106 @@ function admit(artifact){
   return {format,length,offset,size,writes:typedWrites,reads:typedReads}
 }
 
-export function runByteView(artifact){
-  const plan=admit(artifact)
+const wrap=(value,base)=>((value%base)+base)%base
+function backing(plan){
   const bytes=Array(plan.length).fill(0)
   const views=[{offset:0,length:plan.length},{offset:plan.offset,length:plan.size}]
-  function put(view,key,value){
-    if(key<view.length)bytes[view.offset+key]=((value%256)+256)%256
+  return {
+    bytes,views,
+    put(view,key,value){if(key<view.length)bytes[view.offset+key]=wrap(value,256)},
+    get(view,key){return key<view.length?bytes[view.offset+key]:{kind:'undefined'}},
   }
-  function get(view,key){
-    return key<view.length?bytes[view.offset+key]:{kind:'undefined'}
-  }
+}
+export function runByteView(artifact){
+  const plan=admit(artifact)
+  const {bytes,views,put,get}=backing(plan)
   plan.writes.forEach(([key,value],i)=>put(views[i===0?0:1],key,value))
   const result=plan.reads.map((key,i)=>get(views[i<3?0:1],key))
   return {bytes,result:[...result,views[1].offset,views[1].length]}
+}
+
+const dataViewFormat='portable-data-view/1'
+const dataGrammar=parse(`export function run(){
+  const buffer=new ArrayBuffer(0), whole=new Uint8Array(buffer), view=new DataView(buffer,0,0);
+  view.setUint16(0,0,true);
+  const little=view.getUint16(0,true),big=view.getUint16(0,false);
+  let readFailed=false,writeFailed=false;
+  try{view.getUint16(0,false);}catch(error){readFailed=error instanceof RangeError;}
+  try{view.setUint16(0,0,false);}catch(error){writeFailed=error instanceof RangeError;}
+  return [little,big,whole[0],whole[0],whole[0],readFailed,writeFailed,view.byteOffset,view.byteLength];
+}`)
+
+export function lowerDataView(source){
+  need(typeof source==='string'&&source.length<=1000)
+  const file=parse(source),numbers=[],endian=[]
+  function compare(want,got){
+    if(ts.isNumericLiteral(want)){
+      const spelling=got.getText(file)
+      need(/^-?(0|[1-9][0-9]{0,5})$/.test(spelling)&&spelling!=='-0')
+      numbers.push(Number(spelling))
+      return
+    }
+    if((want.kind===ts.SyntaxKind.TrueKeyword||want.kind===ts.SyntaxKind.FalseKeyword)&&ts.isCallExpression(want.parent)){
+      need([ts.SyntaxKind.TrueKeyword,ts.SyntaxKind.FalseKeyword].includes(got.kind))
+      endian.push(got.kind===ts.SyntaxKind.TrueKeyword)
+      return
+    }
+    need(want.kind===got.kind)
+    if(ts.isIdentifier(want))need(want.text===got.text)
+    const a=want.getChildren(dataGrammar),b=got.getChildren(file)
+    need(a.length===b.length)
+    for(let i=0;i<a.length;i++)compare(a[i],b[i])
+  }
+  compare(dataGrammar,file)
+  const [length,offset,size,put,value,first,second,checkedRead,checkedWrite,checkedValue,...reads]=numbers
+  const [e0,e1,e2,e3,e4]=endian
+  return admitDataView({format:dataViewFormat,length,offset,size,write:[put,value,e0],
+    pair:[[first,e1],[second,e2]],checkedRead:[checkedRead,e3],checkedWrite:[checkedWrite,checkedValue,e4],reads})
+}
+
+function admitDataView(artifact){
+  need(artifact&&typeof artifact==='object'&&!types.isProxy(artifact)&&
+    [Object.prototype,null].includes(Object.getPrototypeOf(artifact)))
+  const [version,length,offset,size,write,pair,checkedRead,checkedWrite,reads]=fields(artifact,
+    ['format','length','offset','size','write','pair','checkedRead','checkedWrite','reads'])
+  need(version===dataViewFormat&&[length,offset,size].every(index)&&length<=32&&offset+size<=length)
+  function get(raw){
+    const [key,little]=array(raw,2)
+    need(index(key)&&typeof little==='boolean')
+    return [key,little]
+  }
+  function put(raw){
+    const [key,value,little]=array(raw,3)
+    need(index(key)&&int(value)&&Math.abs(value)<=999999&&typeof little==='boolean')
+    return [key,value,little]
+  }
+  const firstWrite=put(write),pairReads=array(pair,2).map(get)
+  // The initial write/reads are outside the source catch; admit only in-bounds ones.
+  need([firstWrite,...pairReads].every(row=>row[0]+2<=size))
+  const byteReads=array(reads,3)
+  need(byteReads.every(index))
+  return {format:dataViewFormat,length,offset,size,write:firstWrite,pair:pairReads,
+    checkedRead:get(checkedRead),checkedWrite:put(checkedWrite),reads:byteReads}
+}
+
+export function runDataView(artifact){
+  const p=admitDataView(artifact),{bytes,views,get}=backing(p)
+  const [whole,view]=views
+  const fail={kind:'throw',name:'RangeError'}
+  function read([key,little]){
+    if(key+2>view.length)return fail
+    const a=bytes[view.offset+key],b=bytes[view.offset+key+1]
+    return {kind:'normal',value:little?b*256+a:a*256+b}
+  }
+  function write([key,value,little]){
+    if(key+2>view.length)return fail
+    const n=wrap(value,65536),lo=n%256,hi=Math.floor(n/256)
+    bytes[view.offset+key]=little?lo:hi
+    bytes[view.offset+key+1]=little?hi:lo
+    return {kind:'normal'}
+  }
+  write(p.write)
+  const [first,second]=p.pair.map(args=>read(args).value)
+  const readFailed=read(p.checkedRead).kind==='throw',writeFailed=write(p.checkedWrite).kind==='throw'
+  return {bytes,result:[first,second,...p.reads.map(key=>get(whole,key)),readFailed,writeFailed,view.offset,view.length]}
 }
