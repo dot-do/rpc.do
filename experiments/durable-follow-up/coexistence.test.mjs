@@ -28665,3 +28665,117 @@ test('owned Symbol keeps the original same-description key across await in one C
     assert.equal(status,latest.result.status);assert.deepEqual(ran,[...lanes.keys()])
   }finally{globalThis.fetch=saved}
 })
+
+test('catch derives reachable domains across pair and triple controls in one Cap’n Web batch',async()=>{
+  const reader=await load('owned-union74-wire/linked-module-envelope.mjs')
+  const {compileStaticGraph:compile}=await load('owned-union74-wire/static-esm-graph.mjs')
+  const {default:ts}=await import('typescript')
+  const oldReader=await load('owned-symbol73-wire/linked-module-envelope.mjs')
+  const {compileStaticGraph:compileOld}=await load('owned-symbol73-wire/static-esm-graph.mjs')
+  const entry='./entry.mjs',dir='owned-union74-wire/lexical-callable-fixtures/owned-record/array-loop-union-completion'
+  const read=(path,names)=>Object.fromEntries(names.map(name=>[name,readFileSync(resolve(root,path,name),'utf8')]))
+  const port=name=>({exportRead:{module:entry,export:name,cell:entry+':'+name,type:'number'}})
+  const options={ownedRecords:'owned-union-catch'}
+  const capture=(runtime,compiler,source,options,selected)=>{
+    const envelope=runtime.lowerLinkedModuleEnvelope(compiler(source,entry,options))
+    const machine=runtime.createLinkedModuleStepper(envelope,selected),prefix=[]
+    for(let step;(step=machine.step());)prefix.push(step)
+    return {plan:{descriptor:runtime.describeLinkedModuleCapability(envelope),envelope},result:machine.result(),selected,
+      witness:{format:runtime.linkedReplayWitnessFormat,envelope,prefix:copy(prefix)}}
+  }
+  const priorSource=read('owned-symbol73-wire/lexical-callable-fixtures/owned-record/array-loop-symbol-completion/second/emitted',[entry])
+  const previous={ownedRecords:'owned-symbol-catch'}
+  const prior=capture(reader,compile,priorSource,previous,port('latest'))
+  assert.equal(JSON.stringify(prior),JSON.stringify(capture(oldReader,compileOld,priorSource,previous,port('latest'))))
+  assert.equal(ts.version,'5.9.3')
+  const tsOptions={strict:true,types:[],lib:['lib.es2022.d.ts'],libReplacement:false,target:ts.ScriptTarget.ES2022,
+    module:ts.ModuleKind.ESNext,moduleResolution:ts.ModuleResolutionKind.Bundler,verbatimModuleSyntax:true,erasableSyntaxOnly:true,
+    isolatedModules:true,sourceMap:true,inlineSources:true,noEmitOnError:true}
+  const {execFileSync}=await import('node:child_process')
+  const lanes=new Map()
+  for(const mode of ['triple','pair']){
+    const triple=mode==='triple'
+    const program=ts.createProgram([resolve(root,dir,mode,'typed/entry.mts')],tsOptions)
+    assert.deepEqual(ts.getPreEmitDiagnostics(program),[])
+    const source={}
+    assert.equal(program.emit(undefined,(file,data)=>{if(file.endsWith('.mjs'))source[entry]=data}).emitSkipped,false)
+    assert.deepEqual(source,read(dir+'/'+mode+'/emitted',[entry]))
+    const native=JSON.parse(execFileSync('node',['--max-old-space-size=32',resolve(root,dir,'native.mjs'),mode],
+      {timeout:2000,maxBuffer:8192,env:{PATH:process.env.PATH}}))
+    const common=[5,'pulse-1','pulse-2',41,70,'pulse-3',71,8,'pulse-4','pulse-5',17,70,'pulse-6',71]
+    assert.deepEqual(native.trace,triple?[...common,9,'pulse-7','pulse-8',29,70,'pulse-9',71]:common)
+    const lane=capture(reader,compile,source,options,port('latest')),prefix=lane.witness.prefix
+    assert.equal(lane.plan.descriptor.capability,'portable-linked-module-owned-array-continuation/16')
+    const shape=lane.plan.descriptor.ownedComposition,signals=prefix.flatMap(step=>step.signals)
+    assert.deepEqual(shape.completionDomains,triple?['number','record','symbol']:['number','record'])
+    assert.deepEqual(shape.ownedSymbolCompletionCells,triple?[entry+':first',entry+':second']:undefined)
+    assert.deepEqual(shape.ownedRecordCompletionCells,[entry+':record'])
+    const values=[0,{kind:'opaque-owned-record',identity:entry+':record'}]
+    if(triple)values.push({kind:'opaque-owned-symbol',identity:entry+':second'})
+    assert.deepEqual(signals.filter(signal=>signal.kind==='owned-loop-catch').map(signal=>signal.value),values)
+    assert.deepEqual(prefix.filter(step=>step.after.ownedLoop?.catcher).map(step=>step.after.ownedLoop.catcher.bound),values)
+    assert.deepEqual(prefix.filter(step=>step.after.ownedLoop?.cleanup?.pending.kind==='throw').map(step=>step.after.ownedLoop.cleanup.pending.value),[values.at(-1)])
+    assert.deepEqual(signals.filter(signal=>signal.kind==='owned-loop-propagate-rejection').map(signal=>signal.value),[values.at(-1)])
+    assert.deepEqual(lane.result.trace.map(([,v])=>v),native.trace.filter(v=>typeof v==='number'))
+    assert.equal(lane.result.output,undefined)
+    assert.deepEqual(lane.result.rejection,native.rejection)
+    const gate=reader.createLinkedModuleStepper(lane.plan.envelope,lane.selected)
+    for(let step;(step=gate.step());){
+      if(step.after.intrinsicDependency.queue.length)assert.throws(()=>gate.result(),/still has queued/)
+      if(!triple)assert(!step.after.cells.some(cell=>[entry+':first',entry+':second',entry+':table'].includes(cell.id)))
+    }
+    const forged=copy(lane.plan.envelope),[,,body]=forged.modules[0].steps[shape.loopIndex]
+    body[shape.bodySite][1][1]=99
+    assert.throws(()=>reader.createLinkedModuleStepper(forged),/Invalid linked bounded owned async/)
+    assert.throws(()=>compile({[entry]:source[entry].replace('await Promise.resolve(21);','await Promise.resolve(21); observe(reason.value);')},entry,options),/Invalid bounded owned async/)
+    lanes.set(mode,lane)
+  }
+  lanes.set('prior',prior)
+  const latest=lanes.get('triple'),other=lanes.get('pair')
+  const overstated=copy(other.plan.descriptor);overstated.ownedComposition.completionDomains.push('symbol')
+  const understated=copy(latest.plan.descriptor);understated.ownedComposition.completionDomains.pop()
+  const forged=copy(latest.plan);forged.descriptor.capability=prior.plan.descriptor.capability
+  const host=port('record')
+  const changed=copy(latest.witness)
+  changed.prefix.find(step=>step.after.ownedLoop?.catcher).after.ownedLoop.catcher.bound={kind:'opaque-owned-symbol',identity:entry+':second'}
+  const retargeted=copy(latest.witness);retargeted.prefix=copy(other.witness.prefix)
+  const ran=[]
+  function bind(name,plan){
+    const lane=lanes.get(name);assert(lane)
+    assert.deepEqual(plan,lane.plan,'wrong registered composed artifact');return lane
+  }
+  class Endpoint extends RpcTarget{
+    run(name,plan,selected){
+      const lane=bind(name,plan);assert.deepEqual(selected,lane.selected,'wrong scalar composition port')
+      const value=reader.runLinkedModuleDispatch(plan,selected);ran.push(name);return value
+    }
+    claims(name,descriptor){
+      const lane=lanes.get(name);assert(lane)
+      // Keep authority bound to the registered envelope; the actual dispatcher independently validates the claim.
+      return reader.runLinkedModuleDispatch({descriptor,envelope:lane.plan.envelope},lane.selected)
+    }
+    inspect(name,plan,witness){
+      const lane=bind(name,plan),accepted=reader.replayLinkedModulePrefix(plan.envelope,witness,lane.selected)
+      assert.deepEqual(accepted.result,lane.result);return accepted.result.status
+    }
+  }
+  const saved=globalThis.fetch,endpoint=new Endpoint();let requests=0
+  globalThis.fetch=(url,init)=>{requests++;return newHttpBatchRpcResponse(new Request(url,init),endpoint)}
+  try{
+    const rpc=RPC(http('https://fixture.invalid/owned-union-catch-mixed'))
+    const [results,status]=await Promise.all([
+      Promise.all([...lanes].map(([name,lane])=>rpc.run(name,lane.plan,lane.selected))),
+      rpc.inspect('triple',latest.plan,latest.witness),
+      assert.rejects(async()=>rpc.claims('pair',overstated),/capability|descriptor/i),
+      assert.rejects(async()=>rpc.claims('triple',understated),/capability|descriptor/i),
+      assert.rejects(async()=>rpc.inspect('triple',latest.plan,other.witness),/envelope mismatch/),
+      assert.rejects(async()=>rpc.inspect('triple',latest.plan,changed),/mismatch/i),
+      assert.rejects(async()=>rpc.inspect('triple',latest.plan,retargeted),/mismatch/i),
+      assert.rejects(async()=>rpc.run('triple',forged,latest.selected),/wrong registered composed artifact/),
+      assert.rejects(async()=>rpc.run('triple',latest.plan,host),/wrong scalar composition port/),
+    ])
+    assert.equal(requests,1);assert.deepEqual(copy(results),[...lanes.values()].map(lane=>lane.result))
+    assert.deepEqual(results.slice(0,2).map(result=>result.rejection),[{kind:'opaque-owned-symbol'},{kind:'opaque-owned-record'}])
+    assert.equal(status,latest.result.status);assert.deepEqual(ran,[...lanes.keys()])
+  }finally{globalThis.fetch=saved}
+})
