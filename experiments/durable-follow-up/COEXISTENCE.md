@@ -1812,3 +1812,14 @@ that the actual evaluated scalar is passed to the scoped catch, then
 used in the return path. Each projected result matches native JavaScript.
 Malformed catch references and cross-registration are refused; no Error
 objects or live bindings travel over the wire.
+
+### Numeric throw unwinds entered frames
+
+Pin `4db2c53791f4799b5af85b75921e8de06ea6a068`. Native caught and
+uncaught outcomes match the wire. The original throw value survives
+both function-frame exits; the caller does not evaluate the right
+operand. A valid alternative right operand is still a different
+registered artifact. Uncaught execution retains only its completed
+effect prefix and never publishes the module export. Older caught
+number and const profiles remain byte-identical and yield their
+previous outcomes in the same local batch.

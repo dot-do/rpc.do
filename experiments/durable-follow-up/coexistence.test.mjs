@@ -14224,3 +14224,95 @@ test('caught source numbers bind the actual scalar rather than an error tag over
     assert.deepEqual(published,['original','modified','caught-tdz','caught-const','expression-call'])
   }finally{globalThis.fetch=save}
 })
+
+test('synchronous source throw unwinds frames and suppresses unrelated operands and exports',async()=>{
+  const {execFileSync}=await import('node:child_process')
+  const {compileNamespaceSourceMapping:compile}=await load('unwind-number-wire/linked-source-manifest.mjs')
+  const reader=await load('unwind-number-wire/linked-module-envelope.mjs')
+  const read=(path,mode)=>Object.fromEntries([mode,'side'].map(name=>['./'+name+'.mjs',
+    readFileSync(resolve(root,path,name+'.mjs'),'utf8')]))
+  const dir='unwind-number-wire/lexical-callable-fixtures/unwind-number'
+  const exportRead=entry=>({module:entry,export:'latest',type:'number',cell:entry+':latest'})
+  const opts={timeout:2000,maxBuffer:8192,env:{PATH:process.env.PATH}}
+  const registrations=new Map()
+  const loadPlan=(name,source,entry,compileSource)=>{
+    const {manifest,envelope:artifact}=compileSource(source,entry)
+    const capability=reader.requiredLinkedEnvelopeCapability(artifact)
+    assert.equal(manifest.capability,capability)
+    registrations.set(name,{artifact,capability,entry})
+    return {envelope:artifact,manifest}
+  }
+  for(const mode of ['entry','uncaught']){
+    const entry='./'+mode+'.mjs'
+    loadPlan(mode,read(dir,mode),entry,compile)
+    assert.match(registrations.get(mode).capability,/\+bounded-call-unwind\+/)
+  }
+  const entry='./entry.mjs',original=read(dir,'entry')
+  const modified={...original,[entry]:original[entry].replace('h(n + 30)','h(n + 40)')}
+  loadPlan('alternate',modified,entry,compile)
+  assert.notDeepEqual(registrations.get('alternate').artifact,registrations.get('entry').artifact)
+  const forged=structuredClone(registrations.get('entry').artifact)
+  const tree=forged.modules.find(({url})=>url===entry).steps.find(op=>op[1]===entry+':f')[2][1]
+  tree[3][2][2][1]=entry+':f'
+  assert.throws(()=>reader.createLinkedModuleStepper(forged,{exportRead:exportRead(entry)}),/linked ordinary callee within depth 4/)
+  const compared=new Map()
+  for(const feature of ['caught-number','caught-const']){
+    const prefix=feature+'-wire',path=prefix+'/lexical-callable-fixtures/'+feature
+    const older=await load(prefix+'/linked-module-envelope.mjs')
+    const {compileNamespaceSourceMapping}=await load(prefix+'/linked-source-manifest.mjs')
+    const source=read(path,'entry'),compiled=loadPlan(feature,source,entry,compileNamespaceSourceMapping)
+    assert.equal(JSON.stringify(compile(source,entry)),JSON.stringify(compiled))
+    compared.set(feature,older.runLinkedModuleEnvelope(compiled.envelope,{exportRead:exportRead(entry)}))
+  }
+  const published=[],completed=[]
+  class Endpoint extends RpcTarget{
+    run(owner,capability,submitted,...extras){
+      const registration=registrations.get(owner)
+      assert.equal(extras.length,0,'no caller completion or frame')
+      assert(registration&&capability===registration.capability,'wrong unwind reader')
+      assert.deepEqual(submitted,registration.artifact,'wrong registered unwind artifact')
+      const options={exportRead:exportRead(registration.entry)}
+      const machine=reader.createLinkedModuleStepper(registration.artifact,options),signals=[]
+      for(let step;(step=machine.step());)signals.push(...step.signals)
+      const result=machine.result(),trace=result.trace.map(([,value])=>value)
+      if(compared.has(owner))assert.deepEqual(result,compared.get(owner))
+      completed.push(owner)
+      if(owner==='uncaught'){
+        assert.equal(result.status,'SourceThrow')
+        assert.equal(result.output,undefined)
+        const completion=signals.find(signal=>signal.kind==='uncaught-synchronous-throw').completion
+        return {trace,error:completion.value}
+      }
+      if(owner==='entry'||owner==='alternate'){
+        const call=signals.find(signal=>signal.kind==='bounded-ordinary-call')
+        assert.deepEqual(call.events.filter(([op])=>['throw-number','unwind-call-frame','catch-number'].includes(op)),
+          [['throw-number',entry+':fail',23],['unwind-call-frame',entry+':fail',23],
+            ['unwind-call-frame',entry+':middle',23],['catch-number',entry+':f','reason',23]])
+        assert(!call.events.some(([op,,value])=>op==='observe'&&value===(owner==='entry'?31:41)))
+      }
+      published.push(owner)
+      return {trace,latest:result.output.value}
+    }
+  }
+  const native=mode=>JSON.parse(execFileSync('node',['--max-old-space-size=32',resolve(root,dir,'native.mjs'),mode],opts))
+  const expected=native('entry'),failure=native('uncaught')
+  assert.deepEqual(failure,{trace:[9,6],error:15})
+  assert.deepEqual(expected,{trace:[9,2,14,24,29,3,15,25,30,1,13,23],latest:28})
+  const saved=globalThis.fetch,endpoint=new Endpoint();let requests=0
+  globalThis.fetch=(url,init)=>{requests++;return newHttpBatchRpcResponse(new Request(url,init),endpoint)}
+  try{
+    const rpc=RPC(http('https://fixture.invalid/bounded-call-unwind'))
+    const main=registrations.get('entry')
+    await assert.rejects(async()=>rpc.run('entry',main.capability,forged),/wrong registered unwind artifact/)
+    await assert.rejects(async()=>rpc.run('entry',main.capability,registrations.get('alternate').artifact),/wrong registered unwind artifact/)
+    await assert.rejects(async()=>rpc.run('entry',registrations.get('caught-number').capability,main.artifact),/wrong unwind reader/)
+    await assert.rejects(async()=>rpc.run('entry',main.capability,main.artifact,23),/no caller completion or frame/)
+    assert.deepEqual(completed,[])
+    const before=requests
+    const results=copy(await Promise.all([...registrations].map(([owner,{capability,artifact}])=>rpc.run(owner,capability,artifact))))
+    assert.equal(requests-before,1)
+    assert.deepEqual(results.slice(0,3),[expected,failure,expected])
+    assert.deepEqual(completed,[...registrations.keys()])
+    assert.deepEqual(published,['entry','alternate','caught-number','caught-const'])
+  }finally{globalThis.fetch=saved}
+})
