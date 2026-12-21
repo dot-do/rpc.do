@@ -29962,3 +29962,110 @@ test('independent loop steps preserve one cursor and fresh occurrences at the sa
     assert(results.every(outcome=>['steps','cursor','array','queue'].every(key=>!Object.hasOwn(outcome,key))))
   }finally{globalThis.fetch=saved}
 })
+
+test('registered sync and awaited finally preserve pending completions and exact byte ownership', async () => {
+  const entry='./entry.mjs'
+  const {fileURLToPath}=await import('node:url')
+  const {execFileSync}=await import('node:child_process')
+  const {default:ts}=await import('typescript')
+  function emitted(mode, fixtures) {
+    const code = readFileSync(new URL(mode + '/emitted/entry.mjs', fixtures), 'utf8')
+    const options = { strict: true, types: [], lib: ['lib.es2022.d.ts'], libReplacement: false, target: ts.ScriptTarget.ES2022,
+      module: ts.ModuleKind.ESNext, moduleResolution: ts.ModuleResolutionKind.Bundler, verbatimModuleSyntax: true, erasableSyntaxOnly: true,
+      isolatedModules: true, sourceMap: true, inlineSources: true, noEmitOnError: true }
+    const program = ts.createProgram([fileURLToPath(new URL(mode + '/typed/entry.mts', fixtures))], options)
+    assert.equal(ts.version, '5.9.3')
+    assert.deepEqual(ts.getPreEmitDiagnostics(program), [])
+    let js
+    assert.equal(program.emit(undefined, (file, data) => { if (file.endsWith('.mjs')) js = data }).emitSkipped, false)
+    assert.equal(js, code)
+    return code
+  }
+  const cases=[]
+  let alternate
+  for (const [kind,modes] of [
+    ['sync',[['success',[['normal','normal'],['break','normal']]],['reject',[['normal','normal'],['throw','normal']]],
+      ['override',[['normal','normal'],['throw','break']]],['continue',[['continue','normal'],['normal','normal'],['normal','normal']]]]],
+    ['await',[['success',undefined,undefined],['body-reject',42,'body'],['cleanup-reject',99,'cleanup'],['both-reject',99,'cleanup']]],
+  ]) {
+    const pin='mixed-'+kind+'-finally'
+    const {compileStaticGraph:compile}=await load(pin+'/static-esm-graph.mjs')
+    const {lowerLinkedModuleEnvelope:lower}=await load(pin+'/linked-module-envelope.mjs')
+    const {readLoopResumeProgramCut:read,encodeLoopResumeProgramCut:encode,runLoopResumeProgramReference:reference}
+      =await load(pin+'/cursor-resume-program-cut.mjs')
+    const {inspectLoopResumeProgramCutAdapter:inspect}=await load(pin+'/cursor-resume-program-cut-adapter.mjs')
+    const fixtures=pathToFileURL(resolve(root,pin,'fixtures')+'/')
+    const run=raw=>inspect(raw,{readLoopResumeProgramCut:read})
+    const program=code=>lower(compile({[entry]:code},entry,{ownedRecords:'array-for-of-resume'}))
+    for(const [mode,expected,phase] of modes){
+      const code=emitted(mode,fixtures), bytes=encode(program(code)),actual=run(bytes)
+      assert.deepEqual(actual,reference(bytes))
+      const {steps,outcome}=actual,events=steps.flatMap(s=>s.events)
+      const native=JSON.parse(execFileSync('node',['--max-old-space-size=32',fileURLToPath(new URL('native.mjs',fixtures)),mode],
+        {timeout:2000,maxBuffer:8192,env:{PATH:process.env.PATH}}))
+      assert.deepEqual(outcome.effects.map(event=>event[2]),native.trace.filter(v=>typeof v==='number'))
+      assert.equal(outcome.result,native.output);assert.equal(outcome.rejection,native.reason)
+      if(kind==='sync'){
+        assert.deepEqual(events.filter(e=>e[0]==='finally').map(e=>e.slice(3)),expected)
+      }else{
+        assert.deepEqual(steps.slice(0,4).map(s=>s.after.suspended),
+          ['body','cleanup','body','cleanup'].map((p,i)=>[entry,1,i+1,1,p]))
+        assert.deepEqual(steps.slice(0,4).map(s=>s.after.loop[1]),[1,1,2,2])
+        assert.deepEqual(events.filter(e=>e[0]==='propagate'),
+          phase?[['propagate',{pc:1,occurrence:phase==='body'?3:4,phase,bodySite:1},expected]]:[])
+        assert.deepEqual(steps.map(s=>s.after.publishable),[false,false,false,false,false,phase===undefined])
+        if(mode==='body-reject'){
+          alternate=encode(program(code.replace('Promise.reject(42)','Promise.reject(99)')))
+          const alt=run(alternate)
+          assert.deepEqual(alt,reference(alternate))
+          assert.equal(alt.outcome.rejection,99)
+          assert.equal(alt.steps.flatMap(s=>s.events).find(e=>e[0]==='propagate')[1].phase,'body')
+        }
+      }
+      cases.push({owner:kind+'-'+mode,format:read(bytes).format,bytes,outcome,run:raw=>run(raw).outcome})
+    }
+    const loopSource=readFileSync(resolve(root,'owned-loop57-wire/lexical-callable-fixtures/owned-record/array-for-of-resume/success/emitted/entry.mjs'),'utf8')
+    const {compileStaticGraph:compileOld}=await load('owned-resume83-wire/static-esm-graph.mjs')
+    const {lowerLinkedModuleEnvelope:lowerOld}=await load('owned-resume83-wire/linked-module-envelope.mjs')
+    const {readLoopResumeProgramCut:readOld,encodeLoopResumeProgramCut:encodeOld}=await load('owned-loop57-wire/cursor-resume-program-cut.mjs')
+    const {inspectLoopResumeProgramCutAdapter:inspectOld}=await load('owned-resume83-wire/loop-resume-program-cut-adapter.mjs')
+    const oldProgram=lowerOld(compileOld({[entry]:loopSource},entry,{ownedRecords:'array-for-of-resume'}))
+    const oldBytes=encodeOld(oldProgram),runOld=raw=>inspectOld(raw,{readLoopResumeProgramCut:readOld})
+    assert.deepEqual(encode(program(loopSource)),oldBytes)
+    assert.deepEqual(run(oldBytes),runOld(oldBytes))
+    if(kind==='await')cases.push({owner:'old-loop',format:readOld(oldBytes).format,bytes:oldBytes,
+      outcome:runOld(oldBytes).outcome,run:raw=>runOld(raw).outcome})
+  }
+  const ran=[],seen=[],pack=(format,bytes)=>({format,bytes})
+  const registry=createRegisteredArtifacts(cases.map(({owner,format,bytes,run})=>({
+    owner,profile:format,artifact:pack(format,bytes),run(artifact){
+      assert.deepEqual(artifact.bytes,bytes);ran.push(owner);return run(artifact.bytes)
+    }
+  })))
+  class Endpoint extends RpcTarget {
+    run(owner,format,bytes,...extra){
+      assert.equal(extra.length,0,'no external finally receipt')
+      assert(bytes instanceof Uint8Array);seen.push([owner,bytes])
+      return registry.run(owner,format,pack(format,bytes))
+    }
+  }
+  const saved=globalThis.fetch,endpoint=new Endpoint();let requests=0
+  globalThis.fetch=(url,init)=>{requests++;return newHttpBatchRpcResponse(new Request(url,init),endpoint)}
+  try{
+    const rpc=RPC(http('https://fixture.invalid/registered-finally-program'))
+    const casesByOwner=Object.fromEntries(cases.map(record=>[record.owner,record]))
+    const both=casesByOwner['await-both-reject'], loop=casesByOwner['old-loop'], sync=casesByOwner['sync-success']
+    assert.equal(both.outcome.rejection,99)
+    assert.notDeepEqual(both.bytes,alternate)
+    const [results]=await Promise.all([
+      Promise.all(cases.map(({owner,format,bytes})=>rpc.run(owner,format,bytes))),
+      assert.rejects(async()=>rpc.run(both.owner,both.format,alternate),/artifact differs from receiver registration/),
+      assert.rejects(async()=>rpc.run(loop.owner,loop.format,sync.bytes),/artifact differs from receiver registration/),
+      assert.rejects(async()=>rpc.run(both.owner,both.format,both.bytes,{phase:'cleanup'}),/no external finally receipt/),
+    ])
+    assert.equal(requests,1);assert.deepEqual(copy(results),cases.map(record=>record.outcome))
+    assert.deepEqual(ran,cases.map(record=>record.owner))
+    assert.deepEqual(seen,cases.map(({owner,bytes})=>[owner,bytes]).concat([[both.owner,alternate],[loop.owner,sync.bytes]]))
+    assert(results.every(outcome=>['steps','cursor','loop','pending','phase','queue'].every(key=>!Object.hasOwn(outcome,key))))
+  }finally{globalThis.fetch=saved}
+})
