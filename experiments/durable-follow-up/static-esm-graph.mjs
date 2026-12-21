@@ -421,7 +421,8 @@ function lowerOrdinaryTree([op, a, b, c], map) {
   if (['let', 'let-mutable', 'let-shadow', 'set'].includes(op)) return [op, a, lowerOrdinaryTree(b, map), lowerOrdinaryTree(c, map)]
   if (op === 'choose') return [op, lowerOrdinaryTree(a, map), lowerOrdinaryTree(b, map), lowerOrdinaryTree(c, map)]
   if (op === 'observe-value') return [op, lowerOrdinaryTree(a, map)]
-  if (op === 'add' || op === 'less' || op === 'block' || op === 'catch-tdz') return [op, lowerOrdinaryTree(a, map), lowerOrdinaryTree(b, map)]
+  if (op === 'const-write-error') return [op, a, lowerOrdinaryTree(b, map)]
+  if (op === 'add' || op === 'less' || op === 'block' || op === 'catch-tdz' || op === 'catch-const-write') return [op, lowerOrdinaryTree(a, map), lowerOrdinaryTree(b, map)]
   return op === 'argument' ? [op] : [op, a]
 }
 function boundedCallArgument(call, parameter, enclosing) {
@@ -814,13 +815,6 @@ export function compileStaticGraph(sources, entry, { asyncDag = false, reexports
                     const block = handler ? expr.tryBlock : expr
                     const [head, tail] = block.statements ?? []
 
-                    const declaration = head && ts.isVariableStatement(head) && !head.modifiers?.length &&
-                      head.declarationList.flags & ts.NodeFlags.Let && head.declarationList.declarations.length === 1 &&
-                      head.declarationList.declarations[0]
-                    check((handler ? block.statements.length === 1 : block.statements?.length === 2) && declaration?.initializer && !declaration.type &&
-                      !declaration.exclamationToken && ts.isIdentifier(declaration.name) && live.has(declaration.name.text) &&
-                      (handler || ts.isExpressionStatement(tail) && ts.isCallExpression(tail.expression)), 'Expected bounded lexical shadow block')
-                    const shadow = declaration.name.text
                     if (handler) {
                       const caught = handler.variableDeclaration
                       const [statement] = handler.block.statements
@@ -829,7 +823,29 @@ export function compileStaticGraph(sources, entry, { asyncDag = false, reexports
                         closureArgumentName(caught.name.text) && !names.has(caught.name.text) && caught.name.text !== parameter.name.text &&
                         handler.block.statements.length === 1 && call && ts.isCallExpression(call) && !call.questionDotToken &&
                         !call.typeArguments && ts.isIdentifier(call.expression) && call.expression.text === 'observe' &&
-                        call.arguments.length === 1 && ts.isNumericLiteral(call.arguments[0]), 'Expected bounded ReferenceError observation')
+                        call.arguments.length === 1 && ts.isNumericLiteral(call.arguments[0]), 'Expected bounded language-error observation')
+                      const assignment = head && ts.isExpressionStatement(head) && head.expression
+                      if (assignment && ts.isBinaryExpression(assignment) &&
+                          assignment.operatorToken.kind === ts.SyntaxKind.EqualsToken && ts.isIdentifier(assignment.left)) {
+                        const name = assignment.left.text
+                        check(block.statements.length === 1 && live.has(name) && names.get(name) === false,
+                          'Expected initialized const for bounded immutable assignment')
+                        const rhs = lower(assignment.right)
+                        check(rhs[0] === 'call', 'Expected bounded known call as immutable assignment value')
+                        lowered.push(['block', null, ['catch-const-write', ['const-write-error', name, rhs],
+                          ['observe-value', lower(call.arguments[0])]]])
+                        continue
+                      }
+                    }
+                    const declaration = head && ts.isVariableStatement(head) && !head.modifiers?.length &&
+                      head.declarationList.flags & ts.NodeFlags.Let && head.declarationList.declarations.length === 1 &&
+                      head.declarationList.declarations[0]
+                    check((handler ? block.statements.length === 1 : block.statements?.length === 2) && declaration?.initializer && !declaration.type &&
+                      !declaration.exclamationToken && ts.isIdentifier(declaration.name) && live.has(declaration.name.text) &&
+                      (handler || ts.isExpressionStatement(tail) && ts.isCallExpression(tail.expression)), 'Expected bounded lexical shadow block')
+                    const shadow = declaration.name.text
+                    if (handler) {
+                      const call = handler.block.statements[0].expression
                       const tryTree = ['let-shadow', shadow, lower(declaration.initializer, shadow, 'tdz'), ['number', 0]]
                       lowered.push(['block', null, ['catch-tdz', tryTree, ['observe-value', lower(call.arguments[0])]]])
                     } else lowered.push(['block', null, ['let-shadow', shadow,

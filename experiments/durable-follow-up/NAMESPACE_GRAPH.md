@@ -410,3 +410,10 @@ trees are checked for type, node/depth bounds and fully resolved call targets;
 the verifier computes depth/fuel over that same tree (callee weight plus argument
 weight, sums for ordered siblings, maximum for alternatives). The reference
 evaluator consumes that finite budget, not raw source.
+
+The bounded synchronous catch nodes distinguish language completions from
+model/admission errors. A caught TDZ read completes abruptly before the
+callee is entered. A caught assignment to an initialized immutable cell
+evaluates its admitted RHS call first, then completes with TypeError
+without mutating the cell. Only the matching modeled completion is
+handled; receiver/type/budget failures cannot be caught by source.
