@@ -48,6 +48,7 @@ export const linkedAsyncOpenTwoFormat = 'portable-linked-module-two-await-open-s
 export const linkedAsyncOpenFormat = 'portable-linked-module-one-await-open-scc/1'
 export const linkedNamespaceGraphFormat = 'portable-linked-module-namespace-graph/2'
 export const linkedNamespaceJsonCapability = linkedNamespaceGraphFormat + '+closed-json'
+export const linkedNamespaceCallableCapability = linkedNamespaceGraphFormat + '+literal-callable'
 export const linkedUnicodeNamespaceExportsFormat = 'portable-linked-module-quoted-namespace-exports/2'
 export const linkedQuotedNamespaceExportsFormat = 'portable-linked-module-quoted-namespace-exports/1'
 export const linkedNamespaceExportsFormat = 'portable-linked-module-namespace-exports/1'
@@ -113,7 +114,7 @@ function admit(envelope) {
   const namespaceCallable = envelope?.format === linkedNamespaceCallableFormat
   const quoted = namespaceAsync || namespaceCallable || unicode || envelope?.format === linkedQuotedNamespaceExportsFormat
   const namespaceExports = quoted || envelope?.format === linkedNamespaceExportsFormat
-  const defaultCallable = namespaceCallable || envelope?.format === linkedDefaultCallableFormat
+  const defaultCallable = namespaceGraph || namespaceCallable || envelope?.format === linkedDefaultCallableFormat
   const jsonHostProfile = envelope?.format === linkedJsonHostFormat
   const logicalMeta = envelope?.format === linkedImportMetaFormat
   const dynamicBlocked = envelope?.format === linkedDynamicBlockedFormat
@@ -352,7 +353,7 @@ function admit(envelope) {
     schedule(envelope.entry)
   }
   let pauses = 0, imports = 0, namespaceCalls = 0
-  const namespaceReads = []
+  const namespaceReads = [], callableRoutes = []
   let namespaceKeysUsed = false
   const exported = (s) => unicode ? unicodeExportName(s) : quoted ? quotedExportName(s) : s === 'default' || name(s)
   const namespaceRef = (value) => tuple(value, 2) && value[0] === 'namespace' && moduleId(value[1])
@@ -426,7 +427,23 @@ function admit(envelope) {
     }
     if (namespaceJson) assert(namespaceJson.aliases(url).every((alias) => !declared.has(alias)),
       'JSON binding collides with linked source text')
-    const validateValue = (v) => {
+    const validateValue = (v, instruction) => {
+      if (namespaceGraph && ['call-default', 'call-namespace-default'].includes(v?.[0])) {
+        assert(tuple(v, 2), 'Invalid linked bounded callable operation')
+        const path = v[0] === 'call-namespace-default'
+        let id = v[1]
+        if (path) {
+          assert(Array.isArray(id) && id.length >= 2, 'Expected bounded callable through namespace')
+          id = namespaceRoute(url, id)
+        }
+        const cell = cells.get(id)
+        assert(cell?.callable && (path || visible.has(id) &&
+          (own.has(id) ? id !== url + ':default' && cell.callable === 'hoist-default-callable' :
+            m.aliases.some(([, target]) => target === id))), 'Expected linked bounded callable')
+        callableRoutes.push({ module: url, instruction, cell: id, result: 'number' })
+        if (path) namespaceReads.push([url, id])
+        return
+      }
       if (v?.[0] === 'json-count') {
         assert(tuple(v, 2) && namespaceJson?.has(url, v[1]), 'Unbound scoped JSON alias')
         return
@@ -466,7 +483,7 @@ function admit(envelope) {
       pendingSites.push(...groups.map((group) => ({ ...group, owner: url })))
     }
     const initialization = new Set()
-    for (const op of m.steps) {
+    for (const [instruction, op] of m.steps.entries()) {
       assert(Array.isArray(op), 'Unsupported linked instruction')
       const [tag, dest, src] = op
       if (tag === 'deferred-import' || tag === 'deferred-import-catch' || tag === 'deferred-import-join') continue // Validated in full before evaluation.
@@ -538,11 +555,11 @@ function admit(envelope) {
       }
       else if (tag === 'observe') {
         assert(tuple(op, 2), 'Invalid observe')
-        if (dest?.[0] === 'call-namespace-default') {
+        if (!namespaceGraph && dest?.[0] === 'call-namespace-default') {
           assert(namespaceCallable && tuple(dest, 2) && Array.isArray(dest[1]) && dest[1].length >= 2 &&
             cells.get(namespaceRoute(url, dest[1]))?.callable, 'Expected linked bounded callable through namespace')
           namespaceCalls++
-        } else if (dest?.[0] === 'call-default') {
+        } else if (!namespaceGraph && dest?.[0] === 'call-default') {
           const id = dest[1], cell = cells.get(id)
           assert(defaultCallable && tuple(dest, 2) && visible.has(id) && cell?.callable &&
             (own.has(id) ? id !== url + ':default' && cell.callable === 'hoist-default-callable' :
@@ -551,14 +568,14 @@ function admit(envelope) {
           assert(jsonHost && tuple(dest, 2), 'Invalid linked JSON host operand')
         } else if (['import-meta-url', 'import-meta-same'].includes(dest?.[0])) {
           assert(logicalMeta && tuple(dest, 1), 'Invalid linked import.meta observation')
-        } else validateValue(dest)
+        } else validateValue(dest, instruction)
       } else {
         assert(tuple(op, 3) && own.has(dest) && !cells.get(dest).callable, 'Write outside defining module')
         if (tag === 'init') {
           assert(!initialization.has(dest), 'Duplicate linked initialization')
           initialization.add(dest)
         } else assert(tag === 'write' && cells.get(dest).mutable, 'Unsupported linked instruction')
-        validateValue(src)
+        validateValue(src, instruction)
       }
     }
     assert(initialization.size === own.size, 'Missing linked initialization')
@@ -599,7 +616,7 @@ function admit(envelope) {
       if (!rootScope.has(consumer) || consumer === producer || !pausedModules.has(producer) || !cells.get(cell).mutable) continue
       const steps = modules.get(producer).m.steps
       const pause = steps.findIndex(([tag]) => tag === 'pause')
-      if (!steps.slice(pause + 1).some(([tag, target]) => tag === 'write' && target === cell)) continue
+      if (!steps.slice(pause + 1).some(([tag, target]) => (tag === 'write' || namespaceGraph && tag === 'write-default-callable') && target === cell)) continue
       consumers.set(consumer + ':' + cell, { consumer, producer, cell })
     }
     namespaceConsumers = [...consumers].sort(([a], [b]) => a < b ? -1 : a > b ? 1 : 0).map(([, edge]) => edge)
@@ -708,7 +725,8 @@ function admit(envelope) {
       assert(!m.requests.includes(envelope.entry), 'Deferred profile forbids static dependencies on entry')
     }
   }
-  return { modules, cells, scope: lineage(envelope.entry), namespaceConsumers, namespaceAwaitOwners, namespaceAwaitDependency, namespaceKeysUsed, namespaceRoute, joinTarget, jsonHost, namespaceJson, imports, pauses, scheduled, chordTopology, awaitPlan, pendingPlan, pendingSites, pendingCount, pendingOwner: pendingGroups || pendingSequence || pendingBounded || pendingAllSettled || pendingAll || pendingAny || pendingRace ? [...pausedModules][0] : null, sccSize: ring.size, cycleRoot: new Map([...modules.keys()].map((url) => [url, ring.has(url) ? root : url])) }
+  return { modules, cells, scope: lineage(envelope.entry), callableRoutes,
+    namespaceCallableUsed: namespaceGraph && [...cells.values()].some((cell) => cell.callable), namespaceConsumers, namespaceAwaitOwners, namespaceAwaitDependency, namespaceKeysUsed, namespaceRoute, joinTarget, jsonHost, namespaceJson, imports, pauses, scheduled, chordTopology, awaitPlan, pendingPlan, pendingSites, pendingCount, pendingOwner: pendingGroups || pendingSequence || pendingBounded || pendingAllSettled || pendingAll || pendingAny || pendingRace ? [...pausedModules][0] : null, sccSize: ring.size, cycleRoot: new Map([...modules.keys()].map((url) => [url, ring.has(url) ? root : url])) }
 }
 
 export function requiredLinkedEnvelopeCapability(envelope) {
@@ -716,8 +734,10 @@ export function requiredLinkedEnvelopeCapability(envelope) {
   return capabilityFor(envelope.format, admission)
 }
 
-function capabilityFor(format, { imports, pauses, sccSize, namespaceJson }) {
-  if (namespaceJson) return linkedNamespaceJsonCapability
+function capabilityFor(format, { imports, pauses, sccSize, namespaceJson, namespaceCallableUsed }) {
+  if (format === linkedNamespaceGraphFormat && (namespaceJson || namespaceCallableUsed)) {
+    return format + (namespaceJson ? '+closed-json' : '') + (namespaceCallableUsed ? '+literal-callable' : '')
+  }
   if (format === linkedNamespaceGraphFormat || format === linkedNamespaceAsyncFormat || format === linkedNamespaceCallableFormat || format === linkedUnicodeNamespaceExportsFormat || format === linkedQuotedNamespaceExportsFormat || format === linkedNamespaceExportsFormat || format === linkedDefaultCallableFormat || format === linkedDynamicBlockedFormat || format === linkedJsonHostFormat || format === linkedImportMetaFormat || format === linkedDynamicBranchFormat || format === linkedDynamicJoinFormat || format === linkedDynamicCatchFormat || format === linkedSyncOpenFormat || Object.hasOwn(chordModes, format)) return format
   if (sccSize >= 4) return linkedEnvelopeBoundedRingCapability
   if (sccSize === 3) return linkedEnvelopeRingCapability
@@ -770,13 +790,18 @@ export function createLinkedModuleStepper(envelope, options = undefined) {
     assert(binding[1] === spec.cell && !cells.get(spec.cell).callable, 'Export read cell provenance mismatch')
     exportRead = { module: spec.module, export: spec.export, cell: spec.cell, type: spec.type }
   }
-  if (envelope.format === linkedDefaultCallableFormat || envelope.format === linkedNamespaceCallableFormat) {
+  const literalCallable = (value) => Object.freeze({ op: 'literal-return', value })
+  function invokeCallable(body) {
+    assert(body?.op === 'literal-return' && Number.isInteger(body.value), 'Invalid modeled callable body')
+    return body.value
+  }
+  if ([linkedDefaultCallableFormat, linkedNamespaceCallableFormat, linkedNamespaceGraphFormat].includes(envelope.format)) {
     // Source graph is fully admitted; only reachable declarations are
     // instantiated. Lexical default callable cells remain uninitialized.
     for (const [id, cell] of cells) {
       if (cell.callable === 'hoist-default-callable' && scope.has(id.split(':')[0])) {
         cell.ready = true
-        cell.value = cell.literal
+        cell.value = literalCallable(cell.literal)
       }
     }
   }
@@ -839,9 +864,10 @@ export function createLinkedModuleStepper(envelope, options = undefined) {
     }
     // The admitted nullary callable ignores its receiver and executes no
     // arbitrary source; getters pick up the current defining-cell body.
-    if (kind === 'call-namespace-default' || kind === 'namespace-path') return namespaceValue(url, value)
+    if (kind === 'call-namespace-default') return invokeCallable(namespaceValue(url, value))
+    if (kind === 'namespace-path') return namespaceValue(url, value)
     if (kind === 'namespace-identical') return namespaceValue(url, value) === namespaceValue(url, property)
-    if (kind === 'call-default') return read(value)
+    if (kind === 'call-default') return invokeCallable(read(value))
     if (kind === 'json-count') return namespaceJson.count(url, value)
     if (kind === 'json-host-scalar') return jsonHost.readObservation(value)
     if (kind === 'import-meta-url') return meta.readUrl(url)
@@ -865,13 +891,13 @@ export function createLinkedModuleStepper(envelope, options = undefined) {
         const [tag, dest, src] = m.steps[state.pc++]
         if (tag === 'hoist-default-callable') continue
         if (tag === 'eval-default-callable') {
-          Object.assign(cells.get(dest), { ready: true, value: src })
+          Object.assign(cells.get(dest), { ready: true, value: literalCallable(src) })
           signals.push({ kind: 'init-default-callable', module: url, cell: dest })
           continue
         }
         if (tag === 'write-default-callable') {
           read(dest)
-          cells.get(dest).value = src
+          cells.get(dest).value = literalCallable(src)
           signals.push({ kind: 'write-default-callable', module: url, cell: dest })
           continue
         }
@@ -1389,7 +1415,7 @@ export function runLinkedChordDispatch(request, options = undefined) {
 export const linkedModuleDispatchFormat = 'portable-linked-module-dispatch/1'
 export function describeLinkedModuleCapability(envelope) {
   const admission = admit(envelope)
-  const { imports, pauses, sccSize, chordTopology, awaitPlan, pendingPlan, pendingSites, namespaceConsumers, namespaceAwaitOwners, namespaceAwaitDependency, namespaceKeysUsed } = admission
+  const { imports, pauses, sccSize, chordTopology, awaitPlan, pendingPlan, pendingSites, namespaceConsumers, namespaceAwaitOwners, namespaceAwaitDependency, namespaceKeysUsed, callableRoutes, namespaceCallableUsed, namespaceJson } = admission
   const capability = capabilityFor(envelope.format, admission)
   const mode = Object.hasOwn(chordModes, capability) ? chordModes[capability] : null
   if (mode) assert((mode.awaits === null || pauses === mode.awaits) && (mode.topology === null || chordTopology === mode.topology), 'Chord matrix admission mismatch')
@@ -1397,7 +1423,7 @@ export function describeLinkedModuleCapability(envelope) {
     format: linkedModuleDispatchFormat,
     capability,
     ...(capability === linkedJsonHostFormat ? { hostPolicy: linkedJsonPolicy } :
-      capability === linkedNamespaceJsonCapability ? { hostPolicy: linkedJsonNamespacePolicy } : {}),
+      namespaceJson ? { hostPolicy: linkedJsonNamespacePolicy } : {}),
     family: envelope.format === linkedNamespaceGraphFormat ? 'namespace-graph' : capability === linkedNamespaceAsyncFormat ? 'namespace-async-dependency' : capability === linkedNamespaceCallableFormat ? 'synchronous-namespace-live-callable' : capability === linkedUnicodeNamespaceExportsFormat || capability === linkedQuotedNamespaceExportsFormat || capability === linkedNamespaceExportsFormat ? 'synchronous-namespace-exports' : capability === linkedDefaultCallableFormat ? 'synchronous-default-callable' : capability === linkedDynamicBlockedFormat ? 'dynamic-wait-cycle' : capability === linkedJsonHostFormat ? 'static-with-module-provider' : capability === linkedSyncOpenFormat ? 'sync-open-scc' : mode ? (mode.family ?? 'chord-scc') : sccSize ? 'closed-ring-scc' : imports ? 'bundle-import' : 'static-dag',
     topology: envelope.format === linkedNamespaceGraphFormat || capability === linkedNamespaceAsyncFormat ? 'acyclic-static' : capability === linkedNamespaceCallableFormat || capability === linkedUnicodeNamespaceExportsFormat || capability === linkedQuotedNamespaceExportsFormat || capability === linkedNamespaceExportsFormat || capability === linkedDefaultCallableFormat ? (sccSize ? 'bounded-synchronous-scc' : 'acyclic-static') : capability === linkedDynamicBlockedFormat ? 'static-return-path-to-awaiting-importer' : capability === linkedSyncOpenFormat ? 'bounded-open-sync-scc' : mode ? chordTopology : sccSize ? 'closed-directed-ring' : imports ? 'deferred-bundle' : 'acyclic-static',
     reactions: mode?.reactions ?? (imports || pauses > 1 ? 'queued' : pauses ? 'single' : 'none'),
@@ -1410,6 +1436,7 @@ export function describeLinkedModuleCapability(envelope) {
       suspension: namespaceAwaitDependency ? 'owned-dependent-awaits' : namespaceAwaitOwners ? 'owned-parallel-awaits' : pauses === 0 ? 'none' : 'owned-single-await',
       ...(namespaceAwaitOwners ? { owners: namespaceAwaitOwners } : {}),
       ...(namespaceAwaitDependency ? { dependency: namespaceAwaitDependency } : {}),
+      ...(namespaceCallableUsed ? { callables: 'literal-nullary', callableRoutes } : {}),
     } } : {}),
     ...(awaitPlan ? { awaitPlan } : {}),
     ...(pendingPlan ? { pendingPlan } : {}),

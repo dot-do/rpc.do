@@ -39,3 +39,13 @@ envelope and mapping rather than trusting either claim. The mapping is
 separate from the execution artifact, replay state, and host reply options.
 It is not source authorship, provenance, a signature, or authority; compiler-
 equivalent inputs can yield the same mapping.
+
+The same scheduler can negotiate bounded `+literal-callable` operations,
+including in a JSON-backed graph. A named hoisted default function and an
+owner-only replacement lower to immutable literal-return recipes, not
+executable source. A nullary call through a linked namespace route resolves
+the current defining-cell recipe and initializes a normal scalar cell with
+its result; namespaces and callable objects still cannot be scalar outputs.
+The mapping verifies callable write and call sites as well. General function
+bodies, receiver-dependent methods, closures and async functions are outside
+this slice.

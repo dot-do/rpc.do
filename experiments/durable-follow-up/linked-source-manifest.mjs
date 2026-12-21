@@ -23,6 +23,15 @@ export function compileNamespaceSourceMapping(sources, entry) {
         'Source site lost linked await owner')
       return { ...site, owner: module }
     }
+    if (kind === 'callable-write') {
+      check(op?.[0] === 'write-default-callable', 'Source site lost linked callable write')
+      return { ...site, cell: op[1] }
+    }
+    if (kind === 'callable-call') {
+      const route = info.namespaceFeatures.callableRoutes?.find((item) => item.module === module && item.instruction === instruction)
+      check(route, 'Source site lost linked callable operation')
+      return { ...site, cell: route.cell, result: route.result }
+    }
     check(kind === 'json-read', 'Unsupported source site kind')
     const operand = op?.[0] === 'observe' ? op[1] : op?.[2]
     const request = envelope.host?.imports.find(([owner, , , binding]) => owner === module && binding === operand?.[1])
