@@ -154,3 +154,49 @@ test('typed computed optional access skips the awaited key when the receiver is 
     assert.throws(() => lowerPause(dynamic, options), /Outside/)
   })
 })
+
+test('typed assertion erasure preserves grouping and the optional-chain TypeError boundary', async () => {
+  await withBackend('db309929a835d9b7e1ee9f1090b2070a39bb83e1', async ({
+    lowerPause, scalarReplyFormat, startSteppedPauseFunction, resumeSteppedPauseFunction,
+  }) => {
+    const sources = (expression) => ({
+      './state.ts': 'export {};',
+      './types.ts': 'export interface Node { link: { score: number } }',
+      './entry.ts': `
+        import type { Node } from "./types.js";
+        declare function observe(value: number): void;
+        declare function pauseScalar(label: "receiver"): Promise<Node | null>;
+        declare function pause(label: "cleanup"): Promise<number>;
+        export async function run(cell: number | Node | null): Promise<number> {
+          try {
+            cell = await pauseScalar("receiver");
+            return ${expression} ?? 7;
+          } finally { observe(await pause("cleanup")); }
+        }`,
+    })
+    const contiguous = { kind: 'return', value: 7 }
+    const grouped = { kind: 'throw', value: null, error: 'TypeError' }
+    for (const [expression, pattern, pending] of [
+      ['cell?.link.score', /return cell\?\.link\.score \?\? 7;/, contiguous],
+      ['(cell?.link)!.score', /return \(cell\?\.link\)\.score \?\? 7;/, grouped],
+    ]) {
+      const artifact = clone(emitTypeScriptModuleArtifact(sources(expression)).moduleArtifact)
+      assert.deepEqual(Object.keys(artifact.javascript), ['./entry.js'])
+      const javascript = artifact.javascript[artifact.entry]
+      assert.match(javascript, pattern)
+      assert.doesNotMatch(javascript, /!|import type|declare function/)
+      const plan = clone(lowerPause(javascript, { functionPort: true, settledAwait: true }))
+      const receiver = startSteppedPauseFunction(plan, 4)
+      assert.equal(receiver.label, 'receiver')
+      const cleanup = resumeSteppedPauseFunction(plan, clone(receiver.checkpoint), {
+        format: scalarReplyFormat, kind: 'resolve', type: 'null', value: null, step: receiver.step,
+      })
+      assert.equal(cleanup.label, 'cleanup')
+      assert.deepEqual(cleanup.checkpoint.pending, pending)
+      assert.deepEqual(resumeSteppedPauseFunction(plan, clone(cleanup.checkpoint), {
+        kind: 'resolve', step: cleanup.step, value: 9,
+      }), { result: pending, observations: [9] })
+    }
+    assert.throws(() => emitTypeScriptModuleArtifact(sources('(cell?.link).score')), /possibly 'undefined'/)
+  })
+})
