@@ -1593,3 +1593,16 @@ Node traces, delivery points and the first microtask checkpoint
 match. A caller cannot submit an allocation request or use the
 other lane's receipt. The earlier scalar-reply artifact and
 source map remain byte-identical with matching old/new output.
+
+### Retained nested callable through two owned awaits
+
+Exact `2425f5ce` exposes a count of one retained callable after
+the first owned reply and while the second is pending. No callable
+name, captured value, or reusable handle is returned. Successful
+second body consumes the retained callable and changes capture
+7→10 before the independent caller publishes, while a rejected
+second body drops the retained allocation without writing or
+exporting. Native Node trace and delivery checkpoints match.
+Authentic foreign-lane and previous-site permits, wrong site,
+and supplied diagnostic count refuse. The earlier immediate
+nested allocation reader remains available in the batch.

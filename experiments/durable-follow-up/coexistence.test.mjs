@@ -12543,3 +12543,120 @@ test('owned nested lexical allocation occurs only after its own successful same-
     }
   }finally{globalThis.fetch=saved}
 })
+
+test('owned nested callable stays encapsulated across a second authorized wire await',async()=>{
+  const {execFileSync}=await import('node:child_process')
+  const {compileNamespaceSourceMapping:compile}=await load('retained-callable-wire/linked-source-manifest.mjs')
+  const {createLinkedModuleStepper:stepper,requiredLinkedEnvelopeCapability:required}=await load('retained-callable-wire/linked-module-envelope.mjs')
+  const oldCompiler=await load('nested-reply-wire/linked-source-manifest.mjs'),oldReader=await load('nested-reply-wire/linked-module-envelope.mjs')
+  const entry='./entry.mjs',producer='./producer.mjs',left='./left.mjs',right='./right.mjs'
+  const sources=(dir,names)=>Object.fromEntries(names.map(name=>[name,readFileSync(resolve(root,dir,name),'utf8')]))
+  const dir='retained-callable-wire/lexical-callable-fixtures/retained-reply'
+  const artifact=compile(sources(dir,[entry,producer,'./barrel.mjs','./side.mjs']),entry).envelope,profile=required(artifact)
+  assert.match(profile,/\+retained-reply-call$/)
+  const original=sources('nested-reply-wire/lexical-callable-fixtures/nested-reply',[entry,left,right])
+  const old=oldCompiler.compileNamespaceSourceMapping(original,entry),legacy=oldReader.requiredLinkedEnvelopeCapability(old.envelope)
+  assert.equal(JSON.stringify(compile(original,entry)),JSON.stringify(old))
+  assert.equal(required(old.envelope),legacy)
+  const exportRead={module:entry,export:'latest',type:'number',cell:entry+':latest'}
+  const first={owner:producer,occurrence:1,site:1,fulfilled:true,value:2}
+  const options=reject=>({exportRead,fixtureReplies:[first,reject?{owner:producer,occurrence:2,site:2,fulfilled:false}:
+    {owner:producer,occurrence:2,site:2,fulfilled:true,value:1}]})
+  const legacyOptions={exportRead,fixtureReplyBatch:[
+    {owner:right,occurrence:1,fulfilled:true,value:9},{owner:left,occurrence:1,fulfilled:true,value:4},
+  ]}
+  assert.throws(()=>stepper(artifact,{exportRead,fixtureReplies:[first,{...options(false).fixtureReplies[1],site:1}]}),/inactive or stale/)
+  const live=new Map(),published=[]
+  let requests=0
+  class Endpoint extends RpcTarget{
+    open(owner,reader,plan,...extra){
+      assert.equal(extra.length,0,'no caller retained lexical state')
+      assert(['fulfill','reject'].includes(owner)&&reader===profile&&!live.has(owner),'wrong retained callable profile or owner')
+      assert.deepEqual(plan,artifact,'wrong retained callable artifact')
+      const receipt={owner,cursor:0,occurrence:0,site:0},machine=stepper(plan,options(owner==='reject'))
+      live.set(owner,{machine,receipt})
+      return receipt
+    }
+    advance(owner,receipt,...extra){
+      assert.equal(extra.length,0,'no caller retained lexical state')
+      const held=live.get(owner)
+      assert(held?.receipt,'no owned retained continuation')
+      assert.deepEqual(receipt,held.receipt,'wrong retained callable permit')
+      const record=held.machine.step()
+      if(!record){held.receipt=null;return {done:true}}
+      const frame=record.after.asyncClosureFrames[0],wait=record.after.suspendedAwaits[0]
+      held.receipt={owner,cursor:receipt.cursor+1,occurrence:wait?.occurrence??0,site:wait?frame?.site??0:0}
+      return {receipt:held.receipt,
+        job:record.job.kind,site:record.job.site??0,
+        visible:record.signals.filter(signal=>signal.kind==='observe').map(signal=>signal.value.value),
+        nestedCount:record.after.asyncClosureFrames.filter(frame=>frame.nested!==undefined).length,
+        allocationCount:record.signals.filter(signal=>signal.kind==='allocate-nested-callable').length,
+        captures:record.after.capturedParameters.map(({value})=>value),
+        writes:record.signals.filter(signal=>signal.kind==='write-parameter-cell').map(({before,after})=>[before,after]),
+        port:record.after.cells.find(({id})=>id===exportRead.cell).contents.kind}
+    }
+    result(owner){
+      const result=live.get(owner).machine.result()
+      if(result.output)published.push(owner)
+      return result
+    }
+    previous(reader,plan){
+      assert.equal(reader,legacy);assert.deepEqual(plan,old.envelope)
+      const current=stepper(plan,legacyOptions);while(current.step()){}
+      return {old:oldReader.runLinkedModuleEnvelope(plan,legacyOptions),current:current.result()}
+    }
+  }
+  const saved=globalThis.fetch,endpoint=new Endpoint()
+  globalThis.fetch=(url,init)=>{requests++;return newHttpBatchRpcResponse(new Request(url,init),endpoint)}
+  try{
+    const rpc=RPC(http('https://fixture.invalid/retained-nested-callable'))
+    await assert.rejects(async()=>rpc.open('fulfill',legacy,artifact),/wrong retained callable profile or owner/)
+    await assert.rejects(async()=>rpc.open('fulfill',profile,old.envelope),/wrong retained callable artifact/)
+    await assert.rejects(async()=>rpc.open('fulfill',profile,artifact,options(false)),/no caller retained lexical state/)
+    const before=requests
+    const opened=await Promise.all([rpc.open('fulfill',profile,artifact),rpc.open('reject',profile,artifact),rpc.previous(legacy,old.envelope)])
+    assert.equal(requests-before,1)
+    const legacyResult=opened.pop();assert.deepEqual(copy(legacyResult.old),copy(legacyResult.current));assert.equal(legacyResult.current.output.value,20)
+    let edges=opened.map(receipt=>({receipt}))
+    const histories=[[],[]]
+    for(let i=0;i<3;i++){
+      edges=await Promise.all(edges.map(({receipt})=>rpc.advance(receipt.owner,receipt)))
+      edges.forEach((edge,n)=>histories[n].push(edge))
+    }
+    assert.deepEqual(histories.map(history=>history.map(({nestedCount,allocationCount})=>[nestedCount,allocationCount])),
+      [[[0,0],[0,0],[1,1]],[[0,0],[0,0],[1,1]]])
+    for(const edge of edges){
+      assert.deepEqual([edge.receipt.occurrence,edge.receipt.site,edge.port],[2,2,'uninitialized'])
+      assert.deepEqual(edge.captures,[7]);assert.deepEqual(edge.writes,[])
+      assert.deepEqual(Object.keys(edge).sort(),['allocationCount','captures','job','nestedCount','port','receipt','site','visible','writes'])
+    }
+    await assert.rejects(async()=>rpc.advance('fulfill',edges[1].receipt),/wrong retained callable permit/)
+    await assert.rejects(async()=>rpc.advance('fulfill',histories[0][0].receipt),/wrong retained callable permit/)
+    await assert.rejects(async()=>rpc.advance('fulfill',{...edges[0].receipt,site:1}),/wrong retained callable permit/)
+    await assert.rejects(async()=>rpc.advance('fulfill',edges[0].receipt,{nestedCount:1}),/no caller retained lexical state/)
+    await assert.rejects(async()=>rpc.result('fulfill'),/queued jobs/)
+    for(let i=0;i<3;i++){
+      edges=await Promise.all(edges.map(({receipt})=>rpc.advance(receipt.owner,receipt)))
+      edges.forEach((edge,n)=>histories[n].push(edge))
+    }
+    const secondBodies=histories.map(history=>history.find(edge=>edge.job==='resume-async-closure'&&edge.site===2))
+    assert.deepEqual(copy(secondBodies.map(edge=>[edge.nestedCount,edge.captures,edge.writes,edge.port])),
+      [[0,[10],[[7,10]],'uninitialized'],[0,[7],[],'uninitialized']])
+    assert.deepEqual(published,[])
+    const terminal=await Promise.all(['fulfill','reject'].map(owner=>rpc.result(owner)))
+    assert.equal(terminal[0].output.value,10)
+    assert.equal(terminal[1].status,'FixtureRejection');assert(!Object.hasOwn(terminal[1],'output'))
+    for(const [i,mode] of ['fulfill','reject'].entries()){
+      const native=JSON.parse(execFileSync('node',['--max-old-space-size=32',resolve(root,dir,'native.mjs'),mode],
+        {timeout:2000,maxBuffer:8192,env:{PATH:process.env.PATH}}))
+      const out=terminal[i]
+      const trace=[],checkpoints=[]
+      for(const edge of histories[i]){
+        if(edge.job==='deliver-namespace-fixture')checkpoints.push([...trace])
+        trace.push(...edge.visible)
+      }
+      assert.deepEqual({trace,checkpoints,awaits:checkpoints.length,...(out.output?{latest:out.output.value}:{reason:'fixture'})},native)
+    }
+    assert.deepEqual(published,['fulfill'])
+  }finally{globalThis.fetch=saved}
+})
