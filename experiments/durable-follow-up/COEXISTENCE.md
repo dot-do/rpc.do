@@ -1907,3 +1907,13 @@ JavaScript /1 covers the separate legacy forward binding and retains
 its exact artifact; the compiler reports the typed forward case as
 a diagnostic before lowering. No invalid typed emission is executed.
 No caller branch selection or binding object crosses the local wire.
+
+### Nullable tuple defaults
+
+Pin `bf85692847d314f495c51416655eefb46dacb474`. The bounded tuple
+runner distinguishes omission and void zero from the three supplied
+ground values null, false, and zero. Only absence invokes the Boolean
+default; the native traces identify each strict branch. Earlier
+parameter TDZ and unary plans/maps remain byte-identical. Wrong-owner
+artifacts, nullable input directed to a numeric-only callee, ambiguous
+arithmetic, and caller argument data are not admitted.
