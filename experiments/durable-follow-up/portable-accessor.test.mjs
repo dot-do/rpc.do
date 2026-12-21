@@ -601,3 +601,25 @@ test('Object.entries and values snapshot own strings but read later descriptors 
  assert.throws(()=>lowerObjectEnumeration(source.replace('delete this.later','delete foreign.later')),/Outside/)
  assert.throws(()=>runObjectEnumeration(artifact,0),/Outside/)
 })
+
+test('ordinary ToPrimitive fallback uses hint order and rejects two nonprimitive results',async()=>{
+ const {lowerOrdinaryCoercion,runOrdinaryCoercion}=await import('./portable-accessor.mjs')
+ const source=`export function run(stringHint,valueUseful,textUseful){
+   const o={n:4,valueOf(){observe('valueOf');return valueUseful?this.n:{};},
+     toString(){observe('toString');return textUseful?'12':{};}};
+   try{return stringHint?String(o):Number(o);}catch(error){return error instanceof TypeError;}
+ }`
+ function native(stringHint,valueUseful,textUseful){
+  const trace=[]
+  const o={n:4,valueOf(){trace.push('valueOf');return valueUseful?this.n:{}},
+    toString(){trace.push('toString');return textUseful?'12':{}}}
+  let result
+  try{result=stringHint?String(o):Number(o)}catch(error){result=error instanceof TypeError}
+  return {trace,result}
+ }
+ const plan=JSON.parse(JSON.stringify(lowerOrdinaryCoercion(source)))
+ for(const stringHint of [true,false])for(const valueUseful of [true,false])for(const textUseful of [true,false])
+  assert.deepEqual(runOrdinaryCoercion(plan,stringHint,valueUseful,textUseful),native(stringHint,valueUseful,textUseful))
+ assert.throws(()=>lowerOrdinaryCoercion(source.replace('this.n','ambient.n')),/Outside/)
+ assert.throws(()=>runOrdinaryCoercion(plan,'string',true,true),/Outside/)
+})

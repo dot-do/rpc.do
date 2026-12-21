@@ -1261,3 +1261,62 @@ export function runObjectEnumeration(artifact,pairs){
   },(key,value)=>projected.push(pairs?[key,value]:value))
   return {trace,result:[projected,object('keys'),object('has','later'),object('has','added')]}
 }
+
+const coercionFormat='portable-ordinary-coercion/1'
+const coercionGrammar=parse(`export function run(stringHint,valueUseful,textUseful){
+  const o={n:0,valueOf(){observe('valueOf');return valueUseful?this.n:{};},
+    toString(){observe('toString');return textUseful?'12':{};}};
+  try{return stringHint?String(o):Number(o);}catch(error){return error instanceof TypeError;}
+}`)
+const coercionText=x=>typeof x==='string'&&/^(0|[1-9][0-9]{0,2})$/.test(x)
+
+export function lowerOrdinaryCoercion(source){
+  need(typeof source==='string'&&source.length<=800)
+  const file=parse(source)
+  let number,text
+  function compare(want,got){
+    need(want.kind===got.kind)
+    if(ts.isNumericLiteral(want)){
+      need(coercionText(got.getText()))
+      number=Number(got.text)
+      return
+    }
+    if(ts.isStringLiteral(want)&&want.text==='12'){need(coercionText(got.text));text=got.text;return}
+    if(ts.isIdentifier(want)||ts.isStringLiteral(want))need(want.text===got.text)
+    const a=want.getChildren(coercionGrammar),b=got.getChildren(file)
+    need(a.length===b.length)
+    for(let i=0;i<a.length;i++)compare(a[i],b[i])
+  }
+  compare(coercionGrammar,file)
+  return Object.freeze({format:coercionFormat,number,text})
+}
+
+function ordinaryToPrimitive(receiver,hint,invoke){
+  const names=hint==='string'?['toString','valueOf']:['valueOf','toString']
+  for(const name of names){
+    const recipe=receiver('read',name).value
+    if(recipe?.kind!=='function')continue
+    const candidate=invoke(recipe,receiver)
+    if(candidate===null||typeof candidate!=='object'&&typeof candidate!=='function')return {kind:'normal',value:candidate}
+  }
+  return strictTypeError
+}
+
+export function runOrdinaryCoercion(artifact,stringHint,valueUseful,textUseful){
+  const p=copy(artifact)
+  need(exact(p,'format,number,text')&&p.format===coercionFormat&&integer(p.number)&&p.number>=0&&p.number<=999&&
+    coercionText(p.text)&&[stringHint,valueUseful,textUseful].every(x=>typeof x==='boolean'))
+  const receiver=ownMachine(ownState(0)),trace=[]
+  receiver('create-data','n',p.number)
+  const valueOf={kind:'function',op:'valueOf'},toString={kind:'function',op:'toString'}
+  receiver('create-data','valueOf',valueOf)
+  receiver('create-data','toString',toString)
+  const completion=ordinaryToPrimitive(receiver,stringHint?'string':'number',(recipe,thisValue)=>{
+    need(thisValue===receiver&&(recipe===valueOf||recipe===toString))
+    trace.push(recipe.op)
+    if(recipe===valueOf)return valueUseful?thisValue('read','n').value:{kind:'ordinary-object'}
+    return textUseful?p.text:{kind:'ordinary-object'}
+  })
+  const result=completion.kind==='normal'?(stringHint?String(completion.value):Number(completion.value)):caughtTypeError(completion)
+  return {trace,result}
+}
