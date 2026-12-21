@@ -289,6 +289,19 @@ function ownTransition(object,[op,key,value]){
     return true
   }
   if(op==='write')return writeOwn(object,key,value)
+  if(op==='inherited-set'){
+    if(own.has(key)||!object.parent?.own.has(key))return writeOwn(object,key,value)
+    const inherited=object.parent.own.get(key)
+    if(inherited.kind==='accessor')return inherited.setter?
+      {kind:'invoke',recipe:inherited.setter,receiver:object.id,arg:value}:strictTypeError
+    need(inherited.kind==='data')
+    return inherited.writable?writeOwn(object,key,value):strictTypeError
+  }
+  if(op==='inherited-data'){
+    const found=own.get(key)??object.parent?.own.get(key)
+    need(!found||found.kind==='data')
+    return found?.value
+  }
   if(op==='read'){
     const d=own.get(key)
     if(d?.kind==='accessor'&&d.getter)return {kind:'invoke',recipe:d.getter,receiver:object.id}
@@ -321,10 +334,8 @@ function ownTransition(object,[op,key,value]){
   }
   return normalCompletion
 }
-const ownMachine=()=>{
-  const object={id:0,extensible:true,own:new Map()}
-  return (...op)=>ownTransition(object,op)
-}
+const ownState=(id=0,parent=null)=>({id,parent,extensible:true,own:new Map()})
+const ownMachine=(object=ownState())=>(...op)=>ownTransition(object,op)
 
 export function runDescriptor(artifact){
   const p=copy(artifact)
@@ -655,4 +666,56 @@ export function runOwnKeys(artifact){
   for(const key of [k0,a,k1,k2,b,k3,c,k4,k5])
     step('define',key,{kind:'data',value:0,writable:false,configurable:false,enumerable:key!==k3})
   return [step('names'),step('keys'),step('ownKeys').map(k=>k===a?'a':k===b?'b':k===c?'c':k),c===d]
+}
+
+const inheritedSetFormat='portable-inherited-set/1'
+const inheritedSetGrammar=parse(`export function run(){
+  const proto={data:0,set via(n){this.own=n+this.data;}};
+  Object.defineProperty(proto,'locked',{value:0,writable:false});
+  const o=Object.create(proto);
+  o.data=0;
+  o.via=0;
+  let blocked=false;
+  try{o.locked=0;}catch(error){blocked=error instanceof TypeError;}
+  return [o.own,o.data,o.locked,proto.data,proto.locked,Object.hasOwn(proto,'own'),Object.keys(o),blocked];
+}`)
+
+export function lowerInheritedSet(source){
+  need(typeof source==='string'&&source.length<=800)
+  const file=parse(source),values=[]
+  function compare(want,got){
+    need(want.kind===got.kind)
+    if(ts.isNumericLiteral(want)){
+      need(/^(0|[1-9][0-9]{0,2})$/.test(got.getText()))
+      values.push(Number(got.text))
+      return
+    }
+    if(ts.isIdentifier(want)||ts.isStringLiteral(want))need(want.text===got.text)
+    const a=want.getChildren(inheritedSetGrammar),b=got.getChildren(file)
+    need(a.length===b.length)
+    for(let i=0;i<a.length;i++)compare(a[i],b[i])
+  }
+  compare(inheritedSetGrammar,file)
+  const [inherited,locked,shadow,arg,attempt]=values
+  return Object.freeze({format:inheritedSetFormat,inherited,locked,shadow,arg,attempt})
+}
+
+export function runInheritedSet(artifact){
+  const p=copy(artifact)
+  need(exact(p,'arg,attempt,format,inherited,locked,shadow')&&p.format===inheritedSetFormat&&
+    [p.inherited,p.locked,p.shadow,p.arg,p.attempt].every(v=>integer(v)&&v>=0&&v<=999))
+  const proto=ownState(0),derived=ownState(1,proto)
+  const base=ownMachine(proto),child=ownMachine(derived)
+  base('define','data',{kind:'data',value:p.inherited,writable:true,configurable:true,enumerable:true})
+  base('define','locked',{kind:'data',value:p.locked,writable:false,configurable:false,enumerable:false})
+  const recipe={kind:'function',op:'set-own-from-receiver-data'}
+  base('define','via',{kind:'accessor',setter:recipe,configurable:true,enumerable:true})
+  need(child('inherited-set','data',p.shadow).kind==='normal')
+  const effect=child('inherited-set','via',p.arg)
+  need(effect.kind==='invoke'&&effect.receiver===derived.id&&effect.recipe===recipe)
+  const receiverData=child('inherited-data','data')
+  need(child('inherited-set','own',effect.arg+receiverData).kind==='normal')
+  const refused=caughtTypeError(child('inherited-set','locked',p.attempt))
+  return [child('inherited-data','own'),child('inherited-data','data'),child('inherited-data','locked'),
+    base('inspect','data').value,base('inspect','locked').value,base('has','own'),child('keys'),refused]
 }

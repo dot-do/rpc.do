@@ -347,3 +347,31 @@ test('own names and Reflect keys distinguish canonical indices, strings and symb
  assert.throws(()=>lowerOwnKeys(source.replace("'01'","'10'")),/Outside/)
  assert.throws(()=>lowerOwnKeys(source.replace('Reflect.ownKeys','Reflect.get')),/Outside/)
 })
+
+test('inherited Set distinguishes writable shadow, locked data, and setter receiver',async()=>{
+ const {lowerInheritedSet,runInheritedSet}=await import('./portable-accessor.mjs')
+ const source=`export function run(){
+   const proto={data:2,set via(n){this.own=n+this.data;}};
+   Object.defineProperty(proto,'locked',{value:4,writable:false});
+   const o=Object.create(proto);
+   o.data=8;
+   o.via=5;
+   let blocked=false;
+   try{o.locked=9;}catch(error){blocked=error instanceof TypeError;}
+   return [o.own,o.data,o.locked,proto.data,proto.locked,Object.hasOwn(proto,'own'),Object.keys(o),blocked];
+ }`
+ const proto={data:2,set via(n){this.own=n+this.data}}
+ Object.defineProperty(proto,'locked',{value:4,writable:false})
+ const o=Object.create(proto)
+ o.data=8
+ o.via=5
+ let blocked=false
+ try{o.locked=9}catch(error){blocked=error instanceof TypeError}
+ const artifact=JSON.parse(JSON.stringify(lowerInheritedSet(source)))
+ assert.deepEqual(runInheritedSet(artifact),
+   [o.own,o.data,o.locked,proto.data,proto.locked,Object.hasOwn(proto,'own'),Object.keys(o),blocked])
+ assert.deepEqual(runInheritedSet(lowerInheritedSet(source.replace('o.data=8','o.data=0'))),
+   [5,0,4,2,4,false,['data','own'],true])
+ assert.throws(()=>lowerInheritedSet(source.replace('this.own=n+this.data','proto.own=n+this.data')),/Outside/)
+ assert.throws(()=>runInheritedSet({...artifact,parent:0}),/Outside/)
+})
