@@ -853,3 +853,50 @@ test('numeric try return is pending across cleanup and finally return replaces e
       [owner]: sources[owner].replace('next + cleanup', 'missing(cleanup)') }, entry), /bounded returning cleanup/)
   }
 })
+
+test('an authored numeric throw is distinct from equal return and from both fixture rejection sites', () => {
+  const files = new URL('./lexical-callable-fixtures/finally-throw/', import.meta.url)
+  const entry = './entry.mjs', owner = './producer.mjs'
+  for (const [style, mode, status] of [['return', 'ok', 'ok'], ['throw', 'ok', 'SourceThrow'],
+    ['recover', 'ok', 'ok'], ['replace', 'ok', 'SourceThrow'], ['throw', 'cleanup', 'FixtureRejection'],
+    ['throw', 'body', 'FixtureRejection'], ['replace', 'body', 'SourceThrow']]) {
+    const sources = Object.fromEntries(['entry', 'producer', 'barrel', 'side'].map(name => ['./' + name + '.mjs',
+      readFileSync(new URL(name + (name === 'producer' && style !== 'throw' ? '-' + style : '') + '.mjs', files), 'utf8')]))
+    const paired = compileNamespaceSourceMapping(sources, entry), { envelope } = paired
+    const capability = requiredLinkedEnvelopeCapability(envelope)
+    assert.equal(capability.endsWith('+source-throw'), style !== 'return')
+    const site = verifyNamespaceSourceMapping(sources, entry, paired).sites.find(({ kind }) => kind === 'factory-create')
+    assert.equal(site.completion.pending[0], style === 'return' ? 'return' : 'throw')
+    const exportRead = { module: entry, export: 'latest', type: 'number', cell: entry + ':latest' }
+    const fixtureReplies = [1, 2].map(site => {
+      const fulfilled = mode !== (site === 1 ? 'body' : 'cleanup')
+      return { owner, site, occurrence: site, fulfilled, ...(fulfilled ? { value: site === 1 ? 4 : 2 } : {}) }
+    })
+    const options = { exportRead, fixtureReplies }, machine = createLinkedModuleStepper(envelope, options), records = []
+    for (let r; (r = machine.step());) records.push(r)
+    const result = machine.result(), observations = [], checkpoints = []
+    for (const { job, signals } of records) {
+      if (job.kind === 'deliver-namespace-fixture') checkpoints.push([...observations])
+      observations.push(...signals.filter(({ kind }) => kind === 'observe').map(({ value }) => value.value))
+    }
+    const native = JSON.parse(execFileSync('node', ['--max-old-space-size=32',
+      fileURLToPath(new URL('native.mjs', files)), mode, style],
+    { timeout: 2000, maxBuffer: 8192, env: { PATH: process.env.PATH } }))
+    assert.equal(result.status, status)
+    assert.deepEqual({ checkpoints, trace: result.trace.map(([, value]) => value), awaits: checkpoints.length,
+      ...(result.output ? { latest: result.output.value } : { reason: result.completion.kind === 'throw' ?
+        result.completion.value : result.completion.site === 1 ? 'body' : 'cleanup' }) }, native)
+    const pending = records[2].after.asyncClosureFrames[0].bodyCompletion
+    if (mode !== 'body') assert.deepEqual(pending, style === 'return' ? { kind: 'return', value: 7 } :
+      { kind: 'throw', value: 7, origin: { kind: 'source', site: 1 } })
+    if (status === 'SourceThrow') assert.deepEqual(result.completion.origin, { kind: 'source', site: style === 'replace' ? 2 : 1 })
+    assert.equal(records.at(-1).after.capturedParameters[0].value, 7)
+    const witness = { format: linkedReplayWitnessFormat, envelope, prefix: records.slice(0, 3) }
+    assert.deepEqual(replayLinkedModulePrefix(envelope, witness, options).next, records[3])
+    if (pending.kind === 'throw') {
+      const forged = structuredClone(witness)
+      forged.prefix[2].after.asyncClosureFrames[0].bodyCompletion.origin.site = 2
+      assert.throws(() => replayLinkedModulePrefix(envelope, forged, options), /prefix mismatch/)
+    }
+  }
+})

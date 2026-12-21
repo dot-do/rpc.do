@@ -261,3 +261,12 @@ rejection. Rejected cleanup still replaces either outcome with its
 own rejection. The common pure completion transition covers both forms.
 No general thrown values, stack unwinding through nested scopes, or
 ambient host exceptions are admitted.
+
+A bounded authored numeric throw in the protected or cleanup source
+block now has an explicit `{kind: 'throw', value, origin: {kind:
+'source', site}}` completion. It is not a fixture rejection, even
+when numeric values coincide with a normal return. Cleanup fulfillment
+can preserve it, explicit cleanup return can override it, and either
+a cleanup throw or fixture rejection changes the observable origin.
+The linked graph propagates `SourceThrow` without publishing a scalar.
+The runtime does not convert host faults or invalid inputs into it.

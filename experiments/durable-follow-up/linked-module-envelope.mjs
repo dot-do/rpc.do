@@ -660,7 +660,8 @@ function admit(envelope) {
   const stagedClosure = stagedSites.length ? {
     ...stagedSites[0], stages: loop ?? (cleanup ? 2 : joins ? 3 : branch ? 2 : closureStageBindings(stagedDelta).length + 1),
     ...(joins ? { joins, sites: true } : {}),
-    ...(cleanup ? { cleanup, cleanupReturn, sites: true, delta: stagedDelta } : {}),
+    ...(cleanup ? { cleanup, cleanupReturn, sites: true, delta: stagedDelta,
+      sourceThrows: cleanupReturn && (stagedDelta[4][1][0] === 'throw' || stagedDelta[6][0] === 'finally-throw') } : {}),
     ...(loop ? { loop, sites: true, delta: stagedDelta, controlled: stagedDelta[6].length === 4 } : {}),
     ...(branch ? { branch: stagedDelta, argument: modules.get(stagedSites[0].owner).m.steps
       .find(([tag]) => tag === 'async-closure-write')[3] } : {}),
@@ -818,7 +819,7 @@ export function requiredLinkedEnvelopeCapability(envelope) {
 
 function capabilityFor(format, { imports, pauses, sccSize, namespaceJson, namespaceCallableUsed, namespaceCaptureUsed, namespaceFactoryUsed, namespaceMutableFactoryUsed, namespaceAsyncClosureUsed, parallelAsyncClosures, namespaceClosureArgumentUsed, scalarReplyOwners, namespaceExpressionUsed, namespaceConditionalUsed, namespaceLocalProgramUsed, namespaceSuspendedLocalUsed, stagedClosure }) {
   if (format === linkedNamespaceGraphFormat && (namespaceJson || namespaceCallableUsed)) {
-    return format + (namespaceJson ? '+closed-json' : '') + (namespaceMutableFactoryUsed ? '+mutable-parameter-factory' + (pauses ? '+capture-checkpoint' : '') + (namespaceAsyncClosureUsed ? '+async-closure' + (parallelAsyncClosures ? '+parallel-owned' : '') + (namespaceClosureArgumentUsed ? '+scalar-call-frame' : '') + (scalarReplyOwners.size ? '+scalar-fixture-reply' : '') + (namespaceExpressionUsed ? '+numeric-expression' : '') + (namespaceConditionalUsed ? '+conditional-expression' : '') + (namespaceLocalProgramUsed ? '+scoped-local-program' : '') + (namespaceSuspendedLocalUsed ? '+retained-local' : '') + (stagedClosure ? '+sequential-closure' + (stagedClosure.cleanup ? '+owned-finally' + (stagedClosure.cleanupReturn ? '+pending-return' : '') : stagedClosure.loop ? '+bounded-loop' + (stagedClosure.controlled ? '+loop-control' : '') : stagedClosure.joins ? '+site-join' : stagedClosure.stages > 2 ? '+three-stages' : '') + (stagedClosure.branch ? '+guarded-await' : '') : '') : '') : namespaceFactoryUsed ? '+parameter-factory' : namespaceCaptureUsed ? '+lexical-callable' : namespaceCallableUsed ? '+literal-callable' : '')
+    return format + (namespaceJson ? '+closed-json' : '') + (namespaceMutableFactoryUsed ? '+mutable-parameter-factory' + (pauses ? '+capture-checkpoint' : '') + (namespaceAsyncClosureUsed ? '+async-closure' + (parallelAsyncClosures ? '+parallel-owned' : '') + (namespaceClosureArgumentUsed ? '+scalar-call-frame' : '') + (scalarReplyOwners.size ? '+scalar-fixture-reply' : '') + (namespaceExpressionUsed ? '+numeric-expression' : '') + (namespaceConditionalUsed ? '+conditional-expression' : '') + (namespaceLocalProgramUsed ? '+scoped-local-program' : '') + (namespaceSuspendedLocalUsed ? '+retained-local' : '') + (stagedClosure ? '+sequential-closure' + (stagedClosure.cleanup ? '+owned-finally' + (stagedClosure.cleanupReturn ? '+pending-return' : '') + (stagedClosure.sourceThrows ? '+source-throw' : '') : stagedClosure.loop ? '+bounded-loop' + (stagedClosure.controlled ? '+loop-control' : '') : stagedClosure.joins ? '+site-join' : stagedClosure.stages > 2 ? '+three-stages' : '') + (stagedClosure.branch ? '+guarded-await' : '') : '') : '') : namespaceFactoryUsed ? '+parameter-factory' : namespaceCaptureUsed ? '+lexical-callable' : namespaceCallableUsed ? '+literal-callable' : '')
   }
   if (format === linkedNamespaceGraphFormat || format === linkedNamespaceAsyncFormat || format === linkedNamespaceCallableFormat || format === linkedUnicodeNamespaceExportsFormat || format === linkedQuotedNamespaceExportsFormat || format === linkedNamespaceExportsFormat || format === linkedDefaultCallableFormat || format === linkedDynamicBlockedFormat || format === linkedJsonHostFormat || format === linkedImportMetaFormat || format === linkedDynamicBranchFormat || format === linkedDynamicJoinFormat || format === linkedDynamicCatchFormat || format === linkedSyncOpenFormat || Object.hasOwn(chordModes, format)) return format
   if (sccSize >= 4) return linkedEnvelopeBoundedRingCapability
@@ -1123,7 +1124,7 @@ export function createLinkedModuleStepper(envelope, options = undefined) {
     const state = states.get(url)
     if (state.phase !== 'waiting') return false
     const statuses = scheduled.get(url).map((dep) => states.get(dep).phase)
-    const failed = statuses.find((s) => s === 'ReferenceError' || s === 'FixtureRejection')
+    const failed = statuses.find((s) => s === 'ReferenceError' || s === 'FixtureRejection' || s === 'SourceThrow')
     if (failed) { phase(url, failed); return true }
     if (statuses.every((s) => s === 'ok')) { evaluate(url); return true }
     return false
@@ -1191,7 +1192,7 @@ export function createLinkedModuleStepper(envelope, options = undefined) {
         requested: [...modules.get(url).m.requests],
         scheduled: [...scheduled.get(url)],
         pendingDependencies: scheduled.get(url).filter((dep) =>
-          !['ok', 'ReferenceError', 'FixtureRejection', 'ModuleNotFound'].includes(states.get(dep).phase)).length,
+          !['ok', 'ReferenceError', 'FixtureRejection', 'SourceThrow', 'ModuleNotFound'].includes(states.get(dep).phase)).length,
       })),
       cells: [...cells].map(([id, cell]) => ({ id, mutable: cell.mutable,
         contents: cell.ready ? (cell.callable ? { kind: 'default-callable' } : scalar(cell.value)) : { kind: 'uninitialized' } })),
@@ -1335,7 +1336,7 @@ export function createLinkedModuleStepper(envelope, options = undefined) {
         cells.get(frame.dest).value = frame.value
         signals.push({ kind: 'write-async-closure-result', module: url, cell: frame.dest, closure: frame.cell })
         evaluate(url)
-      } else phase(url, 'FixtureRejection')
+      } else phase(url, stagedClosure?.cleanup && cleanupCompletion?.kind === 'throw' ? 'SourceThrow' : 'FixtureRejection')
     } else if (job.kind === 'pause') {
       if (job.fulfilled) evaluate(url)
       else phase(url, 'FixtureRejection')
@@ -1391,7 +1392,7 @@ export function createLinkedModuleStepper(envelope, options = undefined) {
       assert(waitCycle, 'No mechanically witnessed blocked module cycle')
       return { status: 'BlockedModuleCycle', trace: trace.map((row) => [...row]), waitCycle }
     }
-    assert(phase === 'ok' || phase === 'FixtureRejection' || phase === 'ReferenceError' || phase === 'ModuleNotFound', 'Incomplete linked evaluation')
+    assert(phase === 'ok' || phase === 'FixtureRejection' || phase === 'SourceThrow' || phase === 'ReferenceError' || phase === 'ModuleNotFound', 'Incomplete linked evaluation')
     const result = { status: phase, trace: trace.map((row) => [...row]),
       ...(stagedClosure?.cleanup && cleanupCompletion ? { completion: { ...cleanupCompletion } } : {}) }
     if (phase !== 'ok' || !exportRead) return result

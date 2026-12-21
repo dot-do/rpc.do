@@ -263,16 +263,17 @@ function closureCleanupReturn(statements, argument, capture) {
   const binding = list && (list.flags & ts.NodeFlags.Let) && list.declarations.length === 1 && list.declarations[0]
   const local = binding && ts.isIdentifier(binding.name) && !binding.type && !binding.exclamationToken && binding.name.text
   if (!parts || !closureArgumentName(local) || [argument, capture, parts.reply, parts.cleanup].includes(local) ||
-      [argument, capture].some((name) => name === parts.reply || name === parts.cleanup) || !ts.isReturnStatement(parts.main)) return null
+      [argument, capture].some((name) => name === parts.reply || name === parts.cleanup) || !(ts.isReturnStatement(parts.main) || ts.isThrowStatement(parts.main))) return null
+  const cleanupThrow = ts.isThrowStatement(parts.update)
   const cleanupReturn = ts.isReturnStatement(parts.update)
   const assignment = ts.isExpressionStatement(parts.update) && parts.update.expression
-  const cleanupExpression = cleanupReturn ? parts.update.expression :
+  const cleanupExpression = cleanupReturn || cleanupThrow ? parts.update.expression :
     assignment && ts.isBinaryExpression(assignment) && assignment.operatorToken.kind === ts.SyntaxKind.EqualsToken &&
     ts.isIdentifier(assignment.left) && assignment.left.text === local && assignment.right
   return ['return-cleanup-program', argument, parts.reply, local,
     [['let', closureNumericTree(binding.initializer, argument, parts.reply, local)],
-      ['return', closureNumericTree(parts.main.expression, argument, parts.reply, local)]],
-    ['read', 'local'], [cleanupReturn ? 'finally-return' : 'finally', parts.cleanup,
+      [ts.isThrowStatement(parts.main) ? 'throw' : 'return', closureNumericTree(parts.main.expression, argument, parts.reply, local)]],
+    ['read', 'local'], [cleanupThrow ? 'finally-throw' : cleanupReturn ? 'finally-return' : 'finally', parts.cleanup,
       closureNumericTree(cleanupExpression, argument, parts.cleanup, local)]]
 }
 function closureLocalProgram(statements, argument, reply, capture, result, preAwait, staged) {

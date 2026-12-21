@@ -53,7 +53,7 @@ export function normalizeClosureDelta(value) {
     if (!Array.isArray(initial) || initial.length !== 2 || initial[0] !== 'let' || walk(initial[1], 0) !== 'number' ||
         !Array.isArray(effect) || preAwait && reads.has('reply')) return null
     if (pendingReturn) {
-      if (effect[0] !== 'return' || effect.length !== 2 || walk(effect[1], 0, true) !== 'number') return null
+      if (!['return', 'throw'].includes(effect[0]) || effect.length !== 2 || walk(effect[1], 0, true) !== 'number') return null
     } else if (effect[0] === 'set') {
       if (effect.length !== 2 || walk(effect[1], 0, true) !== 'number') return null
     } else if (effect[0] === 'if-set') {
@@ -91,15 +91,16 @@ export function normalizeClosureDelta(value) {
   }
   if (cleanup) {
     const edge = value[6]
-    if (!Array.isArray(edge) || edge.length !== 3 || (edge[0] !== 'finally' && !(pendingReturn && edge[0] === 'finally-return')) || !closureArgumentName(edge[1]) ||
+    if (!Array.isArray(edge) || edge.length !== 3 || (edge[0] !== 'finally' && !(pendingReturn && ['finally-return', 'finally-throw'].includes(edge[0]))) || !closureArgumentName(edge[1]) ||
         [value[1], value[2], value[3]].includes(edge[1]) || walk(edge[2], 0, true) !== 'number' ||
-        value[4][1][0] !== (pendingReturn ? 'return' : 'set')) return null
+        value[4][1][0] !== (pendingReturn ? value[4][1][0] : 'set')) return null
   }
   const tree = local ? value[5] : value[3]
   const priorReads = new Set(reads)
   if (branch || loop || cleanup) reads.clear()
   return walk(tree, 0, local) === 'number' && (branch || loop || cleanup ? (join || !reads.has('reply')) && new Set([...priorReads, ...reads]).size === 2 : reads.size === 2) ?
-    { tree, argument: true, reply: true, ...(local ? { local: value[4], ...(preAwait ? { preAwait: true } : {}) } : {}), ...(conditional ? { conditional: true } : {}), ...(staged ? { stages: stages.map(([, expression]) => expression) } : {}), ...(branch ? { branch: value[6][1], ...(join ? { joins: true } : {}) } : {}), ...(cleanup ? { cleanup: value[6][2], ...(pendingReturn ? { pendingReturn: true, override: value[6][0] === 'finally-return' } : {}) } : {}), ...(loop ? { loop: value[6][1], ...(value[6].length === 4 ? { control: value[6][3] } : {}) } : {}) } : null
+    { tree, argument: true, reply: true, ...(local ? { local: value[4], ...(preAwait ? { preAwait: true } : {}) } : {}), ...(conditional ? { conditional: true } : {}), ...(staged ? { stages: stages.map(([, expression]) => expression) } : {}), ...(branch ? { branch: value[6][1], ...(join ? { joins: true } : {}) } : {}), ...(cleanup ? { cleanup: value[6][2], ...(pendingReturn ? { pendingReturn: true, bodyKind: value[4][1][0],
+    ...(value[6][0] !== 'finally' ? { overrideKind: value[6][0] === 'finally-throw' ? 'throw' : 'return' } : {}) } : {}) } : {}), ...(loop ? { loop: value[6][1], ...(value[6].length === 4 ? { control: value[6][3] } : {}) } : {}) } : null
 }
 export const isClosureDelta = (value) => normalizeClosureDelta(value) !== null
 
@@ -164,21 +165,24 @@ export function stepControlledClosureLoop(delta, argument, retained, reply, occu
     repeats: action !== 'break' && occurrence < model.loop }
 }
 
-// Only modeled fixture completions reach this transition. Runtime faults
+// Only modeled fixture deliveries enter this transition. Runtime faults
 // are not coerced to language rejection or passed through finally here.
 export function stepClosureCleanup(delta, { site, argument, retained, bodyCompletion, fulfillment, reply }) {
   const model = normalizeClosureDelta(delta)
   const incoming = site === 1 && bodyCompletion === undefined || site === 2 &&
     (bodyCompletion?.kind === 'normal' && !model?.pendingReturn ||
-      bodyCompletion?.kind === 'return' && model?.pendingReturn && Number.isSafeInteger(bodyCompletion.value) ||
+      bodyCompletion?.kind === 'return' && model?.bodyKind === 'return' && Number.isSafeInteger(bodyCompletion.value) ||
+      bodyCompletion?.kind === 'throw' && model?.bodyKind === 'throw' && bodyCompletion.origin?.kind === 'source' &&
+      bodyCompletion.origin.site === 1 && Number.isSafeInteger(bodyCompletion.value) ||
       bodyCompletion?.kind === 'fixture-rejection' && bodyCompletion.site === 1)
   if (!model?.cleanup || !incoming || !closureNumber(argument) || !Number.isSafeInteger(retained) ||
       typeof fulfillment !== 'boolean' || (fulfillment ? !closureNumber(reply) : reply !== undefined)) throw Error('Invalid closure cleanup transition')
   if (!fulfillment) return { local: retained, completion: { kind: 'fixture-rejection', site }, next: site === 1 ? 2 : null }
   const value = closureEvaluator(argument, reply, () => retained, null)(site === 1 ? model.local[1][1] : model.cleanup)
-  const returning = model.pendingReturn && (site === 1 || model.override)
-  const completion = returning ? { kind: 'return', value } : site === 2 ? bodyCompletion : { kind: 'normal' }
-  return { local: returning ? retained : value, completion, next: site === 1 ? 2 : null }
+  const abrupt = model.pendingReturn && (site === 1 ? model.bodyKind : model.overrideKind)
+  const completion = abrupt ? { kind: abrupt, value, ...(abrupt === 'throw' ? { origin: { kind: 'source', site } } : {}) } :
+    site === 2 ? bodyCompletion : { kind: 'normal' }
+  return { local: abrupt ? retained : value, completion, next: site === 1 ? 2 : null }
 }
 
 export function stepClosureAddition(delta, captured, argument, completion, reply, retained, skipEffect = false) {
