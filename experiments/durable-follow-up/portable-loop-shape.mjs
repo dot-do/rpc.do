@@ -4,7 +4,8 @@ export const executionStepLimit = 2048
 export const loopNestingLimit = 8
 export const validLoopLabel = (name) => typeof name === 'string' && /^[A-Za-z_$][A-Za-z0-9_$]{0,31}$/.test(name)
 
-export function makeLoopPending([, target, kind, , label]) {
+export function makeLoopPending([, target, kind, , label], capture) {
+  if (kind === 'return' || kind === 'throw') return {record:completion(kind,target === 'cell' ? capture : target),target:null}
   return { record: completion(kind, null), target, ...(label === undefined ? {} : { label }) }
 }
 
@@ -71,9 +72,16 @@ export function admitLoops(rows, need) {
         const [, jump, kind, last] = next
         need(next.length === 4 || next.length === 5)
         const destination = next.length === 5 ? resolveLoopDestination(scope, next[4], need) : scope
-        need(Number.isInteger(last) && last > i + 1 && target === last + 1 &&
-          (kind === 'break' && jump === destination.exit || kind === 'continue' && jump === destination.start) &&
-          owners[last] === scope && ['loopResume', 'loopReturn', 'loopThrow'].includes(rows[last]?.[0]) && rows[last].length === 1)
+        need(Number.isInteger(last) && last > i + 1 && target === last + 1 && owners[last] === scope)
+        if (kind === 'return' || kind === 'throw') {
+          const override = rows[last]
+          need(next.length === 4 && (jump === 'cell' || jump === null || typeof jump === 'boolean' ||
+            Number.isInteger(jump) && jump >= 0 && jump <= 999999) &&
+            override?.[0] === 'loopOverride' && override.length === 3 &&
+            (override[2] === 'break' && override[1] === scope.exit ||
+             override[2] === 'continue' && override[1] === scope.start))
+        } else need((kind === 'break' && jump === destination.exit || kind === 'continue' && jump === destination.start) &&
+          ['loopResume', 'loopReturn', 'loopThrow'].includes(rows[last]?.[0]) && rows[last].length === 1)
         for (const cleanup of rows.slice(i + 2, last))
           need(!cleanup?.[0]?.startsWith('loop') &&
             !['&&', '||', '??', 'ifFalse', 'jump', 'callHelper', 'return', 'throw'].includes(cleanup?.[0]))
@@ -91,7 +99,7 @@ export function admitLoops(rows, need) {
     }
   }
   need(rows.every((row, i) => row?.[0] !== 'loopBack' || backEdges.has(i)))
-  need(rows.every((row, i) => !['loopIfFalse', 'loopBreak', 'loopContinue', 'loopProtect', 'loopResume', 'loopReturn', 'loopThrow'].includes(row?.[0]) || localJumps.has(i)))
+  need(rows.every((row, i) => !['loopIfFalse', 'loopBreak', 'loopContinue', 'loopOverride', 'loopProtect', 'loopResume', 'loopReturn', 'loopThrow'].includes(row?.[0]) || localJumps.has(i)))
   return backEdges.size > 0
 }
 

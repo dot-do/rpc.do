@@ -669,7 +669,30 @@ export function lowerPause(source, { functionPort = false, sync = false, settled
             control.finallyBlock.statements.length > 0 && control.finallyBlock.statements.length <= 8)
           cleanupItems = control.finallyBlock.statements
           control = control.tryBlock.statements[0]
-          need(ts.isBreakStatement(control) || ts.isContinueStatement(control))
+          need(ts.isBreakStatement(control) || ts.isContinueStatement(control) ||
+            functionPort && (ts.isReturnStatement(control) || ts.isThrowStatement(control)))
+        }
+        if (cleanupItems && (ts.isReturnStatement(control) || ts.isThrowStatement(control))) {
+          const expression=control.expression
+          need(expression)
+          const literal=defaultLiteral(expression)
+          const input=ts.isIdentifier(expression) && expression.text === cellName ? 'cell' : literal
+          need(input !== undefined)
+          const last=cleanupItems.at(-1)
+          need((ts.isBreakStatement(last) || ts.isContinueStatement(last)) && !last.label)
+          if (predicate) emit(code,predicate,0)
+          else code.push(['push',true])
+          const guard=['loopIfFalse',-1]
+          const protect=['loopProtect',input,ts.isReturnStatement(control) ? 'return' : 'throw',-1]
+          code.push(guard,protect)
+          for(const stmt of cleanupItems.slice(0,-1)) statementEffect(stmt)
+          const breaking=ts.isBreakStatement(last)
+          const override=['loopOverride',breaking ? -1 : condition,breaking ? 'break' : 'continue']
+          code.push(override)
+          if (breaking) breaks.push(override)
+          protect[3]=code.length-1
+          guard[1]=code.length
+          continue
         }
         if (ts.isBreakStatement(control) || ts.isContinueStatement(control)) {
           const name = control.label?.text
@@ -852,7 +875,7 @@ function validatePlan(plan, functionPort = false, settledAwait = false) {
     }
     for (const [i, row] of rows.entries()) {
       if (i < prefix) continue
-      need(depths.has(i) && Array.isArray(row) && (row.length === 1 || row.length === 2 || row.length === 3 && ['loopFalse', 'loopBreak', 'loopContinue', 'callHelper', 'awaitThenSettled', 'awaitSettledChain', 'awaitAllIndex', 'awaitAllRequests','awaitAllSettledRequests','optionalComputedStart'].includes(row[0]) || row[0] === 'loopProtect' && (row.length === 4 || row.length === 5) || row[0] === 'callHelper' && (row.length === 4 || row.length === 5) || ['awaitThenSettled','awaitAllSettledField'].includes(row[0]) && row.length === 4))
+      need(depths.has(i) && Array.isArray(row) && (row.length === 1 || row.length === 2 || row.length === 3 && ['loopFalse', 'loopBreak', 'loopContinue', 'loopOverride', 'callHelper', 'awaitThenSettled', 'awaitSettledChain', 'awaitAllIndex', 'awaitAllRequests','awaitAllSettledRequests','optionalComputedStart'].includes(row[0]) || row[0] === 'loopProtect' && (row.length === 4 || row.length === 5) || row[0] === 'callHelper' && (row.length === 4 || row.length === 5) || ['awaitThenSettled','awaitAllSettledField'].includes(row[0]) && row.length === 4))
       const depth = depths.get(i)
       const [op, arg] = row
       const next = (d) => edge(i + 1, d)
@@ -881,6 +904,10 @@ function validatePlan(plan, functionPort = false, settledAwait = false) {
       } else if (functionPort && (op === 'loopReturn' || op === 'loopThrow')) {
         need(depth === 1)
         next(0)
+      } else if (functionPort && op === 'loopOverride') {
+        need(depth === 0)
+        if (arg > i) { need(arg < rows.length); edge(arg,0) }
+        else need(depths.get(arg) === 0)
       } else if (functionPort && op === 'loopIfFalse') {
         need(depth === 1)
         targetLoopContinuation(arg, 0)
@@ -1021,7 +1048,12 @@ function drive(plan, replies, input, tape) {
       else if (op === 'getHelperParam') stack.push(parameters[arg])
       else if (isRestRead(op)) stack.push(readRest(rows[pc], rest))
       else if (op === 'loopProtect') {
-        loopPending = makeLoopPending(rows[pc])
+        loopPending = makeLoopPending(rows[pc],cell)
+      } else if (op === 'loopOverride') {
+        const selected=afterCleanup(loopPending.record,completion(rows[pc][2],null))
+        need(selected.kind === rows[pc][2])
+        loopPending=null
+        pc=arg-1
       } else if (op === 'loopResume') {
         const selected = afterCleanup(loopPending.record, completion('normal'))
         need(selected.kind === 'break' || selected.kind === 'continue')

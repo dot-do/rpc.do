@@ -2559,3 +2559,37 @@ test('nested optional chain differs from parentheses boundary and defined null f
     }
   }
 })
+
+test('paused finally loop jump can replace pending JS return or throw', async () => {
+  const {startSteppedPauseFunction,resumeSteppedPauseFunction}=await import('./portable-step-state.mjs')
+  for(const [abrupt,jump] of [['return','break'],['throw','continue']]){
+    const source="export async function run(cell){try{while(cell < 2){cell = cell + 1; try{"+abrupt+
+      " cell;}finally{observe(await pause('cleanup')); "+jump+";}} return cell + 10;}finally{observe(cell);}}"
+    const plan=clone(lowerPause(source,{functionPort:true}))
+    const tape=[],labels=[]
+    const observe=v=>tape.push(v)
+    const pause=async label=>{labels.push(label);return 20+labels.length}
+    const native=async(cell)=>{
+      try{while(cell<2){cell++
+        try{if(abrupt==='return') return cell;throw cell}
+        finally{observe(await pause('cleanup'));if(jump==='break')break;continue}
+      }return cell+10}finally{observe(cell)}
+    }
+    const expected={result:{kind:'return',value:await native(0)},observations:tape}
+    let a=startSteppedPauseFunction(plan,0),b=startPauseFunction(plan,0)
+    for(const [i,label] of labels.entries()){
+      assert.deepEqual([a.label,a.step],[label,b.step])
+      assert.deepEqual(a.checkpoint.loopPending,{record:{kind:abrupt,value:i+1},target:null})
+      const bad=clone(a.checkpoint);bad.loopPending.record.value=999
+      const reply={kind:'resolve',step:a.step,value:21+i}
+      assert.throws(()=>resumeSteppedPauseFunction(plan,bad,reply),/Outside/)
+      a=resumeSteppedPauseFunction(plan,clone(a.checkpoint),reply)
+      b=resumePauseFunction(plan,clone(b.checkpoint),reply)
+    }
+    assert.deepEqual(a,expected)
+    assert.deepEqual(b,expected)
+    const bad=clone(plan);bad.instructions.find(([op])=>op==='loopOverride')[1]++
+    assert.throws(()=>startSteppedPauseFunction(bad,0),/Outside/)
+    assert.throws(()=>startPauseFunction(bad,0),/Outside/)
+  }
+})

@@ -698,3 +698,11 @@ object, a missing or null `b` likewise throws at nonoptional
 `.c`; an actual internal reference can be followed. Computed
 nested chains, primitive boxing, longer chains, and arbitrary
 TypeError object reflection are outside the profile.
+
+In the reverse direction, a narrow loop-local `try` may hold a pending
+return or throw of a scalar literal or captured cell. A cleanup can
+pause, then finish with one unlabeled break or continue to replace
+that pending completion. Admission pins the cleanup jump to the
+lexically owning loop; replay pins the original abrupt kind/value.
+Arbitrary protected control flow and labeled jumps from cleanup
+remain outside this form.

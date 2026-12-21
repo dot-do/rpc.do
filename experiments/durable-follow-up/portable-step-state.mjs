@@ -206,6 +206,12 @@ function admit(plan) {
         need(depth === 0 && depths.get(arg) === 0)
         continue
       }
+      if (op === 'loopOverride') {
+        need(depth === 0)
+        if (arg > index) joinDepth.set(arg,0)
+        else need(depths.get(arg) === 0)
+        continue
+      }
       if (op === 'loopBreak') {
         need(depth === 0)
         joinDepth.set(arg, 0)
@@ -631,7 +637,13 @@ function advance(plan, state, reply) {
       }
       state.steps++
       return null
-    } else if (op === 'loopProtect') state.loopPending = makeLoopPending(rows[pc])
+    } else if (op === 'loopProtect') state.loopPending = makeLoopPending(rows[pc],state.cells.entry)
+    else if (op === 'loopOverride') {
+      const selected=afterCleanup(state.loopPending.record,completion(rows[pc][2],null))
+      need(selected.kind === rows[pc][2])
+      state.loopPending=null
+      state.frame.pc=arg-1
+    }
     else if (op === 'loopResume') {
       const selected = afterCleanup(state.loopPending.record, completion('normal'))
       need(selected.kind === 'break' || selected.kind === 'continue')
