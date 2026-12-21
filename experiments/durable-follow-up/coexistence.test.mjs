@@ -21189,3 +21189,132 @@ test('private alias identity and exact checked flat namespace merge coexist on o
     await assert.rejects(async()=>rpc.run('alias',a,port,tickets[0]),/no live alias ticket/)
   }finally{globalThis.fetch=saved}
 })
+
+test('nested owned record wire keeps child allocation and own undefined distinct in checked and authored fixtures',async()=>{
+  const {compileStaticGraph:compile}=await load('owned-nested-wire/static-esm-graph.mjs')
+  const reader=await load('owned-nested-wire/linked-module-envelope.mjs')
+  const {emitTypeScriptModuleArtifact:emit,explicitEmitProfile}=await load('owned-nested-wire/portable-ts.mjs')
+  const oldCompiler=await load('owned-alias-wire/static-esm-graph.mjs')
+  const oldReader=await load('owned-alias-wire/linked-module-envelope.mjs')
+  const entry='./entry.mjs',state='./state.mjs',dir='owned-nested-wire/lexical-callable-fixtures/owned-record'
+  const earlier='owned-alias-wire/lexical-callable-fixtures/owned-record'
+  const read=(path,names)=>Object.fromEntries(names.map(name=>[name,readFileSync(resolve(root,path,name),'utf8')]))
+  const port={exportRead:{module:entry,export:'latest',cell:entry+':latest',type:'number'}}
+  const checked=emit(read(dir+'/nestedmerge/typed',['./entry.mts','./state.mts']),{emitProfile:explicitEmitProfile})
+  assert.equal(checked.checkerGraph.compiler,'typescript@5.9.3')
+  assert.equal(checked.checkerGraph.emitProfile,'ts-5.9.3-program-emit/1')
+  assert.deepEqual(checked.moduleArtifact.javascript,read(dir+'/nestedmerge/emitted',[entry,state]))
+  const tree=read(dir+'/tree',[entry]),altered={[entry]:tree[entry].replace('  box.right = undefined;\n','')}
+  const treeNativePath=resolve(root,dir,'native/tree.mjs')
+  const {execFileSync}=await import('node:child_process')
+  const node=(args)=>JSON.parse(execFileSync('node',['--max-old-space-size=32',...args],
+    {timeout:2000,maxBuffer:8192,env:{PATH:process.env.PATH}}))
+  const control=own=>{
+    const box={},trace=[]
+    const tag=value=>value===undefined?{kind:'undefined'}:value
+    trace.push(tag(box.left))
+    if(own)box.right=undefined
+    trace.push(tag(box.right))
+    const replaced=Object.hasOwn(box,'right')?'undefined':'missing'
+    box.left ||= {};box.left.value=7
+    box.right ||= {};box.right.value=7
+    trace.push(box.left.value);box.left.value=11
+    trace.push(box.right.value,box.left.value)
+    return {trace,replaced,latest:box.left.value}
+  }
+  const expected=node(['--input-type=module','-e','const f='+control.toString()+';console.log(JSON.stringify([f(true),f(false)]));'])
+  const mergeControl=()=>{
+    const shelf={}
+    ;(s=>{(inner=>{inner.left=7})(s.Inner||(s.Inner={}))})(shelf)
+    ;(s=>{(inner=>{inner.right=11})(s.Inner||(s.Inner={}))})(shelf)
+    return {observed:[shelf.Inner.left,shelf.Inner.right],latest:shelf.Inner.left}
+  }
+  const mergeNative=node(['--input-type=module','-e','console.log(JSON.stringify(('+mergeControl.toString()+')()));'])
+  const fixtures=[
+    ['tree',tree,'nested',[['left','missing'],['right','undefined']]],
+    ['missing',altered,'nested',[['left','missing'],['right','missing']]],
+    ['nested',checked.moduleArtifact.javascript,'nested',[['Inner','missing']]],
+    ['flat',read(earlier+'/merge/emitted',[entry,state]),true,null],
+    ['alias',read(earlier+'/aliases',[entry]),'aliases',null],
+  ]
+  const routes=new Map(fixtures.map(([name,source,ownedRecords,expectedAlloc])=>{
+    const envelope=reader.lowerLinkedModuleEnvelope(compile(source,entry,{ownedRecords}))
+    const descriptor=reader.describeLinkedModuleCapability(envelope)
+    if(!expectedAlloc){
+      const older=oldReader.lowerLinkedModuleEnvelope(oldCompiler.compileStaticGraph(source,entry,{ownedRecords}))
+      assert.equal(JSON.stringify(envelope),JSON.stringify(older))
+    }else assert.equal(descriptor.capability,'portable-linked-module-owned-record/3')
+    const machine=reader.createLinkedModuleStepper(envelope,port),records=[]
+    for(let step;(step=machine.step());)records.push(step)
+    const result=machine.result(),trace=result.trace.map(([,value])=>value)
+    const witness={format:reader.linkedReplayWitnessFormat,envelope,prefix:copy(records)}
+    assert.deepEqual(reader.replayLinkedModulePrefix(envelope,witness,port).result,result)
+    if(expectedAlloc){
+      const allocs=records.flatMap(record=>record.signals.filter(signal=>signal.value?.kind==='owned-child'))
+      assert.deepEqual(allocs.map(signal=>[signal.key,signal.value.replaced]),expectedAlloc)
+      assert.equal(new Set(allocs.map(signal=>signal.value.id)).size,expectedAlloc.length)
+      const writes=records.flatMap(record=>record.signals.filter(signal=>signal.kind==='owned-record-write'))
+      if(name!=='nested'){
+        const right=allocs.find(signal=>signal.key==='right'),prior=writes.slice(0,writes.indexOf(right))
+        assert.equal(prior.some(signal=>signal.key==='right'&&signal.value.kind==='undefined'),name==='tree')
+        const variant=expected[name==='tree'?0:1]
+        assert.deepEqual({trace,latest:result.output.value,replaced:right.value.replaced},variant)
+      }else assert.deepEqual({observed:trace,latest:result.output.value},mergeNative)
+    }
+    assert(trace.every(value=>typeof value==='number'||typeof value==='string'||value?.kind==='undefined'))
+    assert.equal(result.output.type,'number')
+    return [name,{request:{descriptor,envelope},result,witness}]
+  }))
+  const a=routes.get('tree'),b=routes.get('missing')
+  assert.deepEqual({observed:a.result.trace.map(([,value])=>value),latest:a.result.output.value},node([treeNativePath]))
+  assert.deepEqual(a.result,b.result)
+  assert.notDeepEqual(a.witness.prefix,b.witness.prefix)
+  const raw={[entry]:'const root={}; (o=>{ (c=>{c.v=1;})(o.child||(o.child={})); })(root); observe(root.child); export const latest=7;'}
+  const rawPlan=reader.lowerLinkedModuleEnvelope(compile(raw,entry,{ownedRecords:'nested'}))
+  const rawRequest={envelope:rawPlan,descriptor:reader.describeLinkedModuleCapability(rawPlan)}
+  assert.throws(()=>reader.runLinkedModuleDispatch(rawRequest,port),/Owned record cannot be observed as scalar/)
+  routes.set('raw',{request:rawRequest})
+  const ran=[],inspected=[]
+  function bound(name,request){
+    const lane=routes.get(name)
+    assert(lane,'unknown record owner')
+    assert.deepEqual(request,lane.request,'wrong registered nested artifact')
+    return lane
+  }
+  class Endpoint extends RpcTarget{
+    run(name,request,options,...extra){
+      bound(name,request)
+      assert.equal(extra.length,0,'no caller heap or replay evidence')
+      assert.deepEqual(options,port,'no raw record port')
+      const result=reader.runLinkedModuleDispatch(request,options)
+      if(result.output)ran.push(name)
+      return result
+    }
+    inspect(name,request,witness){
+      const lane=bound(name,request)
+      const result=reader.replayLinkedModulePrefix(request.envelope,witness,port).result
+      inspected.push(name)
+      assert.deepEqual(result,lane.result)
+      return result.output.value
+    }
+  }
+  const saved=globalThis.fetch,endpoint=new Endpoint();let requests=0
+  globalThis.fetch=(url,init)=>{requests++;return newHttpBatchRpcResponse(new Request(url,init),endpoint)}
+  try{
+    const rpc=RPC(http('https://fixture.invalid/owned-nested-mixed'))
+    const invalid=copy(a.witness)
+    invalid.prefix.flatMap(step=>step.signals).find(signal=>signal.value?.kind==='owned-child').value.id+=100
+    const jobs=fixtures.map(([name])=>rpc.run(name,routes.get(name).request,port))
+    const denied=[
+      assert.rejects(async()=>rpc.inspect('missing',b.request,a.witness),/envelope mismatch/),
+      assert.rejects(async()=>rpc.inspect('tree',a.request,invalid),/prefix mismatch/),
+      assert.rejects(async()=>rpc.run('tree',b.request,port),/wrong registered nested artifact/),
+      assert.rejects(async()=>rpc.run('tree',a.request,port,a.witness),/no caller heap or replay evidence/),
+      assert.rejects(async()=>rpc.run('raw',rawRequest,port),/Owned record cannot be observed as scalar/)]
+    const [results]=await Promise.all([Promise.all(jobs),Promise.all(denied)])
+    assert.equal(requests,1)
+    assert.deepEqual(copy(results),fixtures.map(([name])=>routes.get(name).result))
+    assert.deepEqual(ran,fixtures.map(([name])=>name))
+    assert.deepEqual(inspected,[])
+  }finally{globalThis.fetch=saved}
+})
