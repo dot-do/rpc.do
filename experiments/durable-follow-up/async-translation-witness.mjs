@@ -19,7 +19,7 @@ function selector({ module, factory, closure, result }) {
   return { module, factory, closure, result }
 }
 
-export function projectAsyncTranslationSource(source, chosen) {
+function projectSource(source, chosen, withScope) {
   const { module, factory, closure, result } = selector(chosen)
   check(typeof source === 'string' && source.length <= 8192, 'Invalid async translation source')
   const file = ts.createSourceFile(module, source, ts.ScriptTarget.ESNext, true, ts.ScriptKind.JS)
@@ -98,8 +98,13 @@ export function projectAsyncTranslationSource(source, chosen) {
     throw Error('Outside async translation source expression grammar')
   }
   return { capture, argument, reply, seed, initial, actual, await: span('OwnedAwait', awaited),
-    resume: span('ReturnCaptureUpdate', ret), caller: span('AwaitClosureWrite', assign), expression: read(valueExpr) }
+    resume: span('ReturnCaptureUpdate', ret), caller: span('AwaitClosureWrite', assign), expression: read(valueExpr),
+    ...(withScope ? { bindingSpans: { capture: range(outer.parameters[0].name), argument: range(inner.parameters[0].name),
+      reply: range(binding.name) } } : {}) }
 }
+
+export const projectAsyncTranslationSource = (source, chosen) => projectSource(source, chosen, false)
+export const projectAsyncTranslationSourceWithScope = (source, chosen) => projectSource(source, chosen, true)
 
 export function projectAsyncTranslationTarget(envelope, chosen) {
   const { module, factory, closure, result } = selector(chosen)
