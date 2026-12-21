@@ -17884,3 +17884,136 @@ test('switch shadowing uses outer discriminant and inner uninitialized case bind
     assert.deepEqual(published,['entry','tested','tested-switch','ordinary-switch','switch-scope'])
   }finally{globalThis.fetch=saved}
 })
+
+test('owned exact Scalar/3 preserves Number tags, truthiness and equality over Cap’n Web',async()=>{
+  const {emitTypeScriptModuleArtifact:emit}=await load('exact-scalar-wire/portable-ts.mjs')
+  const {lowerPause}=await load('exact-scalar-wire/portable-pause.mjs')
+  const {startSteppedPauseFunction:start,resumeSteppedPauseFunction:resume,exactValueReplyFormat:fmt3,valueReplyFormat:fmt2}
+    =await load('exact-scalar-wire/portable-step-state.mjs')
+  const {lowerPause:oldLower}=await load('logical-scalar-wire/portable-pause.mjs')
+  const {startSteppedPauseFunction:oldStart,resumeSteppedPauseFunction:oldResume}=await load('logical-scalar-wire/portable-step-state.mjs')
+  const options={functionPort:true,settledAwait:true}
+  const typed=body=>{
+    const {entry,javascript}=emit({
+      './state.ts':'export {};','./types.ts':'export type Value = number | string | boolean | null;',
+      './entry.ts':`import type { Value } from "./types.js";
+        declare function observe(value: Value): void;
+        declare function pause(label: "tail"): Promise<number>;
+        declare function pauseExactValue(label: "left" | "right"): Promise<Value>;
+        declare function pauseValue(label: "left"): Promise<Value>;
+        export async function run(cell: Value): Promise<Value> { ${body} }`,
+    }).moduleArtifact
+    assert.deepEqual(Object.keys(javascript),['./entry.js'])
+    assert.doesNotMatch(javascript[entry],/import|declare|: Value|Promise</)
+    return javascript[entry]
+  }
+  const programs=new Map(['||','&&','??','==='].map(op=>[op,lowerPause(typed(op==='==='?
+    'return (await pauseExactValue("left")) === (await pauseExactValue("right"));':
+    `try { cell=(await pauseExactValue("left")) ${op} (await pauseExactValue("right"));
+      observe(cell); await pause("tail"); return cell; } finally { observe(cell); }`),options)]))
+  const priorJs=typed('return await pauseValue("left");')
+  const prior=oldLower(priorJs,options)
+  assert.equal(JSON.stringify(prior),JSON.stringify(lowerPause(priorJs,options)))
+  const tag=value=>({kind:'number-special',value})
+  const scalars={nz:tag('negative-zero'),nan:tag('nan'),inf:tag('positive-infinity'),ni:tag('negative-infinity'),zero:0,nil:null}
+  const rows=[
+    ['or-nan','||','nan','nz'],['and-nan','&&','nan','inf'],['and-inf','&&','inf','ni'],['or-inf','||','inf','nan'],
+    ['and-nz','&&','nz','inf'],['nullish-nz','??','nz','inf'],['nullish-null','??','nil','nan'],
+    ['equal-nan','===','nan','nan'],['equal-zero','===','nz','zero'],['equal-inf','===','inf','inf'],
+    ['unequal-inf','===','ni','inf'],['legacy','legacy','zero','nil'],
+  ]
+  const lanes=new Map(rows.map(([owner,op,left,right])=>[owner,{
+    plan:op==='legacy'?prior:programs.get(op),format:op==='legacy'?fmt2:fmt3,left:scalars[left],right:scalars[right],
+  }]))
+  function makeReply(edge,value){
+    return edge.label==='tail'?{kind:'resolve',step:edge.step,value:0}:
+      {format:edge.replyFormat,kind:'resolve',step:edge.step,type:value?.kind??(value===null?'null':typeof value),value}
+  }
+  const specialProbe=start(programs.get('||'),0)
+  assert.equal(specialProbe.replyFormat,fmt3)
+  for(const value of [NaN,-0,Infinity,-Infinity])assert.throws(()=>resume(programs.get('||'),specialProbe.checkpoint,
+    {...makeReply(specialProbe,value),type:'number'}),/Outside/)
+  assert.throws(()=>resume(programs.get('||'),specialProbe.checkpoint,makeReply(specialProbe,tag('NaN'))),/Outside/)
+  const priorProbe=start(prior,0)
+  assert.throws(()=>resume(prior,priorProbe.checkpoint,makeReply(priorProbe,tag('nan'))),/Outside/)
+  const live=new Map(),published=[]
+  class Endpoint extends RpcTarget{
+    open(owner,profile,submitted,...extra){
+      assert.equal(extra.length,0,'no caller tag or number')
+      const lane=lanes.get(owner)
+      assert(lane&&lane.format===profile&&!live.has(owner),'wrong exact reader or owner')
+      assert.deepEqual(submitted,lane.plan,'wrong registered exact scalar program')
+      const edge=start(lane.plan,0),receipt={owner,step:edge.step,site:edge.label}
+      live.set(owner,{edge,receipt})
+      return {receipt,format:edge.replyFormat}
+    }
+    advance(owner,receipt,...extra){
+      assert.equal(extra.length,0,'no caller reply or checkpoint')
+      const state=live.get(owner),lane=lanes.get(owner)
+      assert(state?.receipt,'no owned exact continuation')
+      assert.deepEqual(receipt,state.receipt,'wrong exact scalar permit')
+      const {edge}=state,reply=makeReply(edge,edge.label==='left'?lane.left:lane.right)
+      const out=resume(lane.plan,edge.checkpoint,reply)
+      if(out.kind==='pause'){
+        assert.deepEqual(out.checkpoint.replies.at(-1),reply)
+        state.edge=out;state.receipt={owner,step:out.step,site:out.label}
+        return {receipt:state.receipt,tape:out.checkpoint.tape,reply}
+      }
+      if(owner==='legacy'){
+        const old=oldStart(prior,0)
+        assert.deepEqual(out,oldResume(prior,old.checkpoint,makeReply(old,lane.left)))
+      }
+      state.receipt=null;published.push(owner)
+      return {result:out,reply}
+    }
+  }
+  const native=async rows=>Promise.all(rows.map(async ([owner,op,left,right])=>{
+    const raw={nz:-0,nan:NaN,inf:Infinity,ni:-Infinity,zero:0,nil:null}
+    const encode=value=>Object.is(value,-0)?{kind:'number-special',value:'negative-zero'}:
+      Number.isNaN(value)?{kind:'number-special',value:'nan'}:
+      value===Infinity?{kind:'number-special',value:'positive-infinity'}:
+      value===-Infinity?{kind:'number-special',value:'negative-infinity'}:value
+    const labels=[],observations=[]
+    const pause=async label=>{labels.push(label);return raw[label==='left'?left:right]}
+    let value
+    if(op==='legacy')value=await pause('left')
+    else if(op==='===')value=(await pause('left'))===(await pause('right'))
+    else{
+      value=op==='&&'?(await pause('left'))&&(await pause('right')):
+        op==='||'?(await pause('left'))||(await pause('right')):(await pause('left'))??(await pause('right'))
+      observations.push(encode(value));await pause('tail');observations.push(encode(value))
+    }
+    return {owner,labels,result:{result:{kind:'return',value:encode(value)},observations}}
+  }))
+  const {execFileSync}=await import('node:child_process')
+  const expected=JSON.parse(execFileSync('node',['--max-old-space-size=32','--input-type=module','-e',
+    'console.log(JSON.stringify(await ('+native.toString()+')('+JSON.stringify(rows)+')))'],
+    {timeout:2000,maxBuffer:8192,env:{PATH:process.env.PATH}}))
+  const saved=globalThis.fetch,endpoint=new Endpoint();let requests=0
+  globalThis.fetch=(url,init)=>{requests++;return newHttpBatchRpcResponse(new Request(url,init),endpoint)}
+  try{
+    const rpc=RPC(http('https://fixture.invalid/exact-special-number-scalar'))
+    await assert.rejects(async()=>rpc.open('and-nan',fmt2,programs.get('&&')),/wrong exact reader/)
+    await assert.rejects(async()=>rpc.open('and-nan',fmt3,programs.get('||')),/wrong registered exact scalar program/)
+    await assert.rejects(async()=>rpc.open('and-nan',fmt3,programs.get('&&'),tag('nan')),/no caller tag or number/)
+    const before=requests,owners=[...lanes.keys()]
+    let states=copy(await Promise.all(owners.map(owner=>rpc.open(owner,lanes.get(owner).format,lanes.get(owner).plan))))
+    assert.equal(requests-before,1)
+    assert.deepEqual(states.map(state=>state.format),rows.map(([owner])=>owner==='legacy'?fmt2:fmt3))
+    await assert.rejects(async()=>rpc.advance('and-nan',states[0].receipt),/wrong exact scalar permit/)
+    await assert.rejects(async()=>rpc.advance('and-nan',states[1].receipt,tag('nan')),/no caller reply or checkpoint/)
+    assert.deepEqual(published,[])
+    const visited=owners.map(()=>[])
+    for(let step=0;step<3;step++){
+      states=copy(await Promise.all(states.map((state,i)=>{
+        if(!state.receipt)return state
+        visited[i].push(state.receipt.site)
+        if(state.receipt.site==='tail')assert.deepEqual(state.tape,[expected[i].result.result.value])
+        return rpc.advance(state.receipt.owner,state.receipt)
+      })))
+    }
+    assert.deepEqual(states.map((state,i)=>({owner:owners[i],labels:visited[i],result:state.result})),expected)
+    assert.deepEqual(states.slice(7,11).map(state=>state.result.result.value),[false,true,true,false])
+    assert.deepEqual([...published].sort(),[...owners].sort())
+  }finally{globalThis.fetch=saved}
+})

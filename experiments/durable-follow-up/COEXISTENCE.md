@@ -2211,3 +2211,14 @@ see the uninitialized inner cell. Both modeled ReferenceErrors match
 native prefixes, suppress dead tests/body effects and publish no
 result. The earlier literal, tested and unshadowed case-scope artifacts
 stay byte-identical; the forged lexical retarget is refused.
+
+### Owned special Number replies
+
+Pins `14c622e6198e7dfbe8ce78ad57e4ab98a22c9618` and `1df50be`.
+Checked emit drives actual Scalar/3 receiver-owned replies. Tagged NaN
+and negative zero are falsey but not nullish; infinities are truthy.
+Native comparison distinguishes NaN from itself and equates negative
+with positive zero without collapsing their transported tags. Selected
+values retain ground tags through the tail checkpoint and publication.
+Scalar/2 alongside it rejects special tags and still accepts ground
+integer zero. No arbitrary arithmetic or caller authority is implied.
