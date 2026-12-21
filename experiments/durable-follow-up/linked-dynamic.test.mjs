@@ -172,3 +172,58 @@ test('two owned dynamic imports join one pending evaluation and settle independe
     for (const { options, expected } of comparisons) assert.deepEqual(await rpc.run(plan, options), expected)
   } finally { globalThis.fetch = saved }
 })
+
+test('separate static importers own continuations into one deferred module evaluation', async () => {
+  const comparisons = []
+  const dir = new URL('./dynamic-esm-fixtures/two-importers/', import.meta.url)
+  const source = Object.fromEntries(['entry.mjs', 'target.mjs', 'left.mjs', 'right.mjs'].map((filename) => [
+    './' + filename, readFileSync(new URL(filename, dir), 'utf8'),
+  ]))
+  const compile = (input) => lowerLinkedModuleEnvelope(compileStaticGraph(input, './entry.mjs', { dynamic: 'branches' }))
+  const plan = compile(source)
+  assert.equal(requiredLinkedEnvelopeCapability(plan), 'portable-linked-module-two-importers/1')
+  for (const fulfilled of [true, false]) {
+    const options = { fixtureReply: { module: './target.mjs', fulfilled } }
+    const machine = createLinkedModuleStepper(plan, options), prefix = []
+    for (let next; (next = machine.step()); prefix.push(next)) {
+      assert.deepEqual(replayLinkedModulePrefix(plan, { format: linkedReplayWitnessFormat, envelope: plan, prefix }, options).next, next)
+    }
+    assert.deepEqual(prefix.map(({ job }) => job.kind), [
+      'start', 'import-start', 'fixture-delivery', 'pause', 'import-complete', 'import-complete', 'import-catch', 'import-catch',
+    ])
+    const bindings = prefix[0].after.importerContinuations
+    assert.deepEqual(bindings.map(({ url, alias, state }) => [url, alias, state]), [
+      ['./left.mjs', 'same', 'pending'], ['./right.mjs', 'same', 'pending'],
+    ])
+    assert.equal(prefix[0].after.modules.find(({ url }) => url === './target.mjs').status, 'unstarted')
+    assert.equal(prefix[6].after.modules.find(({ url }) => url === './entry.mjs').status, 'waiting')
+    assert.equal(prefix[6].after.cells.find(({ id }) => id === './right.mjs:val').contents.kind, 'uninitialized')
+    assert.deepEqual(prefix[6].after.cells.find(({ id }) => id === './left.mjs:val').contents, { kind: 'number', value: 4 })
+    assert.deepEqual(prefix[6].after.importerContinuations.map(({ state }) => state), ['settled', 'queued'])
+    const pending = prefix.slice(0, 2).flatMap(({ signals }) => signals
+      .filter(({ kind }) => kind === 'observe').map(({ value }) => value.value))
+    const native = JSON.parse(execFileSync('node', ['--max-old-space-size=32',
+      fileURLToPath(new URL('./dynamic-esm-fixtures/native-joined.mjs', import.meta.url)), fulfilled ? 'resolve' : 'reject', 'branches'],
+    { timeout: 2000, maxBuffer: 8192, env: { PATH: process.env.PATH } }))
+    assert.deepEqual({ pending, trace: machine.result().trace.map(([, n]) => n) }, native)
+    assert.deepEqual(runLinkedModuleEnvelope(plan, options), machine.result())
+    comparisons.push({ options, expected: machine.result() })
+  }
+  assert.throws(() => compile({ ...source, './right.mjs': "import { val as a } from './left.mjs';" + source['./right.mjs'] }),
+    /independent reachable importers/)
+  assert.throws(() => createLinkedModuleStepper({ ...plan, format: 'portable-linked-module-joined-import/1' }), /Invalid deferred bundle import/)
+  class Endpoint extends RpcTarget {
+    capabilities() { return ['portable-linked-module-two-importers/1'] }
+    run(data, options) { return runLinkedModuleEnvelope(data, options) }
+  }
+  const saved = globalThis.fetch, endpoint = new Endpoint()
+  globalThis.fetch = (url, init) => {
+    assert.equal(String(url), 'https://fixture.invalid/two-importers')
+    return newHttpBatchRpcResponse(new Request(url, init), endpoint)
+  }
+  try {
+    const rpc = RPC(http('https://fixture.invalid/two-importers'))
+    assert.deepEqual(await rpc.capabilities(), ['portable-linked-module-two-importers/1'])
+    for (const { options, expected } of comparisons) assert.deepEqual(await rpc.run(plan, options), expected)
+  } finally { globalThis.fetch = saved }
+})
