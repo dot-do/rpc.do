@@ -1814,3 +1814,53 @@ test('typed own-key order sorts only array indices and projects symbol identity 
     assert.throws(() => lowerOwnKeys(emit(typed('same').replace('o, "01"', 'o, "10"'))), /Outside/)
   }, 'portable-accessor.mjs')
 })
+
+test('typed inherited setter keeps its receiver while inherited data may shadow or block', async () => {
+  await withGenerator('0d3bd60839216c59bc7b8f453a192d608204b6e3', ({ lowerInheritedSet, runInheritedSet }) => {
+    const typed = value => `
+      import type { Model } from "./types.js";
+      export function run(): unknown[] {
+        const proto: Model = { data: 2, set via(n: number) { this.own = n + this.data; } };
+        Object.defineProperty(proto, "locked", { value: 4, writable: false });
+        const o = Object.create(proto) as Model;
+        o.data = ${value};
+        o.via = 5;
+        let blocked: boolean = false;
+        try { o.locked = 9; } catch (error) { blocked = error instanceof TypeError; }
+        return [o.own, o.data, o.locked, proto.data, proto.locked, Object.hasOwn(proto, "own"), Object.keys(o), blocked];
+      }`
+    const emit = source => {
+      const { entry, javascript } = clone(emitTypeScriptModuleArtifact({
+        './state.ts': 'export {};',
+        './types.ts': 'export interface Model { data: number; via: number; own?: number; locked?: number }',
+        './entry.ts': source,
+      }).moduleArtifact)
+      assert.deepEqual(Object.keys(javascript), ['./entry.js'])
+      assert.match(javascript[entry], /Object\.create\(proto\);/)
+      assert.doesNotMatch(javascript[entry], /import|Model| as |: number/)
+      return javascript[entry]
+    }
+    const native = value => {
+      const proto = { data: 2, set via(n) { this.own = n + this.data } }
+      Object.defineProperty(proto, 'locked', { value: 4, writable: false })
+      const o = Object.create(proto)
+      o.data = value
+      o.via = 5
+      let blocked = false
+      try { o.locked = 9 } catch (error) { blocked = error instanceof TypeError }
+      return [o.own, o.data, o.locked, proto.data, proto.locked, Object.hasOwn(proto, 'own'), Object.keys(o), blocked]
+    }
+    for (const value of [0, 8]) {
+      const js = emit(typed(value))
+      assert.match(js, /set via\(n\) \{ this\.own = n \+ this\.data; \}/)
+      const plan = clone(lowerInheritedSet(js))
+      assert.deepEqual(runInheritedSet(plan), native(value))
+      assert.deepEqual(runInheritedSet(plan), [5 + value, value, 4, 2, 4, false, ['data', 'own'], true])
+      assert.throws(() => runInheritedSet({ ...plan, parent: 0 }), /Outside/)
+    }
+    assert.throws(() => emit(typed(8).replace('o.via = 5', 'o.via = "bad"')),
+      error => error.phase === 'typecheck' && error.codes.includes(2322))
+    const outside = emit(typed(8).replace('this.own = n + this.data', 'proto.own = n + this.data'))
+    assert.throws(() => lowerInheritedSet(outside), /Outside/)
+  }, 'portable-accessor.mjs')
+})
