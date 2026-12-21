@@ -406,3 +406,9 @@ skips the dormant throw handler; rejection recovery releases the dependent
 only at Module settlement. A selected Function throw survives the separate
 cleanup pause. Malformed dormant recipes and external replies to internal
 reactions are rejected without publishing a result.
+
+The two-stage intrinsic cohort sends exact Module and Function plans in one
+batch. Native controls confirm Module rejection/recovery, while the Function
+recovers before its separate cleanup pause. Resending an authentic first
+reaction as the second is rejected in either inspection path and publishes
+nothing; inspection does not confer ownership of reactions.
