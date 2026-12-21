@@ -396,3 +396,95 @@ test('typed async-generator rejection or queued return settles in request order 
     }
   }, 'portable-async-generator.mjs')
 })
+
+test('unchanged typed async catch yields to the request that owns the abrupt completion', async () => {
+  await withGenerator('41000d5edf0738e475dbe52f83bbec317d430d34', async ({
+    eventFormat, lowerAsyncGenerator, startAsyncGenerator, stepAsyncGenerator,
+  }) => {
+    const typed = `
+      import type { Count, Yield } from "./types.js";
+      declare function observe(value: Count): void;
+      declare function pause(label: "load"): Promise<Count>;
+      export async function* run(cell: Count): AsyncGenerator<Yield, Count, Count> {
+        try { cell = await pause("load"); yield cell; cell = yield cell + 1; return cell; }
+        catch (error: unknown) { cell = yield error as Yield; return cell + 1; }
+        finally { observe(cell); }
+      }`
+    const emit = source => {
+      const { entry, javascript } = clone(emitTypeScriptModuleArtifact({
+        './state.ts': 'export {};', './types.ts': 'export type Count = number; export type Yield = Count | string;',
+        './entry.ts': source,
+      }).moduleArtifact)
+      assert.deepEqual(Object.keys(javascript), ['./entry.js'])
+      assert.match(javascript[entry], /catch \(error\) \{\s*cell = yield error;/)
+      assert.doesNotMatch(javascript[entry], /import|declare|Count|Yield|unknown| as /)
+      return javascript[entry]
+    }
+    assert.throws(() => emit(typed.replace('yield error as Yield', 'yield error')),
+      error => error.phase === 'typecheck' && error.codes.includes(2322))
+    const plan = clone(lowerAsyncGenerator(emit(typed)))
+    for (const fixtureReject of [true, false]) {
+      let resolve, reject
+      const gate = new Promise((yes, no) => { resolve = yes; reject = no })
+      const nativeTape = []
+      async function* reference(cell) {
+        try { cell = await gate; yield cell; cell = yield cell + 1; return cell }
+        catch (error) { cell = yield error; return cell + 1 }
+        finally { nativeTape.push(cell) }
+      }
+      const native = reference(4), settled = []
+      const first = native.next(0).then(result => settled.push({ id: 0, ...result }))
+      const second = (fixtureReject ? native.next(8) : native.throw('injected'))
+        .then(result => settled.push({ id: 1, ...result }))
+      await Promise.resolve()
+      assert.deepEqual([settled, nativeTape], [[], []])
+      let state = startAsyncGenerator(plan, 4)
+      const event = (kind, fields) => ({ format: eventFormat, kind, ...fields })
+      const step = (kind, fields) => {
+        const next = stepAsyncGenerator(plan, clone(state), event(kind, fields))
+        state = next.state
+        return next
+      }
+      let sawCatch = false
+      const drain = () => {
+        for (let i = 0; state.jobs.length && i < 16; i++) {
+          step('tick')
+          if (Object.hasOwn(state.frame, 'error')) {
+            sawCatch = true
+            const bad = clone(state)
+            bad.frame.error = 'swapped'
+            assert.throws(() => stepAsyncGenerator(plan, bad, event('tick')), /Outside/)
+          }
+        }
+        assert.equal(state.jobs.length, 0)
+      }
+      step('next', { id: 0, value: 0 })
+      assert.deepEqual(step('tick').request, { step: 0, label: 'load' })
+      step(fixtureReject ? 'next' : 'throw', { id: 1, value: fixtureReject ? 8 : 'injected' })
+      assert.deepEqual([state.results, state.observations], [[], []])
+      if (fixtureReject) {
+        step('fixture-reject', { step: 0, value: 'fixture' })
+        reject('fixture')
+      } else {
+        step('fixture-resolve', { step: 0, value: 5 })
+        resolve(5)
+      }
+      drain()
+      await Promise.all([first, second])
+      assert.deepEqual(settled, fixtureReject ? [
+        { id: 0, done: false, value: 'fixture' }, { id: 1, done: true, value: 9 },
+      ] : [{ id: 0, done: false, value: 5 }, { id: 1, done: false, value: 'injected' }])
+      assert.deepEqual(state.results, settled)
+      if (!fixtureReject) {
+        assert.deepEqual(state.observations, [])
+        step('next', { id: 2, value: 8 })
+        drain()
+        assert.deepEqual(await native.next(8), { done: true, value: 9 })
+        assert.deepEqual(state.results[2], { id: 2, done: true, value: 9 })
+      }
+      assert.ok(sawCatch)
+      assert.deepEqual(state.observations, nativeTape)
+      assert.deepEqual(nativeTape, [8])
+    }
+  }, 'portable-async-generator.mjs')
+})
