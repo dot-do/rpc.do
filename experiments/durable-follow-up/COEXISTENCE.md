@@ -2055,3 +2055,13 @@ extend to 5, leave index 1 absent, and retain descriptor-vs-assignment
 flags. The preceding partial-truncation reader stays byte-identical in
 the same batch. Only ground projections travel, with caller flags and
 foreign artifacts refused before execution.
+
+### Raw actuals versus defaulted formal bindings
+
+Pin `1fee9476cf0526d20f2ed3c841506644c4ab4bbe`. Both an omitted
+second argument and an explicit undefined initialize the same formal
+default, but the raw arguments preserve different counts/own slots.
+Supplied zero skips the default. The native trace identifies all three,
+and local receiver-only frame snapshots and replay agree. Prior strict
+arguments and rest forwarding preserve exact bytes and behavior in the
+same batch. No caller arguments, closures, or witness confer authority.
