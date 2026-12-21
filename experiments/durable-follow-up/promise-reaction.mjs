@@ -83,10 +83,25 @@ function computedInputRejected([ok,value,stages]){
   return !ok
 }
 
+export function validComputedAggregateProgram(mode, inputs, selector){
+  if(!validComputedAll(inputs))return false
+  if(mode==='race')return selector===null
+  if(mode!=='allSettled'||!Array.isArray(selector)||![0,1].includes(selector[0]))return false
+  if(selector.length===3)return selector[1]==='status'&&selector[2]==='fulfilled'
+  return selector.length===2&&selector[1]===(computedInputRejected(inputs[selector[0]])?'reason':'value')
+}
+
+// Each supported chain has exactly one FIFO job per stage, then one
+// aggregate input job. Shorter wins; ties retain input request order.
+// This static property characterizes outcome metadata, not runtime scheduling.
+function computedRaceMayReject(inputs){
+  return computedInputRejected(inputs[inputs[0][2].length<=inputs[1][2].length?0:1])
+}
+
 // Derive a transport-neutral readiness shape from bounded static
 // dependencies and admitted Promise chain instructions. This does not run
 // the modules, predict job ordering, or accept a sender's ready set.
-export function describeIntrinsicDependencyGraph(entry, modules, { closedPair = false, ownedThenable = false, ownedThenProperty = false, ownedNestedThenable=false, computedAll=false } = {}) {
+export function describeIntrinsicDependencyGraph(entry, modules, { closedPair = false, ownedThenable = false, ownedThenProperty = false, ownedNestedThenable=false, computedAll=false, computedAggregate=false } = {}) {
   if (!Array.isArray(modules) || modules.length < 3 || modules.length > 5) return null
   const byId = new Map(modules.map(m => [m?.url, m]))
   if (byId.size !== modules.length || !byId.has(entry)) return null
@@ -96,7 +111,7 @@ export function describeIntrinsicDependencyGraph(entry, modules, { closedPair = 
     if (typeof m?.url !== 'string' || !Array.isArray(m.requests) || m.requests.length > 3 ||
         new Set(m.requests).size !== m.requests.length || m.requests.some(dep => !byId.has(dep)) ||
         !Array.isArray(m.steps) || m.steps.length > 16 ||
-        Array.from(m.steps).some(op => !Array.isArray(op) || !['observe', 'init', 'write', 'promise-chain-await'].includes(op[0]) && !(ownedThenable && op[0]==='promise-owned-thenable-await') && !(computedAll&&op[0]==='promise-computed-all-bind'))) return null
+        Array.from(m.steps).some(op => !Array.isArray(op) || !['observe', 'init', 'write', 'promise-chain-await'].includes(op[0]) && !(ownedThenable && op[0]==='promise-owned-thenable-await') && !(computedAll&&op[0]==='promise-computed-all-bind') && !(computedAggregate&&op[0]==='promise-computed-aggregate-bind'))) return null
     edges += m.requests.length
   }
   if (edges > 8 || modules.some(m => m.requests.includes(m.url))) return null
@@ -134,7 +149,7 @@ export function describeIntrinsicDependencyGraph(entry, modules, { closedPair = 
       if (pending === null) return null
       dependsOnAsync ||= pending || Boolean(component?.includes(dep) && !internal)
     }
-    const chains = steps.filter(op => op[0] === 'promise-chain-await'||op[0]==='promise-owned-thenable-await'||op[0]==='promise-computed-all-bind')
+    const chains = steps.filter(op => op[0] === 'promise-chain-await'||op[0]==='promise-owned-thenable-await'||op[0]==='promise-computed-all-bind'||op[0]==='promise-computed-aggregate-bind')
     if (chains.length > 1) return null
     if (chains.length) {
       const [op] = chains, [, fulfilled, seed, stages] = op
@@ -142,6 +157,10 @@ export function describeIntrinsicDependencyGraph(entry, modules, { closedPair = 
         if(op.length!==3||!validOwnedThenable(seed,ownedThenProperty,ownedNestedThenable))return null
         thenableCount++
         if(ownedThenableRejection(seed))rejections++
+      }else if(op[0]==='promise-computed-aggregate-bind'){
+        if(op.length!==5||!validComputedAggregateProgram(op[4],seed,stages))return null
+        computedCount++
+        if(op[4]==='race'&&computedRaceMayReject(seed))rejections++
       }else if(op[0]==='promise-computed-all-bind'){
         if(op.length!==4||!validComputedAll(seed)||![0,1].includes(stages))return null
         computedCount++
@@ -162,7 +181,7 @@ export function describeIntrinsicDependencyGraph(entry, modules, { closedPair = 
     return asynchronous
   }
   if (visit(entry) !== true || waits.size !== byId.size || owners.length !== 2 ||
-      owners.includes(entry) || initiallyReady.length === 0 || ownedThenable && thenableCount!==1 || computedAll&&computedCount!==1) return null
+      owners.includes(entry) || initiallyReady.length === 0 || ownedThenable && thenableCount!==1 || (computedAll||computedAggregate)&&computedCount!==1) return null
   const inside = closedPair ? owners.filter(url => component.includes(url)) : []
   if (closedPair && (inside.length !== 1 || !initiallyReady.includes(inside[0]))) return null
   return { owners, initiallyReady, terminalRejections: rejections,

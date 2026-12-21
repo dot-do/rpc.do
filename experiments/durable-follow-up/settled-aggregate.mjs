@@ -123,3 +123,20 @@ export function bindingProjectionMode(inputs, selector, statusOnly = false) {
   if (statusOnly) return selector[1] === 'status' ? 'allSettled' : null
   return selector[1] === (inputs[selector[0]][0] ? 'value' : 'reason') ? 'allSettled' : null
 }
+
+// Project only one approved Number/Boolean from a computed aggregate
+// completion. This consumes the reducer's private data payload, not a
+// caller-supplied language object.
+export function projectComputedAggregateScalar(mode,payload,selector){
+  if(mode==='race'&&selector===null&&Number.isInteger(payload))return payload
+  if(Array.isArray(payload)&&payload.length===2){
+    if(mode==='all'&&[0,1].includes(selector)&&payload.every(Number.isInteger))return payload[selector]
+    if(mode==='allSettled'&&Array.isArray(selector)&&[0,1].includes(selector[0])){
+      const [slot,field,compare]=selector,record=payload[slot]
+      if(compare==='fulfilled'&&field==='status'&&['fulfilled','rejected'].includes(record?.status))return record.status===compare
+      if(compare===undefined&&(field==='value'&&record?.status==='fulfilled'||field==='reason'&&record?.status==='rejected')&&
+          Number.isInteger(record[field]))return record[field]
+    }
+  }
+  throw Error('Invalid computed aggregate projection')
+}

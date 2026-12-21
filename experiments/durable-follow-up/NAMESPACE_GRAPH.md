@@ -1519,3 +1519,21 @@ payload remains ordered by original index. A first rejection persists,
 but the already active losing chain still runs and records its reaction.
 Only the selected integer projection is bound on successful await resume;
 there is no outward array object, arbitrary iterable, or host Promise access.
+
+#### Computed aggregation without per-method schedulers
+
+The existing settled-input reducer accepts a known list and advances its
+input-order prefix (legacy all/race/allSettled/any). The indexed pending
+reducer accepts reaction arrivals separately from input order (already
+shared by the four pending modes). Computed all, allSettled and race now
+feed that indexed reducer from the same internal scalar-chain jobs, not
+the external delivery entry point. Old computed all retains its artifact
+and inspection names. AllSettled and race use one new profile,
+`asyncDag: 'computed-aggregate-dag'`; mode and bounded projection are
+verified from the lowered operation. AllSettled waits for both outcomes,
+keeps input order, and publishes a numeric own `.value` or `.reason`
+or the Boolean result of `.status === 'fulfilled'`. Race latches either
+outcome of the first reaction; losing active work still drains without
+overwriting it. The export reader receives only the approved scalar, not
+the result array or its records. Computed any, arbitrary iterable/host
+Promise inputs and record escapes remain out of profile.

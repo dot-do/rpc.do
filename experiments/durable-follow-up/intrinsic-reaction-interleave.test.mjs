@@ -474,3 +474,47 @@ test('Promise.all consumes actual intrinsic computations in reaction order but p
     }
   }finally{globalThis.fetch=saved}
 })
+
+test('computed allSettled and race share indexed reaction queue, but only race publishes on first arrival',async()=>{
+  const base=new URL('./lexical-callable-fixtures/computed-aggregate/',import.meta.url), entry='./entry.mjs'
+  const compile=source=>lowerLinkedModuleEnvelope(compileStaticGraph(source,entry,{asyncDag:'computed-aggregate-dag'}))
+  class Endpoint extends RpcTarget {run(request,options){return runLinkedModuleDispatch(request,options)}}
+  const saved=globalThis.fetch
+  globalThis.fetch=(url,init)=>{
+    assert.equal(String(url),'https://fixture.invalid/computed-aggregate')
+    return newHttpBatchRpcResponse(new Request(url,init),new Endpoint())
+  }
+  try{
+    for(const [fixture,value] of [['settled',false],['reason',43],['racefirst',21],['racefail',42]]){
+      const mode=fixture.startsWith('race')?'race':'allSettled'
+      const port={exportRead:{module:entry,export:'latest',type:typeof value,cell:entry+':latest'}}
+      const source=Object.fromEntries(['entry','owner','sibling'].map(id=>['./'+id+'.mjs',readFileSync(new URL(fixture+'/'+id+'.mjs',base),'utf8')]))
+      const envelope=compile(source),descriptor=describeLinkedModuleCapability(envelope)
+      assert.equal(descriptor.capability,'portable-linked-module-computed-aggregate-dag/1')
+      const machine=createLinkedModuleStepper(envelope,port),steps=[]
+      for(let step;(step=machine.step());)steps.push(step)
+      const result=machine.result(), arrivals=steps.filter(r=>r.job.kind==='computed-aggregate-input')
+      assert.deepEqual(arrivals.map(r=>r.job.inputIndex),[1,0])
+      const first=arrivals[0].after.records.find(r=>r.id==='./owner.mjs').computedAggregate
+      assert.deepEqual(first,{mode,slots:[null,{fulfilled:fixture!=='racefail',payload:fixture==='racefail'?42:21}],arrived:[1],settled:mode==='race'})
+      assert.equal(arrivals[0].after.cells.find(c=>c.id==='./owner.mjs:result').contents.kind,'uninitialized')
+      const ownResume=steps.findIndex(r=>r.job.kind==='resume'&&r.job.url==='./owner.mjs')
+      assert.equal(ownResume<steps.indexOf(arrivals[1]),mode==='race')
+      assert.equal(result.output?.value??result.rejection,value)
+      const native=JSON.parse(execFileSync('node',['--max-old-space-size=32',fileURLToPath(new URL('native.mjs',base)),fixture],
+        {timeout:2000,maxBuffer:8192,env:{PATH:process.env.PATH}}))
+      assert.deepEqual(native,fixture==='racefail'?{trace:[1,2,11,21,12,4,13],reason:42}:
+        {trace:[1,2,11,21,12,4,13,value,value],latest:value})
+      assert.deepEqual({trace:result.trace.map(([,v])=>v),...(result.output?{latest:result.output.value}:{reason:result.rejection})},native)
+      assert.deepEqual(await RPC(http('https://fixture.invalid/computed-aggregate')).run({descriptor,envelope},port),result)
+      assert.deepEqual(replayLinkedModulePrefix(envelope,{format:linkedReplayWitnessFormat,envelope,
+        prefix:JSON.parse(JSON.stringify(steps))},port).result,result)
+      const forged=structuredClone(envelope)
+      forged.modules.find(m=>m.url==='./owner.mjs').steps.find(op=>op[0]==='promise-computed-aggregate-bind')[4]=mode==='race'?'allSettled':'race'
+      assert.throws(()=>createLinkedModuleStepper(forged),/Invalid linked computed aggregate binding/)
+      if(fixture==='reason')assert.throws(()=>compile({...source,'./owner.mjs':source['./owner.mjs'].replace('.reason','.value')}),
+        /Selected aggregate outcome field is not admitted/)
+      assert.throws(()=>createLinkedModuleStepper(envelope,{fixtureReplies:[]}),/does not admit fixture replies/)
+    }
+  }finally{globalThis.fetch=saved}
+})
