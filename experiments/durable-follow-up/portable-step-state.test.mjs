@@ -2083,3 +2083,34 @@ test('equal scalar fields do not collapse distinct heap IDs or reference aliases
     source.replace('c=b','c={score:cell}'),source.replace('c.link.score =','c.link =')])
     assert.throws(()=>lowerPause(bad,options),/Outside/)
 })
+
+test('two-node heap cycle is numeric and replayable across an actual source pause', async () => {
+  const {startSteppedPauseFunction,resumeSteppedPauseFunction}=await import('./portable-step-state.mjs')
+  const options={functionPort:true,settledAwait:true}
+  const source="export async function run(cell){try{const a={score:cell}, b={score:cell,link:a}, c=b; a.link=b; observe(a.link.link===a); observe(c.link.link===c); a.link.link.score = await pause('delta'); return a.score + c.score;}finally{observe(cell);}}"
+  const plan=clone(lowerPause(source,options))
+  const tape=[]
+  const observe=v=>tape.push(v)
+  const pause=async()=>9
+  const native=async(cell)=>{
+    try{const a={score:cell},b={score:cell,link:a},c=b;a.link=b
+      observe(a.link.link===a);observe(c.link.link===c);a.link.link.score=await pause();return a.score+c.score}
+    finally{observe(cell)}
+  }
+  const expected={result:{kind:'return',value:await native(4)},observations:tape}
+  const edge=startSteppedPauseFunction(plan,4)
+  assert.deepEqual(clone(edge.checkpoint).heap.objects.map(x=>x.reference.target),[1,0])
+  const reply={kind:'resolve',value:9,step:edge.step}
+  assert.deepEqual(resumeSteppedPauseFunction(plan,clone(edge.checkpoint),reply),expected)
+  for(const target of [0,2]){
+    const bad=clone(edge.checkpoint)
+    bad.heap.objects[0].reference.target=target
+    assert.throws(()=>resumeSteppedPauseFunction(plan,bad,reply),/Outside/)
+  }
+  for(const bad of [source.replace('a.link=b;','a.link=a;'),source.replace('a.link=b;',''),
+    source.replace('return a.score + c.score','return a'),source.replace('a.link.link.score','a.link.link.link.score')])
+    assert.throws(()=>lowerPause(bad,options),/Outside/)
+  const badPlan=clone(plan)
+  badPlan.instructions.find(([op])=>op==='heapWrite')[1]=[0,3]
+  assert.throws(()=>startSteppedPauseFunction(badPlan,4),/Outside/)
+})

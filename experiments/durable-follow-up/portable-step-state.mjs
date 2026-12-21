@@ -33,6 +33,7 @@ function admit(plan) {
   let overlap = false
   let overlapAwaits = 0
   let heap = false
+  let heapForwarded = false
   function block(rows, cleanup, helper = false) {
     need(Array.isArray(rows) && rows.length > 0 && rows.length <= 42)
     let depth = 0
@@ -50,11 +51,17 @@ function admit(plan) {
         depth++
         continue
       }
+      if (op === 'heapForward') {
+        need(rows === plan.instructions && heap === 2 && !heapForwarded && row.length === 1 && depth === 0)
+        heapForwarded = true
+        continue
+      }
       if (['heapGraphAlloc','heapAlloc','heapRead','heapWrite','heapSame'].includes(op)) {
         need(row.length === 2 && rows === plan.instructions)
         const field = (name) => typeof name === 'string' && /^[a-z][a-z0-9]{0,15}$/.test(name)
         const binding = (i) => i === 0 || i === 1 || heap === 2 &&
-          (i === 2 || Array.isArray(i) && i.length === 2 && (i[0] === 1 || i[0] === 2) && i[1] === 1)
+          (i === 2 || Array.isArray(i) && i.length === 2 && [0,1,2].includes(i[0]) && [1,2].includes(i[1]) &&
+            (heapForwarded || i[0] > 0 && i[1] === 1))
         if (op === 'heapAlloc' || op === 'heapGraphAlloc') {
           const count = op === 'heapAlloc' ? 1 : 2
           need(!heap && index === count && depth === count &&
@@ -159,6 +166,7 @@ function admit(plan) {
     need(calls >= 1)
     block(plan.helper, false, true)
   }
+  if (heapForwarded) need(plan.instructions.every(([op]) => !shortCircuit.has(op)))
   if (heap) need(!loops && !overlap && !requestRaces && plan.helper === null)
   if (overlap) need(overlapAwaits === 2 && !loops && !requestRaces && plan.helper === null &&
     plan.instructions.every(([op]) => op !== 'await' && !shortCircuit.has(op)))
@@ -334,9 +342,16 @@ function advance(plan, state, reply) {
       state.steps++
       return null
     }
-    const objectId = (ref) => Array.isArray(ref) ?
-      state.heap.objects[state.heap.bindings[ref[0]]].reference.target : state.heap.bindings[ref]
-    if (op === 'heapGraphAlloc') {
+    const objectId = (ref) => {
+      const [binding,depth] = Array.isArray(ref) ? ref : [ref,0]
+      let id = state.heap.bindings[binding]
+      for(let i=0;i<depth;i++) id = state.heap.objects[id].reference.target
+      return id
+    }
+    if (op === 'heapForward') {
+      const [first, second] = state.heap.objects
+      first.reference = {field:second.reference.field,target:second.id}
+    } else if (op === 'heapGraphAlloc') {
       const values = operands.splice(-2)
       need(values.every((value) => value === null || typeof value === 'boolean' || integer(value)))
       state.heap = {bindings:[0,1,1], objects:[

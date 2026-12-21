@@ -597,3 +597,10 @@ when their scalar fields agree. One fixed backward own reference can
 be followed for scalar reads/writes or binding-identity comparison.
 The reference itself cannot be reassigned, escape, point to an unseen
 object, or form a cycle. Replay reconstructs the edge and both IDs.
+
+A single explicit statement `a.link = b` can close that two-node
+graph. The heap stores two numeric edge targets, so JSON checkpoint
+serialization never traverses a host cycle. Identity, scalar read,
+and scalar write may follow at most two named link hops after
+assignment. No other reference assignment is permitted, and the
+object itself cannot escape or be imported.

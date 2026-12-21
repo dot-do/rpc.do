@@ -80,6 +80,7 @@ export function lowerPause(source, { functionPort = false, sync = false, settled
   let heapNames = []
   let heapField
   let heapLink
+  let heapForwarded = false
   if (all.length === (functionPort ? 2 : 3)) {
     const decl = all[functionPort ? 0 : 1]
     need(ts.isVariableStatement(decl) && !decl.modifiers?.length &&
@@ -215,10 +216,12 @@ export function lowerPause(source, { functionPort = false, sync = false, settled
     const binding = heapBinding(n)
     if (binding >= 0) return binding
     if (!heapLink || !ts.isPropertyAccessExpression(n) || n.name.text !== heapLink) return null
-    const owner = heapBinding(n.expression)
-    if (owner < 0) return null
-    need(owner > 0 && !n.questionDotToken)
-    return [owner,1]
+    const owner = heapReference(n.expression)
+    if (owner === null) return null
+    need(!n.questionDotToken)
+    const [base, depth] = Array.isArray(owner) ? owner : [owner,0]
+    need(depth < 2 && (heapForwarded || base > 0 && depth === 0))
+    return [base,depth+1]
   }
   function heapMember(n) {
     if (!ts.isPropertyAccessExpression(n) || n.name.text !== heapField) return null
@@ -461,6 +464,13 @@ export function lowerPause(source, { functionPort = false, sync = false, settled
     function statementEffect(stmt) {
       need(ts.isExpressionStatement(stmt))
       const call = stmt.expression
+      if (heapLink && ts.isBinaryExpression(call) && call.operatorToken.kind === ts.SyntaxKind.EqualsToken &&
+          ts.isPropertyAccessExpression(call.left) && call.left.name.text === heapLink && heapBinding(call.left.expression) === 0) {
+        need(!heapForwarded && !call.left.questionDotToken && heapBinding(call.right) === 1)
+        heapForwarded = true
+        code.push(['heapForward'])
+        return
+      }
       if (functionPort && ts.isCallExpression(call) && ts.isIdentifier(call.expression) && call.expression.text === 'observe') {
         need(!call.questionDotToken && !call.typeArguments && call.arguments.length === 1)
         emit(code, call.arguments[0], 0)
@@ -606,6 +616,7 @@ export function lowerPause(source, { functionPort = false, sync = false, settled
     heapNames = []
     heapField = undefined
     heapLink = undefined
+    heapForwarded = false
     return code
   }
   const last = all.at(-1)
@@ -715,6 +726,9 @@ function validatePlan(plan, functionPort = false, settledAwait = false) {
       } else if (op === 'setCell') {
         need(row.length === 1 && (functionPort || plan.initial !== null) && depth >= 1)
         next(depth)
+      } else if (op === 'heapForward') {
+        need(functionPort && settledAwait && row.length === 1 && depth === 0)
+        next(0)
       } else if (['heapGraphAlloc','heapAlloc','heapRead','heapWrite','heapSame'].includes(op)) {
         need(functionPort && settledAwait && row.length === 2 &&
           (op === 'heapGraphAlloc' ? depth >= 2 : ['heapAlloc','heapWrite'].includes(op) ? depth >= 1 : true))
