@@ -2605,3 +2605,8 @@ rpc	a4de5f0af007b837b261f3a9d959b9117d784d43	experiments/durable-follow-up/lexic
 rpc	a4de5f0af007b837b261f3a9d959b9117d784d43	experiments/durable-follow-up/lexical-callable-fixtures/function-capture-tdz/side.mjs	function-capture-tdz-wire/lexical-callable-fixtures/function-capture-tdz/side.mjs
 rpc	a4de5f0af007b837b261f3a9d959b9117d784d43	experiments/durable-follow-up/lexical-callable-fixtures/function-capture-tdz/native.mjs	function-capture-tdz-wire/lexical-callable-fixtures/function-capture-tdz/native.mjs
 rpc	a4de5f0af007b837b261f3a9d959b9117d784d43	experiments/durable-follow-up/language-completion.mjs	function-capture-tdz-wire/language-completion.mjs
+rpc	64473a119b8204fa468c9af74fbf3fc7b59c9f19	experiments/durable-follow-up/portable-accessor.mjs	ordinary-coercion-wire/portable-accessor.mjs
+rpc	64473a119b8204fa468c9af74fbf3fc7b59c9f19	experiments/durable-follow-up/portable-scalar-identity.mjs	ordinary-coercion-wire/portable-scalar-identity.mjs
+rpc	64473a119b8204fa468c9af74fbf3fc7b59c9f19	experiments/durable-follow-up/portable-array-cursor.mjs	ordinary-coercion-wire/portable-array-cursor.mjs
+rpc	1472c16990ef824c7381e9bfe03bf42f171e1e3e	experiments/durable-follow-up/portable-ts.mjs	ordinary-coercion-wire/portable-ts.mjs
+rpc	1472c16990ef824c7381e9bfe03bf42f171e1e3e	experiments/durable-follow-up/portable-esm.mjs	ordinary-coercion-wire/portable-esm.mjs

@@ -19958,3 +19958,91 @@ test('ready-helper capture TDZ and callable TDZ have the same observable failure
     assert.deepEqual(published,['prior','live'])
   }finally{globalThis.fetch=saved}
 })
+
+test('ordinary ToPrimitive fallback uses only registered receiver and hint over local wire',async()=>{
+  const accessor=await load('ordinary-coercion-wire/portable-accessor.mjs')
+  const {emitTypeScriptModuleArtifact:emit}=await load('ordinary-coercion-wire/portable-ts.mjs')
+  const primitive=await load('primitive-coercion-wire/portable-numeric.mjs')
+  const descriptor=await load('descriptor-wire/portable-accessor.mjs')
+  const typed=`import type { Outcome } from "./types.js";
+    declare function observe(label:"valueOf"|"toString"):void;
+    export function run(stringHint:boolean,valueUseful:boolean,textUseful:boolean):Outcome {
+      const o = { n:4,
+        valueOf():number|object { observe("valueOf"); return valueUseful ? this.n : {}; },
+        toString():string|object { observe("toString"); return textUseful ? "12" : {}; }
+      };
+      try { return stringHint ? String(o) : Number(o); }
+      catch (error:unknown) { return error instanceof TypeError; }
+    }`
+  const js=source=>{
+    const {entry,javascript}=emit({'./state.ts':'export {};','./types.ts':'export type Outcome=number|string|boolean;',
+      './entry.ts':source}).moduleArtifact
+    assert.deepEqual(Object.keys(javascript),['./entry.js'])
+    return javascript[entry]
+  }
+  const body=js(typed)
+  assert.match(body,/stringHint \? String\(o\) : Number\(o\)/)
+  const artifact=accessor.lowerOrdinaryCoercion(body)
+  const alternate=accessor.lowerOrdinaryCoercion(js(typed.replace('n:4','n:5')))
+  assert.notDeepEqual(alternate,artifact)
+  assert.throws(()=>accessor.lowerOrdinaryCoercion(js(typed.replace('valueUseful ? this.n : {}','valueUseful ? this.n + 1 : {}'))),/Outside/)
+  assert.throws(()=>accessor.runOrdinaryCoercion(artifact,'string',true,true),/Outside/)
+  assert.throws(()=>js(typed.replace('valueOf():number|object','valueOf():number')),error=>error.phase==='typecheck'&&error.codes.includes(2322))
+  const primitivePlan=primitive.lowerNumeric('export function run(){return Number("12");}')
+  const descriptorJs=`export function run(){
+    const o = { get q() { observe('called'); return 0; } };
+    Object.defineProperty(o,'p',{value:4,writable:true,configurable:false,enumerable:true});
+    let write=false,drop=false;
+    try{o.p = 9;}catch(error){write=error instanceof TypeError;}
+    const d=Object.getOwnPropertyDescriptor(o,'p'),q=Object.getOwnPropertyDescriptor(o,'q');
+    const count=Object.keys(o).length;
+    try{delete o.p;}catch(error){drop=error instanceof TypeError;}
+    return [write,drop,count,d.value,d.writable,d.configurable,d.enumerable,typeof q.get,Object.hasOwn(o,'p')];
+  }`
+  const descriptorPlan=descriptor.lowerDescriptor(descriptorJs)
+  assert.equal(JSON.stringify(accessor.lowerDescriptor(descriptorJs)),JSON.stringify(descriptorPlan))
+  const rows=[false,true].flatMap(a=>[false,true].flatMap(b=>[false,true].map(c=>[a,b,c])))
+  const plans=rows.map((args,index)=>[String(index),artifact,plan=>accessor.runOrdinaryCoercion(plan,...args)])
+  plans.push(['primitive',primitivePlan,primitive.runNumeric],['descriptor',descriptorPlan,accessor.runDescriptor])
+  const observed=[]
+  const registry=createRegisteredArtifacts(plans.map(([owner,artifact,runner])=>({owner,artifact,profile:artifact.format,run(plan){
+    const result=runner(plan)
+    observed.push(owner)
+    return result
+  }})))
+  class Endpoint extends RpcTarget{
+    run(owner,format,plan,...extra){
+      assert.equal(extra.length,0,'no caller object, hook or hint')
+      return registry.run(owner,format,plan)
+    }
+  }
+  const native=rows=>rows.map(([stringHint,valueUseful,textUseful])=>{
+    const trace=[]
+    const o={n:4,valueOf(){trace.push('valueOf');return valueUseful?this.n:{}},
+      toString(){trace.push('toString');return textUseful?'12':{}}}
+    let result
+    try{result=stringHint?String(o):Number(o)}catch(error){result=error instanceof TypeError}
+    return {result,trace}
+  })
+  const {execFileSync}=await import('node:child_process')
+  const expected=JSON.parse(execFileSync('node',['--max-old-space-size=32','--input-type=module','-e',
+    'console.log(JSON.stringify(('+native.toString()+')('+JSON.stringify(rows)+')));'],
+    {timeout:2000,maxBuffer:8192,env:{PATH:process.env.PATH}}))
+  assert.deepEqual(expected.map(value=>value.result),[true,12,4,4,true,'12','4','12'])
+  const saved=globalThis.fetch,endpoint=new Endpoint();let requests=0
+  globalThis.fetch=(url,init)=>{requests++;return newHttpBatchRpcResponse(new Request(url,init),endpoint)}
+  try{
+    const rpc=RPC(http('https://fixture.invalid/ordinary-primitive'))
+    const jobs=plans.map(([owner,plan])=>rpc.run(owner,plan.format,plan))
+    const rejected=[
+      assert.rejects(async()=>rpc.run('0',artifact.format,alternate),/artifact differs from receiver registration/),
+      assert.rejects(async()=>rpc.run('primitive',artifact.format,artifact),/reader|profile/i),
+      assert.rejects(async()=>rpc.run('0',artifact.format,artifact,{}),/no caller object/)]
+    const [out]=await Promise.all([Promise.all(jobs),Promise.all(rejected)])
+    assert.equal(requests,1)
+    assert.deepEqual(copy(out.slice(0,8)),expected)
+    assert.deepEqual(copy(out[8]),primitive.runNumeric(primitivePlan))
+    assert.deepEqual(copy(out[9]),descriptor.runDescriptor(descriptorPlan))
+    assert.deepEqual(observed,plans.map(([owner])=>owner))
+  }finally{globalThis.fetch=saved}
+})

@@ -2298,3 +2298,7 @@ Exact `46a1863e94d880d5979a834e0c9fc443ff6b6623` proves the private helper obser
 ### Capture TDZ versus callable TDZ
 
 The exact `a4de5f0af007b837b261f3a9d959b9117d784d43` reader models entering the already instantiated helper before its outer lexical read throws. An uninitialized callable binding instead throws without entering. Both native and wire observably report trace [9] and ReferenceError with no public export. The distinct helper entry and failure origin are model-only evidence, also replayed; they are not part of the wire result. Earlier live capture, nested declaration, and module hoisting plans stay exact. A separately valid reordered source cannot verify against the captured-TDZ artifact.
+
+### Ordinary ToPrimitive fallback on owned receivers
+
+Exact `64473a119b8204fa468c9af74fbf3fc7b59c9f19` and checked emit `1472c16990ef824c7381e9bfe03bf42f171e1e3e` match native method order in all eight bounded Number/String hint cases. The first primitive stops fallback, and two nonprimitive returns produce the modeled caught TypeError. Only the receiver's fixed scalar and string observations cross the wire; callers cannot supply objects, methods, or hints. Earlier primitive and own-descriptor readers run in the same batch. This is not general host coercion.
