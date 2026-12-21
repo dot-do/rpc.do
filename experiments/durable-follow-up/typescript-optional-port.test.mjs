@@ -565,3 +565,57 @@ test('typed destructuring reads own null and later mutations in unchanged emitte
       error => error.phase === 'typecheck' && error.codes.includes(2345))
   })
 })
+
+test('typed object rest copies after a paused default and retains only the shallow reference', async () => {
+  await withBackend('4dcf50ac32993586565f3865838ecd7270689ec7', async ({
+    lowerPause, startSteppedPauseFunction, resumeSteppedPauseFunction,
+  }) => {
+    const typed = (excludeScore, result = excludeScore ? 'cell' : 'r.score') => `
+      import type { Count, Model } from "./types.js";
+      declare function observe(value: Count | boolean): void;
+      declare function pause(label: "default" | "skip" | "after"): Promise<Count>;
+      export async function run(cell: Count): Promise<Count> {
+        try {
+          const a: Pick<Model, "score"> = { score: cell }, b: Model = { score: cell, link: a }, c: Model = b;
+          let r: Omit<Model, ${excludeScore ? '"missing" | "score"' : '"missing"'}>;
+          ({ missing: cell = (b.score = await pause("default")), ${excludeScore ? 'score: cell = await pause("skip"), ' : ''}...r } = b);
+          observe("score" in r);
+          observe(r.link === a);
+          b.score = 99;
+          await pause("after");
+          return ${result};
+        } finally { observe(cell); }
+      }`;
+    const emit = (source) => {
+      const { entry, javascript } = clone(emitTypeScriptModuleArtifact({
+        ...fixture, './entry.ts': source,
+        './types.ts': 'export type Count = number; export interface Model { score: Count; link: { score: Count }; missing?: Count }',
+      }).moduleArtifact)
+      assert.deepEqual(Object.keys(javascript), ['./entry.js'])
+      assert.match(javascript[entry], /\.\.\.r \} = b\)/)
+      assert.doesNotMatch(javascript[entry], /import|declare|Omit|Pick|Model|Count/)
+      return javascript[entry]
+    }
+    for (const excludeScore of [false, true]) {
+      const plan = clone(lowerPause(emit(typed(excludeScore)), { functionPort: true, settledAwait: true }))
+      const first = startSteppedPauseFunction(plan, 4)
+      assert.equal(first.label, 'default')
+      assert.equal(first.checkpoint.heap.rest, undefined)
+      const after = resumeSteppedPauseFunction(plan, clone(first.checkpoint), {
+        kind: 'resolve', value: 7, step: first.step,
+      })
+      assert.equal(after.label, 'after')
+      assert.deepEqual(after.checkpoint.heap.rest.properties, excludeScore
+        ? [{ key: 'link', reference: 0 }]
+        : [{ key: 'score', value: 7 }, { key: 'link', reference: 0 }])
+      const bad = clone(after.checkpoint)
+      bad.heap.rest.properties.at(-1).reference = 1
+      const reply = { kind: 'resolve', value: 8, step: after.step }
+      assert.throws(() => resumeSteppedPauseFunction(plan, bad, reply), /Outside/)
+      assert.deepEqual(resumeSteppedPauseFunction(plan, clone(after.checkpoint), reply), {
+        result: { kind: 'return', value: 7 }, observations: [!excludeScore, true, 7],
+      })
+    }
+    assert.throws(() => emit(typed(true, 'r.score')), error => error.phase === 'typecheck' && error.codes.includes(2339))
+  })
+})
