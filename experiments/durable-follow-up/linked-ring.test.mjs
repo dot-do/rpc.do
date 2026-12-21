@@ -1814,3 +1814,34 @@ test('async open SCC and independent sibling each publish an initial job, with s
     assert.throws(() => createLinkedModuleStepper(coupled), /independently awaiting entry sibling/)
   }
 })
+
+test('open SCC DAG derives three independent owners including a transitive body with a synchronous dependency', () => {
+  const sources = Object.fromEntries(['c', 'root', 'tail', 'leaf', 'sibling', 'branch', 'stage', 'boot'].map((m) => [
+    './' + m + '.js', readFileSync(new URL('./ring-esm-fixtures/async-open-dag/' + m + '.js', import.meta.url), 'utf8'),
+  ]))
+  const plan = lowerLinkedModuleEnvelope(compileStaticGraph(sources, './c.js',
+    { namespaces: true, asyncDag: 'async-open-dag-scc' }))
+  const fixtureReplies = ['./stage.js', './tail.js', './sibling.js'].map((owner) => ({ owner, fulfilled: true }))
+  const options = { fixtureReplies, exportRead: { module: './c.js', export: 'latest', cell: './tail.js:val', type: 'number' } }
+  const machine = createLinkedModuleStepper(plan, options), prefix = [], prefixes = [], observations = []
+  assert.equal(requiredLinkedEnvelopeCapability(plan), 'portable-linked-module-open-scc-async-dag/1')
+  for (let step; (step = machine.step()); prefix.push(step)) {
+    assert.deepEqual(replayLinkedModulePrefix(plan, { envelope: plan, format: linkedReplayWitnessFormat, prefix }, options).next, step)
+    if (step.job.kind === 'resume') prefixes.push([...observations])
+    observations.push(...step.signals.filter(({ kind }) => kind === 'observe').map(({ value }) => value.value))
+    if (step.job.kind === 'start') {
+      assert.deepEqual(step.after.queue.filter(({ kind }) => kind === 'resume').map(({ url }) => url),
+        ['./tail.js', './sibling.js', './stage.js'])
+    }
+  }
+  const { output, trace } = machine.result()
+  const native = JSON.parse(execFileSync('node', ['--max-old-space-size=32',
+    fileURLToPath(new URL('./ring-esm-fixtures/native-async-open-dag.mjs', import.meta.url))],
+  { timeout: 2000, maxBuffer: 8192, env: { PATH: process.env.PATH } }))
+  assert.deepEqual({ prefixes, trace: trace.map(([, value]) => value), latest: output.value }, native)
+  assert.deepEqual(runLinkedModuleEnvelope(plan, options), machine.result())
+  const coupled = structuredClone(plan)
+  coupled.modules.find(({ url }) => url === './stage.js').requests.push('./sibling.js')
+  assert.throws(() => createLinkedModuleStepper(coupled, options), /independent bounded await owners/)
+  assert.throws(() => createLinkedModuleStepper(plan, { ...options, fixtureReplies: fixtureReplies.slice(0, 2) }), /Invalid fixture reply sequence/)
+})

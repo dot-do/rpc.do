@@ -14,7 +14,8 @@ export function runSccTransitions(entry, records, execute) {
   return machine.result()
 }
 
-export function createSccTransitionStepper(entry, records, execute, splitReactions = false, manualReplies = false) {
+export function createSccTransitionStepper(entry, records, execute, splitReactions = false, manualReplies = false, maxAwaits = 2) {
+  if (maxAwaits !== 2 && !(maxAwaits === 3 && splitReactions && manualReplies)) throw Error('Invalid reference await budget')
   if (!Array.isArray(records) || !records.length || records.length > 16) throw Error('Invalid reference records')
   const map = new Map()
   let awaits = 0
@@ -91,7 +92,7 @@ export function createSccTransitionStepper(entry, records, execute, splitReactio
       phase: 'new', occurrences: 0,
       ...((groups.length || body.filter(pendingAggregateSpec).length === 2) ? { pendingSequence: [] } : {}), index: null, low: null, root: null, pending: 0, parents: [], order: null, pc: 0 })
   }
-  if (awaits > 2 || !map.has(entry) || [...map.values()].some((m) => m.requests.some((id) => !map.has(id)))) {
+  if (awaits > maxAwaits || !map.has(entry) || [...map.values()].some((m) => m.requests.some((id) => !map.has(id)))) {
     throw Error('Invalid reference graph')
   }
   let index = 0, order = 0, rejection
