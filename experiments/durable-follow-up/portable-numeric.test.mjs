@@ -68,3 +68,19 @@ test('explicit Number and String calls coerce primitive arguments without losing
  assert.throws(()=>runNumeric({format:'portable-numeric/2',code:['Number',['literal',null]]}),/Outside/)
  assert.throws(()=>runNumeric({format:'portable-numeric/3',code:['Number',['literal',{valueOf(){throw Error('must not call')}}]]}),/Outside/)
 })
+
+test('Boolean, logical not and typeof preserve scalar falseyness and type',()=>{
+ const rows=[
+  ['Boolean(undefined)',Boolean(undefined)],['Boolean(null)',Boolean(null)],['Boolean(false)',Boolean(false)],
+  ['Boolean(0)',Boolean(0)],['Boolean(-0)',Boolean(-0)],['Boolean(0/0)',Boolean(0/0)],
+  ['Boolean("")',Boolean("")],['Boolean("0")',Boolean("0")],['Boolean(0n)',Boolean(0n)],
+  ['Boolean(-1n)',Boolean(-1n)],['!undefined',!undefined],['!-0',!-0],['!""',!""],['!" " ',!" "],
+  ['typeof null',typeof null],['typeof undefined',typeof undefined],['typeof 0n',typeof 0n],
+  ['typeof (0/0)',typeof (0/0)],['typeof true',typeof true],['typeof ""',typeof ""],
+ ]
+ for(const [expr,value] of rows)assert.deepEqual(model(expr),normal({type:typeof value,value}),expr)
+ assert.deepEqual(model('Boolean(1n+2)'),{kind:'throw',name:'TypeError'})
+ for(const expr of ['Boolean({})','typeof {}','![]','!!0','Boolean(Number(2))','typeof undeclared'])
+   assert.throws(()=>model(expr),/Outside/)
+ assert.throws(()=>runNumeric({format:'portable-numeric/3',code:['Boolean',['literal',null]]}),/Outside/)
+})

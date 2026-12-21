@@ -4,7 +4,10 @@ import {types} from 'node:util'
 const legacyFormat='portable-numeric/1'
 const format='portable-numeric/2'
 const conversionFormat='portable-numeric/3'
-const conversionOps=new Set(['Number','String'])
+const truthFormat='portable-numeric/4'
+const conversionCalls=new Set(['Number','String','Boolean'])
+const truthOps=new Set(['Boolean','!','typeof'])
+const rootFormat=op=>truthOps.has(op)?truthFormat:conversionCalls.has(op)?conversionFormat:format
 const need=(ok)=>{if(!ok)throw Error('Outside the portable numeric profile')}
 const smallDecimal=s=>typeof s==='string'&&/^(0|[1-9][0-9]{0,23})$/.test(s)
 const decimal=s=>typeof s==='string'&&/^(0|[1-9][0-9]{0,23})(\.[0-9]{1,24})?$/.test(s)
@@ -29,8 +32,13 @@ export function lowerNumeric(source){
     if(ts.isParenthesizedExpression(n))return lower(n.expression,depth+1,isRoot,allowText,allowPrimitive)
     if(ts.isCallExpression(n)){
       need(isRoot&&!n.questionDotToken&&!n.typeArguments&&ts.isIdentifier(n.expression)&&
-        conversionOps.has(n.expression.text)&&n.arguments.length===1)
+        conversionCalls.has(n.expression.text)&&n.arguments.length===1)
       return [n.expression.text,lower(n.arguments[0],depth+1,false,true,true)]
+    }
+    if(ts.isTypeOfExpression(n)||ts.isPrefixUnaryExpression(n)&&n.operator===ts.SyntaxKind.ExclamationToken){
+      need(isRoot)
+      const typeOf=ts.isTypeOfExpression(n)
+      return [typeOf?'typeof':'!',lower(typeOf?n.expression:n.operand,depth+1,false,true,true)]
     }
     if(allowPrimitive){
       if(n.kind===ts.SyntaxKind.NullKeyword)return ['literal',null]
@@ -57,7 +65,7 @@ export function lowerNumeric(source){
     return [op,lower(n.left,depth+1,false,comparison),lower(n.right,depth+1,false,comparison)]
   }
   const code=lower(stmt.expression)
-  return {format:conversionOps.has(code[0])?conversionFormat:format,code}
+  return {format:rootFormat(code[0]),code}
 }
 
 function data(value,keys){
@@ -70,7 +78,7 @@ function data(value,keys){
 export function runNumeric(artifact){
   need(artifact&&!types.isProxy(artifact)&&[Object.prototype,null].includes(Object.getPrototypeOf(artifact)))
   const [version,raw]=data(artifact,['format','code'])
-  need([format,legacyFormat,conversionFormat].includes(version))
+  need([format,legacyFormat,conversionFormat,truthFormat].includes(version))
   const modern=version!==legacyFormat
   let nodes=0
   function admit(node,depth=0,allowText=false,allowPrimitive=false){
@@ -78,8 +86,8 @@ export function runNumeric(artifact){
     const [length,op,a,b]=data(node,node.length===2?['length','0','1']:['length','0','1','2'])
     if(op==='bigint'||op==='number'){need(length===2&&(modern&&op==='number'?decimal(a):smallDecimal(a)));return [op,a]}
     if(op==='string'){need(modern&&allowText&&length===2&&shortText(a));return [op,a]}
-    if(conversionOps.has(op)){
-      need(version===conversionFormat&&depth===0&&length===2)
+    if(conversionCalls.has(op)||truthOps.has(op)){
+      need(version===rootFormat(op)&&depth===0&&length===2)
       return [op,admit(a,depth+1,true,true)]
     }
     if(op==='literal'||op==='undefined'){
@@ -105,6 +113,9 @@ export function runNumeric(artifact){
     // invocation of a source-defined method or object coercion.
     if(op==='Number')return normal(Number(x))
     if(op==='String')return normal(String(x))
+    if(op==='Boolean')return normal(Boolean(x))
+    if(op==='!')return normal(!x)
+    if(op==='typeof')return normal(typeof x)
     if(op==='neg')return normal(-x)
     const rhs=evaluate(b)
     if(rhs.kind==='throw')return rhs
@@ -123,7 +134,7 @@ export function runNumeric(artifact){
     return normal(result)
   }
   const code=admit(raw)
-  need((version===conversionFormat)===conversionOps.has(code[0]))
+  need(version===legacyFormat||version===rootFormat(code[0]))
   const result=evaluate(code)
   if(result.kind==='throw')return result
   const v=result.value
