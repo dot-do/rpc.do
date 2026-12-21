@@ -982,10 +982,24 @@ export function compileStaticGraph(sources, entry, { asyncDag = false, reexports
                   !parameter.modifiers?.length, 'Expected typed bounded local parameter')
                 const names = new Map(), steps = [], statements = initializer.body.statements
                 check(statements.length >= 2 && statements.length <= 4, 'Expected bounded local body')
+                function localAssignment(stmt) {
+                  const assignment = ts.isExpressionStatement(stmt) && stmt.expression
+                  return assignment && ts.isBinaryExpression(assignment) &&
+                    assignment.operatorToken.kind === ts.SyntaxKind.EqualsToken && ts.isIdentifier(assignment.left)
+                    ? assignment : null
+                }
                 for (const stmt of statements.slice(0, -1)) {
                   if (ts.isTryStatement(stmt)) {
                     check(!steps.some(([op]) => op === 'catch-tdz'), 'Expected one bounded TDZ handler')
                     steps.push(['catch-tdz', null, stmt])
+                    continue
+                  }
+                  if (ts.isIfStatement(stmt)) {
+                    const clause = stmt.thenStatement
+                    const branch = ts.isBlock(clause) && clause.statements.length === 1 ? clause.statements[0] : clause
+                    const assignment = localAssignment(branch)
+                    check(!stmt.elseStatement && assignment, 'Expected a bounded conditional local assignment')
+                    steps.push(['if-set', assignment.left.text, assignment.right, stmt.expression])
                     continue
                   }
                   if (ts.isBlock(stmt)) {
@@ -993,9 +1007,9 @@ export function compileStaticGraph(sources, entry, { asyncDag = false, reexports
                     steps.push(['block', null, stmt])
                     continue
                   }
-                  if (ts.isExpressionStatement(stmt) && ts.isBinaryExpression(stmt.expression) &&
-                      stmt.expression.operatorToken.kind === ts.SyntaxKind.EqualsToken && ts.isIdentifier(stmt.expression.left)) {
-                    steps.push(['set', stmt.expression.left.text, stmt.expression.right])
+                  const assignment = localAssignment(stmt)
+                  if (assignment) {
+                    steps.push(['set', assignment.left.text, assignment.right])
                     continue
                   }
                   const decl = ts.isVariableStatement(stmt) && !stmt.modifiers?.length &&
@@ -1009,9 +1023,9 @@ export function compileStaticGraph(sources, entry, { asyncDag = false, reexports
                   steps.push(['let', decl.name.text, decl.initializer])
                 }
                 const live = new Set(), lowered = [], mutable = new Set()
-                check(steps.filter(([op]) => op === 'set').length <= 1, 'Expected at most one bounded local assignment')
+                check(steps.filter(([op]) => op === 'set' || op === 'if-set').length <= 1, 'Expected at most one bounded local assignment')
                 for (const [op, name] of steps) {
-                  if (op === 'set') {
+                  if (op === 'set' || op === 'if-set') {
                     check(names.get(name) === true, 'Expected an assignable let binding, not const')
                     mutable.add(name)
                   }
@@ -1033,7 +1047,13 @@ export function compileStaticGraph(sources, entry, { asyncDag = false, reexports
                   }
                   return validate(tree)
                 }
-                for (const [op, name, expr] of steps) {
+                for (const [op, name, expr, condition] of steps) {
+                  if (op === 'if-set') {
+                    check(live.has(name), 'Local used before initialization')
+                    lowered.push(['block', null, ['choose', lower(condition),
+                      ['set', name, lower(expr, name), ['number', 0]], ['number', 0]]])
+                    continue
+                  }
                   if (op === 'block' || op === 'catch-tdz') {
                     const handler = op === 'catch-tdz' && expr.catchClause
                     const block = handler ? expr.tryBlock : expr

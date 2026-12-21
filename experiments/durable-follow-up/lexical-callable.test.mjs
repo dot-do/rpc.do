@@ -2309,3 +2309,29 @@ test('a named early return lowers through the same lazy typed branch and owns it
   forged.modules.find(({ url }) => url === entry).steps.find(op => op[1] === entry + ':inspect')[2][1][3] = ['local', 'result']
   assert.throws(() => createLinkedModuleStepper(forged), /linked defining callable declaration/)
 })
+
+test('a fall-through if mutates one local only on the selected path, then both paths join at the same return', () => {
+  const files = new URL('./lexical-callable-fixtures/conditional-write/', import.meta.url), entry = './entry.mjs'
+  const sources = Object.fromEntries(['entry', 'side'].map(name => ['./' + name + '.mjs',
+    readFileSync(new URL(name + '.mjs', files), 'utf8')]))
+  const paired = compileNamespaceSourceMapping(sources, entry), { envelope } = paired
+  assert.match(verifyNamespaceSourceMapping(sources, entry, paired).capability, /\+bounded-local-write\+bounded-lexical-binding\+/)
+  const options = { exportRead: { module: entry, export: 'latest', type: 'number', cell: entry + ':latest' } }
+  const machine = createLinkedModuleStepper(envelope, options), records = []
+  for (let r; (r = machine.step());) records.push(r)
+  const result = machine.result()
+  const native = JSON.parse(execFileSync('node', ['--max-old-space-size=32', fileURLToPath(new URL('native.mjs', files))],
+    { timeout: 2000, maxBuffer: 8192, env: { PATH: process.env.PATH } }))
+  assert.deepEqual({ trace: result.trace.map(([, v]) => v), latest: result.output.value }, native)
+  assert.deepEqual(native, { trace: [9, 2, 3, 12, 17, 3, 8, 13, 1, 2, 11], latest: 16 })
+  const calls = records.flatMap(r => r.signals.filter(s => s.kind === 'bounded-ordinary-call'))
+  assert.deepEqual(calls.map(c => c.events.filter(([op]) => op === 'set-local').map(event => event.slice(2))),
+    [[['value', 7, 12]], [], [['value', 6, 11]]])
+  assert.deepEqual(calls.map(c => c.events.filter(([op]) => op === 'argument').at(-1)[2]), [12, 8, 11])
+  assert.deepEqual(replayLinkedModulePrefix(envelope, { format: linkedReplayWitnessFormat, envelope,
+    prefix: JSON.parse(JSON.stringify(records)) }, options).result, result)
+  assert.throws(() => compileNamespaceSourceMapping({ ...sources, [entry]: sources[entry].replace('let value', 'const value') }, entry), /assignable let/)
+  const forged = structuredClone(envelope)
+  forged.modules.find(({ url }) => url === entry).steps.find(op => op[1] === entry + ':f')[2][1][3][1][2][1] = 'absent'
+  assert.throws(() => createLinkedModuleStepper(forged), /linked defining callable declaration/)
+})
