@@ -409,8 +409,10 @@ function advance(plan, state, reply) {
     else if (op === 'heapArrayLengthNumber') operands.push(arg)
     else if (op === 'heapArrayResizeDynamic') {
       const array=state.heap.objects[objectId(arg)]
-      const length=operands.at(-1)
-      need(typeof length === 'number')
+      const rhs=operands.at(-1)
+      need(rhs === null || typeof rhs === 'boolean' || typeof rhs === 'number')
+      // Assignment evaluates to the original RHS, not the numeric key.
+      const length=rhs === null ? 0 : typeof rhs === 'boolean' ? (rhs ? 1 : 0) : rhs
       if (!Number.isInteger(length) || length < 0 || length > 0xffffffff) {
         leave(plan,state,{...completion('throw',null),error:'RangeError'})
         state.steps++

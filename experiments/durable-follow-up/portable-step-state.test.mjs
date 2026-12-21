@@ -2293,3 +2293,29 @@ test('dynamic length distinguishes RangeError from valid lengths outside the pro
   const outside=lowerPause(source('4','catch{return 77;}'),options)
   assert.throws(()=>startSteppedPauseFunction(outside,4),/Outside/)
 })
+
+test('array length converts boolean and null without changing the assignment result', async () => {
+  const {startSteppedPauseFunction,resumeSteppedPauseFunction}=await import('./portable-step-state.mjs')
+  const options={functionPort:true,settledAwait:true}
+  for(const [expression,value] of [['true',true],['false',false],['null',null],["await pause('rhs') === 1",true]]){
+    const source="export async function run(cell){try{const a=[cell,null,8], b=a; observe(b.length = "+expression+
+      "); await pause('check'); return a.length;}finally{observe(cell);}}"
+    const plan=clone(lowerPause(source,options))
+    const nativeA=[4,null,8], tape=[]
+    tape.push(nativeA.length=value)
+    let edge=startSteppedPauseFunction(plan,4)
+    if(edge.label==='rhs'){
+      assert.equal(edge.checkpoint.heap.objects[0].length,3)
+      const reply={step:edge.step,kind:'resolve',value:1}
+      const forged=clone(edge.checkpoint)
+      forged.heap.objects[0].length=1
+      assert.throws(()=>resumeSteppedPauseFunction(plan,forged,reply),/Outside/)
+      edge=resumeSteppedPauseFunction(plan,clone(edge.checkpoint),reply)
+    }
+    assert.equal(edge.label,'check')
+    assert.deepEqual(edge.checkpoint.heap.bindings,[0,0])
+    assert.deepEqual(edge.checkpoint.heap.objects[0].slots.map(({value})=>value),nativeA)
+    assert.deepEqual(resumeSteppedPauseFunction(plan,clone(edge.checkpoint),{step:edge.step,kind:'resolve',value:8}),
+      {result:{kind:'return',value:nativeA.length},observations:[...tape,4]})
+  }
+})

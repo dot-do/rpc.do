@@ -644,5 +644,6 @@ a fixture pause result and decimal numeric literals. A negative,
 noninteger, or out-of-uint32 number produces a catchable tagged
 RangeError before any length or slot mutation. A valid ECMAScript
 length above the profile cap is instead an out-of-profile abort.
-The accepted domain is numeric; string, object, and nonnumeric
-coercions do not run.
+The accepted primitive domain also converts true to one and false or
+null to zero. Assignment expressions still return the original RHS.
+String, undefined, and object coercions are not modeled.
