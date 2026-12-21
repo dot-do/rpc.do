@@ -6663,3 +6663,79 @@ test('registered parameter factory creates fresh closures for repeated arguments
     assert.deepEqual(published,['factory','alternate'])
   }finally{globalThis.fetch=saved}
 })
+
+test('owned mutable closure factories preserve distinct cells at equal values without exposing mutation controls',async()=>{
+  const {execFileSync}=await import('node:child_process')
+  const {compileNamespaceSourceMapping:compile,verifyNamespaceSourceMapping:verify}=await load('mutable-factory/linked-source-manifest.mjs')
+  const {createLinkedModuleStepper:stepper,requiredLinkedEnvelopeCapability:required,replayLinkedModulePrefix:replay,
+    linkedReplayWitnessFormat:witnessFormat}=await load('mutable-factory/linked-module-envelope.mjs')
+  const oldCompiler=await load('factory-wire/linked-source-manifest.mjs'),oldReader=await load('factory-wire/linked-module-envelope.mjs')
+  const immutableCompiler=await load('lexical-wire/linked-source-manifest.mjs'),immutableReader=await load('lexical-wire/linked-module-envelope.mjs')
+  const dir='mutable-factory/lexical-callable-fixtures/mutable',entry='./entry.mjs'
+  const fixture=(path,names)=>Object.fromEntries(names.map((n)=>['./'+n+'.mjs',readFileSync(resolve(root,path,n+'.mjs'),'utf8')]))
+  const source=fixture(dir,['entry','maker','bridge']),base=compile(source,entry)
+  const shifted=compile({...source,'./maker.mjs':source['./maker.mjs'].replace('x += 3','x += 4')},entry)
+  assert.notDeepEqual(shifted.envelope,base.envelope)
+  const profile=required(base.envelope)
+  assert.match(profile,/\+mutable-parameter-factory$/)
+  const evidence=verify(source,entry,base)
+  assert.deepEqual(evidence.sites.find(({kind})=>kind==='factory-create').captureWrite,{operation:'add',delta:3})
+  const port={module:entry,export:'answer',type:'number',cell:entry+':answer'}
+  const binding={exportRead:port}
+  const checkpoint=stepper(base.envelope,binding),first=checkpoint.step()
+  const proof={format:witnessFormat,envelope:base.envelope,prefix:[first]}
+  assert.deepEqual(replay(base.envelope,proof,binding).result,checkpoint.result())
+  const wronglyOwned=copy(proof)
+  const equal=wronglyOwned.prefix[0].signals.filter(({kind})=>kind==='write-parameter-cell')
+  ;[equal[0].closure,equal[1].closure]=[equal[1].closure,equal[0].closure]
+  assert.throws(()=>replay(base.envelope,wronglyOwned,binding),/prefix mismatch/)
+  const prior=oldCompiler.compileNamespaceSourceMapping(fixture('factory-wire/lexical-callable-fixtures/factory',['entry','maker','bridge']),entry)
+  const legacy=immutableCompiler.compileNamespaceSourceMapping(fixture('lexical-wire/lexical-callable-fixtures',['entry','a','b']),entry)
+  const executions=[]
+  const registry=createRegisteredArtifacts([['original',base],['alternate',shifted]].map(([owner,{envelope}],i)=>({
+    owner,profile:envelope.format,artifact:envelope,
+    run:(data)=>{
+      const machine=stepper(data,binding),step=machine.step()
+      const delta=3+i
+      assert.deepEqual(step.signals.filter(({kind})=>kind==='write-parameter-cell').map(({closure,before,after})=>[closure,before,after]),
+        [['./maker.mjs:first',7,7+delta],['./maker.mjs:second',7,7+delta],
+         ['./maker.mjs:first',7+delta,7+2*delta],['./maker.mjs:second',7+delta,7+2*delta]])
+      executions.push(owner)
+      return machine.result()
+    },
+  })))
+  const saved=globalThis.fetch
+  let requests=0
+  class Endpoint extends RpcTarget{
+    mutable(owner,reader,data,...extras){
+      assert.equal(extras.length,0,'no caller mutation or closure witness')
+      assert.equal(reader,profile,'wrong mutable factory reader')
+      return registry.run(owner,data.format,data)
+    }
+    prior(){return oldReader.runLinkedModuleEnvelope(prior.envelope,binding)}
+    legacy(){return immutableReader.runLinkedModuleEnvelope(legacy.envelope,binding)}
+  }
+  const endpoint=new Endpoint()
+  globalThis.fetch=(url,init)=>{requests++;return newHttpBatchRpcResponse(new Request(url,init),endpoint)}
+  try{
+    const rpc=RPC(http('https://fixture.invalid/mutable-parameter-factory'))
+    await assert.rejects(async()=>rpc.mutable('original',profile,shifted.envelope),/artifact differs/)
+    await assert.rejects(async()=>rpc.mutable('alternate',profile,base.envelope),/artifact differs/)
+    await assert.rejects(async()=>rpc.mutable('original',profile,base.envelope,wronglyOwned),/no caller mutation/)
+    await assert.rejects(async()=>rpc.mutable('original',oldReader.requiredLinkedEnvelopeCapability(prior.envelope),base.envelope),/wrong mutable factory reader/)
+    assert.deepEqual(executions,[])
+    const before=requests
+    const [a,b,c,d]=await Promise.all([rpc.mutable('original',profile,base.envelope),rpc.mutable('alternate',profile,shifted.envelope),
+      rpc.prior(),rpc.legacy()])
+    assert.equal(requests-before,1)
+    const native=JSON.parse(execFileSync('node',['--max-old-space-size=32',resolve(root,dir,'native.mjs')],
+      {timeout:2000,maxBuffer:8192,env:{PATH:process.env.PATH}}))
+    assert.deepEqual(native,{trace:[10,10,13],answer:13})
+    assert.deepEqual({trace:a.trace.map(([,v])=>v),answer:a.output.value},native)
+    assert.deepEqual({trace:b.trace.map(([,v])=>v),answer:b.output.value},{trace:[11,11,15],answer:15})
+    assert.deepEqual(c.trace.map(([,v])=>v),[true,true,false,7,11,7])
+    assert.deepEqual(d.trace.map(([,v])=>v),[7,11,7])
+    assert.deepEqual(Object.keys(a).sort(),['output','status','trace'])
+    assert.deepEqual(executions,['original','alternate'])
+  }finally{globalThis.fetch=saved}
+})

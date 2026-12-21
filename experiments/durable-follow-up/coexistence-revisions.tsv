@@ -1031,3 +1031,16 @@ rpc	0d1df6b8c5a903de870fb0e1ebfb3858cf78674e	experiments/durable-follow-up/lexic
 rpc	0d1df6b8c5a903de870fb0e1ebfb3858cf78674e	experiments/durable-follow-up/lexical-callable-fixtures/factory/native.mjs	factory-wire/lexical-callable-fixtures/factory/native.mjs
 rpc	0d1df6b8c5a903de870fb0e1ebfb3858cf78674e	experiments/durable-follow-up/lexical-callable-fixtures/tdz/entry.mjs	factory-wire/lexical-callable-fixtures/tdz/entry.mjs
 rpc	0d1df6b8c5a903de870fb0e1ebfb3858cf78674e	experiments/durable-follow-up/lexical-callable-fixtures/tdz/native.mjs	factory-wire/lexical-callable-fixtures/tdz/native.mjs
+rpc	c8c5b40f750dddd324bfc59279402fa9584b676a	experiments/durable-follow-up/import-meta.mjs	mutable-factory/import-meta.mjs
+rpc	c8c5b40f750dddd324bfc59279402fa9584b676a	experiments/durable-follow-up/json-import.mjs	mutable-factory/json-import.mjs
+rpc	c8c5b40f750dddd324bfc59279402fa9584b676a	experiments/durable-follow-up/static-esm-graph.mjs	mutable-factory/static-esm-graph.mjs
+rpc	c8c5b40f750dddd324bfc59279402fa9584b676a	experiments/durable-follow-up/linked-module-envelope.mjs	mutable-factory/linked-module-envelope.mjs
+rpc	c8c5b40f750dddd324bfc59279402fa9584b676a	experiments/durable-follow-up/linked-source-manifest.mjs	mutable-factory/linked-source-manifest.mjs
+rpc	c8c5b40f750dddd324bfc59279402fa9584b676a	experiments/durable-follow-up/module-scalar.mjs	mutable-factory/module-scalar.mjs
+rpc	c8c5b40f750dddd324bfc59279402fa9584b676a	experiments/durable-follow-up/promise-reaction.mjs	mutable-factory/promise-reaction.mjs
+rpc	c8c5b40f750dddd324bfc59279402fa9584b676a	experiments/durable-follow-up/settled-aggregate.mjs	mutable-factory/settled-aggregate.mjs
+rpc	c8c5b40f750dddd324bfc59279402fa9584b676a	experiments/durable-follow-up/reference-scc.mjs	mutable-factory/reference-scc.mjs
+rpc	c8c5b40f750dddd324bfc59279402fa9584b676a	experiments/durable-follow-up/lexical-callable-fixtures/mutable/bridge.mjs	mutable-factory/lexical-callable-fixtures/mutable/bridge.mjs
+rpc	c8c5b40f750dddd324bfc59279402fa9584b676a	experiments/durable-follow-up/lexical-callable-fixtures/mutable/entry.mjs	mutable-factory/lexical-callable-fixtures/mutable/entry.mjs
+rpc	c8c5b40f750dddd324bfc59279402fa9584b676a	experiments/durable-follow-up/lexical-callable-fixtures/mutable/maker.mjs	mutable-factory/lexical-callable-fixtures/mutable/maker.mjs
+rpc	c8c5b40f750dddd324bfc59279402fa9584b676a	experiments/durable-follow-up/lexical-callable-fixtures/mutable/native.mjs	mutable-factory/lexical-callable-fixtures/mutable/native.mjs

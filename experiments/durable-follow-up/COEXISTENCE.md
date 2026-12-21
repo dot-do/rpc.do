@@ -962,3 +962,11 @@ returns ReferenceError with no observation or typed output. Prior lexical
 closures share the batch. Reordered factory initialization, alternate exact
 artifact, mismatched reader and attached source evidence are refused.
 Only identity comparisons and scalar reads are returned, not closures.
+
+Exact mutable parameter factory `c8c5b40` advances independent closures
+from 7 to 10 to 13, even though their numeric states coincide. The native
+observable route yields [10,10,13]. Swapping equal-valued write
+provenance fails offline replay, and the wire accepts no replay witness or
+mutation command from callers. A separately registered source adds 4
+instead and yields [11,11,15]. Both prior lexical readers share the batch;
+only scalar trace and typed output cross the wire.
