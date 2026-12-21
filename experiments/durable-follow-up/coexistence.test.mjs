@@ -3653,7 +3653,7 @@ test('declared aggregate projection feeds deletion and paused recreation without
   const {linkedIntrinsicBindProjectionFormat:cap,linkedIntrinsicBindStatusFormat:statusCap,lowerLinkedModuleEnvelope:lower,createLinkedModuleStepper:stepper,
     describeLinkedModuleCapability:describe}=await load('two-chord/linked-module-envelope.mjs')
   const {lowerPause}=await load('stepped-function/portable-pause.mjs')
-  const {startSteppedPauseFunction:start,stepExplicitState:step}=await load('stepped-function/portable-step-state.mjs')
+  const {startSteppedPauseFunction:start,stepExplicitState:step,booleanReplyFormat}=await load('stepped-function/portable-step-state.mjs')
   const names=['bind-all-first','bind-all-second','bind-all-reject','bind-settled-value','bind-settled-reason','bind-status-value','bind-status-reason','bind-boolean-value','bind-boolean-reason']
   const modules=names.map((dir)=>lower(compile(Object.fromEntries(
     ['c','watch','sibling','m0','m1','m2','m3'].map((m)=>['./'+m+'.js',
@@ -3669,9 +3669,10 @@ test('declared aggregate projection feeds deletion and paused recreation without
   const {lowerValues,runValuesFunction}=await load('portable-values-v6.mjs')
   const statusFn=lowerValues("export function run(status){observe(status);return status === 'rejected';}",{functionPort:true})
   const boolFn=lowerValues("export function run(flag){observe(flag);observe(flag === 1);return flag === true;}",{functionPort:true})
-  const lengthFns=["await pause('rhs') === 2","await pause('rhs') === 1","null"].map((expr)=>
-    lowerPause("export async function run(cell){try{const a=[cell,null,8], b=a; observe(b.length = "+expr+
-      "); await pause('check'); return a.length;}finally{observe(cell);}}",{functionPort:true,settledAwait:true}))
+  const rawBool=lowerPause("export async function run(cell){try{const a=[cell,null,8], b=a; cell = (b.length = await pauseBoolean('rhs')); observe(b.length); await pause('check'); return cell;}finally{observe(cell);}}",
+    {functionPort:true,settledAwait:true})
+  const nullLength=lowerPause("export async function run(cell){try{const a=[cell,null,8], b=a; observe(b.length = null); await pause('check'); return a.length;}finally{observe(cell);}}",
+    {functionPort:true,settledAwait:true})
   const statusPorts=new Map()
   let current,settledReason
   class Endpoint extends RpcTarget{
@@ -3703,14 +3704,21 @@ test('declared aggregate projection feeds deletion and paused recreation without
       assert.equal(supplied.length,0,'no caller scalar')
       const output=modulePlan===null?null:statusPorts.get(modulePlan.entry+':'+JSON.stringify(modulePlan))
       assert(modulePlan===null||output?.type==='boolean','no declared Boolean')
-      // The existing scalar reader consumes the actual Boolean. The stepped
-      // reader admits only integer entry/reply values, so route to one of two
-      // precompiled RHS comparator fixtures, rather than claiming Boolean input.
-      const decision=output===null?null:runValuesFunction(boolFn,output.value).result.value
-      const plan=lengthFns[decision===null?2:decision===true?1:0]
+      const plan=output===null?nullLength:rawBool
       const edge=start(plan,4)
-      current={plan,state:edge.checkpoint}
+      current={plan,state:edge.checkpoint,output}
       return edge
+    }
+    deliverBoolean(snapshot,...supplied){
+      assert.equal(supplied.length,0,'no caller Boolean')
+      assert.equal(current?.plan,rawBool)
+      assert.deepEqual(snapshot,current.state,'not the owned state')
+      assert.equal(current.output?.type,'boolean')
+      const edge=step(rawBool,snapshot)
+      assert.equal(edge.label,'rhs')
+      assert.equal(edge.replyFormat,booleanReplyFormat)
+      const reply={format:booleanReplyFormat,kind:'resolve',step:edge.step,value:current.output.value}
+      return this.resume(snapshot,reply)
     }
     startArray(...supplied){
       assert.equal(supplied.length,0,'no caller scalar')
@@ -3729,7 +3737,9 @@ test('declared aggregate projection feeds deletion and paused recreation without
     }
     resume(snapshot,reply){
       assert(current)
-      const {plan,state}=current
+      const {plan,state,output}=current
+      if(plan===rawBool&&step(plan,state).replyFormat===booleanReplyFormat)
+        assert.deepEqual(reply,{format:booleanReplyFormat,kind:'resolve',step:step(plan,state).step,value:output.value},'not declared Boolean reply')
       let front=step(plan,snapshot,reply)
       assert.deepEqual(snapshot,state,'not the owned state')
       for(let n=0;n<60&&front.kind==='continue';n++)front=step(plan,front.state)
@@ -3841,20 +3851,30 @@ test('declared aggregate projection feeds deletion and paused recreation without
       let edge=await rpc.startCoercion(modulePlan)
       if(i<2){
         assert.equal(edge.label,'rhs')
+        assert.equal(edge.replyFormat,booleanReplyFormat)
         assert.equal(edge.checkpoint.heap.objects[0].length,3)
-        const reply={kind:'resolve',step:edge.step,value:1}
+        const bool=i===0
+        await assert.rejects(async()=>rpc.deliverBoolean(edge.checkpoint,!bool),/no caller Boolean/)
+        await assert.rejects(async()=>rpc.resume(edge.checkpoint,{kind:'resolve',step:edge.step,value:1}),/not declared Boolean reply/)
         const bad=copy(edge.checkpoint);bad.heap.objects[0].length=1
-        await assert.rejects(async()=>rpc.resume(bad,reply),/Outside/)
-        edge=await rpc.resume(edge.checkpoint,reply)
+        await assert.rejects(async()=>rpc.deliverBoolean(bad),/not the owned state/)
+        edge=await rpc.deliverBoolean(edge.checkpoint)
+        assert.deepEqual(edge.checkpoint.replies,[{format:booleanReplyFormat,kind:'resolve',step:edge.checkpoint.replies[0].step,value:bool}])
+        for(const falsified of [!bool,bool?1:0]){
+          const altered=copy(edge.checkpoint)
+          altered.replies[0].value=falsified
+          await assert.rejects(async()=>rpc.resume(altered,{kind:'resolve',step:edge.step,value:8}),/Outside/)
+        }
       }
       const native=[4,null,8], value=[true,false,null][i]
       const assignment=(native.length=value)
       assert.equal(edge.label,'check')
       assert.deepEqual(edge.checkpoint.heap.bindings,[0,0])
-      assert.deepEqual(edge.checkpoint.tape,[assignment])
+      assert.deepEqual(edge.checkpoint.tape,i<2?[native.length]:[assignment])
       assert.equal(edge.checkpoint.heap.objects[0].length,native.length)
       const outcome=await rpc.resume(edge.checkpoint,{kind:'resolve',step:edge.step,value:8})
-      assert.deepEqual(outcome.result,{result:{kind:'return',value:native.length},observations:[assignment,4]})
+      assert.deepEqual(outcome.result,i<2?{result:{kind:'return',value:assignment},observations:[native.length,assignment]}:
+        {result:{kind:'return',value:native.length},observations:[assignment,4]})
     }
     assert.equal(published.length,20)
   }finally{globalThis.fetch=saved}

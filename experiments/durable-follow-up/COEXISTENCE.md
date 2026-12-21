@@ -601,3 +601,10 @@ input. Those fixtures produce true/false after a numeric pause, assign
 length 1/0, and preserve the Boolean assignment value. A separate null
 fixture returns null from the assignment while setting length zero.
 Stepped input and resume replies are still integer-only.
+
+The versioned Boolean reply supersedes the earlier fixture-routing control.
+Both actual Module exports now enter the same stepped Program as raw
+Booleans, with no plan selection or integer conversion. The array is
+unchanged before reply; length becomes 1 or 0 while the assignment and
+journal retain the Boolean. Caller substitution and replay type changes
+are refused; the cleanup still consumes its legacy integer reply.
