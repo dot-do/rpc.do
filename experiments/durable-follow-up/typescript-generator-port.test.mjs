@@ -939,3 +939,63 @@ test('typed private inheritance retains both lexical slots on the super receiver
       error => error.phase === 'typecheck' && error.codes.includes(2322))
   }, 'portable-class.mjs')
 })
+
+test('typed static class initialization precedes instantiation and stops publication on throw', async () => {
+  await withGenerator('4fd9f867be62a138a88b0bbb21189082e1c53046', ({
+    lowerStaticClass, runStaticClass,
+  }) => {
+    const typed = `
+      import type { Count } from "./types.js";
+      declare function observe(value: Count): Count;
+      export function run(fail: boolean): boolean | Count {
+        try {
+          class A {
+            static first: Count = observe(3);
+            static { if (fail) throw 17; observe(this.first + 2); }
+            static second: Count = observe(this.first + 4);
+            own: Count = observe(7);
+            constructor() { observe(this.own + 8); }
+          }
+          const a = new A(), b = new A();
+          return a === b;
+        } catch (error: unknown) { return error as Count; }
+      }`
+    const emit = source => {
+      const { entry, javascript } = clone(emitTypeScriptModuleArtifact({
+        './state.ts': 'export {};', './types.ts': 'export type Count = number;', './entry.ts': source,
+      }).moduleArtifact)
+      assert.deepEqual(Object.keys(javascript), ['./entry.js'])
+      assert.match(javascript[entry], /static \{/)
+      assert.match(javascript[entry], /static first = observe\(3\);/)
+      assert.doesNotMatch(javascript[entry], /import|declare|Count|unknown| as /)
+      return javascript[entry]
+    }
+    const plan = clone(lowerStaticClass(emit(typed)))
+    const reference = fail => {
+      const trace = []
+      const observe = value => { trace.push(value); return value }
+      try {
+        class A {
+          static first = observe(3)
+          static { if (fail) throw 17; observe(this.first + 2) }
+          static second = observe(this.first + 4)
+          own = observe(7)
+          constructor() { observe(this.own + 8) }
+        }
+        const a = new A(), b = new A()
+        return { result: a === b, trace }
+      } catch (error) { return { result: error, trace } }
+    }
+    for (const fail of [false, true]) {
+      const { result, trace, heap, classState } = runStaticClass(plan, fail)
+      assert.deepEqual({ result, trace }, reference(fail))
+      assert.deepEqual(trace, fail ? [3] : [3, 5, 7, 7, 15, 7, 15])
+      assert.deepEqual(classState, fail ? null : { first: 3, second: 7 })
+      assert.deepEqual(heap, fail ? [] : [{ id: 0, own: 7 }, { id: 1, own: 7 }])
+    }
+    assert.throws(() => emit(typed.replace('return error as Count', 'return error')),
+      error => error.phase === 'typecheck' && error.codes.includes(2322))
+    const outside = emit(typed.replace('observe(this.first + 2);', 'observe(this.first + 2); observe(9);'))
+    assert.throws(() => lowerStaticClass(outside), /Outside/)
+  }, 'portable-class.mjs')
+})
