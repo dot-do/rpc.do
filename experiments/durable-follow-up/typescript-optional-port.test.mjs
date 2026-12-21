@@ -362,3 +362,63 @@ test('unchanged typed for-let emit allocates one captured cell per admitted iter
     assert.throws(() => lowerPause(shared, options), /Outside/)
   })
 })
+
+test('typed optional calls capture closure identity and distinguish null from noncallable', async () => {
+  await withBackend('71f99e039ceadecdcbf132d0ed7311908f214a85', async ({
+    lowerPause, startSteppedPauseFunction, resumeSteppedPauseFunction,
+  }) => {
+    const typed = (target, prelude = '') => `
+      import type { Count, Fn } from "./types.js";
+      declare function observe(value: Count): void;
+      declare function pause(label: "arg" | "body"): Promise<Count>;
+      export async function run(cell: Count): Promise<Count> {
+        try {
+          ${prelude}
+          return (await ${target}?.(cell = await pause("arg"))) ?? 99;
+        } catch { observe(cell); return 77; } finally { observe(cell); }
+      }`;
+    const prelude = `const make = (x: Count) => async (v: Count) => {
+      x = x + v + await pause("body"); return x;
+    }, a = make(cell), b = make(cell), c = a;`;
+    const emit = (source) => {
+      const { entry, javascript } = clone(emitTypeScriptModuleArtifact({
+        ...fixture, './entry.ts': source,
+        './types.ts': 'export type Count = number; export type Fn = (value: Count) => Promise<Count>;',
+      }).moduleArtifact)
+      assert.deepEqual(Object.keys(javascript), ['./entry.js'])
+      assert.doesNotMatch(javascript[entry], /Count|import|declare| as /)
+      return javascript[entry]
+    }
+    const options = { functionPort: true, settledAwait: true }
+    for (const [target, setup, labelOrder, expected, observations] of [
+      ['c', prelude, ['arg', 'body'], 9, [2]],
+      ['(null as Fn | null)', '', [], 99, [4]],
+      ['(cell as unknown as Fn)', '', ['arg'], 77, [2, 2]],
+    ]) {
+      const js = emit(typed(target, setup))
+      assert.match(js, /\?\.\(cell = await pause\("arg"\)\)/)
+      const plan = clone(lowerPause(js, options))
+      let edge = startSteppedPauseFunction(plan, 4)
+      for (const label of labelOrder) {
+        assert.equal(edge.label, label)
+        const reply = { kind: 'resolve', value: label === 'arg' ? 2 : 3, step: edge.step }
+        if (target === 'c' && label === 'arg') {
+          assert.deepEqual(edge.checkpoint.frame.optionalCallee, { kind: 'closure', id: 0 })
+          const bad = clone(edge.checkpoint)
+          bad.frame.optionalCallee.id = 1
+          assert.throws(() => resumeSteppedPauseFunction(plan, bad, reply), /Outside/)
+        }
+        edge = resumeSteppedPauseFunction(plan, clone(edge.checkpoint), reply)
+      }
+      assert.deepEqual(edge, { result: { kind: 'return', value: expected }, observations })
+    }
+    const uncaught = clone(lowerPause(emit(typed('(cell as unknown as Fn)')
+      .replace(' catch { observe(cell); return 77; }', '')), options))
+    const arg = startSteppedPauseFunction(uncaught, 4)
+    assert.equal(arg.label, 'arg')
+    assert.deepEqual(resumeSteppedPauseFunction(uncaught, clone(arg.checkpoint), {
+      kind: 'resolve', value: 2, step: arg.step,
+    }), { result: { kind: 'throw', value: null, error: 'TypeError' }, observations: [2] })
+    assert.throws(() => emit(typed('cell')), error => error.phase === 'typecheck' && error.codes.includes(2349))
+  })
+})
