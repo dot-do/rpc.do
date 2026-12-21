@@ -17,8 +17,9 @@ export function normalizeClosureDelta(value) {
   if (value.length === 3 && value[0] === 'argument-reply') {
     return { tree: ['add', ['read', 'argument'], ['read', 'reply']], argument: true, reply: true }
   }
-  if (value[0] === 'iteration-pair-call') {
-    if (value.length !== 6 || new Set(value.slice(1)).size !== 5 || !value.slice(1).every(closureArgumentName)) return null
+  if (value[0] === 'iteration-pair-call' || value[0] === 'iteration-batch-call') {
+    const count = value[0] === 'iteration-pair-call' ? 2 : 3
+    if (value.length !== count + 4 || new Set(value.slice(1)).size !== count + 3 || !value.slice(1).every(closureArgumentName)) return null
     return { tree: ['read', 'reply'], argument: true, reply: true, retainedIterationPair: value.slice(4) }
   }
   if (value[0] === 'iteration-retained-call') {
@@ -462,7 +463,7 @@ export function closureContinuationGraph(delta) {
   const control = closureControlGraph(delta)
   if (control) return { ...control, family: 'local-control', maximumHandlerDepth: 0 }
   const model = normalizeClosureDelta(delta)
-  if (model?.retainedIterationPair) return { version: 1, family: 'iteration-pair-call', entry: 1, budget: 1,
+  if (model?.retainedIterationPair) return { version: 1, family: model.retainedIterationPair.length === 2 ? 'iteration-pair-call' : 'iteration-batch-call', entry: 1, budget: 1,
     maximumHandlerDepth: 0, sites: [{ id: 1, successors: [null] }] }
   if (model?.retainedIterationCallable) return { version: 1, family: 'iteration-retained-call', entry: 1, budget: 2,
     maximumHandlerDepth: 0, sites: [{ id: 1, successors: [1, null] }] }
@@ -494,12 +495,12 @@ export function stepClosureContinuation(delta, input) {
   if (!node || !Number.isInteger(input.occurrence) || input.occurrence < 1 || input.occurrence > graph.budget) {
     throw Error('Invalid owned continuation graph step')
   }
-  if (graph.family === 'iteration-retained-call' || graph.family === 'iteration-pair-call') {
+  if (['iteration-retained-call', 'iteration-pair-call', 'iteration-batch-call'].includes(graph.family)) {
     const { occurrence, argument, fulfilled, reply } = input
     if (!closureNumber(argument) || typeof fulfilled !== 'boolean' || (fulfilled ? !closureNumber(reply) : reply !== undefined))
       throw Error('Invalid retained iteration step')
-    if (graph.family === 'iteration-pair-call') return fulfilled ?
-      { next: null, orderedCaptures: [0, 1], addend: reply } : { next: null, completion: { kind: 'reject' } }
+    if (graph.family !== 'iteration-retained-call') return fulfilled ?
+      { next: null, orderedCaptures: delta.slice(4).map((_, index) => index), addend: reply } : { next: null, completion: { kind: 'reject' } }
     return fulfilled ? { next: occurrence === 1 ? 1 : null, invocation: { expectedCapture: occurrence - 1, addend: reply } } :
       { next: null, completion: { kind: 'reject' } }
   }

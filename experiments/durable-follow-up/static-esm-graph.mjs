@@ -230,20 +230,17 @@ function closureIterationPair(statements, argument, capture, result) {
   const plus = node => node && ts.isBinaryExpression(node) && node.operatorToken.kind === ts.SyntaxKind.PlusToken
   const bindings = ts.isVariableStatement(start) && !start.modifiers?.length && start.declarationList.flags & ts.NodeFlags.Let &&
     [...start.declarationList.declarations]
-  if (bindings?.length !== 2 || !bindings.every(d => ts.isIdentifier(d.name) && !d.initializer && !d.type && !d.exclamationToken) ||
+  if (![2, 3].includes(bindings?.length) || !bindings.every(d => ts.isIdentifier(d.name) && !d.initializer && !d.type && !d.exclamationToken) ||
       !ts.isForStatement(loop) || !ts.isBlock(loop.statement) || loop.statement.statements.length !== 1) return null
-  const [left, right] = bindings.map(d => d.name.text)
+  const slots = bindings.map(d => d.name.text), count = slots.length
   const init = loop.initializer && ts.isVariableDeclarationList(loop.initializer) &&
     loop.initializer.flags & ts.NodeFlags.Let && loop.initializer.declarations.length === 1 && loop.initializer.declarations[0]
   const counter = init && ts.isIdentifier(init.name) && init.name.text, test = loop.condition, step = loop.incrementor
   const reply = boundIntermediateAwait(wait), store = loop.statement.statements[0]
-  const guard = ts.isIfStatement(store) && store.expression
-  if (![left, right, counter, reply].every(closureArgumentName) || new Set([left, right, counter, reply, argument, capture]).size !== 6 ||
+  if (![...slots, counter, reply].every(closureArgumentName) || new Set([...slots, counter, reply, argument, capture]).size !== count + 4 ||
       init.type || init.exclamationToken || !number(init.initializer, 0) || !test || !ts.isBinaryExpression(test) ||
-      test.operatorToken.kind !== ts.SyntaxKind.LessThanToken || !named(test.left, counter) || !number(test.right, 2) ||
-      !step || !ts.isPostfixUnaryExpression(step) || step.operator !== ts.SyntaxKind.PlusPlusToken || !named(step.operand, counter) ||
-      !guard || !ts.isBinaryExpression(guard) || guard.operatorToken.kind !== ts.SyntaxKind.EqualsEqualsEqualsToken ||
-      !named(guard.left, counter) || !number(guard.right, 0)) return null
+      test.operatorToken.kind !== ts.SyntaxKind.LessThanToken || !named(test.left, counter) || !number(test.right, count) ||
+      !step || !ts.isPostfixUnaryExpression(step) || step.operator !== ts.SyntaxKind.PlusPlusToken || !named(step.operand, counter)) return null
   const stores = (stmt, target) => {
     const expr = stmt && ts.isExpressionStatement(stmt) && stmt.expression
     const arrow = expr && ts.isBinaryExpression(expr) && expr.operatorToken.kind === ts.SyntaxKind.EqualsToken &&
@@ -253,9 +250,19 @@ function closureIterationPair(statements, argument, capture, result) {
   }
   const call = (node, target) => ts.isCallExpression(node) && !node.questionDotToken && !node.typeArguments &&
     node.arguments.length === 0 && named(node.expression, target)
-  return stores(store.thenStatement, left) && stores(store.elseStatement, right) &&
-    plus(result) && plus(result.left) && call(result.left.left, left) && call(result.left.right, right) &&
-    named(result.right, reply) ? ['iteration-pair-call', argument, reply, counter, left, right] : null
+  function assignments(stmt, index) {
+    if (index === count - 1) return stores(stmt, slots[index])
+    const guard = stmt && ts.isIfStatement(stmt) && stmt.expression
+    return guard && ts.isBinaryExpression(guard) && guard.operatorToken.kind === ts.SyntaxKind.EqualsEqualsEqualsToken &&
+      named(guard.left, counter) && number(guard.right, index) && stores(stmt.thenStatement, slots[index]) &&
+      assignments(stmt.elseStatement, index + 1)
+  }
+  function orderedCalls(expr, index) {
+    if (index === 0) return call(expr, slots[0])
+    return plus(expr) && call(expr.right, slots[index]) && orderedCalls(expr.left, index - 1)
+  }
+  return assignments(store, 0) && plus(result) && named(result.right, reply) && orderedCalls(result.left, count - 1) ?
+    [count === 2 ? 'iteration-pair-call' : 'iteration-batch-call', argument, reply, counter, ...slots] : null
 }
 function closureIterationCapture(statements, argument, capture, result) {
   if (statements.length !== 3 || !argument || !capture || !result) return null
@@ -2016,7 +2023,7 @@ function link(plan) {
       const capture = namespaceGraph && step[0] === 'eval-default-callable' && tuple(step[1], 2) && step[1][0] === 'capture' && name(step[1][1])
       const factory = namespaceGraph && step[0] === 'eval-default-callable' && tuple(step, 3) && name(target) &&
         ((tuple(step[1], 2) || (tuple(step[1], 3) && number(step[1][2]) || tuple(step[1], 4) && !['pause', 'eval', 'arguments'].includes(step[1][1]) &&
-          [0, 1].includes(step[1][3]) && isClosureDelta(step[1][2]) && step[1][2]?.[1] !== step[1][1] && step[1][2]?.[2] !== step[1][1] && (!['nested-reply-call', 'retained-reply-call', 'iteration-retained-call', 'iteration-pair-call'].includes(step[1][2]?.[0]) || step[1][3] === 1 && !step[1][2].slice(1).includes(step[1][1])) && (!['local-program', 'suspended-local-program', 'staged-local-program', 'branch-local-program', 'join-branch-local-program', 'loop-local-program', 'loop-finally-program', 'cleanup-local-program', 'return-cleanup-program', 'catch-return-program', 'catch-finally-program', 'nested-handler-program', 'nested-finally-program'].includes(step[1][2]?.[0]) || step[1][2][3] !== step[1][1]) && (step[1][2]?.[0] !== 'staged-local-program' ||
+          [0, 1].includes(step[1][3]) && isClosureDelta(step[1][2]) && step[1][2]?.[1] !== step[1][1] && step[1][2]?.[2] !== step[1][1] && (!['nested-reply-call', 'retained-reply-call', 'iteration-retained-call', 'iteration-pair-call', 'iteration-batch-call'].includes(step[1][2]?.[0]) || step[1][3] === 1 && !step[1][2].slice(1).includes(step[1][1])) && (!['local-program', 'suspended-local-program', 'staged-local-program', 'branch-local-program', 'join-branch-local-program', 'loop-local-program', 'loop-finally-program', 'cleanup-local-program', 'return-cleanup-program', 'catch-return-program', 'catch-finally-program', 'nested-handler-program', 'nested-finally-program'].includes(step[1][2]?.[0]) || step[1][2][3] !== step[1][1]) && (step[1][2]?.[0] !== 'staged-local-program' ||
           step[1][3] === 1 && closureStageBindings(step[1][2]).every(([binding]) => binding !== step[1][1])) &&
           (!['branch-local-program', 'join-branch-local-program'].includes(step[1][2]?.[0]) || step[1][3] === 1 &&
           step[1][2][6][2] !== step[1][1] && step[1][2]?.[7] !== step[1][1]) &&

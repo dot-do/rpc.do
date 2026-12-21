@@ -2906,3 +2906,53 @@ test('two iteration closures stay live together across one owned final suspensio
   assert.throws(() => compileNamespaceSourceMapping({ ...sources, [owner]: sources[owner].replace('second = () => i', 'second = () => delta') }, entry),
     /bounded lexical factory/)
 })
+
+test('three iteration closures stay live together across one owned final suspension', () => {
+  const files = new URL('./lexical-callable-fixtures/iteration-batch-await/', import.meta.url)
+  const entry = './entry.mjs', owner = './producer.mjs'
+  const sources = Object.fromEntries(['entry', 'producer', 'barrel', 'side'].map(name => ['./' + name + '.mjs',
+    readFileSync(new URL(name + '.mjs', files), 'utf8')]))
+  const paired = compileNamespaceSourceMapping(sources, entry), { envelope } = paired
+  assert.match(verifyNamespaceSourceMapping(sources, entry, paired).capability, /\+owned-iteration-batch$/)
+  const delta = envelope.modules.find(({ url }) => url === owner).steps.find(([, , op]) => op?.[0] === 'factory-create')[2][2]
+  assert.deepEqual(closureContinuationGraph(delta), { version: 1, family: 'iteration-batch-call', entry: 1,
+    budget: 1, maximumHandlerDepth: 0, sites: [{ id: 1, successors: [null] }] })
+  for (const fulfilled of [true, false]) {
+    const options = { fixtureReplies: [{ owner, site: 1, occurrence: 1, fulfilled, ...(fulfilled ? { value: 2 } : {}) }],
+      exportRead: { module: entry, export: 'latest', type: 'number', cell: entry + ':latest' } }
+    const machine = createLinkedModuleStepper(envelope, options), records = []
+    for (let r; (r = machine.step());) records.push(r)
+    const result = machine.result(), observations = [], checkpoints = []
+    for (const { job, signals } of records) {
+      if (job.kind === 'deliver-namespace-fixture') checkpoints.push([...observations])
+      observations.push(...signals.filter(({ kind }) => kind === 'observe').map(({ value }) => value.value))
+    }
+    const native = JSON.parse(execFileSync('node', ['--max-old-space-size=32',
+      fileURLToPath(new URL('native.mjs', files)), fulfilled ? 'success' : 'reject'],
+      { timeout: 2000, maxBuffer: 8192, env: { PATH: process.env.PATH } }))
+    assert.deepEqual({ checkpoints, trace: result.trace.map(([, value]) => value), awaits: checkpoints.length,
+      ...(result.output ? { latest: result.output.value } : { reason: 'fixture' }) }, native)
+    const index = records.findIndex(r => r.signals.filter(s => s.kind === 'allocate-nested-callable').length === 3)
+    const slots = records[index].after.asyncClosureFrames[0].nestedPair
+    assert.deepEqual(slots.map(s => [s.name, s.binding, s.value]), [['first', 'i', 0], ['second', 'i', 1], ['third', 'i', 2]])
+    const invocations = records.flatMap(r => r.signals.filter(s => s.kind === 'invoke-iteration-callable'))
+    assert.deepEqual(invocations.map(s => [s.name, s.value]), fulfilled ? [['first', 0], ['second', 1], ['third', 2]] : [])
+    assert.ok(records.at(-1).after.asyncClosureFrames.every(frame => !frame.nestedPair))
+    assert.deepEqual(replayLinkedModulePrefix(envelope, { format: linkedReplayWitnessFormat, envelope,
+      prefix: JSON.parse(JSON.stringify(records)) }, options).result, result)
+    const corrupted = { format: linkedReplayWitnessFormat, envelope, prefix: structuredClone(records.slice(0, index + 1)) }
+    corrupted.prefix[index].after.asyncClosureFrames[0].nestedPair.reverse()
+    assert.throws(() => replayLinkedModulePrefix(envelope, corrupted, options), /prefix mismatch/)
+  }
+  for (const producer of [
+    sources[owner].replace('i < 3', 'i < 4'),
+    sources[owner].replace('first() + second() + third()', 'second() + first() + third()'),
+    sources[owner].replace('i === 1', 'i === 2'),
+  ]) assert.throws(() => compileNamespaceSourceMapping({ ...sources, [owner]: producer }, entry), /bounded lexical factory/)
+  const forged = structuredClone(envelope)
+  const forgedDelta = forged.modules.find(({ url }) => url === owner).steps.find(([, , op]) => op?.[0] === 'factory-create')[2][2]
+  forgedDelta[6] = forgedDelta[5]
+  assert.throws(() => createLinkedModuleStepper(forged), /bounded lexical factory|invalid factory|linked defining callable/i)
+  assert.throws(() => compileNamespaceSourceMapping({ ...sources, [owner]: sources[owner].replace('second = () => i', 'second = () => delta') }, entry),
+    /bounded lexical factory/)
+})

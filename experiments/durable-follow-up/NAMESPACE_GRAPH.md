@@ -502,3 +502,11 @@ outer scalar write; rejection drops both slots without invocation or write.
 The checkpoint records ordered scalar evidence only; replay reconstructs and
 rejects swapped slots. This does not expose callable handles or admit general
 closure escape.
+
+The shared retained-iteration lowering derives a two- or three-slot bound
+from the source declarations, loop condition, ordered selector guards, and
+left-to-right projection. The original pair encoding stays byte-identical.
+The three-slot reader negotiates a separate capability but uses the same
+private activation storage, owned resume, and ordered invocation machinery.
+Invalid length, duplicate slot, mismatched branch, or reordered source
+projection is rejected rather than inferred.
