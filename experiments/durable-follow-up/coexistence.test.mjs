@@ -5137,3 +5137,68 @@ test('owned async generator queues two wire requests until its own fixture settl
     }
   }finally{globalThis.fetch=saved}
 })
+
+test('Unicode quoted namespace keeps code units, legacy profiles and exact receiver identity',async()=>{
+  const {execFileSync}=await import('node:child_process')
+  const {compileStaticGraph:compile}=await load('unicode-ns/static-esm-graph.mjs')
+  const {lowerLinkedModuleEnvelope:lower,linkedUnicodeNamespaceExportsFormat:unicode,linkedQuotedNamespaceExportsFormat:ascii,
+    requiredLinkedEnvelopeCapability:required,runLinkedModuleEnvelope:runLinked}
+    =await load('unicode-ns/linked-module-envelope.mjs')
+  const earlierCompiler=await load('quoted-ns/static-esm-graph.mjs')
+  const earlier=await load('quoted-ns/linked-module-envelope.mjs')
+  const dir=resolve(root,'unicode-ns/quoted-export-fixtures')
+  const source=(kind,files=['entry','core'])=>Object.fromEntries(files.map((n)=>['./'+n+'.mjs',
+    readFileSync(resolve(dir,kind,n+'.mjs'),'utf8')]))
+  const build=(src)=>lower(compile(src,'./entry.mjs',{quotedNamespaceExports:'unicode'}))
+  const src=source('unicode'),plan=build(src)
+  const old=earlier.lowerLinkedModuleEnvelope(earlierCompiler.compileStaticGraph(source('valid',['entry','core','barrel']),
+    './entry.mjs',{quotedNamespaceExports:true}))
+  const escaped=build({...src,'./core.mjs':src['./core.mjs'].replace("'é'","'\\u00e9'")})
+  const retarget=build({...src,'./entry.mjs':src['./entry.mjs'].replace("ns['é']","ns['é']")})
+  assert.deepEqual(escaped,plan)
+  assert.notDeepEqual(retarget,plan)
+  assert.equal(required(retarget),unicode)
+  const keys=['10-x','2-x','a','a!','e\u0301','\u00e9','🌍','\uE000']
+  assert.deepEqual(plan.modules.find(({url})=>url==='./core.mjs').exports.map(([name])=>name),keys)
+  const expected=(n)=>({status:'ok',trace:[3,4,5,3,n,keys.join(',')].map((v)=>['./entry.mjs',v])})
+  const registration=createRegisteredArtifacts([{owner:'unicode-owner',profile:unicode,artifact:plan,run:runLinked}])
+  const published=[]
+  let requests=0
+  class Endpoint extends RpcTarget{
+    check(reader,data){
+      assert([unicode,ascii].includes(reader)&&reader===data.format,'wrong Unicode namespace reader')
+      assert.equal(required(data),reader)
+      const result=runLinked(data)
+      published.push(reader)
+      return result
+    }
+    pinned(owner,reader,data){
+      const result=registration.run(owner,reader,data)
+      published.push('pinned')
+      return result
+    }
+  }
+  const native=(kind)=>JSON.parse(execFileSync('node',['--max-old-space-size=32',resolve(dir,'native.mjs'),kind],
+    {timeout:2000,maxBuffer:8192,env:{PATH:process.env.PATH}}))
+  const saved=globalThis.fetch,endpoint=new Endpoint()
+  globalThis.fetch=(url,init)=>{requests++;return newHttpBatchRpcResponse(new Request(url,init),endpoint)}
+  try{
+    const rpc=RPC(http('https://fixture.invalid/unicode-export'))
+    assert.throws(()=>build(source('surrogate')),/ill-formed Unicode/)
+    assert.deepEqual(native('surrogate'),{status:'SyntaxError',trace:[]})
+    assert.equal(requests,0,'malformed decoded text must fail before possible codec substitution')
+    await assert.rejects(async()=>rpc.check(ascii,plan),/wrong Unicode namespace reader/)
+    await assert.rejects(async()=>rpc.check(ascii,{...plan,format:ascii}))
+    await assert.rejects(async()=>rpc.pinned('unicode-owner',unicode,retarget),/artifact differs/)
+    assert.deepEqual(published,[])
+    const before=requests
+    const [u,p,t,a]=await Promise.all([rpc.check(unicode,plan),rpc.pinned('unicode-owner',unicode,escaped),
+      rpc.check(unicode,retarget),rpc.check(ascii,old)])
+    assert.equal(requests-before,1)
+    assert.deepEqual(u,expected(4));assert.deepEqual(p,u);assert.deepEqual(t,expected(3))
+    assert.deepEqual(native('unicode'),{status:'ok',trace:u.trace.map(([,value])=>value)})
+    assert.deepEqual(a,earlier.runLinkedModuleEnvelope(old))
+    assert.deepEqual(a.trace.map(([,value])=>value),[8,8,1,8,8,true])
+    assert.equal(published.length,4)
+  }finally{globalThis.fetch=saved}
+})

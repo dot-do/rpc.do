@@ -768,3 +768,11 @@ without settling the sibling; native controls confirm both values and final
 cleanup deltas. Cross-owner receipts/cursors, duplicate delivery and an
 external attempt to select the fixture reply are refused. No raw frame or
 ambient operation is part of the transport.
+
+Exact `4b038cc5` Unicode namespace /2 preserves UTF-16 key ordering and
+distinguishes composed and decomposed spellings. The previous /1 reader
+returns its unchanged trace in the same batch. An escaped equivalent
+compiles to the exact registered artifact, whereas normalization to
+another existing explicit name is a distinct operation, refused by the
+registered route but observable on the unpinned route. A lone surrogate
+fails at source admission before wire encoding or observations.
