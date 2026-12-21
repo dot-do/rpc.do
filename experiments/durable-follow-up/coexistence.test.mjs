@@ -28327,3 +28327,120 @@ test('nonfinite Number catches preserve NaN and both infinity signs in one Cap�
     assert.equal(status,latest.result.status);assert.deepEqual(ran,[...lanes.keys()])
   }finally{globalThis.fetch=saved}
 })
+
+test('BigInt and exact Unicode catch values in one Cap’n Web batch',async()=>{
+  const reader=await load('owned-ground71-wire/linked-module-envelope.mjs')
+  const {compileStaticGraph:compile}=await load('owned-ground71-wire/static-esm-graph.mjs')
+  const {default:ts}=await import('typescript')
+  const oldReader=await load('owned-special70-wire/linked-module-envelope.mjs')
+  const {compileStaticGraph:compileOld}=await load('owned-special70-wire/static-esm-graph.mjs')
+  const entry='./entry.mjs',dir='owned-ground71-wire/lexical-callable-fixtures/owned-record/array-loop-ground-completion'
+  const read=(path,names)=>Object.fromEntries(names.map(name=>[name,readFileSync(resolve(root,path,name),'utf8')]))
+  const port=name=>({exportRead:{module:entry,export:name,cell:entry+':'+name,type:'number'}})
+  const options={ownedRecords:'owned-ground-catch'}
+  const capture=(runtime,compiler,source,options,selected)=>{
+    const envelope=runtime.lowerLinkedModuleEnvelope(compiler(source,entry,options))
+    const machine=runtime.createLinkedModuleStepper(envelope,selected),prefix=[]
+    for(let step;(step=machine.step());)prefix.push(step)
+    return {plan:{descriptor:runtime.describeLinkedModuleCapability(envelope),envelope},result:machine.result(),selected,
+      witness:{format:runtime.linkedReplayWitnessFormat,envelope,prefix:copy(prefix)}}
+  }
+  const priorSource=read('owned-special70-wire/lexical-callable-fixtures/owned-record/array-loop-special-completion/mixed/emitted',[entry])
+  const previous={ownedRecords:'owned-special-catch'}
+  const prior=capture(reader,compile,priorSource,previous,port('latest'))
+  assert.equal(JSON.stringify(prior),JSON.stringify(capture(oldReader,compileOld,priorSource,previous,port('latest'))))
+  assert.equal(ts.version,'5.9.3')
+  const tsOptions={strict:true,types:[],lib:['lib.es2022.d.ts'],libReplacement:false,target:ts.ScriptTarget.ES2022,
+    module:ts.ModuleKind.ESNext,moduleResolution:ts.ModuleResolutionKind.Bundler,verbatimModuleSyntax:true,erasableSyntaxOnly:true,
+    isolatedModules:true,sourceMap:true,inlineSources:true,noEmitOnError:true}
+  const {execFileSync}=await import('node:child_process')
+  const lanes=new Map()
+  const bigint=value=>({kind:'bigint',value})
+  const {admitTaggedBigInt,decodeTaggedBigInt}=await load('owned-ground71-wire/portable-special-number.mjs')
+  const need=condition=>assert(condition,'unadmitted ground tag')
+  for(const [mode,expected] of [['bigint',bigint('9007199254740993')],['bigint-cross',bigint('7')],['string-cross','7'],['unicode','é😀'],['specifier','../fixture.mjs']]){
+    const program=ts.createProgram([resolve(root,dir,mode,'typed/entry.mts')],tsOptions)
+    assert.deepEqual(ts.getPreEmitDiagnostics(program),[])
+    const source={}
+    assert.equal(program.emit(undefined,(file,data)=>{if(file.endsWith('.mjs'))source[entry]=data}).emitSkipped,false)
+    assert.deepEqual(source,read(dir+'/'+mode+'/emitted',[entry]))
+    const native=JSON.parse(execFileSync('node',['--max-old-space-size=32',resolve(root,dir,'native.mjs'),mode],
+      {timeout:2000,maxBuffer:8192,env:{PATH:process.env.PATH}}))
+    assert.deepEqual(native.trace,[5,'pulse-1','pulse-2',61,62,70,'pulse-3',71])
+    assert.deepEqual(native.rejection,expected)
+    const lane=capture(reader,compile,source,options,port('latest')),prefix=lane.witness.prefix
+    assert.equal(lane.plan.descriptor.capability,'portable-linked-module-owned-array-continuation/13')
+    const shape=lane.plan.descriptor.ownedComposition,signals=prefix.flatMap(step=>step.signals)
+    assert.equal(shape.exactCompletion,'ground')
+    const catches=signals.filter(signal=>signal.kind==='owned-loop-catch')
+    assert.deepEqual(catches.map(signal=>[signal.origin.region,signal.origin.occurrence]),[['body',1]])
+    assert.deepEqual(catches.map(signal=>signal.value),native.caught)
+    assert.deepEqual(prefix.filter(step=>step.after.ownedLoop?.catcher).map(step=>step.after.ownedLoop.catcher.bound),native.caught)
+    assert.deepEqual(lane.result.trace.map(([,v])=>v),native.trace.filter(v=>typeof v==='number'))
+    assert.equal(lane.result.output,undefined)
+    assert.deepEqual(lane.result.rejection,expected)
+    const gate=reader.createLinkedModuleStepper(lane.plan.envelope,lane.selected)
+    for(let step;(step=gate.step());){
+      if(step.after.intrinsicDependency.queue.length)assert.throws(()=>gate.result(),/still has queued/)
+    }
+    const forged=copy(lane.plan.envelope)
+    const [,,body]=forged.modules[0].steps[shape.loopIndex]
+    body[shape.bodySite][1][2][1]=mode.startsWith('bigint')?
+      ['completion-primitive','bigint',bigint('07')]:['completion-primitive','string',String.fromCharCode(0xd800)]
+    assert.throws(()=>reader.createLinkedModuleStepper(forged),/Invalid linked bounded owned async/)
+    if(['bigint-cross','string-cross'].includes(mode)){
+      const alternate=source[entry].replace('observe(62);','observe(62); continue;')
+      assert.notEqual(alternate,source[entry])
+      lanes.set(mode+'-continue',capture(reader,compile,{[entry]:alternate},options,port('latest')))
+    }
+    lanes.set(mode,lane)
+  }
+  lanes.set('prior',prior)
+  const latest=lanes.get('bigint-cross-continue'),other=lanes.get('string-cross-continue')
+  assert.deepEqual(latest.result,other.result)
+  assert.notDeepEqual(latest.witness.prefix,other.witness.prefix)
+  const forged=copy(latest.plan);forged.descriptor.capability=prior.plan.descriptor.capability
+  const host=port('first')
+  const changed=copy(latest.witness)
+  changed.prefix.find(step=>step.after.ownedLoop?.catcher).after.ownedLoop.catcher.bound='7'
+  const retargeted=copy(latest.witness);retargeted.prefix=copy(other.witness.prefix)
+  const ran=[]
+  function bind(name,plan){
+    const lane=lanes.get(name);assert(lane)
+    assert.deepEqual(plan,lane.plan,'wrong registered composed artifact');return lane
+  }
+  class Endpoint extends RpcTarget{
+    run(name,plan,selected){
+      const lane=bind(name,plan);assert.deepEqual(selected,lane.selected,'wrong scalar composition port')
+      const value=reader.runLinkedModuleDispatch(plan,selected);ran.push(name);return value
+    }
+    inspect(name,plan,witness){
+      const lane=bind(name,plan),accepted=reader.replayLinkedModulePrefix(plan.envelope,witness,lane.selected)
+      assert.deepEqual(accepted.result,lane.result);return accepted.result.status
+    }
+  }
+  const saved=globalThis.fetch,endpoint=new Endpoint();let requests=0
+  globalThis.fetch=(url,init)=>{requests++;return newHttpBatchRpcResponse(new Request(url,init),endpoint)}
+  try{
+    const rpc=RPC(http('https://fixture.invalid/owned-ground-catch-mixed'))
+    const [results,status]=await Promise.all([
+      Promise.all([...lanes].map(([name,lane])=>rpc.run(name,lane.plan,lane.selected))),
+      rpc.inspect('bigint-cross-continue',latest.plan,latest.witness),
+      assert.rejects(async()=>rpc.inspect('bigint-cross-continue',latest.plan,other.witness),/envelope mismatch/),
+      assert.rejects(async()=>rpc.inspect('bigint-cross-continue',latest.plan,changed),/mismatch/i),
+      assert.rejects(async()=>rpc.inspect('bigint-cross-continue',latest.plan,retargeted),/mismatch/i),
+      assert.rejects(async()=>rpc.run('bigint-cross-continue',forged,latest.selected),/wrong registered composed artifact/),
+      assert.rejects(async()=>rpc.run('bigint-cross-continue',latest.plan,host),/wrong scalar composition port/),
+    ])
+    assert.equal(requests,1);assert.deepEqual(copy(results),[...lanes.values()].map(lane=>lane.result))
+    const received=new Map([...lanes.keys()].map((name,i)=>[name,results[i].rejection]))
+    const decode=value=>decodeTaggedBigInt(admitTaggedBigInt(value,need))
+    const large=decode(received.get('bigint')),seven=decode(received.get('bigint-cross')),text=received.get('string-cross')
+    assert.equal(large,9007199254740993n);assert.notEqual(large,BigInt(Number(large)))
+    assert.equal(seven,7n);assert.equal(text,'7');assert.equal(seven===7||seven===text||7===text,false)
+    const unicode=received.get('unicode')
+    assert.equal(unicode,'é😀');assert.notEqual(unicode,unicode.normalize('NFD'))
+    assert.equal(received.get('specifier'),'../fixture.mjs')
+    assert.equal(status,latest.result.status);assert.deepEqual(ran,[...lanes.keys()])
+  }finally{globalThis.fetch=saved}
+})

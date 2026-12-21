@@ -2570,3 +2570,7 @@ Pin `c89cefc42f5225d138229e1a37f500bc57100e09`. Three strict TS 5.9.3 byte-exact
 ### Exact nonfinite Number catch /12
 
 Pin `0b4f0871f7e664de6309b1be8ff7c81a8e6773c5`. Four strict TS 5.9.3 byte-exact sources match independently authored Node pulses and outcomes in one socketless Cap’n Web batch. NaN is not strictly equal to itself but is SameValue; both infinity signs remain distinct after actual transport and shared codec reprojection. Catch/rethrow and subsequent private Error preserve exact occurrence and tape. A genuine alternate with the same projected Error but different intermediate observation is not reusable as evidence. Raw nonfinite scalars, wrong tag/reader and private output port are refused; previous /11 signed-zero bytes and history remain exact.
+
+### Ground BigInt and lexical strings in catch /13
+
+Pin `c4722a5c499dcd7b92745131432dd8bbdc9c992b`. Five strict TS 5.9.3 byte-exact sources match independent Node traces and rejections. One socketless Cap’n Web batch preserves 9007199254740993n, distinguishes 7n from 7 and "7", and preserves astral/composed string units without normalization. A path-like string is data only. Two separately admitted equivalent Error-ending plans differ in catch value type and cannot exchange evidence. Wrong BigInt decimal/lone-surrogate carriers, reader and private port are refused under this bounded profile; prior /12 artifact, result and history remain byte-identical.
