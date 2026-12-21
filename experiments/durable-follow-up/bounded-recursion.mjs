@@ -91,13 +91,13 @@ export function boundedScalarString(value) {
 }
 export function isBoundedExpressionBody(b) {
   if (!Array.isArray(b) || b[0] !== 'bounded-ordinary-expression') return false
-  const strictArguments = b[2] === 'strict-arguments-number', rest = restResultHeader(b)
+  const strictTuple = b[2] === 'strict-arguments-tuple', strictArguments = b[2] === 'strict-arguments-number' || strictTuple, rest = restResultHeader(b)
   const nullable = b[2] === 'nullable-second', resultType = expressionResultType(b)
-  if (rest || strictArguments ? b.length !== 3 : nullable ? b.length !== 4 || !isTypedScalar(b[3]) || typeof b[3][1] !== 'boolean' :
+  if (strictTuple ? b.length !== 4 || !isPriorParameterDefault(b[3]) : rest || strictArguments ? b.length !== 3 : nullable ? b.length !== 4 || !isTypedScalar(b[3]) || typeof b[3][1] !== 'boolean' :
     resultType !== 'number' ? b.length !== 3 :
     (b.length !== 2 && !([3, 4, 5].includes(b.length) && b[2] === 2)) ||
     b.length >= 4 && !isPriorParameterDefault(b[3]) || b.length === 5 && !isLaterParameterRead(b[4])) return false
-  const arity = nullable || b[2] === 2 ? 2 : 1
+  const arity = nullable || strictTuple || b[2] === 2 ? 2 : 1
   let count = 0, writes = 0
   const check = (node, depth, locals = new Map(), tdz = null, caught = false) => {
     if (!Array.isArray(node) || depth > 6 || ++count > 24) return null
@@ -109,7 +109,7 @@ export function isBoundedExpressionBody(b) {
       if (op === 'arguments-index') return a === 0 ? 'number' : 'rest-scalar'
       if (op === 'arguments-has') return 'boolean'
     }
-    if (op === 'parameter-set' && node.length === 3 && strictArguments && ++writes === 1 &&
+    if (op === 'parameter-set' && node.length === 3 && strictArguments && !strictTuple && ++writes === 1 &&
         child(a) === 'number' && child(c) === 'number') return 'number'
     if (op === 'rest-length' && node.length === 1 && rest) return 'number'
     if (rest && node.length === 2 && (a === 0 || a === 1)) {
@@ -170,7 +170,7 @@ export function isBoundedExpressionBody(b) {
     if (node.length === 3 && op === 'call-tuple' && typeof a === 'string' && a.length > 0 && a.length <= 64 &&
         Array.isArray(c) && c.length <= 2 &&
         (c.length === 0 || (omittedParameter(c[0]) || child(c[0]) === 'number') &&
-          (c.length === 1 || (child(c[1]) === 'number' || isTypedScalar(c[1]))))) return 'number'
+          (c.length === 1 || (child(c[1]) === 'number' || isTypedScalar(c[1]) || explicitUndefinedArg(c[1]))))) return 'number'
     if (node.length === 3 && op === 'strict-scalar-equal') {
       const left = child(a), right = child(c)
       if (left === 'rest-scalar' && ['undefined', 'number'].includes(right) ||
@@ -211,16 +211,17 @@ const omittedParameter = node => Array.isArray(node) && node.length === 1 && nod
 const explicitUndefinedArg = node => Array.isArray(node) && node.length === 1 && node[0] === 'explicit-undefined-argument'
 export const usesOrdinaryRest = body => isBoundedExpressionBody(body) && (restResultHeader(body) || hasLocalOp(body[1], 'call-rest'))
 export const usesStrictArguments = body => isBoundedExpressionBody(body) && body[2] === 'strict-arguments-number'
+export const ordinaryStrictTuple = body => isBoundedExpressionBody(body) && body[2] === 'strict-arguments-tuple'
 export const ordinaryRest = body => isBoundedExpressionBody(body) && (restResultHeader(body) || body[2] === 'strict-arguments-number')
 export const usesOrdinaryRestSpread = body => isBoundedExpressionBody(body) && hasLocalOp(body[1], 'call-spread-rest')
 export const usesOrdinaryRestIndex = body => isBoundedExpressionBody(body) &&
   (hasLocalOp(body[1], 'rest-index') || hasLocalOp(body[1], 'rest-has'))
 export const ordinaryHasFirstDefault = body => isBoundedExpressionBody(body) && body.length === 5
 export const ordinaryHasDefault = body => isBoundedExpressionBody(body) && body.length >= 4
-export const ordinarySiteMatches = (cell, arity, tuple, missingFirst, nullableArg, resultType = 'number', restCall = false) => cell && cell.ordinaryResult === resultType && Boolean(cell.ordinaryRest) === restCall &&
-  (restCall ? arity >= 1 && arity <= 3 : tuple ? cell.ordinaryArity === 2 && (!nullableArg || cell.ordinaryNullable) && (!missingFirst || cell.ordinaryFirstDefault) && (arity === 2 || cell.ordinaryDefault) :
+export const ordinarySiteMatches = (cell, arity, tuple, missingFirst, nullableArg, resultType = 'number', restCall = false, explicitSecond = false) => cell && cell.ordinaryResult === resultType && Boolean(cell.ordinaryRest) === restCall &&
+  (restCall ? arity >= 1 && arity <= 3 : tuple ? cell.ordinaryArity === 2 && (!nullableArg || cell.ordinaryNullable) && (!explicitSecond || cell.ordinaryStrictTuple) && (!missingFirst || cell.ordinaryFirstDefault) && (arity === 2 || cell.ordinaryDefault) :
     cell.ordinaryArity === arity)
-export const ordinaryArity = body => isBoundedExpressionBody(body) && (body[2] === 2 || body[2] === 'nullable-second') ? 2 : 1
+export const ordinaryArity = body => isBoundedExpressionBody(body) && (body[2] === 2 || body[2] === 'nullable-second' || body[2] === 'strict-arguments-tuple') ? 2 : 1
 export const usesParameterReferenceCatch = body => isBoundedExpressionBody(body) && hasLocalOp(body[1], 'catch-parameter-reference')
 export const usesOrdinaryTuple = body => isBoundedExpressionBody(body) && (ordinaryArity(body) === 2 || hasLocalOp(body[1], 'call-tuple'))
 export const usesOrdinaryRethrow = body => isBoundedExpressionBody(body) && hasLocalOp(body[1], 'throw-number-at')
@@ -262,7 +263,7 @@ function ordinarySummary(tree, callWeight, choice) {
     return b.reduce((sum, node) => sum + ordinarySummary(node, callWeight, choice), weight)
   }
   if (op === 'call-tuple') {
-    const weight = callWeight(a, b.length, true, b.length === 0 || omittedParameter(b[0]), isTypedScalar(b[1]))
+    const weight = callWeight(a, b.length, true, b.length === 0 || omittedParameter(b[0]), isTypedScalar(b[1]), 'number', false, explicitUndefinedArg(b[1]))
     return b.reduce((sum, node) => sum + ordinarySummary(node, callWeight, choice), weight)
   }
   if (['let', 'let-mutable', 'let-shadow', 'set', 'catch-number'].includes(op)) return ordinarySummary(b, callWeight, choice) + ordinarySummary(c, callWeight, choice)
@@ -277,7 +278,7 @@ function ordinarySummary(tree, callWeight, choice) {
 }
 export function ordinaryCallSites(body) {
   const targets = []
-  ordinarySummary(normalizeOrdinaryBody(body), (id, arity, tuple = false, missingFirst = false, nullableArg = false, resultType = 'number', restCall = false) => { targets.push([id, arity, tuple, missingFirst, nullableArg, resultType, restCall]); return 0 }, Math.max)
+  ordinarySummary(normalizeOrdinaryBody(body), (id, arity, tuple = false, missingFirst = false, nullableArg = false, resultType = 'number', restCall = false, explicitSecond = false) => { targets.push([id, arity, tuple, missingFirst, nullableArg, resultType, restCall, explicitSecond]); return 0 }, Math.max)
   return targets
 }
 export const ordinaryCallees = body => ordinaryCallSites(body).map(([id]) => id)
@@ -296,6 +297,14 @@ export function ordinaryCallBudget(body, earlierBudgets = []) {
   return budget <= 15 ? budget : null
 }
 
+// Normalize the validated wire variants before allocating any frame. Raw
+// supplied arguments and mutable/initialized formal bindings are separate.
+function ordinaryParameterProfile(body) {
+  return {
+    arity: ordinaryArity(body), nullable: ordinaryNullable(body), rawRest: ordinaryRest(body),
+    strictTuple: ordinaryStrictTuple(body), firstDefault: ordinaryHasFirstDefault(body), secondDefault: ordinaryHasDefault(body),
+  }
+}
 export function runBoundedOrdinaryCall(id, body, resolveEarlier, argument, derivedBudget) {
   if (!boundedRecursiveArgument(argument) || !Number.isInteger(derivedBudget) || derivedBudget < 1 || derivedBudget > 15)
     throw Error('Invalid bounded ordinary call')
@@ -312,40 +321,42 @@ export function runBoundedOrdinaryCall(id, body, resolveEarlier, argument, deriv
   let fuel = derivedBudget
   function invoke(id, body, argument) {
     const tree = normalizeOrdinaryBody(body)
-    const arity = ordinaryArity(body), nullable = ordinaryNullable(body), rest = ordinaryRest(body)
-    const validArgs = rest ? Array.isArray(argument) && argument.length >= 1 && argument.length <= 3 &&
-      Number.isSafeInteger(argument[0]) && argument.slice(1).every(v => v === explicitUndefined || Number.isSafeInteger(v)) : arity === 1 ? Number.isSafeInteger(argument) :
-      Array.isArray(argument) && (argument.length === 2 && (nullable ? nullableScalar(argument[1]) : Number.isSafeInteger(argument[1])) ||
-        argument.length < 2 && ordinaryHasDefault(body)) &&
-        (Number.isSafeInteger(argument[0]) || (argument.length === 0 || argument[0] === omittedActual) && ordinaryHasFirstDefault(body))
+    const { arity, nullable, rawRest, strictTuple, firstDefault, secondDefault } = ordinaryParameterProfile(body)
+    const validArgs = rawRest ? Array.isArray(argument) && argument.length >= 1 && argument.length <= 3 &&
+      Number.isSafeInteger(argument[0]) && argument.slice(1).every(v => v === explicitUndefined || Number.isSafeInteger(v)) : arity === 1 ?
+      Number.isSafeInteger(argument) : Array.isArray(argument) &&
+      (argument.length === 2 && (strictTuple && argument[1] === explicitUndefined ||
+        (nullable ? nullableScalar(argument[1]) : Number.isSafeInteger(argument[1]))) ||
+        argument.length < 2 && secondDefault) &&
+      (Number.isSafeInteger(argument[0]) || (argument.length === 0 || argument[0] === omittedActual) && firstDefault)
     if (!fuel-- || active.has(id) || frames.length >= 4 || !tree || !validArgs) throw Error('Invalid bounded ordinary call graph')
     active.add(id)
     events.push(['enter', id, publicActual(argument)])
-    const frame = { id, argument: arity === 2 ? [...argument] : rest ? argument[0] : argument,
-      actualCount: rest ? argument.length : null, rest: rest ? argument : null, locals: new Map(),
-      initializingParameters: arity === 2 && ordinaryHasFirstDefault(body) }
+    const raw = Array.isArray(argument) ? argument : Object.freeze([argument])
+    const frame = { id, raw, formals: arity === 2 ? [...raw] : [raw[0]],
+      actualCount: raw.length, locals: new Map(), initializingParameters: firstDefault }
 
     const { locals } = frame
     frames.push(frame)
     function evaluate([op, a, b, c]) {
       switch (op) {
-        case 'argument': return frame.argument
+        case 'argument': return frame.formals[0]
         case 'arguments-length': return frame.actualCount
         case 'arguments-has': return a < frame.actualCount
         case 'arguments-index': {
-          const value = frame.rest[a]
+          const value = frame.raw[a]
           return value === explicitUndefined ? undefined : value
         }
         case 'parameter-set': {
-          const before = frame.argument
-          frame.argument = evaluate(a)
-          events.push(['set-parameter', id, 0, before, frame.argument])
+          const before = frame.formals[0]
+          frame.formals[0] = evaluate(a)
+          events.push(['set-parameter', id, 0, before, frame.formals[0]])
           return evaluate(b)
         }
         case 'rest-length': return frame.actualCount - 1
         case 'rest-has': return a + 1 < frame.actualCount
         case 'rest-index': {
-          const value = frame.rest[a + 1]
+          const value = frame.raw[a + 1]
           return value === explicitUndefined ? undefined : value
         }
         case 'parameter':
@@ -353,20 +364,20 @@ export function runBoundedOrdinaryCall(id, body, resolveEarlier, argument, deriv
             events.push(['throw-parameter-reference-error', id, a])
             throw abrupt('reference', undefined, { kind: 'parameter', index: a })
           }
-          if (!(nullable && a === 1 ? nullableScalar(frame.argument[a]) : Number.isSafeInteger(frame.argument[a]))) throw Error('Uninitialized bounded parameter')
-          return frame.argument[a]
+          if (!(nullable && a === 1 ? nullableScalar(frame.formals[a]) : Number.isSafeInteger(frame.formals[a]))) throw Error('Uninitialized bounded parameter')
+          return frame.formals[a]
         case 'default-parameter':
           if (c) {
-            if (!Number.isSafeInteger(frame.argument[0])) {
+            if (!Number.isSafeInteger(frame.formals[0])) {
               const value = evaluate(c)
-              frame.argument[0] = value
+              frame.formals[0] = value
               events.push(['default-parameter', id, 0, value])
             }
             frame.initializingParameters = false
           }
-          if (frame.argument.length === 1) {
+          if (frame.formals.length === 1 || frame.formals[1] === explicitUndefined) {
             const value = evaluate(a)
-            frame.argument.push(value)
+            frame.formals[1] = value
             events.push(['default-parameter', id, 1, value])
           }
           return evaluate(b)
@@ -489,11 +500,11 @@ export function runBoundedOrdinaryCall(id, body, resolveEarlier, argument, deriv
         }
         case 'call-spread-rest': {
           const first = evaluate(b)
-          if (!Number.isSafeInteger(first) || !frame.rest || frame.actualCount < 1 || frame.actualCount > 3)
+          if (!Number.isSafeInteger(first) || !frame.raw || frame.actualCount < 1 || frame.actualCount > 3)
             throw Error('Invalid bounded owned spread actuals')
           // The raw owned vector is dense. A tagged explicit undefined is
           // copied as a present actual; missing tail slots are not created.
-          const actual = Object.freeze([first, ...frame.rest.slice(1)])
+          const actual = Object.freeze([first, ...frame.raw.slice(1)])
           events.push(['argument-spread-rest', a, publicActual(actual)])
           return invoke(a, resolveEarlier(a), actual)
         }
@@ -503,7 +514,7 @@ export function runBoundedOrdinaryCall(id, body, resolveEarlier, argument, deriv
           return invoke(a, resolveEarlier(a), actual)
         }
         case 'call-tuple': {
-          const actual = Object.freeze(b.map(node => omittedParameter(node) ? omittedActual : evaluate(node)))
+          const actual = Object.freeze(b.map(node => omittedParameter(node) ? omittedActual : explicitUndefinedArg(node) ? explicitUndefined : evaluate(node)))
           events.push(['argument-tuple', a, publicActual(actual)])
           return invoke(a, resolveEarlier(a), actual)
         }

@@ -1,4 +1,4 @@
-import { isBoundedRecursiveBody, boundedRecursiveArgument, isBoundedOrdinaryLeaf, isBoundedOrdinaryCaller, boundedNumericCallable, ordinaryCallDepth, isBoundedOrdinaryPair, isBoundedOrdinaryChoice, isBoundedExpressionBody, ordinaryCallBudget, ordinaryCallees, ordinaryArity, ordinaryCallSites, ordinaryHasDefault, ordinaryHasFirstDefault, ordinaryNullable, ordinaryResultType, ordinarySiteMatches, boundedScalarString, usesUnshadowedUndefined, boundedBigIntDecimal, ordinaryRest } from './bounded-recursion.mjs'
+import { isBoundedRecursiveBody, boundedRecursiveArgument, isBoundedOrdinaryLeaf, isBoundedOrdinaryCaller, boundedNumericCallable, ordinaryCallDepth, isBoundedOrdinaryPair, isBoundedOrdinaryChoice, isBoundedExpressionBody, ordinaryCallBudget, ordinaryCallees, ordinaryArity, ordinaryCallSites, ordinaryHasDefault, ordinaryHasFirstDefault, ordinaryNullable, ordinaryResultType, ordinarySiteMatches, boundedScalarString, usesUnshadowedUndefined, boundedBigIntDecimal, ordinaryRest, ordinaryStrictTuple } from './bounded-recursion.mjs'
 import { isClosureDelta, closureArgumentName, closureNumber, closureStageBindings } from './closure-transition.mjs'
 import { jsonModuleId, hasExactJsonAttribute, linkedJsonNamespacePolicy, prepareNamespaceJsonHost } from './json-import.mjs'
 import { createImportMetaRegistry } from './import-meta.mjs'
@@ -471,7 +471,8 @@ function boundedCallTree(node, parameter, enclosing, depth = 0, localNames = new
     const second = node.arguments[1]
     if (node.arguments.length === 2 && defaultTuples.has(node.expression.text) && ts.isVoidExpression(second) &&
         ts.isNumericLiteral(second.expression) && Number(second.expression.text) === 0)
-      return ['call-tuple', id(node.expression), [recurse(node.arguments[0])]]
+      return ['call-tuple', id(node.expression), [recurse(node.arguments[0]),
+        ...(defaultTuples.has('strict-tuple:' + node.expression.text) ? [['explicit-undefined-argument']] : [])]]
     if (node.arguments.length === 2 || node.arguments.length === 1 && defaultTuples.has(node.expression.text))
       return ['call-tuple', id(node.expression), node.arguments.map(recurse)]
     if (node.arguments.length === 1) {
@@ -905,7 +906,10 @@ export function compileStaticGraph(sources, entry, { asyncDag = false, reexports
               'Expected two typed scalar parameters')
               const params = initializer.parameters.map(p => p.name.text)
               check(new Set(params).size === 2 && !params.includes(n), 'Expected distinct scalar parameters')
-              const lower = expr => boundedCallTree(expr, params, n, 0, new Set(), defaultTuples, typedResults)
+              const [firstDefault, fallback] = initializer.parameters.map(p => p.initializer)
+              const named = ts.isFunctionExpression(initializer)
+              const lower = expr => boundedCallTree(expr, params, n, 0, new Set(named ? ['arguments'] : []),
+                defaultTuples, typedResults, named ? 'arguments' : null)
               let tree
               if (ts.isBlock(initializer.body)) {
                 const [first, last] = initializer.body.statements
@@ -916,14 +920,18 @@ export function compileStaticGraph(sources, entry, { asyncDag = false, reexports
                   ts.isReturnStatement(last) && last.expression, 'Expected a bounded observation and scalar return')
                 tree = ['block', ['observe-value', lower(call.arguments[0])], lower(last.expression)]
               } else tree = lower(initializer.body)
-              const [firstDefault, fallback] = initializer.parameters.map(p => p.initializer)
+              const hasArguments = node => Array.isArray(node) &&
+                (typeof node[0] === 'string' && node[0].startsWith('arguments-') || node.some(hasArguments))
+              const strictTuple = named && hasArguments(tree)
+              check(!strictTuple || fallback && !firstDefault, 'Expected bounded second default with strict arguments')
               check(!firstDefault || fallback && ts.isIdentifier(firstDefault) && firstDefault.text === params[1],
                 'Expected bounded first-parameter TDZ default')
               const defaultNode = fallback ? lower(fallback) : null
               const nullable = !firstDefault && defaultNode?.[0] === 'scalar' && typeof defaultNode[1] === 'boolean'
-              const descriptor = ['bounded-ordinary-expression', tree, nullable ? 'nullable-second' : 2,
+              const descriptor = ['bounded-ordinary-expression', tree, strictTuple ? 'strict-arguments-tuple' : nullable ? 'nullable-second' : 2,
                 ...(defaultNode ? [defaultNode] : []), ...(firstDefault ? [lower(firstDefault)] : [])]
               if (fallback) defaultTuples.add(n)
+              if (strictTuple) defaultTuples.add('strict-tuple:' + n)
 
               check(isBoundedExpressionBody(descriptor), 'Expected bounded tuple callable')
               bindings.push([n, false, modifiers.length !== 0])
@@ -1605,6 +1613,7 @@ function link(plan) {
       def.callable = step[0]
       def.ordinaryArity = ordinaryArity(step[1])
       def.ordinaryRest = ordinaryRest(step[1])
+      def.ordinaryStrictTuple = ordinaryStrictTuple(step[1])
       def.ordinaryDefault = ordinaryHasDefault(step[1])
       def.ordinaryFirstDefault = ordinaryHasFirstDefault(step[1])
       def.ordinaryNullable = ordinaryNullable(step[1])
@@ -1848,8 +1857,8 @@ function link(plan) {
         if (op[1]?.[0] === 'factory-call') {
           check(local.get(op[1][1])?.own && local.get(op[1][1]).cell.factory === 'factory-create' && init.has(op[1][1]), 'Expected previously initialized owned factory')
         } else if (ordinaryCallees(op[1]).length) {
-          const depths = ordinaryCallSites(op[1]).map(([n, arity, tuple, missingFirst, nullableArg, resultType, restCall]) => init.has(n) && local.get(n)?.own &&
-            ordinarySiteMatches(local.get(n).cell, arity, tuple, missingFirst, nullableArg, resultType, restCall) ? local.get(n).cell.ordinaryDepth : null)
+          const depths = ordinaryCallSites(op[1]).map(([n, arity, tuple, missingFirst, nullableArg, resultType, restCall, explicitSecond]) => init.has(n) && local.get(n)?.own &&
+            ordinarySiteMatches(local.get(n).cell, arity, tuple, missingFirst, nullableArg, resultType, restCall, explicitSecond) ? local.get(n).cell.ordinaryDepth : null)
           const depth = ordinaryCallDepth(op[1], depths)
           const budget = ordinaryCallBudget(op[1], ordinaryCallees(op[1]).map(n => local.get(n)?.cell.ordinaryBudget))
           check(depth && budget, 'Expected previously initialized ordinary callee within depth 4')

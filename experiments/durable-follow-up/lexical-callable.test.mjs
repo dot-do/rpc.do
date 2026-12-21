@@ -2255,3 +2255,30 @@ test('an owned rest spread forwards only present raw actuals after evaluating it
   assert.throws(() => compileNamespaceSourceMapping({ ...sources, [entry]: sources[entry].replace('g(n + 1), ...rest)', 'g(n + 1), ...n)') }, entry),
     /own lexical rest spread/)
 })
+
+test('strict arguments retain explicit undefined even when the formal uses an earlier-parameter default', () => {
+  const files = new URL('./lexical-callable-fixtures/strict-default-arguments/', import.meta.url), entry = './entry.mjs'
+  const sources = Object.fromEntries(['entry', 'side'].map(name => ['./' + name + '.mjs',
+    readFileSync(new URL(name + '.mjs', files), 'utf8')]))
+  const paired = compileNamespaceSourceMapping(sources, entry), { envelope } = paired
+  assert.match(verifyNamespaceSourceMapping(sources, entry, paired).capability, /\+bounded-strict-default-arguments\+bounded-parameter-default\+bounded-tuple-call\+/)
+  const options = { exportRead: { module: entry, export: 'latest', type: 'number', cell: entry + ':latest' } }
+  const machine = createLinkedModuleStepper(envelope, options), records = []
+  for (let r; (r = machine.step());) records.push(r)
+  const result = machine.result()
+  const native = JSON.parse(execFileSync('node', ['--max-old-space-size=32', fileURLToPath(new URL('native.mjs', files))],
+    { timeout: 2000, maxBuffer: 8192, env: { PATH: process.env.PATH } }))
+  assert.deepEqual({ trace: result.trace.map(([, v]) => v), latest: result.output.value }, native)
+  assert.deepEqual(native, { trace: [9, 1, 5, 2, 105, 2, 200, 2], latest: 104 })
+  const [missing, explicit, zero] = records.flatMap(r => r.signals.filter(s => s.kind === 'bounded-ordinary-call'))
+  const scope = c => c.events.filter(([op]) => op === 'argument-tuple' || op === 'default-parameter')
+  assert.deepEqual(scope(missing), [['argument-tuple', entry + ':inspect', [2]], ['default-parameter', entry + ':inspect', 1, 5]])
+  assert.deepEqual(scope(explicit), [['argument-tuple', entry + ':inspect', [2, { kind: 'undefined' }]], ['default-parameter', entry + ':inspect', 1, 5]])
+  assert.deepEqual(scope(zero), [['argument-tuple', entry + ':inspect', [2, 0]]])
+  assert.deepEqual(replayLinkedModulePrefix(envelope, { format: linkedReplayWitnessFormat, envelope,
+    prefix: JSON.parse(JSON.stringify(records)) }, options).result, result)
+  const forged = structuredClone(envelope)
+  forged.modules.find(({ url }) => url === entry).steps.find(op => op[1] === entry + ':inspect')[2][2] = 2
+  assert.throws(() => createLinkedModuleStepper(forged), /linked defining callable declaration/)
+  assert.throws(() => compileNamespaceSourceMapping({ ...sources, [entry]: sources[entry].replace('b = a + 3', 'b = b + 3') }, entry), /bounded tuple callable/)
+})
