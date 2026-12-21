@@ -2242,3 +2242,7 @@ The exact `49b2ad6b6dba66e4a6ab9e1402f1ef282ef7705d` reader sends inner and oute
 ### Owned labeled loop targets through async cleanup
 
 The exact `400371a1b6fb9db16c76b8297ea787f4c621cfe1` runner retains the lexical target through the pending cleanup, and the continued iteration is not admitted until the cleanup resolves. A genuine prior receipt for that same source site, a foreign receipt, and the replay-only witness cannot advance the next occurrence. Native break, continue, body rejection, and cleanup rejection agree with the owned wire traces and outcomes: four awaits on break/rejections, six on continue, and exports only on success (19 and 30). Earlier unlabeled async and nested synchronous readers coexist unchanged.
+
+### Two owned async loop targets
+
+The exact `e1c868ec9e8910260adabba56d6e3aba83712101` reader keeps an inner continue and an outer break pending through the same cleanup site. Native snapshots and terminal outcomes agree in success, body rejection, cleanup rejection, and 2×2 exhaustion. A ninth reply is outside the bounded profile. A prior cleanup receipt and a sibling receipt cannot advance the current occurrence. Only the early controlled prefix was replayed; this does not establish longest-trace replay. Prior single-owner async and nested synchronous profiles remain exact and run in the same batch.
