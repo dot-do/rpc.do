@@ -1269,3 +1269,16 @@ for the same site, a foreign receipt, a changed site, and caller reply
 data all fail. No third occurrence is eligible after rejection and no
 further permit exists after termination. Earlier guarded and linear
 readers share the batch without accepting the loop artifact.
+
+### Reflect.set with explicit receiver
+
+Exact `bf9a340` / `f191a98` match strict Node without exporting a
+receiver or prototype object. The inherited setter reads caller-model
+receiver data 9, stores 13 on that explicit receiver, and a separate
+data write sets its value to 6; the lookup base stays at 2. A fixed
+receiver cannot gain the inherited data property, and a locked
+receiver keeps 11. Reflect.set returns false for each refusal while
+ordinary strict assignment catches TypeError. Reader crossover,
+alternate valid registered inputs, malformed receiver data, and
+caller receiver/key proposals refuse before observations. Reflect.get
+and the earlier descriptor reader still work in the same batch.

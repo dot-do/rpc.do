@@ -9495,3 +9495,121 @@ test('bounded closure backedge reuses source site but never reuses a wire permit
     }
   }finally{globalThis.fetch=saved}
 })
+
+test('owned Reflect.set separates explicit receiver refusal from language throw over wire',async()=>{
+  const {lowerReflectSet:lower,runReflectSet:run}=await load('reflect-set-wire/portable-accessor.mjs')
+  const {emitTypeScriptModuleArtifact}=await load('reflect-set-wire/portable-ts.mjs')
+  const descriptor=await load('descriptor-wire/portable-accessor.mjs')
+  const getter=await load('reflect-get-wire/portable-accessor.mjs')
+    const typed = `
+      import type { Shape } from "./types.js";
+      export function run(): unknown[] {
+        const base: Shape = { data: 2, set via(n: number) { this.own = n + this.data; } };
+        const leaf = Object.create(base) as Shape, other: Shape = { data: 9 };
+        const setter = Reflect.set(leaf, "via", 4, other);
+        const shadow = Reflect.set(leaf, "data", 6, other);
+        const fixed = Object.create(base) as Shape;
+        Object.preventExtensions(fixed);
+        const noAdd = Reflect.set(leaf, "data", 7, fixed);
+        let threw: boolean = false;
+        try { fixed.data = 7; } catch (error) { threw = error instanceof TypeError; }
+        const locked = {} as Shape;
+        Object.defineProperty(locked, "data", { value: 11, writable: false });
+        const noWrite = Reflect.set(leaf, "data", 8, locked);
+        return [setter, shadow, noAdd, threw, noWrite, other.own, other.data, base.data,
+          Object.hasOwn(leaf, "own"), Object.hasOwn(fixed, "data"), locked.data];
+      }`
+    const emit = (source, shape = 'export interface Shape { data: number; via?: number; own?: number }') => {
+      const { entry, javascript } = copy(emitTypeScriptModuleArtifact({
+        './state.ts': 'export {};', './types.ts': shape, './entry.ts': source,
+      }).moduleArtifact)
+      assert.deepEqual(Object.keys(javascript), ['./entry.js'])
+      assert.match(javascript[entry], /Object\.create\(base\), other = \{ data: 9 \}/)
+      assert.doesNotMatch(javascript[entry], /import|Shape| as |: number/)
+      return javascript[entry]
+    }
+    const reference = () => {
+      const base = { data: 2, set via(n) { this.own = n + this.data } }
+      const leaf = Object.create(base), other = { data: 9 }
+      const setter = Reflect.set(leaf, 'via', 4, other), shadow = Reflect.set(leaf, 'data', 6, other)
+      const fixed = Object.create(base)
+      Object.preventExtensions(fixed)
+      const noAdd = Reflect.set(leaf, 'data', 7, fixed)
+      let threw = false
+      try { fixed.data = 7 } catch (error) { threw = error instanceof TypeError }
+      const locked = {}
+      Object.defineProperty(locked, 'data', { value: 11, writable: false })
+      const noWrite = Reflect.set(leaf, 'data', 8, locked)
+      return [setter, shadow, noAdd, threw, noWrite, other.own, other.data, base.data,
+        Object.hasOwn(leaf, 'own'), Object.hasOwn(fixed, 'data'), locked.data]
+    }
+  const old=descriptor.lowerDescriptor(`export function run(){
+    const o = { get q() { observe('called'); return 0; } };
+    Object.defineProperty(o,'p',{value:4,writable:true,configurable:false,enumerable:true});
+    let write=false,drop=false;
+    try{o.p = 9;}catch(error){write=error instanceof TypeError;}
+    const d=Object.getOwnPropertyDescriptor(o,'p'),q=Object.getOwnPropertyDescriptor(o,'q');
+    const count=Object.keys(o).length;
+    try{delete o.p;}catch(error){drop=error instanceof TypeError;}
+    return [write,drop,count,d.value,d.writable,d.configurable,d.enumerable,typeof q.get,Object.hasOwn(o,'p')];
+  }`)
+
+
+  const getPlan=getter.lowerReflectGet(`export function run(){
+    const base={data:2,get view(){return this.data;}};
+    const mid=Object.create(base);
+    mid.data=5;
+    const leaf=Object.create(mid);
+    const other={data:9};
+    const before=[leaf.view,Reflect.get(leaf,'view',other),Reflect.get(leaf,'data',other)];
+    leaf.data=7;
+    return [before,leaf.view,mid.view,base.view,Object.keys(leaf),Object.keys(mid)];
+  }`)
+  const plan=lower(emit(typed)),alt=lower(emit(typed.replace('Reflect.set(leaf, "via", 4, other)','Reflect.set(leaf, "via", 3, other)')))
+  assert.equal(alt.format,plan.format);assert.notDeepEqual(alt,plan);assert.equal(run(alt)[5],12)
+  const malformed={...plan,receiver:null}
+  assert.throws(()=>run(malformed),/Outside/)
+  assert.throws(()=>lower(emit(typed.replace('Reflect.set(leaf, "via", 4, other)','Reflect.set(leaf, "via", 4, leaf)'))),/Outside/)
+  const observed=[]
+  const registry=createRegisteredArtifacts([
+    {owner:'reflect-set',artifact:plan,profile:plan.format,run(p){
+      const result=run(p)
+      assert(result.every(value=>['number','boolean'].includes(typeof value)))
+      observed.push('reflect-set')
+      return result
+    }},{owner:'descriptor',artifact:old,profile:old.format,run:descriptor.runDescriptor},
+    {owner:'reflect-get',artifact:getPlan,profile:getPlan.format,run:getter.runReflectGet},
+  ])
+  let requests=0
+  class Endpoint extends RpcTarget{
+    reflect(owner,reader,artifact,...extra){
+      assert.equal(extra.length,0,'no caller receiver or property authority')
+      return registry.run(owner,reader,artifact)
+    }
+  }
+  const saved=globalThis.fetch,endpoint=new Endpoint()
+  globalThis.fetch=(url,init)=>{requests++;return newHttpBatchRpcResponse(new Request(url,init),endpoint)}
+  try{
+    const rpc=RPC(http('https://fixture.invalid/reflect-set-owned'))
+    const profile=plan.format
+    await assert.rejects(async()=>rpc.reflect('reflect-set',profile,alt),/artifact differs/)
+    await assert.rejects(async()=>rpc.reflect('reflect-set',profile,malformed),/artifact differs/)
+    await assert.rejects(async()=>rpc.reflect('reflect-set',getPlan.format,getPlan),/unregistered artifact owner or profile/)
+    await assert.rejects(async()=>rpc.reflect('reflect-get',profile,plan),/unregistered artifact owner or profile/)
+    await assert.rejects(async()=>rpc.reflect('reflect-set',profile,plan,{receiver:{data:9},key:'via'}),/no caller receiver or property authority/)
+    assert.deepEqual(observed,[])
+    const before=requests
+    const [out,d,g]=await Promise.all([rpc.reflect('reflect-set',profile,plan),rpc.reflect('descriptor',old.format,old),
+      rpc.reflect('reflect-get',getPlan.format,getPlan)])
+    assert.equal(requests-before,1)
+    assert.deepEqual(copy(d),{result:[false,true,2,9,true,false,true,'function',true],trace:[]})
+    assert.deepEqual(copy(g),[[5,9,5],7,5,2,['data'],['data']])
+    const {execFileSync}=await import('node:child_process')
+    const expected=JSON.parse(execFileSync('node',['--max-old-space-size=32','--input-type=module','-e',
+      'console.log(JSON.stringify(('+reference.toString()+')()))'],
+      {timeout:2000,maxBuffer:8192,encoding:'utf8',env:{PATH:process.env.PATH}}))
+    assert.deepEqual(copy(out),expected)
+    assert.deepEqual(copy(out),[true,true,false,true,false,13,6,2,false,false,11])
+    assert.deepEqual(observed,['reflect-set'])
+  }finally{globalThis.fetch=saved}
+})
