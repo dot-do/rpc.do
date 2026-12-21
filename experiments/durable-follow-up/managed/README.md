@@ -12,13 +12,15 @@ The [shared judgment example](sharing.node.mjs) gives 16 independent Actions a s
 
 The [owner wake experiment](OWNER-WAKE.md) runs the same decision inside the Durable Object. It measures both placements from one Action through 16 independent judgments. The [lazy graph case](graph-sharing.node.mjs) uses DBPromise to select a retained relationship before a reorder and checks the current opt-out after a cold restart.
 
+The [deadline comparison](DEADLINES.md) uses one durable timer per private inbox. It measures all 394 virtual days, including registration, idle checks, file delivery and journal work.
+
 ## Reproduce
 
 Use disposable checkouts, Node 22.23.3 and local loopback. The test creates temporary directories and random local credentials. It needs no cloud account or paid model. Start in this branch at the rpc.do root.
 
 | Input | Tested revision | Setup |
 | --- | --- | --- |
-| rpc.do | Based on [ec1e5ff](https://github.com/dot-do/rpc.do/commit/ec1e5ffd0c3e3a54b081292b29bccb690a1f5f04) with Cap’n Web 0.12.0 and TypeScript 5.9.3 | Use the locked dependencies. This run used pnpm 11.25.0 at root and 9.15.1 inside core and the primitives workspace. |
+| rpc.do | Based on [e3ebd63](https://github.com/dot-do/rpc.do/commit/e3ebd63e41cd7244faf196ef7b7f5bada81fd74d) with Cap’n Web 0.12.0 and TypeScript 5.9.3 | Use the locked dependencies. This run used pnpm 11.25.0 at root and 9.15.1 inside core and the primitives workspace. |
 | dotdo v4 | [d441f107](https://github.com/dot-do/dotdo/tree/d441f1076808bc9b9b25cef8b210187ba571d100/packages/runtime) | Use the [scoped install](https://github.com/dot-do/dotdo/blob/d441f1076808bc9b9b25cef8b210187ba571d100/packages/runtime/RUNBOOK.md#local-install-and-verification) including its own primitives submodule at [133c2317](https://github.com/dot-org-ai/primitives.org.ai/commit/133c2317677e9c5d4662e16a84a08b7846eb3b42). |
 | Open primitives | [df81af80](https://github.com/dot-org-ai/primitives.org.ai/tree/df81af801f333f9ef8b329f1585bbe223afb3389) | Prepare a separate checkout with the [workspace setup](https://github.com/dot-org-ai/primitives.org.ai/blob/df81af801f333f9ef8b329f1585bbe223afb3389/verification/README.md#run-locally). The test imports ai-functions, ai-workflows and digital-specs here. |
 | Exact matching | [933195ac](https://github.com/dot-org-ai/primitives.org.ai/tree/933195ac521bdba584354b5078ffa5d2639d5dc0) | The [bridge](find-computation.mjs) reads two pinned TypeScript files from the separate primitives checkout with Git and bundles them in memory on first use. Use Git with `--no-lazy-fetch`. Fetch `apis-directory/cascade` in that checkout if the object is missing. |

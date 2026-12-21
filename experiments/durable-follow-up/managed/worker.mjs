@@ -26,18 +26,24 @@ const stats = {
   lookups: 0,
   reopened: 0,
 }
-const store = connectOwner(owner.url, owner.token, async (url, init) => {
-  stats.ownerCalls++
-  if (url.pathname === '/v1/get-many') stats.ownerReads++
-  if (url.pathname === '/v1/batch') stats.ownerBatches++
-  if (url.pathname === '/v1/get' && JSON.parse(init.body).type === 'Opportunity') stats.reads++
-  const start = performance.now()
-  try {
-    return await fetch(url, init)
-  } finally {
-    stats.ownerMs += performance.now() - start
-  }
-})
+const deadlines = config.deadlines && reader && delivery === 'pipeline' && config.ownerWake
+const store = connectOwner(
+  owner.url,
+  owner.token,
+  async (url, init) => {
+    stats.ownerCalls++
+    if (url.pathname === '/v1/get-many') stats.ownerReads++
+    if (url.pathname === '/v1/batch') stats.ownerBatches++
+    if (url.pathname === '/v1/get' && JSON.parse(init.body).type === 'Opportunity') stats.reads++
+    const start = performance.now()
+    try {
+      return await fetch(url, init)
+    } finally {
+      stats.ownerMs += performance.now() - start
+    }
+  },
+  deadlines ? (...args) => timers.note(...args) : undefined
+)
 
 function crash() {
   process.kill(process.pid, 'SIGKILL')
@@ -77,18 +83,24 @@ const service = actions(options)
 let schedule = scheduler
 if (reader && delivery === 'pipeline') schedule = (await import('./pipeline.mjs')).pipelineScheduler
 else if (reader && second) schedule = (await import('./workflow.mjs')).workflowScheduler
+let unavailable = fault === 'unavailable-once'
 const timers = await schedule({
   store,
   clock,
   dir,
   fault,
   stats,
+  deadlines,
   ...(config.ownerWake &&
     reader &&
     delivery === 'pipeline' && {
       isOwnerWait,
       async wakeOwner(now) {
         stats.ownerWakes++
+        if (unavailable) {
+          unavailable = false
+          throw Error('Temporary owner outage')
+        }
         const result = await store.wake(now)
         stats.accepted += result.accepted
         stats.deliveries += result.accepted
@@ -125,10 +137,13 @@ class Target extends RpcTarget {
   }
   run(plan, key) {
     if (delivery !== 'pipeline' && plan?.computation !== undefined) return { state: 'unsupported' }
-    return service.run(plan, key, false, plan?.computation ? this.#batch : undefined)
+    const result = service.run(plan, key, false, plan?.computation ? this.#batch : undefined)
+    return deadlines ? result.finally(timers.flush) : result
   }
   findOrCreate(plan) {
-    return delivery === 'pipeline' ? service.findOrCreate(plan) : { state: 'unsupported' }
+    if (delivery !== 'pipeline') return { state: 'unsupported' }
+    const result = service.findOrCreate(plan)
+    return deadlines ? result.finally(timers.flush) : result
   }
   replay(key) {
     return service.history(key)

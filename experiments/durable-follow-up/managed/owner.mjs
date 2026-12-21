@@ -68,11 +68,11 @@ export function projection(url, auditor) {
   }
 }
 
-export function connectOwner(url, token, send) {
+export function connectOwner(url, token, send, onPending) {
   if (new URL(url).hostname !== '127.0.0.1') throw Error('Expected local dotdo owner')
   const client = connect(url, token, send)
   const owner = client.owner(space, space.owners[0])
-  const { get, transaction } = ownerStore(client, createDurableProvider)
+  const { get, transaction } = ownerStore(client, createDurableProvider, onPending)
 
   // Observer only. Recovery uses point reads so it never scans protected data.
   async function history() {

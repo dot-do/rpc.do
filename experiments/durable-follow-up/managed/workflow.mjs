@@ -29,7 +29,7 @@ async function bundle() {
   return outputFiles[0].text
 }
 
-export async function workflowScheduler({ store, clock, stats, dir, fault, deliver }) {
+export async function workflowScheduler({ store, clock, stats, dir, fault, deliver, signal }) {
   const engine = new Miniflare({
     script: await bundle(),
     modules: true,
@@ -39,9 +39,16 @@ export async function workflowScheduler({ store, clock, stats, dir, fault, deliv
     compatibilityDate: '2026-07-14',
     durableObjects: { TIMERS: { className: 'Timers', useSQLite: true } },
     durableObjectsPersist: dir,
+    bindings: signal ? { SIGNAL: true } : {},
     serviceBindings: {
       async HOST(req) {
-        for (const item of await req.json()) await deliver(item)
+        const due = await req.json()
+        if (signal) {
+          const now = clock.now()
+          if (due.length && due[0].at <= now) signal.notify()
+          return Response.json({ now })
+        }
+        for (const item of due) await deliver(item)
         const pending = await store.get('Pending', 'index')
         return Response.json({ items: pending?.items ?? [], now: clock.now() })
       },
@@ -51,11 +58,18 @@ export async function workflowScheduler({ store, clock, stats, dir, fault, deliv
   const id = ns.idFromName('North/sales')
   let cold = true
   let interrupt = fault === 'lost-alarm'
+  let silent = fault === 'silent-alarm-loss'
   stats.repairs = 0
+  stats.timerSyncs = 0
+  stats.timerControls = 0
   async function command(op) {
+    if (op === 'sync') stats.timerSyncs++
+    else stats.timerControls++
+    const drop = op === 'tick' && silent
+    if (drop) silent = false
     const response = await ns.get(id).fetch('http://timers/', {
       method: 'POST',
-      body: JSON.stringify({ op, now: clock.now(), interrupt }),
+      body: JSON.stringify({ op, now: clock.now(), interrupt, drop, at: signal?.next() }),
     })
     if (response.status === 503 && op === 'sync') {
       interrupt = false
@@ -77,14 +91,23 @@ export async function workflowScheduler({ store, clock, stats, dir, fault, deliv
         after = await command('status')
       } while (after.alarms === before.alarms)
     }
+    record(after)
+  }
+
+  function record(after) {
     Object.assign(stats, {
       alarms: after.alarms,
       armed: after.armed,
       next: after.next,
       timerWrites: after.writes,
+      timerReads: after.reads,
+      timerAlarmMs: after.alarmMs,
+      timerSyncMs: after.syncMs,
+      alarmSettings: after.settings,
+      alarmCancellations: after.cancellations,
     })
   }
-  const unsubscribe = clock.subscribe(tick)
+  const unsubscribe = signal ? undefined : clock.subscribe(tick)
   async function recover() {
     let status = await command('sync')
     if (!status) {
@@ -94,12 +117,14 @@ export async function workflowScheduler({ store, clock, stats, dir, fault, deliv
     }
     if (cold) stats.reopened = status.registered
     cold = false
-    await tick()
+    if (signal && (status.next === null || status.next > clock.now())) record(status)
+    else await tick()
   }
   return {
     recover,
+    tick,
     close() {
-      unsubscribe()
+      unsubscribe?.()
       return engine.dispose()
     },
   }

@@ -56,4 +56,4 @@ The [Dataset check](https://github.com/dot-do/datasets.do/blob/d2147aa42dfc806b8
 
 No stored rows or Program versions need migration. For rollback, stop dispatching the optional wake and resume the same pending rows through the existing outer executor. The [fault suite](owner-wake.node.mjs) covers that handoff, concurrent wakes, a lost reply, changed grants and limits, mixed queues, large records, receipt recovery and dropped files. Virtual time, file production, model billing and Dataset retention are simulated. Actual transport, workerd, SQLite, local R2 and process termination run in the tests.
 
-Next measure a durable earliest-deadline signal for sparse owners. It must survive the gap between saving the wait and scheduling its wake, avoid an indexed sweep per idle owner, and coexist with the existing journal alarm. Keep external work and approval for publication outside the follow-up owner.
+The [deadline comparison](DEADLINES.md) measures sparse delivery across all 394 days, including the gap between saving a wait and registering its alarm. External work and approval for publication stay outside the follow-up owner.

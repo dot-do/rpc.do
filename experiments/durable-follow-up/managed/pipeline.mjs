@@ -13,6 +13,15 @@ const marker = 'control/in-flight'
 const prefix = 'execution/'
 const notice = (through) => ({ payload: JSON.stringify({ v: 1, through }) })
 
+export function earliest(items) {
+  let at = Infinity
+  for (const item of items) {
+    if (!Number.isSafeInteger(item.at)) throw Error('Invalid wake deadline')
+    at = Math.min(at, item.at)
+  }
+  return at === Infinity ? undefined : { at }
+}
+
 // The owner retains pending work through send failures or missing output.
 // Indexed delivery reads it here. A signaled owner decides when to claim.
 export function batchDelivery({
@@ -26,8 +35,23 @@ export function batchDelivery({
   bucket,
   stream,
   stats,
+  deadlines = false,
 }) {
   if (drain && (store || deliver || wakeOwner)) throw Error('Use one delivery mode per private inbox')
+
+  if (deadlines && !wakeOwner) throw Error('Deadline delivery requires a private owner wake')
+
+  const window = (through) => ({ at: through + minute, window: true })
+  async function send(through) {
+    try {
+      await stream.send([notice(through)])
+      stats.sends++
+    } catch (error) {
+      if (!deadlines) throw error
+      // The durable marker already covers a rejected or ambiguous send.
+      stats.sendFailures++
+    }
+  }
 
   // A known owner already has a durable retry alarm. Its private nudge
   // coalesces behind the same marker used for indexed delivery. It supplies
@@ -40,8 +64,8 @@ export function batchDelivery({
     const through = clock.now()
     if (!Number.isSafeInteger(through)) throw Error('Invalid dispatch window')
     if (!(await reserve(through))) return
-    await stream.send([notice(through)])
-    stats.sends++
+    await send(through)
+    if (deadlines) return window(through)
   }
 
   async function due(through) {
@@ -88,13 +112,19 @@ export function batchDelivery({
     stats.rolls++
   }
 
-  async function sweep() {
+  async function sweep(armed = false) {
     const now = clock.now()
+    if (deadlines && armed) {
+      // A due, committed hint can reserve the window directly. A stale hint
+      // costs a wake but only the owner can decide or create a task.
+      const reserved = await notify()
+      if (reserved) return reserved
+    }
     const active = await bucket.get(marker)
     if (active) {
       const { through } = await active.json()
       if (!Number.isSafeInteger(through) || through > now) throw Error('Invalid dispatch window')
-      if (now < through + minute) return
+      if (now < through + minute) return window(through)
       const files = await bucket.list({ prefix, limit: 16 })
       if (drain) {
         let delivered = false
@@ -146,10 +176,11 @@ export function batchDelivery({
           stats.fallbacks++
           await wake()
         }
-        if (delivered) {
-          await bucket.delete(marker)
-          if (more) await notify()
-        }
+        if (!delivered) return { at: through + 5 * minute, window: true }
+        await bucket.delete(marker)
+        if (more) return notify()
+        // The owner may have consumed a 365-day hop and scheduled the rest.
+        if (deadlines) return earliest((await store.get('Pending', 'index'))?.items ?? [])
         return
       }
       for (const { key } of files.objects) await consume(key, through)
@@ -161,12 +192,16 @@ export function batchDelivery({
       await dispatch(remaining)
       await bucket.delete(marker)
     }
-    if (drain || !(await due(now)).length) return
+    if (drain) return
+    if (deadlines) {
+      const next = earliest((await store.get('Pending', 'index'))?.items ?? [])
+      if (!next || next.at > now) return next
+    } else if (!(await due(now)).length) return
     // One in-flight window per fixture. A production fleet must elect or
     // fence sweepers. A marker is a repair hint, never a completion receipt.
     await bucket.put(marker, JSON.stringify({ through: now }))
-    await stream.send([notice(now)])
-    stats.sends++
+    await send(now)
+    return window(now)
   }
   if (!drain) return sweep
   let active
@@ -195,7 +230,18 @@ export async function pipelineScheduler(options) {
     r2Buckets: ['BATCH'],
     r2Persist: dir,
   })
-  const bucket = await storage.getR2Bucket('BATCH')
+  const raw = await storage.getR2Bucket('BATCH')
+  stats.r2 = { get: 0, put: 0, list: 0, delete: 0 }
+  stats.sendFailures = 0
+  const bucket = Object.fromEntries(
+    Object.keys(stats.r2).map((op) => [
+      op,
+      (...args) => {
+        stats.r2[op]++
+        return raw[op](...args)
+      },
+    ])
+  )
   const stream = {
     async send(batch) {
       if (fault === 'reject-send') throw Error('stream unavailable')
@@ -210,6 +256,17 @@ export async function pipelineScheduler(options) {
     },
   }
   const sweep = batchDelivery({ ...options, bucket, stream })
+  if (options.deadlines) {
+    const { deadlineScheduler } = await import('./deadline.mjs')
+    const timer = await deadlineScheduler(options, sweep)
+    return {
+      ...timer,
+      async close() {
+        await timer.close()
+        await storage.dispose()
+      },
+    }
+  }
   const unsubscribe = clock.subscribe(sweep)
   return {
     recover: sweep,

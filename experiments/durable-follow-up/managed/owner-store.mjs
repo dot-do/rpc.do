@@ -13,7 +13,7 @@ export const space = {
 
 // Same head-guarded transaction in the executor and in the owning DO.
 // Only the binding to the durable provider changes.
-export function ownerStore(client, createDurableProvider) {
+export function ownerStore(client, createDurableProvider, onPending) {
   const owner = client.owner(space, space.owners[0])
   const provider = (source) =>
     createDurableProvider({ client: source, scope: space, route: () => space.owners[0] })
@@ -102,14 +102,21 @@ export function ownerStore(client, createDurableProvider) {
       // every command. Regroup independent jobs only before submitting.
       if (keys.length && Buffer.byteLength(JSON.stringify(commands)) > 500 * 1024)
         throw new OversizedGroup('Write group exceeds local byte budget')
+      const pending = onPending && writes.get('["Pending","index"]')
+      let receipts
       try {
-        await owner.mutateBatch(commands, committed.gen)
-        return result
+        receipts = await owner.mutateBatch(commands, committed.gen)
       } catch (error) {
         // A lost response is ambiguous. Let the caller reconcile by Action key.
         if (optimistic && error.message === 'version_conflict') optimistic = false
-        else if (error.message !== 'head_conflict') throw error
+        else if (error.message !== 'head_conflict') {
+          if (pending) onPending() // The owner may have committed. Reconcile once.
+          throw error
+        }
+        continue
       }
+      if (pending) onPending(JSON.parse(pending.data).items, receipts.at(-1).seq)
+      return result
     }
     throw Error('Owner contention limit reached')
   }

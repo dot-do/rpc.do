@@ -85,10 +85,12 @@ export async function fixture(t, options = {}) {
     executor = 'local',
     reuseEngine = false,
     ownerWake = options.ownerWake,
+    deadlines = options.deadlines,
   } = {}) {
     if (!['local', 'workflow'].includes(executor)) throw Error('Unknown executor')
     const delivery = options.delivery ?? 'direct'
     if (!['direct', 'pipeline'].includes(delivery)) throw Error('Invalid delivery policy')
+    if (deadlines && (!ownerWake || delivery !== 'pipeline')) throw Error('Deadlines require owner pipeline')
     const child = fork(new URL('./worker.mjs', import.meta.url), [], { execArgv: [] })
     children.add(child)
     const exit = once(child, 'exit').then(([, signal]) => {
@@ -110,6 +112,7 @@ export async function fixture(t, options = {}) {
       executor,
       delivery,
       ownerWake: ownerWake === true,
+      deadlines: deadlines === true,
       dir:
         delivery === 'pipeline'
           ? join(dir, 'pipeline')
