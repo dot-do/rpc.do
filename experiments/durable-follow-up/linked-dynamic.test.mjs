@@ -8,7 +8,7 @@ import { RPC } from '../../src/index.ts'
 import { http } from '../../src/transports.ts'
 import { compileStaticGraph, runDynamicGraph } from './static-esm-graph.mjs'
 import { linkedEnvelopeFormat, linkedEnvelopeDynamicCapability, lowerLinkedModuleEnvelope,
-  linkedDynamicCatchFormat, createLinkedModuleStepper, linkedReplayWitnessFormat, replayLinkedModulePrefix, requiredLinkedEnvelopeCapability, runLinkedModuleEnvelope } from './linked-module-envelope.mjs'
+  linkedDynamicCatchFormat, describeLinkedModuleCapability, runLinkedModuleDispatch, createLinkedModuleStepper, linkedReplayWitnessFormat, replayLinkedModulePrefix, requiredLinkedEnvelopeCapability, runLinkedModuleEnvelope } from './linked-module-envelope.mjs'
 
 test('canonical envelope defers literal bundle edges and distinguishes missing from TDZ', async () => {
   const fixtures = ['success', 'missing', 'tdz']
@@ -283,4 +283,60 @@ test('quiescent dynamic import cycle reports blocked, with a checked wait graph 
     assert.deepEqual(await rpc.capabilities(), ['portable-linked-module-dynamic-wait-cycle/1'])
     assert.deepEqual(await rpc.run(plan), result)
   } finally { globalThis.fetch = saved }
+})
+
+test('two importers and a late reader share one intrinsic TLA evaluation and cached namespace or Error identity', async()=>{
+  const base=new URL('./dynamic-esm-fixtures/intrinsic-branches/',import.meta.url),entry='./entry.mjs'
+  const port={exportRead:{module:entry,export:'latest',type:'number',cell:entry+':latest'}}
+  const compile=source=>lowerLinkedModuleEnvelope(compileStaticGraph(source,entry,{dynamic:'intrinsic-branches'}))
+  class Endpoint extends RpcTarget { run(request, options) { return runLinkedModuleDispatch(request, options) } }
+  const saved=globalThis.fetch
+  globalThis.fetch=(url,init)=>{
+    assert.equal(String(url),'https://fixture.invalid/module-intrinsic-branches')
+    return newHttpBatchRpcResponse(new Request(url,init),new Endpoint())
+  }
+  try{
+    for(const fixture of ['success','failure']){
+      const source=Object.fromEntries(['entry','left','right','target','unused'].map(name=>['./'+name+'.mjs',
+        readFileSync(new URL(fixture+'/'+name+'.mjs',base),'utf8')]))
+      const envelope=compile(source),descriptor=describeLinkedModuleCapability(envelope)
+      assert.equal(descriptor.capability,'portable-linked-module-intrinsic-two-importers/1')
+      const work=createLinkedModuleStepper(envelope,port),records=[]
+      for(let step;(step=work.step());)records.push(step)
+      const actual=work.result(),signals=records.flatMap(r=>r.signals)
+      const native=JSON.parse(execFileSync('node',['--max-old-space-size=32',fileURLToPath(new URL('native.mjs',base)),fixture],
+        {timeout:2000,maxBuffer:8192,env:{PATH:process.env.PATH}}))
+      assert.deepEqual(native,{trace:fixture==='success'?[1,2,3,8,4,5,true,7,true,true]:[1,2,3,4,5,true,7,true,true],latest:9})
+      assert.deepEqual({trace:actual.trace.map(([,v])=>v),latest:actual.output.value},native)
+      const parked=records.find(r=>r.job.kind==='import-start').after
+      assert.equal(parked.modules.find(m=>m.url==='./target.mjs').status,'intrinsic-import-await')
+      assert.equal(parked.importerContinuations.filter(r=>r.state==='pending').length,2)
+      assert.equal(parked.cells.find(c=>c.id==='./target.mjs:value').contents.kind,'uninitialized')
+      assert.deepEqual(parked.namespaces,[])
+      assert.equal(work.snapshot().modules.find(m=>m.url==='./unused.mjs').status,'unstarted')
+      const forged=structuredClone(records),terminal=forged.find(r=>r.signals.some(s=>s.kind==='import-result-bound'))
+      terminal.signals.find(s=>s.kind==='import-result-bound').outcome='ok-forged'
+      assert.throws(()=>replayLinkedModulePrefix(envelope,{format:linkedReplayWitnessFormat,envelope,prefix:forged},port),/prefix mismatch/)
+
+      assert.equal(records.filter(r=>r.job.kind==='intrinsic-import-resume').length,1)
+      assert.equal(records.filter(r=>r.job.kind==='import-start').length,1)
+      assert.deepEqual(signals.filter(s=>s.kind==='import-result-bound').map(s=>s.module),['./left.mjs','./right.mjs',entry])
+      const outcome=fixture==='success'?'ok':'SourceThrow'
+      assert(signals.filter(s=>s.kind==='import-result-bound').every(s=>s.outcome===outcome))
+      assert.equal(work.snapshot().modules.find(m=>m.url==='./target.mjs').status,outcome)
+      assert.equal(work.snapshot().cells.find(c=>c.id==='./target.mjs:value').contents.kind,fixture==='success'?'number':'uninitialized')
+      assert.equal(work.snapshot().namespaces.length,fixture==='success'?3:0)
+      assert.deepEqual(replayLinkedModulePrefix(envelope,{format:linkedReplayWitnessFormat,envelope,
+        prefix:JSON.parse(JSON.stringify(records))},port).result,actual)
+      assert.deepEqual(await RPC(http('https://fixture.invalid/module-intrinsic-branches')).run({descriptor,envelope},port),actual)
+      assert.throws(()=>createLinkedModuleStepper(envelope,{...port,fixtureReply:{module:'./target.mjs',fulfilled:true}}),
+        /Invalid export read descriptor/)
+      assert.throws(()=>createLinkedModuleStepper(envelope,{exportRead:{module:'./left.mjs',export:'outcome',type:'number',cell:'./left.mjs:outcome'}}),
+        /Export read cell provenance mismatch/)
+      assert.throws(()=>compile({...source,'./target.mjs':source['./target.mjs'].replace('Promise.resolve(11)','pause(1)')}),
+        /Expected bounded scalar intrinsic/)
+      assert.throws(()=>compile({...source,'./right.mjs':source['./right.mjs'].replace('./target.mjs','../target.mjs')}),
+        /Expected entry-local literal bundle import/)
+    }
+  }finally{globalThis.fetch=saved}
 })

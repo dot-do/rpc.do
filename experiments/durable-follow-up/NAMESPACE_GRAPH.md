@@ -1350,3 +1350,31 @@ second yield, queued return await, one finally, and eventual consumer
 delivery. For next,return,next, the same runtime settles the closed
 next in the return reaction. No change to the Values artifact format,
 transport commands, external authority, or admitted receiver count.
+
+### Intrinsic TLA shared by independent dynamic importers
+
+The opt-in `dynamic:'intrinsic-branches'` profile extends the existing
+branch-import evaluation and namespace/error cache with one internal
+intrinsic module-await reaction. Two independent modules in the static
+entry graph (not ordered by an edge between them) await the same known
+literal deferred target. After both settle, entry makes a late import of
+that target. Source link and linked receiver both derive the same
+bounded topology from actual dependencies. The target is not on the
+entry's static path, has no static requests, and owns exactly one
+fulfilled literal pristine `Promise.resolve` await. Resume is an
+internal linked FIFO job, not a fixture receipt. The target can throw a
+bounded intrinsic Error after suspension; only the cached opaque error
+identity is visible, not an Error object or property access.
+
+The importer may initialize a private inter-module identity binding
+from the caught import and compare it by strict identity, but cannot
+read it as a scalar or expose it through the export port. Successful
+imports share the existing module namespace cache. On failure three
+caught imports share the original opaque identity, no namespace is
+published, and an uninitialized target scalar stays uninitialized.
+This is checked with separate authored Node success/failure cases,
+literal late cache hit, checked replay, and in-process Cap’n Web,
+including one target observation, one resume, and an unstarted unused
+bundle module. No general dynamic resolver, path loading, external
+thenable, host receipt, new wire command, or general async import
+semantics is implied. See [GetModuleNamespace](https://tc39.es/ecma262/2026/multipage/ecmascript-language-scripts-and-modules.html#sec-getmodulenamespace).
