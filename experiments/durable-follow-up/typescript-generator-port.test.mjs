@@ -1161,3 +1161,77 @@ test('normal typed RegExp emit keeps alias state, fresh literals and sticky rese
       error => error.phase === 'typecheck' && error.codes.includes(2345))
   }, 'portable-regexp.mjs')
 })
+
+test('typed compound accessor pins the getter read before await and sets only on success', async () => {
+  await withGenerator('61aa6f0b817cfa15fe3c6ee35c9d89ccb78f7956', async ({
+    lowerAccessor, beginAccessor, finishAccessor,
+  }) => {
+    const typed = `
+      import type { Count } from "./types.js";
+      declare function pause(label: "rhs"): Promise<Count>;
+      export async function run(fail: boolean): Promise<Count> {
+        const target = {
+          v: 4,
+          get p(): Count { if (fail) throw 12; return this.v; },
+          set p(n: Count) { this.v = n; }
+        };
+        try { target.p += await pause("rhs"); return target.v; }
+        catch (error: unknown) { return error as Count; }
+      }`
+    const emit = source => {
+      const { entry, javascript } = clone(emitTypeScriptModuleArtifact({
+        './state.ts': 'export {};', './types.ts': 'export type Count = number;', './entry.ts': source,
+      }).moduleArtifact)
+      assert.deepEqual(Object.keys(javascript), ['./entry.js'])
+      assert.match(javascript[entry], /get p\(\)/)
+      assert.match(javascript[entry], /set p\(n\)/)
+      assert.doesNotMatch(javascript[entry], /import|declare|Count|unknown| as /)
+      return javascript[entry]
+    }
+    const js = emit(typed)
+    assert.match(js, /target\.p \+= await pause\("rhs"\);/)
+    const plan = clone(lowerAccessor(js))
+    const reference = async (fail, reject) => {
+      const trace = []
+      const target = {
+        v: 4,
+        get p() { trace.push('get'); if (fail) throw 12; return this.v },
+        set p(value) { trace.push('set'); this.v = value },
+      }
+      let release
+      const gate = new Promise(resolve => { release = resolve })
+      const pause = async () => { trace.push('rhs'); await gate; if (reject) throw 42; return 5 }
+      const running = (async () => {
+        try { target.p += await pause(); return target.v }
+        catch (error) { return error }
+      })()
+      await Promise.resolve()
+      assert.deepEqual(trace, fail ? ['get'] : ['get', 'rhs'])
+      assert.equal(target.v, 4)
+      release()
+      return { result: await running, trace, heap: [{ id: 0, v: target.v }] }
+    }
+    const paused = beginAccessor(plan, false)
+    assert.deepEqual(paused.request, { id: 0, label: 'rhs' })
+    assert.deepEqual(paused.trace, ['get', 'rhs'])
+    assert.deepEqual(paused.heap, [{ id: 0, v: 4 }])
+    for (const [fail, reject, expected] of [
+      [false, false, { result: 9, trace: ['get', 'rhs', 'set'], heap: [{ id: 0, v: 9 }] }],
+      [false, true, { result: 42, trace: ['get', 'rhs'], heap: [{ id: 0, v: 4 }] }],
+      [true, false, { result: 12, trace: ['get'], heap: [{ id: 0, v: 4 }] }],
+    ]) {
+      const actual = fail ? beginAccessor(plan, true) : finishAccessor(plan, clone(paused),
+        reject ? { id: 0, reject: 42 } : { id: 0, value: 5 })
+      const { result, trace, heap } = actual
+      assert.deepEqual({ result, trace, heap }, await reference(fail, reject))
+      assert.deepEqual({ result, trace, heap }, expected)
+      assert.equal(actual.request, null)
+    }
+    assert.throws(() => finishAccessor(plan, { ...paused, prior: 8 }, { id: 0, value: 5 }), /Outside/)
+    const outside = emit(typed.replace('target.p +=', 'target["p"] +='))
+    assert.match(outside, /target\["p"\] \+=/)
+    assert.throws(() => lowerAccessor(outside), /Outside/)
+    assert.throws(() => emit(typed.replace('return error as Count', 'return error')),
+      error => error.phase === 'typecheck' && error.codes.includes(2322))
+  }, 'portable-accessor.mjs')
+})
