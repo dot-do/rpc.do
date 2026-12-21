@@ -23,3 +23,20 @@ test('ValidateAndApply owned data descriptor matches native SameValue and noncon
     assert.deepEqual(validateAndApplyOwnedDataDescriptor(current, update), expected)
   }
 })
+
+test('nonextensible data descriptor transition refuses only creation, not allowed own updates', () => {
+  for (const [current, update] of [
+    [undefined, {}],
+    [undefined, { value: 7 }],
+    [{ value: 7, writable: true, configurable: true, enumerable: true }, { value: 8 }],
+    [{ value: 7, writable: true, configurable: true, enumerable: true }, { writable: false, configurable: false }],
+    [{ value: 7, writable: false, configurable: false, enumerable: true }, { value: 7 }],
+    [{ value: 7, writable: false, configurable: false, enumerable: true }, { value: 8 }],
+  ]) {
+    const object = Object.create(null)
+    if (current) Object.defineProperty(object, 'x', current)
+    Object.preventExtensions(object)
+    const expected = Reflect.defineProperty(object, 'x', update) ? Object.getOwnPropertyDescriptor(object, 'x') : null
+    assert.deepEqual(validateAndApplyOwnedDataDescriptor(current, update, false), expected)
+  }
+})

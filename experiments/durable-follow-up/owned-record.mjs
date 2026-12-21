@@ -5,6 +5,7 @@ import { ownedExpressionValue, reduceOwnedMemberCall } from './owned-member-call
 import { addOrdinaryNumbers, isBoundedExpressionBody, runBoundedOrdinaryCall } from './bounded-recursion.mjs'
 
 export const ownedRecordGraphFormat = 'portable-esm-owned-record/1'
+export const ownedRecordIntegrityGraphFormat = 'portable-esm-owned-record/20'
 export const ownedRecordDescriptorGraphFormat = 'portable-esm-owned-record/19'
 export const ownedRecordOwnKeysGraphFormat = 'portable-esm-owned-record/18'
 export const ownedRecordKeyGraphFormat = 'portable-esm-owned-record/17'
@@ -418,7 +419,12 @@ function ownedArgument(node, depth = 0, keys = null) {
   check(ref, 'Expected bounded owned argument expression')
   return ['argument-read', ...ref]
 }
-function projection(node, nested = false, callable = false, ordinary = false, method = false, argumentTree = false, setters = false, updates = false, keys = null, ownKeys = false, descriptors = false) {
+function projection(node, nested = false, callable = false, ordinary = false, method = false, argumentTree = false, setters = false, updates = false, keys = null, ownKeys = false, descriptors = false, integrity = false) {
+  if (integrity && plainCall(node) && ts.isPropertyAccessExpression(node.expression) && !node.expression.questionDotToken &&
+      named(node.expression.expression, 'Object') && named(node.expression.name, 'isExtensible')) {
+    check(node.arguments.length === 1, 'Expected bounded isExtensible arity')
+    return ['owned-is-extensible', identifier(node.arguments[0])]
+  }
   if (descriptors && node && ts.isPropertyAccessExpression(node) && !node.questionDotToken) {
     const query = node.expression
     if (plainCall(query) && ts.isPropertyAccessExpression(query.expression) && !query.expression.questionDotToken &&
@@ -591,7 +597,7 @@ function lowerOwnedClass(node, name, lowerOrdinary, derived = false, superTarget
 }
 
 export function compileOwnedRecordGraph(sources, entry, mode = false, lowerOrdinary = null) {
-  const descriptors = mode === 'descriptor', ownKeys = descriptors || mode === 'own-keys', keyed = ownKeys || mode === 'property-key', derivedPrivate = mode === 'derived-private', privateClasses = derivedPrivate || mode === 'private-class', superMethods = derivedPrivate || mode === 'super-method', derivedClasses = superMethods || mode === 'derived-class', classes = privateClasses || derivedClasses || mode === 'class', updates = mode === 'compound', setters = keyed || classes || updates || mode === 'setter', accessors = setters || mode === 'accessor', prototypes = accessors || mode === 'prototype', argumentTree = prototypes || mode === 'reference-arguments', method = argumentTree || mode === 'method', ordinary = method || mode === 'ordinary', callable = ordinary || mode === 'callable', nested = callable || mode === 'nested', aliases = nested || mode === 'aliases'
+  const integrity = mode === 'integrity', descriptors = integrity || mode === 'descriptor', ownKeys = descriptors || mode === 'own-keys', keyed = ownKeys || mode === 'property-key', derivedPrivate = mode === 'derived-private', privateClasses = derivedPrivate || mode === 'private-class', superMethods = derivedPrivate || mode === 'super-method', derivedClasses = superMethods || mode === 'derived-class', classes = privateClasses || derivedClasses || mode === 'class', updates = mode === 'compound', setters = keyed || classes || updates || mode === 'setter', accessors = setters || mode === 'accessor', prototypes = accessors || mode === 'prototype', argumentTree = prototypes || mode === 'reference-arguments', method = argumentTree || mode === 'method', ordinary = method || mode === 'ordinary', callable = ordinary || mode === 'callable', nested = callable || mode === 'nested', aliases = nested || mode === 'aliases'
   const entries = Object.entries(sources)
   check(path(entry) && entries.length > 0 && entries.length <= 8, 'Invalid owned record modules')
   const modules = entries.map(([url, source]) => {
@@ -759,12 +765,18 @@ export function compileOwnedRecordGraph(sources, entry, mode = false, lowerOrdin
               recordNames.add(name)
               steps.push(['owned-method-extract', name, ...ref])
               if (privateClasses) functions.add(name)
-            } else steps.push(['init', name, projection(init, nested, callable, ordinary, method, argumentTree, setters, updates, keys, ownKeys, descriptors)])
+            } else steps.push(['init', name, projection(init, nested, callable, ordinary, method, argumentTree, setters, updates, keys, ownKeys, descriptors, integrity)])
           }
         }
       } else {
         check(ts.isExpressionStatement(stmt), 'Unsupported owned record module statement')
         const expr = stmt.expression
+        if (integrity && plainCall(expr) && ts.isPropertyAccessExpression(expr.expression) && !expr.expression.questionDotToken &&
+            named(expr.expression.expression, 'Object') && ['preventExtensions', 'seal', 'freeze'].includes(expr.expression.name.text)) {
+          check(expr.arguments.length === 1, 'Expected bounded integrity operation arity')
+          steps.push(['owned-integrity', identifier(expr.arguments[0]), expr.expression.name.text])
+          continue
+        }
         if (descriptors && plainCall(expr) && ts.isPropertyAccessExpression(expr.expression) && !expr.expression.questionDotToken &&
             named(expr.expression.expression, 'Object') && named(expr.expression.name, 'defineProperty')) {
           check(expr.arguments.length === 3, 'Expected bounded defineProperty arity')
@@ -781,7 +793,7 @@ export function compileOwnedRecordGraph(sources, entry, mode = false, lowerOrdin
         const iife = lowerIife(expr, nested)
         if (iife) steps.push(iife)
         else if (plainCall(expr) && named(expr.expression, 'observe') && expr.arguments.length === 1)
-          steps.push(['observe', projection(expr.arguments[0], nested, callable, ordinary, method, argumentTree, setters, updates, keys, ownKeys, descriptors)])
+          steps.push(['observe', projection(expr.arguments[0], nested, callable, ordinary, method, argumentTree, setters, updates, keys, ownKeys, descriptors, integrity)])
         else {
           check(ts.isBinaryExpression(expr) && (expr.operatorToken.kind === ts.SyntaxKind.EqualsToken ||
             updates && expr.operatorToken.kind === ts.SyntaxKind.PlusEqualsToken))
@@ -789,18 +801,19 @@ export function compileOwnedRecordGraph(sources, entry, mode = false, lowerOrdin
           if (ref && expr.operatorToken.kind === ts.SyntaxKind.EqualsToken && ts.isIdentifier(expr.right) && functions.has(expr.right.text)) {
             methods.install(...ref, 1)
             steps.push(['owned-method-install', ...ref, identifier(expr.right)])
-          } else if (setters && ref) steps.push(['owned-set-effect', projection(expr, nested, callable, ordinary, method, argumentTree, setters, updates, keys, ownKeys, descriptors)])
+          } else if (setters && ref) steps.push(['owned-set-effect', projection(expr, nested, callable, ordinary, method, argumentTree, setters, updates, keys, ownKeys, descriptors, integrity)])
           else steps.push(['write', identifier(expr.left), projection(expr.right, nested, callable, ordinary, method, argumentTree, false, false, keys)])
         }
       }
     }
     return { url, imports, bindings, steps, exports, requests, namespaceImports, effectImports }
   })
-  return { format: descriptors ? ownedRecordDescriptorGraphFormat : ownKeys ? ownedRecordOwnKeysGraphFormat : keyed ? ownedRecordKeyGraphFormat : derivedPrivate ? ownedRecordDerivedPrivateGraphFormat : privateClasses ? ownedRecordPrivateGraphFormat : superMethods ? ownedRecordSuperGraphFormat : derivedClasses ? ownedRecordDerivedGraphFormat : classes ? ownedRecordClassGraphFormat : updates ? ownedRecordUpdateGraphFormat : setters ? ownedRecordSetterGraphFormat : accessors ? ownedRecordAccessorGraphFormat : prototypes ? ownedRecordPrototypeGraphFormat : argumentTree ? ownedRecordArgumentGraphFormat : method ? ownedRecordMethodGraphFormat : ordinary ? ownedRecordOrdinaryGraphFormat : callable ? ownedRecordCallableGraphFormat : nested ? ownedRecordNestedGraphFormat : aliases ? ownedRecordAliasGraphFormat : ownedRecordGraphFormat, entry, modules }
+  return { format: integrity ? ownedRecordIntegrityGraphFormat : descriptors ? ownedRecordDescriptorGraphFormat : ownKeys ? ownedRecordOwnKeysGraphFormat : keyed ? ownedRecordKeyGraphFormat : derivedPrivate ? ownedRecordDerivedPrivateGraphFormat : privateClasses ? ownedRecordPrivateGraphFormat : superMethods ? ownedRecordSuperGraphFormat : derivedClasses ? ownedRecordDerivedGraphFormat : classes ? ownedRecordClassGraphFormat : updates ? ownedRecordUpdateGraphFormat : setters ? ownedRecordSetterGraphFormat : accessors ? ownedRecordAccessorGraphFormat : prototypes ? ownedRecordPrototypeGraphFormat : argumentTree ? ownedRecordArgumentGraphFormat : method ? ownedRecordMethodGraphFormat : ordinary ? ownedRecordOrdinaryGraphFormat : callable ? ownedRecordCallableGraphFormat : nested ? ownedRecordNestedGraphFormat : aliases ? ownedRecordAliasGraphFormat : ownedRecordGraphFormat, entry, modules }
 }
 
 export function createOwnedRecordHeap(invokeGetter = null, invokeSetter = null, journalPrivate = null, propertyKeys = createOwnedPropertyKeys()) {
   const storage = new WeakMap(), prototypes = new WeakMap(), accessors = new WeakMap(), attributes = new WeakMap()
+  const nonextensible = new WeakSet()
   const isHandle = handle => storage.has(handle)
   const brands = new WeakMap(), privateSlots = new WeakMap()
   function brandName(token) { return brands.get(token)?.name ?? null }
@@ -923,6 +936,26 @@ export function createOwnedRecordHeap(invokeGetter = null, invokeSetter = null, 
     return descriptor?.kind === 'accessor' ?
       descriptor.getter ? invokeGetter(descriptor.holder, ref, String(key), descriptor.getter) : undefined : descriptor?.value
   }
+  function isExtensible(ref) {
+    fields(ref)
+    return !nonextensible.has(ref)
+  }
+  function guardCreate(ref, key) {
+    if (!fields(ref).has(propertyKeys.resolve(key)) && !isExtensible(ref)) throw new TypeError('Owned object is not extensible')
+  }
+  function setIntegrity(ref, operation) {
+    if (operation === 'preventExtensions') {
+      fields(ref)
+      nonextensible.add(ref)
+      return []
+    }
+    if (!['seal', 'freeze'].includes(operation)) throw Error('Invalid owned integrity operation')
+    const keys = ownDataKeys(ref) // Qualify the finite data-only profile first.
+    nonextensible.add(ref)
+    const update = operation === 'freeze' ? { configurable: false, writable: false } : { configurable: false }
+    for (const key of keys) defineData(ref, key, update)
+    return keys
+  }
   function ownAttributes(ref, name) {
     return attributes.get(ref)?.get(name) ?? { writable: true, enumerable: true, configurable: true }
   }
@@ -936,8 +969,9 @@ export function createOwnedRecordHeap(invokeGetter = null, invokeSetter = null, 
   }
   function defineData(ref, key, update) {
     const current = ownDataDescriptor(ref, key)
-    const next = validateAndApplyOwnedDataDescriptor(current, update)
-    if (!next) throw new TypeError('Owned data descriptor redefinition rejected')
+    const extensible = isExtensible(ref)
+    const next = validateAndApplyOwnedDataDescriptor(current, update, extensible)
+    if (!next) throw new TypeError(!current && !extensible ? 'Owned object is not extensible' : 'Owned data descriptor redefinition rejected')
     const own = fields(ref), name = propertyKeys.resolve(key)
     if (own.size >= 24 && !own.has(name)) throw Error('Owned record limit exceeded')
     own.set(name, next.value)
@@ -955,6 +989,7 @@ export function createOwnedRecordHeap(invokeGetter = null, invokeSetter = null, 
       return true
     }
     if (descriptor?.kind === 'data' && !descriptor.writable) throw new TypeError('Owned data property is not writable')
+    guardCreate(ref, key)
     const record = fields(ref), name = propertyKeys.resolve(key)
     if (record.size >= 24 && !record.has(name)) throw Error('Owned record limit exceeded')
     record.set(name, value)
@@ -970,6 +1005,7 @@ export function createOwnedRecordHeap(invokeGetter = null, invokeSetter = null, 
       existing[kind] = body
       return
     }
+    guardCreate(ref, key)
     if (record.has(name) || record.size >= 24) throw Error('Owned accessor installation requires a fresh slot')
     const marker = Object.freeze({})
     accessors.set(marker, { [kind]: body })
@@ -992,6 +1028,7 @@ export function createOwnedRecordHeap(invokeGetter = null, invokeSetter = null, 
         const descriptor = resolveDescriptor(ref, key)
         if (descriptor?.kind === 'accessor') throw Error('Owned child fallback cannot overwrite an accessor')
         if (descriptor?.kind === 'data' && !descriptor.writable) throw new TypeError('Owned data property is not writable')
+        guardCreate(ref, key)
         const record = fields(ref)
         if (record.size >= 24 && !record.has(key)) throw Error('Owned record limit exceeded')
         record.set(key, value)
@@ -1018,6 +1055,7 @@ export function createOwnedRecordHeap(invokeGetter = null, invokeSetter = null, 
           let child = lookup(ref, key)
           if (mode === 'ensure' && child === undefined) {
             const present = fields(ref).has(key)
+            guardCreate(ref, key)
             child = make()
             put(ref, key, child)
             write(key, undefined, prefix, { kind: 'owned-child', id: identity.get(child), replaced: present ? 'undefined' : 'missing' })
@@ -1034,6 +1072,7 @@ export function createOwnedRecordHeap(invokeGetter = null, invokeSetter = null, 
     const descriptor = resolveDescriptor(ref, key)
     if (descriptor?.kind === 'accessor') throw Error('Owned method installation requires a data slot')
     if (descriptor?.kind === 'data' && !descriptor.writable) throw new TypeError('Owned data property is not writable')
+    guardCreate(ref, key)
     const record = fields(ref), name = propertyKeys.resolve(key)
     if (record.size >= 24 && !record.has(name)) throw Error('Owned record limit exceeded')
     record.set(name, method)
@@ -1069,7 +1108,7 @@ export function createOwnedRecordHeap(invokeGetter = null, invokeSetter = null, 
       return [propertyKeys.journal(key), own ? { ...result, attributes: { ...own } } : result]
     })
   }
-  return { make, makeCallable, createBrand, installPrivate, writePrivate, isHandle, read, path, call, ownDataKeys, ownDataDescriptor, defineData, deleteOwnData, installGetter: (ref, key, body) => installAccessor(ref, key, 'getter', body),
+  return { make, makeCallable, createBrand, installPrivate, writePrivate, isHandle, read, path, call, ownDataKeys, ownDataDescriptor, defineData, deleteOwnData, isExtensible, setIntegrity, installGetter: (ref, key, body) => installAccessor(ref, key, 'getter', body),
     installSetter: (ref, key, body) => installAccessor(ref, key, 'setter', body), assignScalar, installMethod, methodRef, idOf,
     memberValue: lookup, prototype: ref => prototypes.get(ref), isCallable: ref => callTargets.has(ref), execute, inspect }
 }

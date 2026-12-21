@@ -1070,3 +1070,22 @@ Inspection carries inert explicit attributes so replay reconstruction
 can check them. No accessor descriptor definitions, external Object
 implementation or hooks, generic descriptor inspection, host authority
 or new wire command.
+
+The /20 profile adds a private ordinary [[Extensible]] flag per owned
+allocation, observed only by a bounded Boolean `Object.isExtensible`
+projection. `Object.preventExtensions` changes this one receiver,
+blocking creation from ordinary assignment, assignment through
+inherited writable data, DefineOwnProperty, and owned child/method
+creation. Existing writes, allowed redefinitions and configurable
+deletions still work; deletion does not restore the ability to create
+that name. `Object.seal` and `Object.freeze` feed that same flag plus
+ordered own scalar-data keys into ValidateAndApply. Seal clears
+configurability, freeze also clears writability; neither modifies
+enumerability, values, or inherited slots. The bounded data
+profile qualifies all slots before integrity processing; no
+transaction/rollback semantics are added to the actual transitions.
+Existing SameValue redefinitions still work after freeze. Native
+success and independent failure fixtures cover prior observable effects
+and scopes; replay reconstructs flags/slot data. No accessor/object-valued
+integrity generalization, unfreeze, ambient Object/proxy or wire
+command change.

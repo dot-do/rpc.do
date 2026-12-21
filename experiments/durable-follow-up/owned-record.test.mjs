@@ -1180,3 +1180,64 @@ test('bounded DefineOwnProperty preserves exact data flags and strict write/dele
     assert.throws(() => compile('const o={};const Object=7;Object.defineProperty(o,"x",{value:7});'), /Invalid or duplicate binding/)
   } finally { globalThis.fetch = saved }
 })
+
+test('ordinary [[Extensible]], seal and freeze share bounded data descriptor transitions', async () => {
+  const base = new URL('./lexical-callable-fixtures/owned-record/', import.meta.url), entry = './entry.mjs'
+  const port = { exportRead: { module: entry, export: 'latest', type: 'number', cell: entry + ':latest' } }
+  const compile = source => lowerLinkedModuleEnvelope(compileStaticGraph({ [entry]: source }, entry, { ownedRecords: 'integrity' }))
+  class Endpoint extends RpcTarget {
+    run(request, options) { return runLinkedModuleDispatch(request, options) }
+  }
+  const saved = globalThis.fetch
+  globalThis.fetch = (url, init) => {
+    assert.equal(String(url), 'https://fixture.invalid/owned-record')
+    return newHttpBatchRpcResponse(new Request(url, init), new Endpoint())
+  }
+  try {
+    for (const [fixture, error] of [
+      ['success', null], ['new-own', 'Owned object is not extensible'], ['inherited-set', 'Owned object is not extensible'],
+      ['define-new', 'Owned object is not extensible'], ['freeze-write', 'Owned data property is not writable'],
+      ['freeze-redefine', 'Owned data descriptor redefinition rejected'], ['seal-delete', 'Owned data property is not configurable'],
+      ['readd', 'Owned object is not extensible'],
+    ]) {
+      const source = readFileSync(new URL('integrity/' + fixture + '.mjs', base), 'utf8')
+      const envelope = compile(source), descriptor = describeLinkedModuleCapability(envelope)
+      assert.equal(descriptor.capability, 'portable-linked-module-owned-record/20')
+      const stepper = createLinkedModuleStepper(envelope, port), records = []
+      for (let step; (step = stepper.step());) records.push(step)
+      const actual = stepper.result(), signals = records.flatMap(r => r.signals)
+      const native = JSON.parse(execFileSync('node', ['--max-old-space-size=32',
+        fileURLToPath(new URL('native/integrity.mjs', base)), fixture],
+        { timeout: 2000, maxBuffer: 8192, env: { PATH: process.env.PATH } }))
+      assert.deepEqual(native, error ? { trace: [4], error: 'TypeError' } : {
+        trace: [true, false, true, false, false, false, true, 9, true, false, true, false, 7], latest: 4,
+      })
+      const refusal = signals.find(s => s.kind === 'owned-data-descriptor-error')
+      assert.deepEqual({ trace: actual.trace.map(([, v]) => v), ...(actual.output ? { latest: actual.output.value } :
+        { error: refusal?.error }) }, native)
+      const cells = stepper.snapshot().cells
+      const own = cells.find(c => c.id === entry + ':o').contents
+      const parent = cells.find(c => c.id === entry + ':parent').contents
+      assert.equal(own.extensible, false)
+      assert.deepEqual(own.fields.map(([k, v]) => [k, v.value]), fixture === 'readd' ? [] : [['own', 4]])
+      assert.equal(parent.extensible, true)
+      assert.deepEqual(parent.fields, [['inherited', { kind: 'number', value: error ? 6 : 9 }]])
+      if (error) {
+        assert.equal(refusal.reason, error)
+        assert.equal(actual.output, undefined)
+      } else {
+        assert.deepEqual(signals.filter(s => s.kind === 'owned-integrity').map(s => [s.operation, s.updated]),
+          [['preventExtensions', 0], ['freeze', 1], ['seal', 1]])
+        assert.deepEqual(own.fields[0][1].attributes, { writable: false, configurable: false, enumerable: true })
+      }
+      assert.deepEqual(replayLinkedModulePrefix(envelope, { format: linkedReplayWitnessFormat, envelope,
+        prefix: JSON.parse(JSON.stringify(records)) }, port).result, actual)
+      assert.deepEqual(await RPC(http('https://fixture.invalid/owned-record')).run({ descriptor, envelope }, port), actual)
+      const forged = structuredClone(envelope)
+      forged.modules[0].steps.find(s => s[0] === 'owned-integrity')[2] = 'unfreeze'
+      assert.throws(() => createLinkedModuleStepper(forged, port), /Invalid linked owned integrity operation/)
+    }
+    assert.throws(() => compile('const o={};const Object=1;Object.freeze(o);'), /Invalid or duplicate binding/)
+    assert.throws(() => compile('const o={};Object.preventExtensions(o,1);'), /Expected bounded integrity operation arity/)
+  } finally { globalThis.fetch = saved }
+})
