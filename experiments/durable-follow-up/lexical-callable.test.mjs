@@ -1759,3 +1759,39 @@ test('numeric throws unwind normally entered function frames and skip the caller
     assert.throws(() => createLinkedModuleStepper(forged, options), /linked ordinary callee within depth 4/)
   }
 })
+
+test('synchronous finally preserves executed effects and replaces a pending return or throw', () => {
+  const files = new URL('./lexical-callable-fixtures/sync-finally/', import.meta.url)
+  const native = mode => JSON.parse(execFileSync('node', ['--max-old-space-size=32',
+    fileURLToPath(new URL('native.mjs', files)), mode], { timeout: 2000, maxBuffer: 8192, env: { PATH: process.env.PATH } }))
+  for (const mode of ['entry', 'uncaught']) {
+    const entry = './' + mode + '.mjs'
+    const sources = Object.fromEntries([mode, 'side'].map(name => ['./' + name + '.mjs',
+      readFileSync(new URL(name + '.mjs', files), 'utf8')]))
+    const paired = compileNamespaceSourceMapping(sources, entry), { envelope } = paired
+    assert.match(verifyNamespaceSourceMapping(sources, entry, paired).capability, /\+bounded-sync-finally\+/)
+    const options = { exportRead: { module: entry, export: 'latest', type: 'number', cell: entry + ':latest' } }
+    const machine = createLinkedModuleStepper(envelope, options), records = []
+    for (let r; (r = machine.step());) records.push(r)
+    const result = machine.result(), trace = result.trace.map(([, value]) => value)
+    const signals = records.flatMap(r => r.signals)
+    if (mode === 'uncaught') {
+      assert.equal(result.status, 'SourceThrow')
+      assert.equal(result.output, undefined)
+      assert.deepEqual({ trace, error: signals.find(s => s.kind === 'uncaught-synchronous-throw').completion.value }, native(mode))
+      assert.deepEqual(trace, [9, 2, 9, 13])
+      continue
+    }
+    assert.deepEqual({ latest: result.output.value, trace }, native(mode))
+    assert.deepEqual(trace, [9, 2, 9, 10, 15, 3, 13, 11, 16, 1, 11, 9])
+    const [normal, abrupt] = signals.filter(s => s.kind === 'bounded-ordinary-call')
+    assert.deepEqual(normal.events.filter(([tag]) => tag.includes('finally')),
+      [['enter-finally', entry + ':f', { kind: 'return', value: 18 }], ['return-finally', entry + ':f', 15]])
+    assert.deepEqual(abrupt.events.filter(([tag]) => tag.includes('finally')),
+      [['enter-finally', entry + ':x', { kind: 'throw', reason: 'number', value: 22 }], ['return-finally', entry + ':x', 16]])
+    const forged = structuredClone(envelope)
+    const tree = forged.modules.find(({ url }) => url === entry).steps.find(op => op[1] === entry + ':f')[2][1]
+    tree[3][2] = ['less', ['argument'], ['number', 1]]
+    assert.throws(() => createLinkedModuleStepper(forged, options), /linked defining callable declaration/)
+  }
+})

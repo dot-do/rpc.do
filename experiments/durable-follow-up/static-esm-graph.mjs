@@ -422,7 +422,7 @@ function lowerOrdinaryTree([op, a, b, c], map) {
   if (op === 'choose') return [op, lowerOrdinaryTree(a, map), lowerOrdinaryTree(b, map), lowerOrdinaryTree(c, map)]
   if (op === 'observe-value' || op === 'throw-number') return [op, lowerOrdinaryTree(a, map)]
   if (op === 'const-write-error') return [op, a, lowerOrdinaryTree(b, map)]
-  if (op === 'add' || op === 'less' || op === 'block' || op === 'catch-tdz' || op === 'catch-const-write') return [op, lowerOrdinaryTree(a, map), lowerOrdinaryTree(b, map)]
+  if (op === 'add' || op === 'less' || op === 'block' || op === 'catch-tdz' || op === 'catch-const-write' || op === 'finally-return') return [op, lowerOrdinaryTree(a, map), lowerOrdinaryTree(b, map)]
   return op === 'argument' ? [op] : [op, a]
 }
 function boundedCallArgument(call, parameter, enclosing) {
@@ -870,7 +870,16 @@ export function compileStaticGraph(sources, entry, { asyncDag = false, reexports
                 }
                 const ret = statements[statements.length - 1]
                 let terminal
-                if (ts.isTryStatement(ret)) {
+                if (ts.isTryStatement(ret) && ret.finallyBlock) {
+                  const [attempt] = ret.tryBlock.statements, [final] = ret.finallyBlock.statements
+                  check(!ret.catchClause && ret.tryBlock.statements.length === 1 && attempt &&
+                    (ts.isReturnStatement(attempt) || ts.isThrowStatement(attempt)) && attempt.expression &&
+                    ret.finallyBlock.statements.length === 1 && final &&
+                    (ts.isReturnStatement(final) || ts.isThrowStatement(final)) && final.expression,
+                  'Expected bounded try/finally numeric completions')
+                  const lowerCompletion = stmt => ts.isThrowStatement(stmt) ? ['throw-number', lower(stmt.expression)] : lower(stmt.expression)
+                  terminal = ['finally-return', lowerCompletion(attempt), lowerCompletion(final)]
+                } else if (ts.isTryStatement(ret)) {
                   const handler = ret.catchClause, binding = handler?.variableDeclaration
                   const [tryStmt] = ret.tryBlock.statements
                   const [returnStmt] = handler?.block.statements ?? []

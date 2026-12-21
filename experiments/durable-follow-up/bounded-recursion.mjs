@@ -105,6 +105,9 @@ export function isBoundedExpressionBody(b) {
     if (op === 'catch-number' && node.length === 4 && !caught && closureArgumentName(a) && !locals.has(a) &&
         Array.isArray(c) && ['throw-number', 'add', 'call'].includes(c[0]) && check(c, depth + 1, locals, null, 'number') === 'number' &&
         check(d, depth + 1, new Map([...locals, [a, false]])) === 'number') return 'number'
+    if (op === 'finally-return' && node.length === 3 && !caught &&
+        check(a, depth + 1, locals, null, 'number') === 'number' &&
+        check(c, depth + 1, locals, null, 'number') === 'number') return 'number'
     if (op === 'block' && node.length === 3 && child(a) === 'number') return child(c)
     if (op === 'set' && node.length === 4 && ++writes === 1 && a !== tdz && locals.get(a) === true &&
         child(c) === 'number' && !containsLocalRead(c, a)) return child(d)
@@ -120,6 +123,7 @@ function containsLocalRead(node, name) {
   return Array.isArray(node) && (node[0] === 'local' && node[1] === name || node.slice(1).some(n => containsLocalRead(n, name)))
 }
 const containsTdzRead = node => hasLocalOp(node, 'tdz-local')
+export const usesOrdinaryFinally = body => isBoundedExpressionBody(body) && hasLocalOp(body[1], 'finally-return')
 export const usesOrdinaryFrameUnwind = body => isBoundedExpressionBody(body) &&
   (body[1][0] === 'throw-number' || hasCrossFrameCatch(body[1]))
 function hasCrossFrameCatch(node) {
@@ -148,7 +152,7 @@ function ordinarySummary(tree, callWeight, choice) {
     choice(ordinarySummary(b, callWeight, choice), ordinarySummary(c, callWeight, choice))
   if (op === 'observe-value' || op === 'throw-number') return ordinarySummary(a, callWeight, choice)
   if (op === 'const-write-error') return ordinarySummary(b, callWeight, choice)
-  if (['add', 'less', 'sequence', 'block', 'catch-tdz', 'catch-const-write'].includes(op)) return ordinarySummary(a, callWeight, choice) + ordinarySummary(b, callWeight, choice)
+  if (['add', 'less', 'sequence', 'block', 'catch-tdz', 'catch-const-write', 'finally-return'].includes(op)) return ordinarySummary(a, callWeight, choice) + ordinarySummary(b, callWeight, choice)
   return 0
 }
 export function ordinaryCallees(body) {
@@ -238,6 +242,19 @@ export function runBoundedOrdinaryCall(id, body, resolveEarlier, argument, deriv
             events.push(['catch-number', id, a, completion.value])
             try { return evaluate(c) } finally { locals.delete(a) }
           }
+        case 'finally-return': {
+          let pending
+          try { pending = { kind: 'return', value: evaluate(a) } } catch (completion) {
+            if (!matches(completion, 'number')) throw completion
+            pending = completion
+          }
+          events.push(['enter-finally', id, pending])
+          // The finally return replaces either admitted pending completion.
+          // An abrupt finally itself propagates through the ordinary frames.
+          const value = evaluate(b)
+          events.push(['return-finally', id, value])
+          return value
+        }
         case 'observe-value': {
           const value = evaluate(a)
           events.push(['observe', id, value])
