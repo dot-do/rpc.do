@@ -1,4 +1,4 @@
-import { isClosureDelta, closureNumber, stepClosureAddition, normalizeClosureDelta, initializeClosureLocal, advanceClosureLocal, closureStageBindings, closureTakesAwait, closureJoinSuccessor, advanceOptionalClosureLocal, stepControlledClosureLoop, stepClosureCleanup, stepClosureCatch, stepClosureCatchFinally, stepNestedClosureHandlers, closureHandlerStack, loopClosureHandlerStack, stepLoopClosureFinally } from './closure-transition.mjs'
+import { isClosureDelta, closureNumber, stepClosureAddition, normalizeClosureDelta, initializeClosureLocal, closureStageBindings, stepClosureCleanup, stepClosureCatch, stepClosureCatchFinally, stepNestedClosureHandlers, closureHandlerStack, loopClosureHandlerStack, stepLoopClosureFinally, closureControlGraph, stepClosureControl } from './closure-transition.mjs'
 import { jsonImportFormat, prepareJsonImportHost, linkedJsonNamespacePolicy, prepareNamespaceJsonHost } from './json-import.mjs'
 import { createImportMetaRegistry } from './import-meta.mjs'
 import { moduleScalarType, describeModuleScalar } from './module-scalar.mjs'
@@ -664,8 +664,9 @@ function admit(envelope) {
   const loop = loopFinally || stagedDelta?.[0] === 'loop-local-program' ? stagedDelta[6][1] : null
   const joins = stagedDelta?.[0] === 'join-branch-local-program'
   const branch = joins || stagedDelta?.[0] === 'branch-local-program'
+  const controlGraph = stagedDelta ? closureControlGraph(stagedDelta) : null
   const stagedClosure = stagedSites.length ? {
-    ...stagedSites[0], stages: loopFinally ? loop * 2 : loop ?? (handledFinally ? 3 : cleanup || catcher ? 2 : joins ? 3 : branch ? 2 : closureStageBindings(stagedDelta).length + 1),
+    ...stagedSites[0], ...(controlGraph ? { controlGraph, delta: stagedDelta } : {}), stages: loopFinally ? loop * 2 : loop ?? (handledFinally ? 3 : cleanup || catcher ? 2 : joins ? 3 : branch ? 2 : closureStageBindings(stagedDelta).length + 1),
     ...(joins ? { joins, sites: true } : {}),
     ...(catcher ? { catcher, handledFinally, nestedHandlers, nestedFinally, sites: true, delta: stagedDelta } : {}),
     ...(cleanup ? { cleanup, cleanupReturn, sites: true, delta: stagedDelta,
@@ -862,7 +863,7 @@ export function createLinkedModuleStepper(envelope, options = undefined) {
     let stageEligible = stagedClosure ? 1 : null
     let liveSite = stagedClosure?.sites ? 1 : null, pending, handler, iteration = 1
     let stack = stagedClosure?.nestedHandlers ? closureHandlerStack(stagedClosure.delta) : stagedClosure?.loopFinally ? loopClosureHandlerStack(stagedClosure.delta) : null
-    let retained = stagedClosure?.joins || stagedClosure?.controlled || stagedClosure?.nestedHandlers || stagedClosure?.loopFinally ?
+    let retained = stagedClosure?.joins || stagedClosure?.controlled || stagedClosure?.nestedHandlers || stagedClosure?.loopFinally || stagedClosure?.controlGraph ?
       initializeClosureLocal(stagedClosure.branch ?? stagedClosure.delta, modules.get(stagedClosure.owner).m.steps
         .find(([tag]) => tag === 'async-closure-write')[3]) : undefined
     namespaceReplies = replies.map((reply) => {
@@ -893,23 +894,14 @@ export function createLinkedModuleStepper(envelope, options = undefined) {
         } else if (stagedClosure.cleanup) {
           stageEligible = stageEligible === 1 ? 2 : null
           liveSite = stageEligible
-        } else if (stagedClosure.joins) {
-          const prior = liveSite
-          liveSite = reply.fulfilled ? closureJoinSuccessor(stagedClosure.branch, liveSite,
-            stagedClosure.argument, retained, reply.value) : null
-          if (reply.fulfilled && prior === 2) retained = advanceOptionalClosureLocal(stagedClosure.branch, stagedClosure.argument, retained, reply.value)
-          stageEligible = liveSite === null ? null : stageEligible + 1
-        } else if (stagedClosure.controlled) {
+        } else if (stagedClosure.controlGraph) {
           const argument = modules.get(stagedClosure.owner).m.steps.find(([tag]) => tag === 'async-closure-write')[3]
-          const step = reply.fulfilled ? stepControlledClosureLoop(stagedClosure.delta, argument, retained, reply.value, stageEligible) : null
-          if (step) retained = step.local
-          stageEligible = step?.repeats ? stageEligible + 1 : null
-        } else {
-        const canAdvance = reply.fulfilled && stageEligible < stagedClosure.stages &&
-          (!stagedClosure.branch || closureTakesAwait(stagedClosure.branch, stagedClosure.argument,
-            initializeClosureLocal(stagedClosure.branch, stagedClosure.argument), reply.value))
-        stageEligible = canAdvance ? stageEligible + 1 : null
-        }
+          const step = stepClosureControl(stagedClosure.delta, { site: liveSite ?? stageEligible,
+            occurrence: stageEligible, argument, local: retained, fulfilled: reply.fulfilled, reply: reply.value })
+          liveSite = step.next
+          retained = step.local
+          stageEligible = liveSite === null ? null : stageEligible + 1
+        } else throw Error('No admitted closure continuation')
         eligible.delete(reply.owner)
       }
       if (reply.owner === namespaceAwaitDependency?.after && reply.fulfilled) eligible.add(namespaceAwaitDependency.owner)
@@ -1289,21 +1281,6 @@ export function createLinkedModuleStepper(envelope, options = undefined) {
       assert(frame?.phase === 'waiting-body' && states.get(url).phase === 'paused' &&
         (!(parallelAsyncClosures || stagedClosure) || job.closure === frame.cell &&
           job.occurrence === (frame.occurrence ?? 1)) && (!stagedClosure?.sites || job.site === frame.site), 'Inactive async closure frame')
-      const nextSite = stagedClosure?.joins && job.fulfilled ?
-        closureJoinSuccessor(stagedClosure.branch, frame.site, frame.argument, frame.retained, job.value) : null
-      const follows = stagedClosure && !stagedClosure.joins && job.occurrence < stagedClosure.stages && job.fulfilled
-      const takesAwait = follows && (!stagedClosure.branch ||
-        closureTakesAwait(stagedClosure.branch, frame.argument, frame.retained, job.value))
-      if (follows && stagedClosure.branch) signals.push({ kind: 'guarded-closure-edge', module: url, closure: frame.cell,
-        occurrence: job.occurrence, selected: takesAwait ? 'suspend' : 'complete' })
-      const loopStep = stagedClosure?.controlled && job.fulfilled ?
-        stepControlledClosureLoop(stagedClosure.delta, frame.argument, frame.retained, job.value, job.occurrence) : null
-      if (loopStep) {
-        const before = frame.retained
-        frame.retained = loopStep.local
-        signals.push({ kind: 'closure-loop-control', module: url, closure: frame.cell, site: frame.site,
-          occurrence: frame.occurrence, action: loopStep.action, before, after: frame.retained })
-      }
       if (stagedClosure?.loopFinally) {
         const effect = stepLoopClosureFinally(stagedClosure.delta, { site: frame.site, argument: frame.argument,
           retained: frame.retained, caught: frame.bodyCompletion, fulfillment: job.fulfilled, reply: job.value,
@@ -1371,34 +1348,38 @@ export function createLinkedModuleStepper(envelope, options = undefined) {
           signals.push({ kind: 'finish-closure-finally', module: url, closure: frame.cell, completion: effect.completion })
           enqueue({ kind: 'resume-async-closure-caller', url, closure: frame.cell, occurrence: frame.occurrence, site: frame.site })
         }
-      } else if (stagedClosure?.loop && job.fulfilled && (loopStep ? loopStep.repeats : job.occurrence < stagedClosure.loop)) {
-        const before = frame.retained
-        if (!loopStep) frame.retained = advanceOptionalClosureLocal(stagedClosure.delta, frame.argument, before, job.value)
-        frame.occurrence++
-        suspendedNamespace.set(url, frame.occurrence)
-        signals.push({ kind: 'closure-loop-backedge', module: url, closure: frame.cell, site: frame.site,
-          occurrence: frame.occurrence, before, after: frame.retained, fuelRemaining: stagedClosure.loop - frame.occurrence + 1 })
-      } else if (nextSite !== null) {
-        const before = frame.retained
-        if (frame.site === 2) frame.retained = advanceOptionalClosureLocal(stagedClosure.branch, frame.argument, before, job.value)
-        const previousSite = frame.site
-        frame.site = nextSite
-        frame.occurrence++
-        suspendedNamespace.set(url, frame.occurrence)
-        signals.push({ kind: 'joined-closure-edge', module: url, closure: frame.cell,
-          fromSite: previousSite, site: nextSite, occurrence: frame.occurrence, before, after: frame.retained })
-      } else if (takesAwait && !stagedClosure.loop) {
-        const body = callableBodies.get(frame.callable), before = frame.retained
-        if (!stagedClosure.branch) frame.retained = advanceClosureLocal(body.delta, frame.argument, before, job.value, job.occurrence)
-        frame.occurrence++
-        suspendedNamespace.set(url, frame.occurrence)
-        signals.push({ kind: 'resuspended-async-closure', module: url, closure: frame.cell,
-          occurrence: frame.occurrence, local: frame.local, before, after: frame.retained })
       } else {
-        frame.value = invokeCallable(frame.callable, url, true, frame.argument, job.fulfilled, job.value, frame, Boolean(stagedClosure?.controlled || stagedClosure?.joins || follows && stagedClosure.branch && !takesAwait))
-        frame.phase = job.fulfilled ? 'fulfilled' : 'rejected'
-        enqueue({ kind: 'resume-async-closure-caller', url,
-          ...(parallelAsyncClosures || stagedClosure ? { closure: frame.cell, occurrence: job.occurrence, ...(frame.site ? { site: frame.site } : {}) } : {}) })
+        const before = frame.retained
+        const outcome = stagedClosure?.controlGraph ? stepClosureControl(stagedClosure.delta, {
+          site: frame.site ?? frame.occurrence, occurrence: frame.occurrence, argument: frame.argument,
+          local: before, fulfilled: job.fulfilled, reply: job.value,
+        }) : null
+        if (outcome) frame.retained = outcome.local
+        if (outcome?.action) signals.push({ kind: 'closure-loop-control', module: url, closure: frame.cell,
+          site: frame.site, occurrence: frame.occurrence, action: outcome.action, before, after: frame.retained })
+        if (stagedClosure?.branch && !stagedClosure.joins && outcome?.selected != null) {
+          signals.push({ kind: 'guarded-closure-edge', module: url, closure: frame.cell,
+            occurrence: job.occurrence, selected: outcome.next === null ? 'complete' : 'suspend' })
+        }
+        if (outcome?.next != null) {
+          const previousSite = frame.site
+          if (frame.site) frame.site = outcome.next
+          frame.occurrence++
+          suspendedNamespace.set(url, frame.occurrence)
+          if (stagedClosure.loop) signals.push({ kind: 'closure-loop-backedge', module: url, closure: frame.cell,
+            site: frame.site, occurrence: frame.occurrence, before: outcome.action ? frame.retained : before,
+            after: frame.retained, fuelRemaining: stagedClosure.loop - frame.occurrence + 1 })
+          else if (stagedClosure.joins) signals.push({ kind: 'joined-closure-edge', module: url, closure: frame.cell,
+            fromSite: previousSite, site: frame.site, occurrence: frame.occurrence, before, after: frame.retained })
+          else signals.push({ kind: 'resuspended-async-closure', module: url, closure: frame.cell,
+            occurrence: frame.occurrence, local: frame.local, before, after: frame.retained })
+        } else {
+          frame.value = invokeCallable(frame.callable, url, true, frame.argument, job.fulfilled, job.value, frame,
+            Boolean(job.fulfilled && outcome && !outcome.apply))
+          frame.phase = job.fulfilled ? 'fulfilled' : 'rejected'
+          enqueue({ kind: 'resume-async-closure-caller', url,
+            ...(parallelAsyncClosures || stagedClosure ? { closure: frame.cell, occurrence: job.occurrence, ...(frame.site ? { site: frame.site } : {}) } : {}) })
+        }
       }
     } else if (job.kind === 'resume-async-closure-caller') {
       const frame = asyncFrames.get(url)

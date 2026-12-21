@@ -319,3 +319,13 @@ while breaking does not. Cleanup rejection replaces loop control,
 and rejected body still runs cleanup. Bounds limit at most three
 iterations and six replies. No unbounded source loops, labels,
 or arbitrary cleanup effects are admitted.
+
+The receiver now normalizes the existing linear, guarded (including
+join), and loop recipes to one small host-neutral continuation graph.
+Nodes describe scoped updates, guarded edges, return edges, and a
+bounded backedge. A single graph step is shared by fixture preflight
+and live execution. The scheduler retains ownership, occurrence
+checks, and capture commit; caller-supplied graphs do not grant
+anything. Source compiler artifacts and their capability strings
+remain unchanged. The handler-stack routes remain explicit separate
+transitions, not part of this consolidation.

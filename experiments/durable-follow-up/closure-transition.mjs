@@ -358,3 +358,61 @@ export function stepClosureAddition(delta, captured, argument, completion, reply
   if (!Number.isSafeInteger(value)) throw Error('Invalid modeled scalar update')
   return { kind: 'return', value, write: { before: captured, after: value }, ...(model.conditional ? { reads } : {}), ...(model.local ? { localWrites } : {}), ...(model.preAwait ? { retained: localValue } : {}) }
 }
+
+// Canonical host-neutral control for the admitted linear, guarded and
+// looping expressions. Wire recipes remain unchanged; the receiver
+// builds this graph only after checking every scoped expression.
+export function closureControlGraph(delta) {
+  const model = normalizeClosureDelta(delta)
+  if (!model || model.loopFinally || !(model.stages || model.branch || model.loop)) return null
+  const terminal = (apply = true) => ({ target: null, apply })
+  const advance = (target, set) => ({ target, ...(set ? { set } : {}) })
+  let sites, budget
+  if (model.stages) {
+    budget = model.stages.length + 1
+    sites = [...model.stages.map((expr, i) => ({ id: i + 1, next: advance(i + 2, expr) })),
+      { id: budget, next: terminal() }]
+  } else if (model.branch) {
+    budget = model.joins ? 3 : 2
+    sites = [{ id: 1, when: model.branch, yes: advance(2), no: model.joins ? advance(3) : terminal(false) },
+      { id: 2, next: model.joins ? advance(3, model.local[1][1]) : terminal() }]
+    if (model.joins) sites.push({ id: 3, next: terminal(false) })
+  } else {
+    budget = model.loop
+    const set = model.local[1][1]
+    const node = { id: 1, next: advance(1, set), whenExhausted: terminal() }
+    if (model.control) {
+      node.when = model.control[1]
+      node.yes = model.control[0] === 'break' ? terminal(false) : advance(1)
+      node.no = node.next
+      node.control = model.control[0]
+    }
+    sites = [node]
+  }
+  // A graph is inspection data: callers never supply it as authority.
+  const ids = new Set(sites.map(({ id }) => id))
+  if (!ids.has(1) || ids.size !== sites.length || budget < 2 || budget > 3 ||
+      sites.some(node => [node.next, node.yes, node.no, node.whenExhausted].some(edge =>
+        edge && edge.target !== null && !ids.has(edge.target)))) throw Error('Invalid derived closure control graph')
+  return { version: 1, entry: 1, budget, sites }
+}
+export function stepClosureControl(delta, { site, occurrence, argument, local, fulfilled, reply }) {
+  const graph = closureControlGraph(delta), node = graph?.sites.find(({ id }) => id === site)
+  if (!node || !Number.isInteger(occurrence) || occurrence < 1 || occurrence > graph.budget ||
+      !closureNumber(argument) || !Number.isSafeInteger(local) || typeof fulfilled !== 'boolean' ||
+      (fulfilled ? !closureNumber(reply) : reply !== undefined)) throw Error('Invalid owned closure graph step')
+  if (!fulfilled) return { next: null, local, apply: false }
+  const evaluate = closureEvaluator(argument, reply, () => local, null)
+  const selected = node.when ? evaluate(node.when) : null
+  let edge = selected === null ? node.next : selected ? node.yes : node.no
+  const action = node.control ? selected ? node.control : 'set' : undefined
+  if (node.whenExhausted && occurrence === graph.budget && edge.target !== null) {
+    edge = action ? { target: null, set: edge.set, apply: false } : node.whenExhausted
+  }
+  // Controlled loop locals carry changes through the graph, including
+  // the last iteration. Other terminal edges preserve the old evaluator.
+  const controlled = Boolean(action)
+  const value = edge.set ? evaluate(edge.set) : local
+  if (edge.target !== null && occurrence >= graph.budget) throw Error('Closure graph fuel exhausted')
+  return { next: edge.target, local: value, apply: edge.apply ?? !controlled, selected, action }
+}

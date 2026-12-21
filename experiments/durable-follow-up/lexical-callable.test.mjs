@@ -3,7 +3,7 @@ import { readFileSync } from 'node:fs'
 import { fileURLToPath } from 'node:url'
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { stepClosureAddition, normalizeClosureDelta } from './closure-transition.mjs'
+import { stepClosureAddition, normalizeClosureDelta, closureControlGraph, stepClosureControl } from './closure-transition.mjs'
 import { RpcTarget, newHttpBatchRpcResponse } from 'capnweb'
 import { RPC } from '../../src/index.ts'
 import { http } from '../../src/transports.ts'
@@ -1124,4 +1124,36 @@ test('pending loop control unwinds an owned cleanup before breaking or activatin
     if (mode !== 'continue') assert.throws(() => createLinkedModuleStepper(envelope, { exportRead,
       fixtureReplies: [...fixtureReplies, { owner, occurrence: 5, site: 1, fulfilled: true, value: 5 }] }), /inactive or stale/)
   }
+})
+
+test('same checked graph composes loop backedge, guarded continue and an ordered conditional update', () => {
+  const files = new URL('./lexical-callable-fixtures/normalized/', import.meta.url)
+  const entry = './entry.mjs', owner = './producer.mjs'
+  const sources = Object.fromEntries(['entry', 'producer', 'barrel', 'side'].map(name => ['./' + name + '.mjs',
+    readFileSync(new URL(name + '.mjs', files), 'utf8')]))
+  const paired = compileNamespaceSourceMapping(sources, entry), { envelope } = paired
+  const delta = envelope.modules.find(({ url }) => url === owner)
+    .steps.find(([, , op]) => op?.[0] === 'factory-create')[2][2]
+  const graph = closureControlGraph(delta)
+  assert.deepEqual({ version: graph.version, entry: graph.entry, budget: graph.budget,
+    sites: graph.sites.map(({ id, yes, no }) => [id, yes.target, no.target]) },
+    { version: 1, entry: 1, budget: 3, sites: [[1, 1, 1]] })
+  const exportRead = { module: entry, export: 'latest', type: 'number', cell: entry + ':latest' }
+  const fixtureReplies = [2, 1, 5].map((value, index) => ({ owner, site: 1, occurrence: index + 1, fulfilled: true, value }))
+  const options = { exportRead, fixtureReplies }, machine = createLinkedModuleStepper(envelope, options), records = []
+  for (let r; (r = machine.step());) records.push(r)
+  const result = machine.result()
+  const native = JSON.parse(execFileSync('node', ['--max-old-space-size=32',
+    fileURLToPath(new URL('native.mjs', files)), 'continue'],
+  { timeout: 2000, maxBuffer: 8192, env: { PATH: process.env.PATH } }))
+  assert.deepEqual({ trace: result.trace.map(([, value]) => value), latest: result.output.value },
+    { trace: native.trace, latest: native.latest })
+  assert.equal(result.output.value, 19)
+  assert.deepEqual(records.flatMap(({ signals }) => signals.filter(({ kind }) => kind === 'closure-loop-control'))
+    .map(({ action, before, after }) => [action, before, after]),
+  [['set', 3, 7], ['continue', 7, 7], ['set', 7, 12]])
+  const prefix = records.slice(0, 5)
+  assert.deepEqual(replayLinkedModulePrefix(envelope, { format: linkedReplayWitnessFormat, envelope, prefix }, options).next, records[5])
+  assert.throws(() => stepClosureControl(delta, { site: 1, occurrence: 4, argument: 2, local: 12, fulfilled: true, reply: 1 }), /graph step/)
+  assert.throws(() => stepClosureControl(delta, { site: 2, occurrence: 1, argument: 2, local: 3, fulfilled: true, reply: 1 }), /graph step/)
 })
