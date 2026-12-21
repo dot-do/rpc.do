@@ -269,25 +269,57 @@ function deleteOwn(object,key){
   return normalCompletion
 }
 
+// Internal reducer consumes data operands already admitted by the source
+// profile. No JS builtin or caller-provided property behavior is invoked.
+function ownTransition(object,[op,key,value]){
+  const {own}=object
+  if(op==='define'){
+    need(!own.has(key)&&object.extensible)
+    own.set(key,{...value})
+    return normalCompletion
+  }
+  if(op==='write')return writeOwnData(object,key,value)
+  if(op==='delete')return deleteOwn(object,key)
+  if(op==='inspect')return own.has(key)?{...own.get(key)}:null
+  if(op==='has')return own.has(key)
+  if(op==='keys')return [...own].filter(([,d])=>d.enumerable).map(([name])=>name)
+  if(op==='status'){
+    const sealed=!object.extensible&&[...own.values()].every(d=>!d.configurable)
+    return [object.extensible,sealed,sealed&&[...own.values()].every(d=>d.kind!=='data'||!d.writable)]
+  }
+  need(op==='integrity'&&integrityModes.includes(key))
+  object.extensible=false
+  for(const descriptor of own.values()){
+    if(key!=='preventExtensions')descriptor.configurable=false
+    if(key==='freeze'&&descriptor.kind==='data')descriptor.writable=false
+  }
+  return normalCompletion
+}
+const ownMachine=()=>{
+  const object={extensible:true,own:new Map()}
+  return (...op)=>ownTransition(object,op)
+}
+
 export function runDescriptor(artifact){
   const p=copy(artifact)
   need(exact(p,'configurable,enumerable,format,getterValue,initial,next,writable')&&p.format===descriptorFormat&&
     attributes.every(k=>typeof p[k]==='boolean')&&[p.getterValue,p.initial,p.next].every(v=>integer(v)&&v>=0&&v<=999))
   const trace=[]
-  const own=new Map([['q',{kind:'accessor',getter:{kind:'function',body:['observe','called',p.getterValue]},
-    configurable:true,enumerable:true}]])
-  own.set('p',{kind:'data',value:p.initial,writable:p.writable,configurable:p.configurable,enumerable:p.enumerable})
-  const object={extensible:true,own}
-  const failedWrite=caughtTypeError(writeOwnData(object,'p',p.next))
-  const d={...own.get('p')}, q={...own.get('q')}
-  const count=[...own.values()].filter(d=>d.enumerable).length
-  const failedDrop=caughtTypeError(deleteOwn(object,'p'))
-  return {result:[failedWrite,failedDrop,count,d.value,d.writable,d.configurable,d.enumerable,q.getter.kind,own.has('p')],trace}
+  const step=ownMachine()
+  step('define','q',{kind:'accessor',getter:{kind:'function',body:['observe','called',p.getterValue]},
+    configurable:true,enumerable:true})
+  step('define','p',{kind:'data',value:p.initial,writable:p.writable,configurable:p.configurable,enumerable:p.enumerable})
+  const failedWrite=caughtTypeError(step('write','p',p.next))
+  const d=step('inspect','p'),q=step('inspect','q')
+  const count=step('keys').length
+  const failedDrop=caughtTypeError(step('delete','p'))
+  return {result:[failedWrite,failedDrop,count,d.value,d.writable,d.configurable,d.enumerable,q.getter.kind,step('has','p')],trace}
 }
 
 const integrityFormat='portable-own-integrity/1'
+const composedIntegrityFormat='portable-own-integrity/2'
 const integrityModes=['preventExtensions','seal','freeze']
-const integrityGrammar=parse(`export function run(){
+const integritySource=`export function run(){
   const o={p:0};
   Object.preventExtensions(o);
   let write=false,add=false,drop=false;
@@ -297,13 +329,23 @@ const integrityGrammar=parse(`export function run(){
   const value=o.p;
   try{delete o.p;}catch(error){drop=error instanceof TypeError;}
   return [write,add,drop,status,value,Object.keys(o),Object.hasOwn(o,'q')];
-}`)
+}`
+const integrityGrammar=parse(integritySource)
+const composedIntegrityGrammar=parse(integritySource.replace('const o={p:0};',
+  "const o={}; Object.defineProperty(o,'p',{value:0,writable:false,configurable:false,enumerable:false});"))
 
 export function lowerIntegrity(source){
   need(typeof source==='string'&&source.length<=900)
-  const file=parse(source),numbers=[]
+  const file=parse(source),numbers=[],flags=[]
+  const composed=file.statements[0]?.body?.statements.length===integrityGrammar.statements[0].body.statements.length+1
+  const grammar=composed?composedIntegrityGrammar:integrityGrammar
   let mode
   function compare(want,got){
+    if(want.kind===ts.SyntaxKind.FalseKeyword&&ts.isPropertyAssignment(want.parent)&&attributes.includes(want.parent.name.getText(grammar))){
+      need([ts.SyntaxKind.TrueKeyword,ts.SyntaxKind.FalseKeyword].includes(got.kind))
+      flags.push(got.kind===ts.SyntaxKind.TrueKeyword)
+      return
+    }
     need(want.kind===got.kind)
     if(ts.isNumericLiteral(want)){
       need(/^(0|[1-9][0-9]{0,2})$/.test(got.getText()))
@@ -316,32 +358,31 @@ export function lowerIntegrity(source){
       return
     }
     if(ts.isIdentifier(want)||ts.isStringLiteral(want))need(want.text===got.text)
-    const a=want.getChildren(integrityGrammar),b=got.getChildren(file)
+    const a=want.getChildren(grammar),b=got.getChildren(file)
     need(a.length===b.length)
     for(let i=0;i<a.length;i++)compare(a[i],b[i])
   }
-  compare(integrityGrammar,file)
+  compare(grammar,file)
   const [initial,update,newValue]=numbers
-  return Object.freeze({format:integrityFormat,mode,initial,update,newValue})
+  const [writable,configurable,enumerable]=flags
+  return Object.freeze({format:composed?composedIntegrityFormat:integrityFormat,mode,initial,update,newValue,
+    ...(composed?{writable,configurable,enumerable}:{})})
 }
 
 export function runIntegrity(artifact){
   const p=copy(artifact)
-  need(exact(p,'format,initial,mode,newValue,update')&&p.format===integrityFormat&&integrityModes.includes(p.mode)&&
-    [p.initial,p.update,p.newValue].every(v=>integer(v)&&v>=0&&v<=999))
-  const own=new Map([['p',{kind:'data',value:p.initial,writable:true,configurable:true,enumerable:true}]])
-  const object={extensible:true,own}
-  object.extensible=false
-  for(const descriptor of own.values()){
-    if(p.mode!=='preventExtensions')descriptor.configurable=false
-    if(p.mode==='freeze'&&descriptor.kind==='data')descriptor.writable=false
-  }
-  const failedWrite=caughtTypeError(writeOwnData(object,'p',p.update))
-  const failedAdd=caughtTypeError(writeOwnData(object,'q',p.newValue))
-  const sealed=!object.extensible&&[...own.values()].every(d=>!d.configurable)
-  const frozen=sealed&&[...own.values()].every(d=>d.kind!=='data'||!d.writable)
-  const status=[object.extensible,sealed,frozen],value=own.get('p').value
-  const failedDrop=caughtTypeError(deleteOwn(object,'p'))
-  const keys=[...own].filter(([,d])=>d.enumerable).map(([k])=>k)
-  return [failedWrite,failedAdd,failedDrop,status,value,keys,own.has('q')]
+  const composed=p?.format===composedIntegrityFormat
+  need((composed?exact(p,'configurable,enumerable,format,initial,mode,newValue,update,writable')&&
+    attributes.every(k=>typeof p[k]==='boolean'):exact(p,'format,initial,mode,newValue,update')&&p.format===integrityFormat)&&
+    integrityModes.includes(p.mode)&&[p.initial,p.update,p.newValue].every(v=>integer(v)&&v>=0&&v<=999))
+  const step=ownMachine()
+  const flags=composed?Object.fromEntries(attributes.map(k=>[k,p[k]])):
+    {writable:true,configurable:true,enumerable:true}
+  step('define','p',{kind:'data',value:p.initial,...flags})
+  step('integrity',p.mode)
+  const failedWrite=caughtTypeError(step('write','p',p.update))
+  const failedAdd=caughtTypeError(step('write','q',p.newValue))
+  const status=step('status'),value=step('inspect','p').value
+  const failedDrop=caughtTypeError(step('delete','p'))
+  return [failedWrite,failedAdd,failedDrop,status,value,step('keys'),step('has','q')]
 }

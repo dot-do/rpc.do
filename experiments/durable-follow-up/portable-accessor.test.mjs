@@ -189,3 +189,34 @@ test('object integrity transitions distinguish existing write, new property, and
  assert.throws(()=>lowerIntegrity(source('setPrototypeOf')),/Outside/)
  assert.throws(()=>runIntegrity({...lowerIntegrity(source('seal')),mode:'other'}),/Outside/)
 })
+
+test('explicit descriptor composes with seal and freeze in one source and transition runner',async()=>{
+ const {lowerIntegrity,runIntegrity}=await import('./portable-accessor.mjs')
+ const source=mode=>`export function run(){
+   const o={};
+   Object.defineProperty(o,'p',{value:3,writable:true,configurable:true,enumerable:false});
+   Object.${mode}(o);
+   let write=false,add=false,drop=false;
+   try{o.p=8;}catch(error){write=error instanceof TypeError;}
+   try{o.q=5;}catch(error){add=error instanceof TypeError;}
+   const status=[Object.isExtensible(o),Object.isSealed(o),Object.isFrozen(o)];
+   const value=o.p;
+   try{delete o.p;}catch(error){drop=error instanceof TypeError;}
+   return [write,add,drop,status,value,Object.keys(o),Object.hasOwn(o,'q')];
+ }`
+ for(const mode of ['seal','freeze']){
+  const o={}
+  Object.defineProperty(o,'p',{value:3,writable:true,configurable:true,enumerable:false})
+  Object[mode](o)
+  let write=false,add=false,drop=false
+  try{o.p=8}catch(error){write=error instanceof TypeError}
+  try{o.q=5}catch(error){add=error instanceof TypeError}
+  const status=[Object.isExtensible(o),Object.isSealed(o),Object.isFrozen(o)]
+  const value=o.p
+  try{delete o.p}catch(error){drop=error instanceof TypeError}
+  const compiled=lowerIntegrity(source(mode))
+  assert.deepEqual(runIntegrity(JSON.parse(JSON.stringify(compiled))),
+    [write,add,drop,status,value,Object.keys(o),Object.hasOwn(o,'q')])
+  assert.throws(()=>runIntegrity({...compiled,enumerable:0}),/Outside/)
+ }
+})
