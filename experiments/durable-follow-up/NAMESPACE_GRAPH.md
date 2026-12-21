@@ -1861,3 +1861,13 @@ identity equality, a data-only trace identity label, and a public rejection
 projection of name/cause are exposed. Prior rejection survives normal cleanup,
 while a numerically rejected cleanup can replace it. Stack, arbitrary
 properties/getters, raw Error handles, and caller receipts remain outside.
+
+The /10 mixed completion reader admits closed tagged primitive rejection
+payloads (undefined, null, booleans, and bounded nonnegative integers) and
+owned Error references in the same lexical catch. The private catch uses
+actual values for strict equality; present undefined is explicitly recorded,
+not an absent binding. Subsequent await and cleanup retain that selected
+completion. The public rejection differentiates null, false and zero,
+and projects undefined as a tagged scalar rather than omitted JSON; owned
+Errors retain the /9 name/cause projection. The mixed union only permits
+approved equality and rethrow, not unguarded object property projection.
