@@ -1802,3 +1802,13 @@ read. Native controls agree that an immutable write runs the RHS before
 TypeError, whereas TDZ in the callee's argument prevents that call.
 Both catches leave the initial binding intact. Malformed mutability
 remains an admission failure, not a catchable runtime exception.
+
+### Authored numeric throw and catch binding
+
+Pin `9d31890831eb2225ade2b6d0933a05ab7a44ba39`. The local Cap’n Web
+batch runs the authored numeric throw alongside existing TypeError and
+ReferenceError profiles. Per-invocation receiver observations confirm
+that the actual evaluated scalar is passed to the scoped catch, then
+used in the return path. Each projected result matches native JavaScript.
+Malformed catch references and cross-registration are refused; no Error
+objects or live bindings travel over the wire.

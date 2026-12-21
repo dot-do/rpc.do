@@ -1801,3 +1801,17 @@ rpc	3f77277e8ee74640a6bdc37a706f97f1c18c6451	experiments/durable-follow-up/bound
 rpc	3f77277e8ee74640a6bdc37a706f97f1c18c6451	experiments/durable-follow-up/lexical-callable-fixtures/caught-const/entry.mjs	caught-const-wire/lexical-callable-fixtures/caught-const/entry.mjs
 rpc	3f77277e8ee74640a6bdc37a706f97f1c18c6451	experiments/durable-follow-up/lexical-callable-fixtures/caught-const/side.mjs	caught-const-wire/lexical-callable-fixtures/caught-const/side.mjs
 rpc	3f77277e8ee74640a6bdc37a706f97f1c18c6451	experiments/durable-follow-up/lexical-callable-fixtures/caught-const/native.mjs	caught-const-wire/lexical-callable-fixtures/caught-const/native.mjs
+rpc	9d31890831eb2225ade2b6d0933a05ab7a44ba39	experiments/durable-follow-up/import-meta.mjs	caught-number-wire/import-meta.mjs
+rpc	9d31890831eb2225ade2b6d0933a05ab7a44ba39	experiments/durable-follow-up/json-import.mjs	caught-number-wire/json-import.mjs
+rpc	9d31890831eb2225ade2b6d0933a05ab7a44ba39	experiments/durable-follow-up/static-esm-graph.mjs	caught-number-wire/static-esm-graph.mjs
+rpc	9d31890831eb2225ade2b6d0933a05ab7a44ba39	experiments/durable-follow-up/linked-module-envelope.mjs	caught-number-wire/linked-module-envelope.mjs
+rpc	9d31890831eb2225ade2b6d0933a05ab7a44ba39	experiments/durable-follow-up/linked-source-manifest.mjs	caught-number-wire/linked-source-manifest.mjs
+rpc	9d31890831eb2225ade2b6d0933a05ab7a44ba39	experiments/durable-follow-up/module-scalar.mjs	caught-number-wire/module-scalar.mjs
+rpc	9d31890831eb2225ade2b6d0933a05ab7a44ba39	experiments/durable-follow-up/promise-reaction.mjs	caught-number-wire/promise-reaction.mjs
+rpc	9d31890831eb2225ade2b6d0933a05ab7a44ba39	experiments/durable-follow-up/settled-aggregate.mjs	caught-number-wire/settled-aggregate.mjs
+rpc	9d31890831eb2225ade2b6d0933a05ab7a44ba39	experiments/durable-follow-up/reference-scc.mjs	caught-number-wire/reference-scc.mjs
+rpc	9d31890831eb2225ade2b6d0933a05ab7a44ba39	experiments/durable-follow-up/closure-transition.mjs	caught-number-wire/closure-transition.mjs
+rpc	9d31890831eb2225ade2b6d0933a05ab7a44ba39	experiments/durable-follow-up/bounded-recursion.mjs	caught-number-wire/bounded-recursion.mjs
+rpc	9d31890831eb2225ade2b6d0933a05ab7a44ba39	experiments/durable-follow-up/lexical-callable-fixtures/caught-number/entry.mjs	caught-number-wire/lexical-callable-fixtures/caught-number/entry.mjs
+rpc	9d31890831eb2225ade2b6d0933a05ab7a44ba39	experiments/durable-follow-up/lexical-callable-fixtures/caught-number/side.mjs	caught-number-wire/lexical-callable-fixtures/caught-number/side.mjs
+rpc	9d31890831eb2225ade2b6d0933a05ab7a44ba39	experiments/durable-follow-up/lexical-callable-fixtures/caught-number/native.mjs	caught-number-wire/lexical-callable-fixtures/caught-number/native.mjs
