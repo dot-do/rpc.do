@@ -169,3 +169,59 @@ test('nested lexical record paths reuse children without escaping private refere
     assert.throws(() => { while (stepper.step()); stepper.result() }, /Owned record cannot be observed as scalar/)
   } finally { globalThis.fetch = saved }
 })
+
+test('callable declarations have independent invocation and private own data on the same identity', async () => {
+  const base = new URL('./lexical-callable-fixtures/owned-record/', import.meta.url), entry = './entry.mjs'
+  const port = { exportRead: { module: entry, export: 'latest', type: 'number', cell: entry + ':latest' } }
+  const compile = sources => lowerLinkedModuleEnvelope(compileStaticGraph(sources, entry, { ownedRecords: 'callable' }))
+  class Endpoint extends RpcTarget {
+    run(request, options) { return runLinkedModuleDispatch(request, options) }
+  }
+  const saved = globalThis.fetch
+  globalThis.fetch = (url, init) => {
+    assert.equal(String(url), 'https://fixture.invalid/owned-record')
+    return newHttpBatchRpcResponse(new Request(url, init), new Endpoint())
+  }
+  try {
+    for (const [dir, fixture, owners, observed, latest, calls] of [
+      ['callable', 'callable', [entry], [4, 7, 9, 11], 12, [4, 9, 12]],
+      ['functionmerge/emitted', 'functionmerge', [entry, './state.mjs'], [4, 7], 9, [4, 9]],
+    ]) {
+      const sources = Object.fromEntries(owners.map(m => [m, readFileSync(new URL(dir + '/' + m.slice(2), base), 'utf8')]))
+      const envelope = compile(sources), descriptor = describeLinkedModuleCapability(envelope)
+      assert.equal(descriptor.capability, 'portable-linked-module-owned-record/4')
+      const stepper = createLinkedModuleStepper(envelope, port), records = []
+      assert.equal(stepper.snapshot().cells.find(c => c.id === (owners[1] ?? entry) + ':' + (owners[1] ? 'total' : 'run')).contents.kind,
+        'owned-callable-record')
+      for (let step; (step = stepper.step());) records.push(step)
+      const actual = stepper.result()
+      const native = JSON.parse(execFileSync('node', ['--max-old-space-size=32',
+        fileURLToPath(new URL('native/' + fixture + '.mjs', base))],
+        { timeout: 2000, maxBuffer: 8192, env: { PATH: process.env.PATH } }))
+      assert.deepEqual(native, { observed, latest })
+      assert.deepEqual({ observed: actual.trace.map(([, v]) => v), latest: actual.output.value }, native)
+      const signals = records.flatMap(r => r.signals).filter(s => ['owned-call', 'owned-record-write'].includes(s.kind))
+      assert.deepEqual(signals.filter(s => s.kind === 'owned-call').map(s => s.argument), calls)
+      assert.deepEqual(signals.map(s => s.kind === 'owned-call' ? ['call', s.argument] : ['write', s.value.value]),
+        fixture === 'callable' ? [['call', 4], ['write', 7], ['call', 9], ['write', 11], ['call', 12]] : [['write', 7], ['call', 4], ['call', 9]])
+      assert.deepEqual(replayLinkedModulePrefix(envelope, { format: linkedReplayWitnessFormat, envelope,
+        prefix: JSON.parse(JSON.stringify(records)) }, port).result, actual)
+      assert.deepEqual(await RPC(http('https://fixture.invalid/owned-record')).run({ descriptor, envelope }, port), actual)
+      const forged = structuredClone(envelope)
+      forged.modules.find(m => m.url === entry).steps.find(s => s[0] === 'init')[2][1] = entry + ':latest'
+      assert.throws(() => createLinkedModuleStepper(forged, port), /Invalid linked owned call operand/)
+      assert.throws(() => createLinkedModuleStepper({ ...envelope, format: 'portable-linked-module-owned-record/3' }), /Invalid linked owned record declaration/)
+    }
+    const foreign = compile({
+      [entry]: 'import { run } from "./state.mjs"; observe(run(1));',
+      './state.mjs': 'function secret(x){return x;} export function run(x){return x;}',
+    })
+    foreign.modules.find(m => m.url === entry).aliases[0][1] = './state.mjs:secret'
+    assert.throws(() => createLinkedModuleStepper(foreign), /Linked foreign owned reference must be exported by its owner/)
+    assert.throws(() => compile({ [entry]: 'const object={}; observe(object(1));' }), /Invalid owned call operand/)
+    assert.throws(() => compile({ [entry]: 'function fn(x){return x;} observe(fn);' }), /Invalid module operand/)
+    const envelope = compile({ [entry]: 'function fn(x){return x;} (f=>{f.length=7;})(fn);' })
+    const stepper = createLinkedModuleStepper(envelope)
+    assert.throws(() => { while (stepper.step()); stepper.result() }, /Intrinsic callable property outside owned profile/)
+  } finally { globalThis.fetch = saved }
+})

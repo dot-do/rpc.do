@@ -755,3 +755,22 @@ elsewhere in the supported grammar; this is not general let or
 assignment lowering. Both outer declarations reuse one Inner allocation
 and the importer sees both fields. No arbitrary object graph, prototypes,
 callable merged objects, computed reference paths or host authority.
+
+The /4 successor adds one ordinary hoisted callable declaration:
+`function name(parameter) { return parameter; }` with one bounded numeric
+actual. Its allocation uses the same owned heap as records, while a
+private call-target table attaches the numeric-identity operation to
+that allocation. Lexical aliases still copy the opaque reference and
+can call or write admitted own fields; these are separate operations,
+so the data mutation cannot replace the invocation recipe. Callable
+bindings are instantiated before their module body. No native host
+function object is created; intrinsic function properties and methods,
+raw proxies/handles, reassignment of the function binding, general
+function bodies and arbitrary call arguments are outside the profile.
+
+The `callable` fixture calls before the declaration statement, then calls
+through a retained alias after mutating own data. The `functionmerge`
+fixture runs unchanged checked TypeScript output for a function/namespace
+merge across two modules. Its lexical get-or-create sees an already ready
+callable, writes to its own record, and does not replace the function.
+Both use the existing linked wire dispatch and module-owned authority.

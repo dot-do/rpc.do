@@ -1,6 +1,7 @@
 import ts from 'typescript'
 
 export const ownedRecordGraphFormat = 'portable-esm-owned-record/1'
+export const ownedRecordCallableGraphFormat = 'portable-esm-owned-record/4'
 export const ownedRecordNestedGraphFormat = 'portable-esm-owned-record/3'
 export const ownedRecordAliasGraphFormat = 'portable-esm-owned-record/2'
 export const ownedRecordName = name => typeof name === 'string' && /^[A-Za-z][A-Za-z0-9]{0,23}$/.test(name) &&
@@ -146,7 +147,12 @@ function lowerIife(expression, nested = false, parent = null, depth = 0) {
 export const ownedRecordPath = steps => Array.isArray(steps) && (tuple(steps, 2) || tuple(steps, 3)) &&
   steps.every(ownedRecordKey)
 
-function projection(node, nested = false) {
+function projection(node, nested = false, callable = false) {
+  if (callable && plainCall(node)) {
+    const arg = node.arguments.length === 1 && literal(node.arguments[0])
+    check(arg?.[0] === 'number', 'Expected single bounded numeric callable argument')
+    return ['owned-call', identifier(node.expression), arg[1]]
+  }
   if (nested && node) {
     let cursor = node
     const keys = []
@@ -171,7 +177,7 @@ function projection(node, nested = false) {
 // AST-only front end. This consumes ordinary emitted JS as-is. The subset
 // is an owned-record capability, not a recognizer for enum names or maps.
 export function compileOwnedRecordGraph(sources, entry, mode = false) {
-  const nested = mode === 'nested', aliases = nested || mode === 'aliases'
+  const callable = mode === 'callable', nested = callable || mode === 'nested', aliases = nested || mode === 'aliases'
   const entries = Object.entries(sources)
   check(path(entry) && entries.length > 0 && entries.length <= 8, 'Invalid owned record modules')
   const modules = entries.map(([url, source]) => {
@@ -179,7 +185,8 @@ export function compileOwnedRecordGraph(sources, entry, mode = false) {
     const file = ts.createSourceFile(url, source, ts.ScriptTarget.ESNext, true, ts.ScriptKind.JS)
     check(file.parseDiagnostics.length === 0 && file.statements.length <= 32, 'Invalid owned record source')
     const imports = [], bindings = [], steps = [], exports = [], requests = [], namespaceImports = [], effectImports = []
-    const recordNames = new Set()
+    const recordNames = new Set(callable ? file.statements.filter(ts.isFunctionDeclaration)
+      .map(stmt => identifier(stmt.name)) : [])
     for (const stmt of file.statements) {
       if (ts.isImportDeclaration(stmt)) {
         const item = stmt.importClause
@@ -193,6 +200,15 @@ export function compileOwnedRecordGraph(sources, entry, mode = false) {
           check(!namedImport.isTypeOnly)
           imports.push([target, identifier(namedImport.propertyName ?? namedImport.name), identifier(namedImport.name)])
         }
+      } else if (callable && ts.isFunctionDeclaration(stmt)) {
+        const fn = identifier(stmt.name), mods = stmt.modifiers ?? [], [param] = stmt.parameters
+        check(mods.length === 0 || mods.length === 1 && mods[0].kind === ts.SyntaxKind.ExportKeyword)
+        check(!stmt.asteriskToken && !stmt.typeParameters && !stmt.type && stmt.parameters.length === 1 &&
+          param && !param.dotDotDotToken && !param.initializer && !param.questionToken && !param.type && !param.modifiers?.length &&
+          stmt.body?.statements.length === 1 && ts.isReturnStatement(stmt.body.statements[0]) &&
+          named(stmt.body.statements[0].expression, identifier(param.name)), 'Expected bounded ordinary identity declaration')
+        bindings.push([fn, true, mods.length === 1])
+        steps.push(['owned-record-def', fn, 'callable'])
       } else if (ts.isVariableStatement(stmt)) {
         const d = stmt.declarationList, flags = d.flags & ts.NodeFlags.BlockScoped
         const mods = stmt.modifiers ?? []
@@ -213,7 +229,7 @@ export function compileOwnedRecordGraph(sources, entry, mode = false) {
           } else if (aliases && flags === ts.NodeFlags.Const && ts.isIdentifier(init ?? decl) && recordNames.has(init.text)) {
             recordNames.add(name)
             steps.push(['owned-record-alias', name, init.text])
-          } else steps.push(['init', name, projection(init, nested)])
+          } else steps.push(['init', name, projection(init, nested, callable)])
         }
       } else {
         check(ts.isExpressionStatement(stmt), 'Unsupported owned record module statement')
@@ -221,16 +237,16 @@ export function compileOwnedRecordGraph(sources, entry, mode = false) {
         const iife = lowerIife(expr, nested)
         if (iife) steps.push(iife)
         else if (plainCall(expr) && named(expr.expression, 'observe') && expr.arguments.length === 1)
-          steps.push(['observe', projection(expr.arguments[0], nested)])
+          steps.push(['observe', projection(expr.arguments[0], nested, callable)])
         else {
           check(ts.isBinaryExpression(expr) && expr.operatorToken.kind === ts.SyntaxKind.EqualsToken)
-          steps.push(['write', identifier(expr.left), projection(expr.right, nested)])
+          steps.push(['write', identifier(expr.left), projection(expr.right, nested, callable)])
         }
       }
     }
     return { url, imports, bindings, steps, exports, requests, namespaceImports, effectImports }
   })
-  return { format: nested ? ownedRecordNestedGraphFormat : aliases ? ownedRecordAliasGraphFormat : ownedRecordGraphFormat, entry, modules }
+  return { format: callable ? ownedRecordCallableGraphFormat : nested ? ownedRecordNestedGraphFormat : aliases ? ownedRecordAliasGraphFormat : ownedRecordGraphFormat, entry, modules }
 }
 
 export function createOwnedRecordHeap() {
@@ -238,6 +254,16 @@ export function createOwnedRecordHeap() {
   const isHandle = handle => storage.has(handle)
   let count = 0
   const identity = new WeakMap()
+  const callTargets = new WeakMap()
+  const callableProperties = new Set(['name', 'length', 'prototype', 'arguments', 'caller', 'call', 'apply', 'bind'])
+  const makeCallable = () => { const ref = make(); callTargets.set(ref, 'numeric-identity'); return ref }
+  function call(ref, argument) {
+    if (callTargets.get(ref) !== 'numeric-identity' || !validNumber(argument)) throw new TypeError('Invalid owned call target or argument')
+    return argument
+  }
+  function guardCallableProperty(ref, key) {
+    if (callTargets.has(ref) && callableProperties.has(String(key))) throw new TypeError('Intrinsic callable property outside owned profile')
+  }
   const make = () => { if (count >= 8192) throw Error('Owned allocation limit exceeded'); const ref = Object.freeze({}); storage.set(ref, new Map()); identity.set(ref, ++count); return ref }
   function fields(ref) {
     const object = storage.get(ref)
@@ -246,6 +272,7 @@ export function createOwnedRecordHeap() {
   }
   function lookup(ref, key) {
     if (!ownedRecordKey(key)) throw new TypeError('Invalid owned record key')
+    guardCallableProperty(ref, key)
     return fields(ref).get(String(key))
   }
   function read(ref, key) {
@@ -261,6 +288,7 @@ export function createOwnedRecordHeap() {
   function execute(ref, body, note, write, nested = false) {
     check(validOwnedProgram(body, nested), 'Invalid bounded owned record program')
     function put(ref, key, value) {
+      guardCallableProperty(ref, key)
       const record = fields(ref)
       if (record.size >= 24 && !record.has(key)) throw Error('Owned record limit exceeded')
       record.set(key, value)
@@ -301,5 +329,5 @@ export function createOwnedRecordHeap() {
       ? { kind: 'owned-child', id: identity.get(value), fields: inspect(value) }
       : value === undefined ? { kind: 'undefined' } : { kind: typeof value, value }])
   }
-  return { make, isHandle, read, path, execute, inspect }
+  return { make, makeCallable, isHandle, read, path, call, execute, inspect }
 }
