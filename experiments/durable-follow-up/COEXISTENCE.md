@@ -709,3 +709,12 @@ batch. Native control demonstrates the import is still pending at the
 fixture checkpoint; the test makes no assertion about host process exit.
 Owner, reader, and exact request are validated before execution; replay
 inspects a witness but never authorizes execution.
+
+Exact `0b06a3de` distinguishes a hoisted default declaration from a
+lexical default expression. In the cyclic early-use case, the declaration
+is callable; the expression produces an evaluation ReferenceError after
+the consumer's first observation. The expression is callable after
+initialization in an acyclic control. The duplicate explicit export is
+a source link failure with no request or effects, and a forged equivalent
+artifact also publishes nothing. Native Node corroborates all four cases;
+the earlier successful top-level dynamic reader shares the same RPC batch.

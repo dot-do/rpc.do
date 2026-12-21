@@ -4668,3 +4668,61 @@ test('blocked dynamic top-level import is a diagnostic, not a terminal wire publ
     assert.deepEqual(published.sort(),['prior','resolve'])
   }finally{globalThis.fetch=saved}
 })
+
+test('default declarations, default expressions, and link refusal stay distinct on the local wire',async()=>{
+  const {execFileSync}=await import('node:child_process')
+  const {compileStaticGraph:compile,runStaticGraph:run,defaultCallableGraphFormat:callable}=await load('default-callable/static-esm-graph.mjs')
+  const {compileStaticGraph:priorCompile}=await load('wait-cycle/static-esm-graph.mjs')
+  const {lowerLinkedModuleEnvelope:lower,runLinkedModuleEnvelope:runPrior,requiredLinkedEnvelopeCapability:required}=
+    await load('wait-cycle/linked-module-envelope.mjs')
+  const dir=resolve(root,'default-callable/default-callable-fixtures')
+  const source=(variant)=>Object.fromEntries((variant==='late'?['entry','callable']:['entry','consumer','barrel'])
+    .map((name)=>['./'+name+'.mjs',readFileSync(resolve(dir,variant,name+'.mjs'),'utf8')]))
+  const build=(src)=>compile(src,'./entry.mjs',{defaultCallable:true})
+  const plans=['hoisted','lexical','late'].map((v)=>build(source(v)))
+  const expectations=[
+    {status:'ok',trace:[['./consumer.mjs',2],['./consumer.mjs',7],['./entry.mjs',3],['./entry.mjs',4]]},
+    {status:'ReferenceError',trace:[['./consumer.mjs',2]]},
+    {status:'ok',trace:[['./callable.mjs',3],['./callable.mjs',4],['./entry.mjs',2],['./entry.mjs',7]]},
+  ]
+  const prior=lower(priorCompile({'./entry.mjs':"observe(1); const x=await import('./target.mjs'); observe(x.n);",
+    './target.mjs':'export const n = 12; observe(n);'},'./entry.mjs',{dynamic:true}))
+  const priorFormat=required(prior)
+  const native=(variant)=>JSON.parse(execFileSync('node',['--max-old-space-size=32',resolve(dir,'native.mjs'),variant],
+    {timeout:2000,maxBuffer:8192,env:{PATH:process.env.PATH}}))
+  const published=[]
+  let requests=0
+  class Endpoint extends RpcTarget{
+    check(reader,plan){
+      assert.equal(reader,reader===priorFormat?required(plan):plan.format)
+      assert(reader===priorFormat||reader===callable,'wrong callable reader')
+      const result=reader===priorFormat?runPrior(plan):run(plan)
+      published.push(result)
+      return result
+    }
+  }
+  const saved=globalThis.fetch,endpoint=new Endpoint()
+  globalThis.fetch=(url,init)=>{requests++;return newHttpBatchRpcResponse(new Request(url,init),endpoint)}
+  try{
+    const rpc=RPC(http('https://fixture.invalid/default-callable'))
+    assert.throws(()=>build(source('duplicate')),/Duplicate explicit export/)
+    assert.deepEqual(native('duplicate'),{status:'SyntaxError',observed:[]})
+    assert.equal(requests,0,'source link refusal must never be submitted')
+    const forged=copy(plans[0])
+    const barrel=forged.modules.find(({url})=>url==='./barrel.mjs')
+    barrel.exports.push([...barrel.exports[0]])
+    await assert.rejects(async()=>rpc.check(callable,forged),/Duplicate explicit export/)
+    await assert.rejects(async()=>rpc.check(callable,prior))
+    assert.deepEqual(published,[])
+    const before=requests
+    const [hoisted,lexical,late,dynamic]=await Promise.all([...plans.map((plan)=>rpc.check(callable,plan)),rpc.check(priorFormat,prior)])
+    assert.equal(requests-before,1)
+    assert.deepEqual([hoisted,lexical,late],expectations)
+    for(const [i,scenario] of ['hoisted','lexical','late'].entries()){
+      const {status,trace}=expectations[i]
+      assert.deepEqual(native(scenario),{status,observed:trace.map(([,v])=>v)})
+    }
+    assert.deepEqual(dynamic,{status:'ok',trace:[['./entry.mjs',1],['./target.mjs',12],['./entry.mjs',12]]})
+    assert.equal(published.length,4)
+  }finally{globalThis.fetch=saved}
+})
