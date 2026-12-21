@@ -30069,3 +30069,159 @@ test('registered sync and awaited finally preserve pending completions and exact
     assert(results.every(outcome=>['steps','cursor','loop','pending','phase','queue'].every(key=>!Object.hasOwn(outcome,key))))
   }finally{globalThis.fetch=saved}
 })
+
+test('registered nested awaited cleanup and lexical catch preserve chronology with prior exact profiles', async () => {
+  const entry='./entry.mjs', cases=[]
+  const {fileURLToPath}=await import('node:url')
+  const {execFileSync}=await import('node:child_process')
+  const {default:ts}=await import('typescript')
+  function emitted(mode, fixtures) {
+    const code = readFileSync(new URL(mode + '/emitted/entry.mjs', fixtures), 'utf8')
+    const options = { strict: true, types: [], lib: ['lib.es2022.d.ts'], libReplacement: false, target: ts.ScriptTarget.ES2022,
+      module: ts.ModuleKind.ESNext, moduleResolution: ts.ModuleResolutionKind.Bundler, verbatimModuleSyntax: true, erasableSyntaxOnly: true,
+      isolatedModules: true, sourceMap: true, inlineSources: true, noEmitOnError: true }
+    const program = ts.createProgram([fileURLToPath(new URL(mode + '/typed/entry.mts', fixtures))], options)
+    assert.equal(ts.version, '5.9.3')
+    assert.deepEqual(ts.getPreEmitDiagnostics(program), [])
+    let js
+    assert.equal(program.emit(undefined, (file, data) => { if (file.endsWith('.mjs')) js = data }).emitSkipped, false)
+    assert.equal(js, code)
+    return code
+  }
+
+  async function profile(pin) {
+    const {compileStaticGraph:compile}=await load(pin+'/static-esm-graph.mjs')
+    const {lowerLinkedModuleEnvelope:lower}=await load(pin+'/linked-module-envelope.mjs')
+    const {readLoopResumeProgramCut,encodeLoopResumeProgramCut,runLoopResumeProgramReference}=await load(pin+'/cursor-resume-program-cut.mjs')
+    const {inspectLoopResumeProgramCutAdapter}=await load(pin+'/cursor-resume-program-cut-adapter.mjs')
+    return {readLoopResumeProgramCut,runLoopResumeProgramReference,
+      compile:code=>encodeLoopResumeProgramCut(lower(compile({[entry]:code},entry,{ownedRecords:'array-for-of-resume'}))),
+      run:raw=>inspectLoopResumeProgramCutAdapter(raw,{readLoopResumeProgramCut})}
+  }
+  const nested=await profile('mixed-nested-cleanups'), caught=await profile('mixed-lexical-catch')
+  const append=(owner,bytes,outcome,lane)=>cases.push({owner,bytes,outcome,
+    format:lane.readLoopResumeProgramCut(bytes).format,run:raw=>lane.run(raw).outcome})
+  {
+    const fixtures=pathToFileURL(resolve(root,'mixed-nested-cleanups','fixtures')+'/')
+    const {runLoopResumeProgramReference}=nested
+  for (const [mode,reason,region] of [
+    ['success',undefined,undefined],['body-reject',42,'body'],
+    ['inner-reject',77,'inner-cleanup'],['both-cleanup-reject',99,'outer-cleanup'],
+  ]) {
+    const code=emitted(mode,fixtures)
+    const bytes=nested.compile(code)
+    const {steps,outcome}=nested.run(bytes)
+    assert.deepEqual({steps,outcome},runLoopResumeProgramReference(bytes),mode)
+    const native=JSON.parse(execFileSync('node',['--max-old-space-size=32',fileURLToPath(new URL('native.mjs',fixtures)),mode],
+      {timeout:2000,maxBuffer:8192,env:{PATH:process.env.PATH}}))
+    assert.deepEqual(outcome.effects.map(e=>e[2]),native.trace.filter(v=>typeof v === 'number'))
+    assert.equal(outcome.result,native.output)
+    assert.equal(outcome.rejection,reason)
+    assert.equal(outcome.rejection,native.reason)
+    const regions=['body','inner-cleanup','outer-cleanup']
+    assert.deepEqual(steps.slice(0,6).map(s=>s.after.suspended),[...regions,...regions].map((region,i)=>
+      [entry,1,i+1,1,region==='body'?'body':'cleanup',region]))
+    assert.deepEqual(steps.slice(0,6).map(s=>s.after.loop[1]),[1,1,1,2,2,2])
+    assert.deepEqual(steps.slice(0,6).map(s=>s.after.loop[3]?.pending.value),
+      [undefined,undefined,undefined,undefined,reason===undefined?undefined:42,reason===99?77:reason])
+    assert.deepEqual(steps.flatMap(s=>s.events.filter(e=>e[0]==='propagate')),
+      region ? [['propagate',{pc:1,occurrence:4+regions.indexOf(region),phase:region==='body'?'body':'cleanup',bodySite:1,region},reason]] : [])
+    const cleanups=steps.flatMap(s=>s.events.filter(e=>e[0]==='finally')).map(e=>e.slice(3))
+    const pending=reason===undefined?'break':'throw'
+    assert.deepEqual(cleanups,[['continue','normal','inner-cleanup'],['continue','normal','outer-cleanup'],
+      [pending,reason===77||reason===99?'throw':'normal','inner-cleanup'],
+      [pending,reason===99?'throw':'normal','outer-cleanup']])
+    assert.deepEqual(steps.flatMap(s=>s.events.filter(e=>e[0]==='loop-next')).map(e=>e.slice(2)),[[0,5],[1,9]])
+    assert.deepEqual(steps.map(s=>s.after.publishable),[false,false,false,false,false,false,false,!region])
+    const bad=JSON.parse(new TextDecoder().decode(bytes))
+    bad.program.modules[0].steps[1][6][1][0]='unsupported'
+    assert.throws(()=>runLoopResumeProgramReference(new TextEncoder().encode(JSON.stringify(bad))),/Invalid cursor resume Program/)
+    append('nested-'+mode,bytes,outcome,nested)
+  }
+  }
+  let equalOrigin, rethrowOrigin
+  {
+    const fixtures=pathToFileURL(resolve(root,'mixed-lexical-catch','fixtures')+'/')
+    const local=[]
+    const {runLoopResumeProgramReference}=caught
+    function compare(code) {
+      const bytes=caught.compile(code)
+      const actual=caught.run(bytes)
+      assert.deepEqual(actual,runLoopResumeProgramReference(bytes))
+      return {bytes,...actual}
+    }
+  for(const [mode,bound,reason,site] of [
+    ['success',undefined,undefined,undefined],['continue',42,undefined,undefined],
+    ['rethrow',43,43,4],['catch-reject',43,77,1],['equal-reject',43,43,1],
+  ]){
+    const result=compare(emitted(mode,fixtures)),{steps,outcome}=result
+    const native=JSON.parse(execFileSync('node',['--max-old-space-size=32',fileURLToPath(new URL('native.mjs',fixtures)),mode],
+      {timeout:2000,maxBuffer:8192,env:{PATH:process.env.PATH}}))
+    assert.deepEqual(outcome.effects.map(e=>e[2]),native.trace.filter(v=>typeof v==='number'))
+    assert.equal(outcome.result,native.output)
+    assert.equal(outcome.rejection,native.reason)
+    assert.equal(outcome.rejection,reason)
+    const frames=steps.filter(s=>s.after.loop?.[4]).map(s=>s.after.loop[4])
+    assert.deepEqual(frames,bound===undefined?[]:[{pc:2,bound,origin:{pc:1,occurrence:3,phase:'body',bodySite:1,region:'body'}}])
+    const pending=bound===undefined?undefined:steps[4].after.loop[3].pending
+    assert.deepEqual(pending,bound===undefined?undefined:reason===undefined?{kind:'continue'}:
+      {kind:'throw',value:reason,origin:{pc:1,occurrence:4,phase:'catch',bodySite:site,region:'catch'}})
+    assert.equal(steps.filter(s=>s.after.publishable).length,reason===undefined?1:0)
+    local.push(result);append('catch-'+mode,result.bytes,outcome,caught)
+  }
+  const equal=local[4]
+  assert.equal(equal.outcome.rejection,local[2].outcome.rejection)
+  assert.equal(equal.steps[4].after.loop[3].pending.origin.bodySite,1)
+  assert.equal(local[2].steps[4].after.loop[3].pending.origin.bodySite,4)
+  assert.deepEqual(equal.steps[4].events.filter(e=>e[0]==='observe').map(e=>e[2]),[70])
+  assert.deepEqual(local[2].steps[4].events.filter(e=>e[0]==='observe').map(e=>e[2]),[43,70])
+  const invalid=JSON.parse(new TextDecoder().decode(equal.bytes))
+  invalid.program.modules[0].steps[1][4][2]=['observe',['catch-value']]
+  assert.throws(()=>runLoopResumeProgramReference(new TextEncoder().encode(JSON.stringify(invalid))),/Invalid cursor resume Program/)
+    equalOrigin=local[4].bytes;rethrowOrigin=local[2].bytes
+  }
+  for (const [old,mode] of [['mixed-sync-finally','override'],['mixed-await-finally','both-reject']]){
+    const lane=await profile(old)
+    const code=readFileSync(resolve(root,old,'fixtures',mode,'emitted/entry.mjs'),'utf8')
+    const bytes=lane.compile(code)
+    for (const newer of [nested,caught]){
+      assert.deepEqual(newer.compile(code),bytes)
+      assert.deepEqual(newer.run(bytes),lane.run(bytes))
+    }
+    append(old,bytes,lane.run(bytes).outcome,lane)
+  }
+  assert.notDeepEqual(equalOrigin,rethrowOrigin)
+  const ran=[],seen=[],pack=(format,bytes)=>({format,bytes})
+  const registry=createRegisteredArtifacts(cases.map(({owner,format,bytes,run})=>({
+    owner,profile:format,artifact:pack(format,bytes),run(artifact){
+      assert.deepEqual(artifact.bytes,bytes);ran.push(owner);return run(artifact.bytes)
+    },
+  })))
+  class Endpoint extends RpcTarget {
+    run(owner,format,bytes,...extra){
+      assert.equal(extra.length,0,'no external catch receipt')
+      assert(bytes instanceof Uint8Array);seen.push([owner,bytes])
+      return registry.run(owner,format,pack(format,bytes))
+    }
+  }
+  const saved=globalThis.fetch,endpoint=new Endpoint();let requests=0
+  globalThis.fetch=(url,init)=>{requests++;return newHttpBatchRpcResponse(new Request(url,init),endpoint)}
+  try{
+    const rpc=RPC(http('https://fixture.invalid/registered-nested-and-catch'))
+    const equal=cases.find(c=>c.owner==='catch-equal-reject'), nestedReject=cases.find(c=>c.owner==='nested-both-cleanup-reject')
+    const prior=cases.find(c=>c.owner==='mixed-await-finally')
+    assert.equal(prior.outcome.rejection,nestedReject.outcome.rejection)
+    const [results]=await Promise.all([
+      Promise.all(cases.map(({owner,format,bytes})=>rpc.run(owner,format,bytes))),
+      assert.rejects(async()=>rpc.run(equal.owner,equal.format,rethrowOrigin),/artifact differs from receiver registration/),
+      assert.rejects(async()=>rpc.run(nestedReject.owner,nestedReject.format,prior.bytes),/artifact differs from receiver registration/),
+      assert.rejects(async()=>rpc.run(equal.owner,equal.format,equalOrigin,{bound:43}),/no external catch receipt/),
+    ])
+    assert.equal(requests,1)
+    assert.deepEqual(copy(results),cases.map(record=>record.outcome))
+    assert.deepEqual(ran,cases.map(record=>record.owner))
+    assert.deepEqual(seen,cases.map(({owner,bytes})=>[owner,bytes])
+      .concat([[equal.owner,rethrowOrigin],[nestedReject.owner,prior.bytes]]))
+    assert(results.every(outcome=>['steps','loop','pending','bound','phase','queue','origin'].every(k=>!Object.hasOwn(outcome,k))))
+  }finally{globalThis.fetch=saved}
+})
