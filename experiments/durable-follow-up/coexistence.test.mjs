@@ -24401,3 +24401,95 @@ test('owned /32 two queued generator tapes return the same scalar with different
     assert.deepEqual(ran,[...lanes.keys()]);assert.deepEqual(verified,['entry'])
   }finally{globalThis.fetch=saved}
 })
+
+test('intrinsic TLA shares one target across parked importers and a late reader over mixed wire',async()=>{
+  const reader=await load('intrinsic-tla33-wire/linked-module-envelope.mjs')
+  const {compileStaticGraph:compile}=await load('intrinsic-tla33-wire/static-esm-graph.mjs')
+  const oldReader=await load('owned-generator32-wire/linked-module-envelope.mjs')
+  const {compileStaticGraph:compileOld}=await load('owned-generator32-wire/static-esm-graph.mjs')
+  const entry='./entry.mjs',dir='intrinsic-tla33-wire/dynamic-esm-fixtures/intrinsic-branches'
+  const port={exportRead:{module:entry,export:'latest',cell:entry+':latest',type:'number'}}
+  const priorSource=readFileSync(resolve(root,'owned-generator32-wire/lexical-callable-fixtures/owned-record/async-generator-direct/next-next-return.mjs'),'utf8')
+  const make=(source,options={dynamic:'intrinsic-branches'})=>reader.lowerLinkedModuleEnvelope(compile(source,entry,options))
+  const capture=(runtime,envelope)=>{
+    const machine=runtime.createLinkedModuleStepper(envelope,port),prefix=[]
+    for(let step;(step=machine.step());)prefix.push(step)
+    return {plan:{descriptor:runtime.describeLinkedModuleCapability(envelope),envelope},result:machine.result(),
+      witness:{format:runtime.linkedReplayWitnessFormat,envelope,prefix:copy(prefix)}}
+  }
+  const priorOptions={ownedRecords:'owned-async-generator-queue'}
+  const prior=capture(reader,make({[entry]:priorSource},priorOptions))
+  const old=capture(oldReader,oldReader.lowerLinkedModuleEnvelope(compileOld({[entry]:priorSource},entry,priorOptions)))
+  assert.equal(JSON.stringify(prior),JSON.stringify(old))
+  const {execFileSync}=await import('node:child_process')
+  const lanes=new Map()
+  const bound=witness=>witness.prefix.flatMap(step=>step.signals).filter(signal=>signal.kind==='import-result-bound')
+  for(const name of ['success','failure']){
+    const source=Object.fromEntries(['entry','left','right','target','unused'].map(key=>['./'+key+'.mjs',
+      readFileSync(resolve(root,dir,name,key+'.mjs'),'utf8')]))
+    const lane=capture(reader,make(source))
+    assert.equal(lane.plan.descriptor.capability,'portable-linked-module-intrinsic-two-importers/1')
+    const native=JSON.parse(execFileSync('node',['--max-old-space-size=32',resolve(root,dir,'native.mjs'),name],
+      {timeout:2000,maxBuffer:8192,env:{PATH:process.env.PATH}}))
+    assert.deepEqual(native,{trace:name==='success'?[1,2,3,8,4,5,true,7,true,true]:[1,2,3,4,5,true,7,true,true],latest:9})
+    assert.deepEqual({trace:lane.result.trace.map(([,value])=>value),latest:lane.result.output.value},native)
+    const prefix=lane.witness.prefix
+    const parked=prefix.find(step=>step.job.kind==='import-start').after
+    assert.equal(parked.modules.find(module=>module.url==='./target.mjs').status,'intrinsic-import-await')
+    assert.equal(parked.importerContinuations.filter(item=>item.state==='pending').length,2)
+    assert.equal(parked.cells.find(cell=>cell.id==='./target.mjs:value').contents.kind,'uninitialized')
+    assert.deepEqual(parked.namespaces,[])
+    assert.equal(prefix.filter(step=>step.job.kind==='import-start').length,1)
+    assert.equal(prefix.filter(step=>step.job.kind==='intrinsic-import-resume').length,1)
+    const final=prefix.at(-1).after,outcome=name==='success'?'ok':'SourceThrow'
+    assert.deepEqual(bound(lane.witness).map(signal=>[signal.module,signal.outcome]),
+      ['./left.mjs','./right.mjs',entry].map(owner=>[owner,outcome]))
+    assert.equal(final.modules.find(module=>module.url==='./unused.mjs').status,'unstarted')
+    assert.equal(final.modules.find(module=>module.url==='./target.mjs').status,outcome)
+    assert.equal(final.cells.find(cell=>cell.id==='./target.mjs:value').contents.kind,name==='success'?'number':'uninitialized')
+    assert.equal(final.namespaces.length,name==='success'?3:0)
+    lanes.set(name,lane)
+  }
+  lanes.set('prior',prior)
+  const success=lanes.get('success'),failed=lanes.get('failure')
+  const poisoned=copy(failed.witness)
+  bound(poisoned)[0].outcome='ok-forged'
+  const retargeted=copy(failed.witness)
+  bound(retargeted).at(-1).target='./unused.mjs'
+  const host={...port,fixtureReply:{module:'./target.mjs',fulfilled:true}}
+  assert.throws(()=>reader.createLinkedModuleStepper(failed.plan.envelope,host),/Invalid export read descriptor/)
+  const targetPort={exportRead:{module:'./target.mjs',export:'value',cell:'./target.mjs:value',type:'number'}}
+  const ran=[],verified=[]
+  function bind(name,plan){
+    const lane=lanes.get(name);assert(lane)
+    assert.deepEqual(plan,lane.plan,'wrong registered intrinsic artifact');return lane
+  }
+  class Endpoint extends RpcTarget{
+    run(name,plan,options){
+      bind(name,plan);assert.deepEqual(options,port,'no host receipt or target port')
+      const value=reader.runLinkedModuleDispatch(plan,options);ran.push(name);return value
+    }
+    inspect(name,plan,witness){
+      const lane=bind(name,plan),value=reader.replayLinkedModulePrefix(plan.envelope,witness,port).result
+      assert.deepEqual(value,lane.result);verified.push(name);return value.status
+    }
+  }
+  const saved=globalThis.fetch,endpoint=new Endpoint();let requests=0
+  globalThis.fetch=(url,init)=>{requests++;return newHttpBatchRpcResponse(new Request(url,init),endpoint)}
+  try{
+    const rpc=RPC(http('https://fixture.invalid/intrinsic-tla-importers'))
+    const [results,status]=await Promise.all([
+      Promise.all([...lanes].map(([name,lane])=>rpc.run(name,lane.plan,port))),
+      rpc.inspect('failure',failed.plan,failed.witness),
+      assert.rejects(async()=>rpc.inspect('failure',failed.plan,poisoned),/prefix mismatch/),
+      assert.rejects(async()=>rpc.inspect('failure',failed.plan,retargeted),/prefix mismatch/),
+      assert.rejects(async()=>rpc.inspect('success',success.plan,failed.witness),/envelope mismatch/),
+      assert.rejects(async()=>rpc.run('failure',success.plan,port),/wrong registered intrinsic artifact/),
+      assert.rejects(async()=>rpc.run('failure',failed.plan,host),/no host receipt or target port/),
+      assert.rejects(async()=>rpc.run('failure',failed.plan,targetPort),/no host receipt or target port/),
+    ])
+    assert.equal(requests,1)
+    assert.deepEqual(copy(results),[...lanes.values()].map(lane=>lane.result));assert.equal(status,failed.result.status)
+    assert.deepEqual(ran,[...lanes.keys()]);assert.deepEqual(verified,['failure'])
+  }finally{globalThis.fetch=saved}
+})
