@@ -1,4 +1,4 @@
-import { isClosureDelta, closureNumber, stepClosureAddition } from './closure-transition.mjs'
+import { isClosureDelta, closureNumber, stepClosureAddition, normalizeClosureDelta } from './closure-transition.mjs'
 import { jsonImportFormat, prepareJsonImportHost, linkedJsonNamespacePolicy, prepareNamespaceJsonHost } from './json-import.mjs'
 import { createImportMetaRegistry } from './import-meta.mjs'
 import { moduleScalarType, describeModuleScalar } from './module-scalar.mjs'
@@ -774,6 +774,8 @@ function admit(envelope) {
     }
   }
   return { modules, cells, scope: lineage(envelope.entry), callableRoutes, asyncClosureSites, parallelAsyncClosures, scalarReplyOwners,
+    namespaceConditionalUsed: namespaceGraph && [...cells.values()].some((cell) =>
+      cell.factory === 'factory-create' && normalizeClosureDelta(cell.literal[2])?.conditional),
     namespaceExpressionUsed: namespaceGraph && [...cells.values()].some((cell) => cell.literal?.[2]?.[0] === 'numeric-expression'),
     namespaceClosureArgumentUsed: namespaceGraph && [...cells.values()].some((cell) => cell.parameterizedClosure),
     namespaceAsyncClosureUsed: namespaceGraph && [...cells.values()].some((cell) => cell.factory === 'factory-create' && cell.literal.length === 4),
@@ -787,9 +789,9 @@ export function requiredLinkedEnvelopeCapability(envelope) {
   return capabilityFor(envelope.format, admission)
 }
 
-function capabilityFor(format, { imports, pauses, sccSize, namespaceJson, namespaceCallableUsed, namespaceCaptureUsed, namespaceFactoryUsed, namespaceMutableFactoryUsed, namespaceAsyncClosureUsed, parallelAsyncClosures, namespaceClosureArgumentUsed, scalarReplyOwners, namespaceExpressionUsed }) {
+function capabilityFor(format, { imports, pauses, sccSize, namespaceJson, namespaceCallableUsed, namespaceCaptureUsed, namespaceFactoryUsed, namespaceMutableFactoryUsed, namespaceAsyncClosureUsed, parallelAsyncClosures, namespaceClosureArgumentUsed, scalarReplyOwners, namespaceExpressionUsed, namespaceConditionalUsed }) {
   if (format === linkedNamespaceGraphFormat && (namespaceJson || namespaceCallableUsed)) {
-    return format + (namespaceJson ? '+closed-json' : '') + (namespaceMutableFactoryUsed ? '+mutable-parameter-factory' + (pauses ? '+capture-checkpoint' : '') + (namespaceAsyncClosureUsed ? '+async-closure' + (parallelAsyncClosures ? '+parallel-owned' : '') + (namespaceClosureArgumentUsed ? '+scalar-call-frame' : '') + (scalarReplyOwners.size ? '+scalar-fixture-reply' : '') + (namespaceExpressionUsed ? '+numeric-expression' : '') : '') : namespaceFactoryUsed ? '+parameter-factory' : namespaceCaptureUsed ? '+lexical-callable' : namespaceCallableUsed ? '+literal-callable' : '')
+    return format + (namespaceJson ? '+closed-json' : '') + (namespaceMutableFactoryUsed ? '+mutable-parameter-factory' + (pauses ? '+capture-checkpoint' : '') + (namespaceAsyncClosureUsed ? '+async-closure' + (parallelAsyncClosures ? '+parallel-owned' : '') + (namespaceClosureArgumentUsed ? '+scalar-call-frame' : '') + (scalarReplyOwners.size ? '+scalar-fixture-reply' : '') + (namespaceExpressionUsed ? '+numeric-expression' : '') + (namespaceConditionalUsed ? '+conditional-expression' : '') : '') : namespaceFactoryUsed ? '+parameter-factory' : namespaceCaptureUsed ? '+lexical-callable' : namespaceCallableUsed ? '+literal-callable' : '')
   }
   if (format === linkedNamespaceGraphFormat || format === linkedNamespaceAsyncFormat || format === linkedNamespaceCallableFormat || format === linkedUnicodeNamespaceExportsFormat || format === linkedQuotedNamespaceExportsFormat || format === linkedNamespaceExportsFormat || format === linkedDefaultCallableFormat || format === linkedDynamicBlockedFormat || format === linkedJsonHostFormat || format === linkedImportMetaFormat || format === linkedDynamicBranchFormat || format === linkedDynamicJoinFormat || format === linkedDynamicCatchFormat || format === linkedSyncOpenFormat || Object.hasOwn(chordModes, format)) return format
   if (sccSize >= 4) return linkedEnvelopeBoundedRingCapability
@@ -874,7 +876,7 @@ export function createLinkedModuleStepper(envelope, options = undefined) {
       const { before, after } = completion.write
       body.activation.value = after
       signals.push({ kind: 'write-parameter-cell', module: caller, closure: body.origin,
-        factory: body.factory, parameter: body.activation.name, before, after })
+        factory: body.factory, parameter: body.activation.name, before, after, ...(completion.reads ? { reads: completion.reads } : {}) })
     }
     const result = body.capture ? read(body.capture) : body.activation ? body.activation.value : body.literal
     assert(Number.isInteger(result), 'Invalid modeled callable result')

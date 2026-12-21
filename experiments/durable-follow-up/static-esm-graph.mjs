@@ -196,10 +196,17 @@ function closureNumericTree(node, argument, reply, depth = 0) {
   if (ts.isNumericLiteral(node) && closureNumber(Number(node.text))) return ['number', Number(node.text)]
   if (ts.isIdentifier(node)) return node.text === argument ? ['read', 'argument'] :
     node.text === reply ? ['read', 'reply'] : null
-  if (ts.isBinaryExpression(node) && node.operatorToken.kind === ts.SyntaxKind.PlusToken) {
+  if (ts.isConditionalExpression(node)) {
+    const test = closureNumericTree(node.condition, argument, reply, depth + 1)
+    const yes = closureNumericTree(node.whenTrue, argument, reply, depth + 1)
+    const no = closureNumericTree(node.whenFalse, argument, reply, depth + 1)
+    if (test && yes && no) return ['choose', test, yes, no]
+  }
+  if (ts.isBinaryExpression(node) &&
+      (node.operatorToken.kind === ts.SyntaxKind.PlusToken || node.operatorToken.kind === ts.SyntaxKind.LessThanToken)) {
     const left = closureNumericTree(node.left, argument, reply, depth + 1)
     const right = closureNumericTree(node.right, argument, reply, depth + 1)
-    if (left && right) return ['add', left, right]
+    if (left && right) return [node.operatorToken.kind === ts.SyntaxKind.PlusToken ? 'add' : 'less', left, right]
   }
   return null
 }

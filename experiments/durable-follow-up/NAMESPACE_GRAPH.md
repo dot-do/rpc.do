@@ -156,3 +156,12 @@ unsupported nodes or excessive depth/size fail admission. Evaluation is in
 the existing pure transition, not a second runner. This is a basis for
 a shared expression lowering and preservation argument, not an arbitrary
 ECMAScript expression interpreter or proof.
+
+Conditional numeric expressions additionally allow `a < b ? x : y`:
+the condition must infer boolean from bounded numeric comparison and
+both arms must infer numeric. Admission walks all arms and rejects an
+unsupported node or out-of-bound literal even when it would be dormant;
+runtime evaluates the comparison and only the selected arm. The
+conditional profile's inspected write signals include ordered slot
+reads, making accidental evaluation of the dormant arm observable
+without running user code. Existing numeric-only signals stay unchanged.

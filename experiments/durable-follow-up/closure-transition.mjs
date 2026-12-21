@@ -13,18 +13,28 @@ export function normalizeClosureDelta(value) {
     return { tree: ['add', ['read', 'argument'], ['read', 'reply']], argument: true, reply: true }
   }
   if (value.length !== 4 || value[0] !== 'numeric-expression') return null
-  let nodes = 0
+  let nodes = 0, conditional = false
   const reads = new Set()
   function walk(node, depth) {
-    if (depth > 4 || ++nodes > 15 || !Array.isArray(node)) return false
-    if (node.length === 2 && node[0] === 'number') return closureNumber(node[1])
+    if (depth > 4 || ++nodes > 15 || !Array.isArray(node)) return null
+    if (node.length === 2 && node[0] === 'number') return closureNumber(node[1]) ? 'number' : null
     if (node.length === 2 && node[0] === 'read' && (node[1] === 'argument' || node[1] === 'reply')) {
       reads.add(node[1])
-      return true
+      return 'number'
     }
-    return node.length === 3 && node[0] === 'add' && walk(node[1], depth + 1) && walk(node[2], depth + 1)
+    if (node.length === 3 && (node[0] === 'add' || node[0] === 'less')) {
+      const left = walk(node[1], depth + 1), right = walk(node[2], depth + 1)
+      return left === 'number' && right === 'number' ? (node[0] === 'less' ? 'boolean' : 'number') : null
+    }
+    if (node.length === 4 && node[0] === 'choose') {
+      conditional = true
+      const test = walk(node[1], depth + 1), yes = walk(node[2], depth + 1), no = walk(node[3], depth + 1)
+      return test === 'boolean' && yes === 'number' && no === 'number' ? 'number' : null
+    }
+    return null
   }
-  return walk(value[3], 0) && reads.size === 2 ? { tree: value[3], argument: true, reply: true } : null
+  return walk(value[3], 0) === 'number' && reads.size === 2 ?
+    { tree: value[3], argument: true, reply: true, ...(conditional ? { conditional: true } : {}) } : null
 }
 export const isClosureDelta = (value) => normalizeClosureDelta(value) !== null
 
@@ -35,9 +45,15 @@ export function stepClosureAddition(delta, captured, argument, completion, reply
       !['fulfill', 'reject'].includes(completion) ||
       (completion === 'fulfill' && model.reply ? !closureNumber(reply) : reply !== undefined)) throw Error('Invalid closure transition input')
   if (completion === 'reject') return { kind: 'reject' }
-  function evaluate([op, left, right]) {
+  const reads = []
+  function evaluate([op, left, right, alternate]) {
     if (op === 'number') return left
-    if (op === 'read') return left === 'argument' ? argument : reply
+    if (op === 'read') {
+      if (model.conditional) reads.push(left)
+      return left === 'argument' ? argument : reply
+    }
+    if (op === 'choose') return evaluate(evaluate(left) ? right : alternate)
+    if (op === 'less') return evaluate(left) < evaluate(right)
     // Left is evaluated before right, without flattening the source grouping.
     const value = evaluate(left) + evaluate(right)
     if (!Number.isSafeInteger(value)) throw Error('Invalid modeled scalar addition')
@@ -45,5 +61,5 @@ export function stepClosureAddition(delta, captured, argument, completion, reply
   }
   const value = captured + evaluate(model.tree)
   if (!Number.isSafeInteger(value)) throw Error('Invalid modeled scalar update')
-  return { kind: 'return', value, write: { before: captured, after: value } }
+  return { kind: 'return', value, write: { before: captured, after: value }, ...(model.conditional ? { reads } : {}) }
 }

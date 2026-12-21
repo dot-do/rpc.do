@@ -396,3 +396,38 @@ test('typed numeric tree preserves grouped operand order and normalizes legacy e
   assert.throws(() => compileNamespaceSourceMapping({ ...sources,
     './left.mjs': sources['./left.mjs'].replace('reply + 3', 'reply + missing') }, entry), /bounded lexical factory/)
 })
+
+test('typed conditional reads only its selected branch while all AST arms are admitted statically', () => {
+  const files = new URL('./lexical-callable-fixtures/conditional/', import.meta.url)
+  const sources = Object.fromEntries(['entry', 'left', 'right'].map(name => ['./' + name + '.mjs',
+    readFileSync(new URL(name + '.mjs', files), 'utf8')]))
+  const entry = './entry.mjs', paired = compileNamespaceSourceMapping(sources, entry), { envelope } = paired
+  assert.match(requiredLinkedEnvelopeCapability(envelope), /\+numeric-expression\+conditional-expression$/)
+  const manifest = verifyNamespaceSourceMapping(sources, entry, paired)
+  const [left, right] = manifest.sites.filter(({ kind }) => kind === 'factory-create').map(({ captureWrite }) => captureWrite.expression)
+  assert.deepEqual(left, ['choose', ['less', ['read', 'argument'], ['read', 'reply']],
+    ['add', ['read', 'argument'], ['number', 1]], ['add', ['read', 'reply'], ['number', 10]]])
+  assert.deepEqual(right[1], ['less', ['read', 'reply'], ['read', 'argument']])
+  const options = { exportRead: { module: entry, export: 'latest', type: 'number', cell: entry + ':latest' },
+    fixtureReplyBatch: [{ owner: './right.mjs', occurrence: 1, fulfilled: true, value: 9 },
+      { owner: './left.mjs', occurrence: 1, fulfilled: true, value: 4 }] }
+  const machine = createLinkedModuleStepper(envelope, options), records = []
+  for (let rec; (rec = machine.step());) records.push(rec)
+  const result = machine.result()
+  const native = JSON.parse(execFileSync('node', ['--max-old-space-size=32',
+    fileURLToPath(new URL('native.mjs', files)), 'reverse', 'same-turn'],
+  { timeout: 2000, maxBuffer: 8192, env: { PATH: process.env.PATH } }))
+  assert.deepEqual({ trace: result.trace.map(([, value]) => value), latest: result.output.value },
+    { trace: native.trace, latest: native.latest })
+  assert.deepEqual(records.flatMap(({ signals }) => signals.filter(({ kind }) => kind === 'write-parameter-cell'))
+    .map(({ after, reads }) => [after, reads]),
+  [[26, ['reply', 'argument', 'argument']], [10, ['argument', 'reply', 'argument']]])
+  // A comparison is not a numeric arm; an unchosen unknown call still fails admission.
+  assert.throws(() => compileNamespaceSourceMapping({ ...sources,
+    './left.mjs': sources['./left.mjs'].replace('reply + 10', 'reply < 10') }, entry), /bounded lexical factory/)
+  assert.throws(() => compileNamespaceSourceMapping({ ...sources,
+    './left.mjs': sources['./left.mjs'].replace('reply + 10', 'outside(reply)') }, entry), /bounded lexical factory/)
+  const malformed = structuredClone(envelope)
+  malformed.modules.find(({ url }) => url === './left.mjs').steps.find(([, , op]) => op?.[0] === 'factory-create')[2][2][3][3] = ['number', Infinity]
+  assert.throws(() => createLinkedModuleStepper(malformed, options), /defining callable/)
+})
