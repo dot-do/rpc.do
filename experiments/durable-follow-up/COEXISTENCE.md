@@ -1855,3 +1855,13 @@ match, including ordered async await traces. The pure completion rule
 does not grant authority: sync operations have no continuation permit,
 foreign permits fail, and callers cannot settle or replace completion.
 Earlier sync override and async envelopes/maps are byte-identical.
+
+### Source rethrow replaces origin but preserves payload
+
+Pin `cd71f2290e0b65cca916988864cba8534aeda4df`. Native JavaScript
+confirms the effect order and thrown scalar, not the modeled source
+site metadata. Receiver-side audit checks the first site, caught value,
+new rethrow site, and preservation through normal finally. The uncaught
+result has no export. Prior sync and async plans/maps are byte-identical
+and retain their outputs in the same batch. Malformed origins, caller
+origins, and cross-registration of a valid rename fail admission.

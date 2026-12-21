@@ -14609,3 +14609,98 @@ test('normal sync and owned async cleanup preserve completion with separate auth
     assert.deepEqual(published,['sync-return','sync-old','async-return'])
   }finally{globalThis.fetch=saved}
 })
+
+test('authored rethrow keeps the payload, replaces origin and runs outer cleanup',async()=>{
+  const {execFileSync}=await import('node:child_process')
+  const {compileNamespaceSourceMapping:compile}=await load('sync-rethrow-wire/linked-source-manifest.mjs')
+  const reader=await load('sync-rethrow-wire/linked-module-envelope.mjs')
+  const entry='./entry.mjs',producer='./producer.mjs',exportRead={module:entry,export:'latest',type:'number',cell:entry+':latest'}
+  const asyncPath='closure-throw-wire/lexical-callable-fixtures/finally-throw'
+  const syncPath='normal-finally-wire/lexical-callable-fixtures/normal-finally'
+  const dir='sync-rethrow-wire/lexical-callable-fixtures/sync-rethrow'
+  const read=(path,files)=>Object.fromEntries(files.map(name=>['./'+name+'.mjs',
+    readFileSync(resolve(root,path,name+'.mjs'),'utf8')]))
+  const original=read(dir,['entry','side']),renamed={...original,[entry]:original[entry].replaceAll('reason','caught')}
+  const lanes=new Map()
+  for(const [owner,sources] of [['original',original],['renamed',renamed]]){
+    const {envelope:artifact,manifest}=compile(sources,entry)
+    const readerProfile=reader.requiredLinkedEnvelopeCapability(artifact)
+    assert.match(readerProfile,/\+bounded-source-rethrow\+bounded-normal-finally\+/)
+    assert.equal(manifest.capability,readerProfile)
+    lanes.set(owner,{artifact,readerProfile,options:{exportRead}})
+  }
+  assert.notDeepEqual(lanes.get('original').artifact,lanes.get('renamed').artifact)
+  const forged=structuredClone(lanes.get('original').artifact)
+  const tree=forged.modules.find(({url})=>url===entry).steps.find(op=>op[1]===entry+':f')[2][1]
+  tree[3][1][3][1]=1
+  assert.throws(()=>reader.createLinkedModuleStepper(forged,{exportRead}),/linked defining callable declaration/)
+  for(const [owner,prefix,path,names] of [
+    ['older-sync','normal-finally-wire',syncPath,['entry','side']],
+    ['older-async','closure-throw-wire',asyncPath,['entry','producer','barrel','side']],
+  ]){
+    const {compileNamespaceSourceMapping}=await load(prefix+'/linked-source-manifest.mjs')
+    const old=await load(prefix+'/linked-module-envelope.mjs')
+    const sources=read(path,names),compiled=compileNamespaceSourceMapping(sources,entry)
+    const newer=compile(sources,entry)
+    assert.equal(JSON.stringify(newer.envelope),JSON.stringify(compiled.envelope))
+    assert.equal(JSON.stringify(newer.manifest),JSON.stringify(compiled.manifest))
+    const options={exportRead,...(owner==='older-async'?{fixtureReplies:[
+      {owner:producer,site:1,occurrence:1,fulfilled:true,value:4},
+      {owner:producer,site:2,occurrence:2,fulfilled:true,value:2},
+    ]}:{})}
+    lanes.set(owner,{artifact:compiled.envelope,readerProfile:old.requiredLinkedEnvelopeCapability(compiled.envelope),
+      options,expected:old.runLinkedModuleEnvelope(compiled.envelope,options)})
+  }
+  const completed=[],published=[]
+  class Endpoint extends RpcTarget{
+    run(owner,profile,artifact,...extra){
+      assert.equal(extra.length,0,'no caller completion origin')
+      const lane=lanes.get(owner)
+      assert(lane&&profile===lane.readerProfile,'wrong rethrow reader')
+      assert.deepEqual(artifact,lane.artifact,'wrong registered rethrow artifact')
+      const machine=reader.createLinkedModuleStepper(lane.artifact,lane.options),signals=[]
+      for(let step;(step=machine.step());)signals.push(...step.signals)
+      const result=machine.result(),trace=result.trace.map(([,value])=>value)
+      completed.push(owner)
+      if(lane.expected){
+        assert.deepEqual(result,lane.expected)
+        if(result.output)published.push(owner)
+        return result.output?{trace,latest:result.output.value}:{trace,error:result.completion.value}
+      }
+      assert.equal(result.status,'SourceThrow')
+      assert.equal(result.output,undefined)
+      const completion=signals.find(signal=>signal.kind==='uncaught-synchronous-throw').completion
+      assert.deepEqual(completion.origin,{kind:'source',site:2})
+      const call=signals.find(signal=>signal.kind==='bounded-ordinary-call')
+      assert.deepEqual(call.events.filter(([op])=>['throw-number','catch-number','enter-finally','normal-finally'].includes(op)),[
+        ['throw-number',entry+':f',18,{kind:'source',site:1}],
+        ['catch-number',entry+':f',owner==='original'?'reason':'caught',18],
+        ['throw-number',entry+':f',18,{kind:'source',site:2}],
+        ['enter-finally',entry+':f',completion],['normal-finally',entry+':f'],
+      ])
+      return {trace,error:completion.value}
+    }
+  }
+  const opts={timeout:2000,maxBuffer:8192,env:{PATH:process.env.PATH}}
+  const native=(path,...args)=>JSON.parse(execFileSync('node',['--max-old-space-size=32',resolve(root,path,'native.mjs'),...args],opts))
+  const expected=native(dir)
+  assert.deepEqual(expected,{trace:[9,2,9,10],error:18})
+  const saved=globalThis.fetch,endpoint=new Endpoint();let requests=0
+  globalThis.fetch=(url,init)=>{requests++;return newHttpBatchRpcResponse(new Request(url,init),endpoint)}
+  try{
+    const rpc=RPC(http('https://fixture.invalid/sync-number-rethrow'))
+    const lane=lanes.get('original')
+    await assert.rejects(async()=>rpc.run('original',lane.readerProfile,forged),/wrong registered rethrow artifact/)
+    await assert.rejects(async()=>rpc.run('original',lane.readerProfile,lanes.get('renamed').artifact),/wrong registered rethrow artifact/)
+    await assert.rejects(async()=>rpc.run('original',lanes.get('older-sync').readerProfile,lane.artifact),/wrong rethrow reader/)
+    await assert.rejects(async()=>rpc.run('original',lane.readerProfile,lane.artifact,{site:1}),/no caller completion origin/)
+    assert.deepEqual(completed,[])
+    const before=requests
+    const results=copy(await Promise.all([...lanes].map(([owner,{artifact,readerProfile}])=>rpc.run(owner,readerProfile,artifact))))
+    assert.equal(requests-before,1)
+    const asyncNative=native(asyncPath,'ok','throw')
+    assert.deepEqual(results,[expected,expected,native(syncPath,'entry'),{trace:asyncNative.trace,error:asyncNative.reason}])
+    assert.deepEqual(completed,[...lanes.keys()])
+    assert.deepEqual(published,['older-sync'])
+  }finally{globalThis.fetch=saved}
+})
