@@ -491,3 +491,37 @@ test('object spread copies enumerable own keys, invokes source getter once, and 
  assert.throws(()=>lowerObjectSpread(input.replace('...source','...foreign')),/Outside/)
  assert.throws(()=>runObjectSpread({...plan,hidden:()=>1}),/Outside/)
 })
+
+test('spread copies enumerable local and registered Symbol keys without merging descriptions',async()=>{
+ const {lowerSymbolSpread,runSymbolSpread}=await import('./portable-accessor.mjs')
+ const input=`export function run(){
+   const local=Symbol('same'),other=Symbol('same'),reg=Symbol.for('shared'),alias=Symbol.for('shared'),hidden=Symbol('same');
+   const source={};
+   Object.defineProperty(source,local,{value:2,enumerable:true});
+   Object.defineProperty(source,reg,{value:3,enumerable:true});
+   Object.defineProperty(source,other,{value:4,enumerable:true});
+   Object.defineProperty(source,hidden,{value:5});
+   const copy={...source};
+   const d=Object.getOwnPropertyDescriptor(copy,local);
+   return [copy[local],copy[other],copy[alias],Object.hasOwn(copy,hidden),Object.keys(copy).length,
+     Reflect.ownKeys(copy).map(k=>k===local?'local':k===reg?'reg':k===other?'other':'unknown'),
+     d.writable,d.enumerable,d.configurable];
+ }`
+ const local=Symbol('same'),other=Symbol('same'),reg=Symbol.for('shared'),alias=Symbol.for('shared'),hidden=Symbol('same')
+ const source={}
+ Object.defineProperty(source,local,{value:2,enumerable:true})
+ Object.defineProperty(source,reg,{value:3,enumerable:true})
+ Object.defineProperty(source,other,{value:4,enumerable:true})
+ Object.defineProperty(source,hidden,{value:5})
+ const copy={...source}
+ const d=Object.getOwnPropertyDescriptor(copy,local)
+ const expected=[copy[local],copy[other],copy[alias],Object.hasOwn(copy,hidden),Object.keys(copy).length,
+   Reflect.ownKeys(copy).map(k=>k===local?'local':k===reg?'reg':k===other?'other':'unknown'),
+   d.writable,d.enumerable,d.configurable]
+ const plan=JSON.parse(JSON.stringify(lowerSymbolSpread(input)))
+ assert.deepEqual(runSymbolSpread(plan),expected)
+ assert.deepEqual(runSymbolSpread(lowerSymbolSpread(input.replace("alias=Symbol.for('shared')","alias=Symbol.for('other')")))[2],
+   {kind:'undefined'})
+ assert.throws(()=>lowerSymbolSpread(input.replace('...source','...foreign')),/Outside/)
+ assert.throws(()=>runSymbolSpread({...plan,symbols:['a','b',{},'c','d']}),/Outside/)
+})

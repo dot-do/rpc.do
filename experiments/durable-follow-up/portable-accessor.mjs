@@ -680,16 +680,24 @@ export function lowerOwnKeys(source){
   return admitOwnKeys({format:ownKeysFormat,keys,symbols})
 }
 
+function runSymbolScope(){
+  const registry=new Map()
+  let next=0
+  return {
+    local:description=>Object.freeze({mode:'local',id:next++,description}),
+    registered(key){
+      if(!registry.has(key))registry.set(key,Object.freeze({mode:'registered',id:next++,key}))
+      return registry.get(key)
+    },
+  }
+}
+
 export function runOwnKeys(artifact){
   const p=admitOwnKeys(artifact)
   const [nameA,nameB,nameC,nameD]=p.symbols
-  const a={mode:'local',id:0,description:nameA},b={mode:'local',id:1,description:nameB}
-  const registry=new Map()
-  const registered=key=>{
-    if(!registry.has(key))registry.set(key,{mode:'registered',key})
-    return registry.get(key)
-  }
-  const c=registered(nameC),d=registered(nameD)
+  const symbols=runSymbolScope()
+  const a=symbols.local(nameA),b=symbols.local(nameB)
+  const c=symbols.registered(nameC),d=symbols.registered(nameD)
   const [k0,k1,k2,k3,k4,k5]=p.keys
   const step=ownMachine()
   for(const key of [k0,a,k1,k2,b,k3,c,k4,k5])
@@ -958,6 +966,17 @@ export function lowerObjectSpread(source){
   return Object.freeze({format:spreadFormat,...Object.fromEntries(spreadFields.map((k,i)=>[k,numbers[i]]))})
 }
 
+// CopyDataProperties orders own keys, filters descriptors, then reads
+// from source and creates target data; it does not use target Set.
+function copyOwnData(source,target,invoke){
+  for(const key of source('ownKeys')){
+    const d=source('inspect',key)
+    if(!d?.enumerable)continue
+    const read=source('read',key)
+    target('create-data',key,read.kind==='invoke'?invoke(read):read.value)
+  }
+}
+
 export function runObjectSpread(artifact){
   const p=copy(artifact)
   need(exact(p,[...spreadFields,'format'].sort().join(','))&&p.format===spreadFormat&&
@@ -972,22 +991,75 @@ export function runObjectSpread(artifact){
   source('define','hidden',{kind:'data',value:p.hidden,writable:false,configurable:false,enumerable:false})
   target('define','x',{kind:'accessor',setter:{kind:'function',op:'target-setter'},configurable:true,enumerable:true})
   target('create-data','first',p.first)
-  // CopyDataProperties performs own-key ordering, descriptor filtering,
-  // getter read on source, then CreateDataProperty rather than target Set.
-  for(const key of source('ownKeys')){
-    const d=source('inspect',key)
-    if(!d?.enumerable)continue
-    const read=source('read',key)
-    let value=read.value
-    if(read.kind==='invoke'){
-      need(read.receiver===0&&read.recipe===get)
-      trace.push('get')
-      value=get.value
-    }
-    target('create-data',key,value)
-  }
+  copyOwnData(source,target,read=>{
+    need(read.receiver===0&&read.recipe===get)
+    trace.push('get')
+    return get.value
+  })
   target('create-data','z',p.overwrite)
   const d=target('inspect','x')
   return {trace,result:[target('keys'),target('read','z').value,d.value,d.writable,d.enumerable,d.configurable,
     target('has','hidden')]}
+}
+
+const symbolSpreadFormat='portable-symbol-spread/1'
+const symbolSpreadGrammar=parse(`export function run(){
+  const local=Symbol('same'),other=Symbol('same'),reg=Symbol.for('shared'),alias=Symbol.for('shared'),hidden=Symbol('same');
+  const source={};
+  Object.defineProperty(source,local,{value:0,enumerable:true});
+  Object.defineProperty(source,reg,{value:0,enumerable:true});
+  Object.defineProperty(source,other,{value:0,enumerable:true});
+  Object.defineProperty(source,hidden,{value:0});
+  const copy={...source};
+  const d=Object.getOwnPropertyDescriptor(copy,local);
+  return [copy[local],copy[other],copy[alias],Object.hasOwn(copy,hidden),Object.keys(copy).length,
+    Reflect.ownKeys(copy).map(k=>k===local?'local':k===reg?'reg':k===other?'other':'unknown'),
+    d.writable,d.enumerable,d.configurable];
+}`)
+
+export function lowerSymbolSpread(source){
+  need(typeof source==='string'&&source.length<=1100)
+  const file=parse(source),symbols=[],values=[]
+  function compare(want,got){
+    need(want.kind===got.kind)
+    if(ts.isIdentifier(want))need(want.text===got.text)
+    if(ts.isNumericLiteral(want)){
+      need(/^(0|[1-9][0-9]{0,2})$/.test(got.getText()))
+      values.push(Number(got.text))
+      return
+    }
+    if(ts.isStringLiteral(want)){
+      const parent=want.parent
+      if(ts.isCallExpression(parent)&&['Symbol','Symbol.for'].includes(parent.expression.getText(symbolSpreadGrammar)))
+        symbols.push(got.text)
+      else need(want.text===got.text)
+    }
+    const a=want.getChildren(symbolSpreadGrammar),b=got.getChildren(file)
+    need(a.length===b.length)
+    for(let i=0;i<a.length;i++)compare(a[i],b[i])
+  }
+  compare(symbolSpreadGrammar,file)
+  return admitSymbolSpread({format:symbolSpreadFormat,symbols,values})
+}
+function admitSymbolSpread(artifact){
+  const p=copy(artifact)
+  need(exact(p,'format,symbols,values')&&p.format===symbolSpreadFormat&&Array.isArray(p.symbols)&&p.symbols.length===5&&
+    p.symbols.every(shortKey)&&Array.isArray(p.values)&&p.values.length===4&&p.values.every(v=>integer(v)&&v>=0&&v<=999))
+  return p
+}
+
+export function runSymbolSpread(artifact){
+  const p=admitSymbolSpread(artifact)
+  const symbols=runSymbolScope(),[a,b,c,d,e]=p.symbols
+  const local=symbols.local(a),other=symbols.local(b),registered=symbols.registered(c),
+    alias=symbols.registered(d),hidden=symbols.local(e)
+  const source=ownMachine(ownState(0)),target=ownMachine(ownState(1))
+  const keys=[local,registered,other,hidden]
+  keys.forEach((key,i)=>source('define',key,{kind:'data',value:p.values[i],writable:false,configurable:false,enumerable:key!==hidden}))
+  copyOwnData(source,target,()=>need(false))
+  const read=key=>target('read',key).value??{kind:'undefined'}
+  const descriptor=target('inspect',local)
+  return [read(local),read(other),read(alias),target('has',hidden),target('keys').length,
+    target('ownKeys').map(key=>key===local?'local':key===registered?'reg':key===other?'other':'unknown'),
+    descriptor.writable,descriptor.enumerable,descriptor.configurable]
 }
