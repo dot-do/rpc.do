@@ -5,6 +5,11 @@ import { validOwnedThenable, resolveOwnedThenable, hasOwnedNestedResolution, run
 import { reduceSettledAggregate, reducePendingAggregate, pendingAggregateSpec, pendingGroupSites, settledAggregateMode, projectComputedAnyRejection } from './settled-aggregate.mjs'
 import { boundedPromiseInteger, isScalarReaction, isBoundedScalarChain, isAdoptingScalarChain, isScalarFinalizer, isTwoSettledScalarInputs, transitionIntrinsicPromiseJob, validComputedAll, computedAllHandler, validComputedAggregateProgram, isComputedFinallyStage, retainIntrinsicFinallyOutcome } from './promise-reaction.mjs'
 
+function taggedBodyRejection(value, mode){
+  if(!['error','mixed','exact','special'].includes(mode))return false
+  return ownedErrorReference(value)||mode!=='error'&&isCompletionPrimitivePayload(value,mode==='special'?'special':mode==='exact')
+}
+
 // Experimental scheduler oracle, not a wire admission/execution path.
 // Closed inert operations only: observe scalar, and at most one modeled await.
 export function referenceScc(entry, records) {
@@ -112,7 +117,7 @@ export function createSccTransitionStepper(entry, records, execute, splitReactio
         awaits++
         continue
       }
-      if(Array.isArray(op)&&op[0]==='continue-owned-body'&&(op.length===3||op.length===4&&op[3]===true||op.length===5&&op[3]===true&&op[4]===true||op.length===6&&op[3]===true&&op[4]===true&&[3,'catch','error','mixed','exact'].includes(op[5]))&&execute&&splitReactions&&!manualReplies&&
+      if(Array.isArray(op)&&op[0]==='continue-owned-body'&&(op.length===3||op.length===4&&op[3]===true||op.length===5&&op[3]===true&&op[4]===true||op.length===6&&op[3]===true&&op[4]===true&&[3,'catch','error','mixed','exact','special'].includes(op[5]))&&execute&&splitReactions&&!manualReplies&&
         Number.isSafeInteger(op[1])&&Number.isSafeInteger(op[2])&&
         (op.length===6?op[2]>=6&&op[2]<=12&&op[2]%3===0:op.length===5?op[2]>=4&&op[2]<=8&&op[2]%2===0:op[2]>=2&&op[2]<=4)&&!continuationBudget){
         continuationBudget=op[2]
@@ -251,22 +256,20 @@ export function createSccTransitionStepper(entry, records, execute, splitReactio
         const result=execute(m.id,value,undefined,undefined,rejected,resumedSite)
         rejected=undefined
         if(result?.kind==='intrinsic-rejection'){
-          const tagged=['error','mixed','exact'].includes(instruction[5])&&ownedErrorReference(result.scalar)||
-            ['mixed','exact'].includes(instruction[5])&&isCompletionPrimitivePayload(result.scalar,instruction[5]==='exact')
+          const tagged=taggedBodyRejection(result.scalar,instruction[5])
           if(increment!==true||!tagged&&(!Number.isSafeInteger(result.scalar)||result.scalar<0||result.scalar>
             (result.origin?.region==='catch'?19998:9999)))throw Error('Invalid private body rejection')
           jobs.push([m,'PromiseRejection','settle',undefined,result.scalar])
           return
         }
         if(result?.kind==='intrinsic-await'){
-          if(typeof result.fulfilled!=='boolean'||!(boundedPromiseInteger(result.scalar)||!result.fulfilled&&(['error','mixed','exact'].includes(instruction[5])&&ownedErrorReference(result.scalar)||
-            ['mixed','exact'].includes(instruction[5])&&isCompletionPrimitivePayload(result.scalar,instruction[5]==='exact')))||m.occurrences>=scalar)
+          if(typeof result.fulfilled!=='boolean'||!(boundedPromiseInteger(result.scalar)||!result.fulfilled&&taggedBodyRejection(result.scalar,instruction[5]))||m.occurrences>=scalar)
             throw Error('Invalid or exhausted private body continuation')
           m.pc-- // return to this instruction's live subframe, not its entry
           if(resumed)transitions.push(['resuspend',m.id,m.pc])
           let subsite
           if(onRejected===true){
-            if(!['body','cleanup',...(['catch','error','mixed','exact'].includes(instruction[5])?['catch']:[])].includes(result.phase)||!Number.isSafeInteger(result.bodySite)||result.bodySite<0||result.bodySite>=8)
+            if(!['body','cleanup',...(['catch','error','mixed','exact','special'].includes(instruction[5])?['catch']:[])].includes(result.phase)||!Number.isSafeInteger(result.bodySite)||result.bodySite<0||result.bodySite>=8)
               throw Error('Invalid private body await subsite')
             if(result.region!==undefined&&result.region!==(result.phase==='body'?'body':result.phase==='catch'?'catch':'outer-cleanup')&&
               !(instruction[5]===3&&result.phase==='cleanup'&&result.region==='inner-cleanup'))
@@ -576,8 +579,7 @@ export function createSccTransitionStepper(entry, records, execute, splitReactio
           if (increment !== undefined && execute(m.id, increment, delivered) === 'ReferenceError') jobs.push([m, 'ReferenceError', 'settle'])
           else body(m,true,undefined,job.subsite?.region==='catch'?{pc:job.continuationPc,occurrence:job.occurrence,...job.subsite}:undefined)
         } else if(job.continuationPc!==undefined&&m.body[job.continuationPc]?.[3]===true){
-          if(job.continuationPc!==m.pc||!(boundedPromiseInteger(scalar)||['error','mixed','exact'].includes(m.body[m.pc]?.[5])&&ownedErrorReference(scalar)||
-            ['mixed','exact'].includes(m.body[m.pc]?.[5])&&isCompletionPrimitivePayload(scalar,m.body[m.pc]?.[5]==='exact')))throw Error('Invalid rejected private body continuation')
+          if(job.continuationPc!==m.pc||!(boundedPromiseInteger(scalar)||taggedBodyRejection(scalar,m.body[m.pc]?.[5])))throw Error('Invalid rejected private body continuation')
           body(m,true,{value:scalar,...(job.subsite?{site:{pc:job.continuationPc,occurrence:job.occurrence,...job.subsite}}:{})})
         } else jobs.push([m, scalar === undefined ? 'FixtureRejection' : 'PromiseRejection', 'settle', undefined, scalar])
       } else if (ok === true) fulfill(m)

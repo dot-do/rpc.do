@@ -9,6 +9,7 @@ for(const [name,number] of [['negative-zero',-0],['nan',NaN],['positive-infinity
   byName.set(name,tag)
   byTag.set(tag,number)
 }
+export const encodeSpecialNumber=value=>[...byTag].find(([,number])=>Object.is(value,number))?.[0]
 export const isSpecialNumber=value=>byTag.has(value)
 export const decodeSpecialNumber=value=>byTag.has(value)?byTag.get(value):value
 

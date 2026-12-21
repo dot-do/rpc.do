@@ -3,6 +3,8 @@ import { ownedErrorReference, validOwnedErrorDescriptor } from './owned-error-va
 import { completeFinally, normalCompletion, selectCatchBinding, selectCatchValue, throwCompletion } from './language-completion.mjs'
 import { runOwnedForOfBody } from './owned-for-of.mjs'
 
+export const loopSpecialCatchGraphFormat='portable-esm-owned-array-continuation/12'
+export const loopSpecialCatchEnvelopeFormat='portable-linked-module-owned-array-continuation/12'
 export const loopExactCatchGraphFormat='portable-esm-owned-array-continuation/11'
 export const loopExactCatchEnvelopeFormat='portable-linked-module-owned-array-continuation/11'
 export const loopMixedCatchGraphFormat='portable-esm-owned-array-continuation/10'
@@ -36,7 +38,7 @@ export function describeOwnedResumableForOf(entry,modules,linked=false,hasCleanu
   const m=modules[0]
   if(m?.url!==entry||!Array.isArray(m.steps)||m.steps.length>12||!Array.isArray(m.exports)||
     ![m.requests,linked?m.aliases:m.imports,linked?m.namespaces:m.namespaceImports].every(xs=>Array.isArray(xs)&&!xs.length)||
-    !linked&&(!Array.isArray(m.bindings)||m.bindings.some(b=>['Promise','observe',...(withErrors?['TypeError','Error']:[]),...(mixed?['undefined']:[]),...(exact?['Object']:[])].includes(b?.[0]))||m.exports.length||m.effectImports?.length))return null
+    !linked&&(!Array.isArray(m.bindings)||m.bindings.some(b=>['Promise','observe',...(withErrors?['TypeError','Error']:[]),...(mixed?['undefined']:[]),...(exact?['Object']:[]),...(exact==='special'?['NaN','Infinity']:[])].includes(b?.[0]))||m.exports.length||m.effectImports?.length))return null
   let array,arrayLen,loopIndex,bodySite,cleanupSite,innerCleanupSite,catchSite,scalarCell,statements=0,cleanupStatements=0,innerStatements=0,catchStatements=0
   const idTag=linked?'cell':'binding', errorCells=new Set()
   let errorAwaits=0,primitiveAwaits=0
@@ -93,7 +95,7 @@ export function describeOwnedResumableForOf(entry,modules,linked=false,hasCleanu
       if(!tuple(op,withErrors?9:hasCatch?8:nestedCleanup?7:awaitCleanup?6:hasCleanup?5:4)||loopIndex!==undefined||typeof a!=='string'||a!==array||c!==arrayLen||
         !validBlock(b)||bodySite===undefined||hasCleanup&&(!validBlock(op[4],0,true)||!cleanupStatements||statements-cleanupStatements>16)||awaitCleanup&&(cleanupSite===undefined||op[5]!==arrayLen*(awaitInner||awaitCatch?3:2))||
         nestedCleanup&&(!validBlock(op[6],0,'inner')||!innerStatements)||awaitInner&&innerCleanupSite===undefined||
-        hasCatch&&(op[6]!==null||!validBlock(op[7],0,'catch')||!catchStatements)||awaitCatch&&catchSite===undefined||withErrors&&(op[8]!==(exact?'exact-completion':mixed?'mixed-completion':'owned-error')||!errorAwaits||mixed&&!primitiveAwaits))return null
+        hasCatch&&(op[6]!==null||!validBlock(op[7],0,'catch')||!catchStatements)||awaitCatch&&catchSite===undefined||withErrors&&(op[8]!==(exact==='special'?'special-completion':exact?'exact-completion':mixed?'mixed-completion':'owned-error')||!errorAwaits||mixed&&!primitiveAwaits))return null
       loopIndex=pc
     }else if(tag==='owned-loop-array-read'){
       if(!tuple(op,4)||loopIndex===undefined||scalarCell||typeof a!=='string'||a===array||errorCells.has(a)||b!==array||!number(c)||c>=arrayLen)return null
@@ -104,7 +106,7 @@ export function describeOwnedResumableForOf(entry,modules,linked=false,hasCleanu
   }
   const exports=linked?m.exports:m.bindings.filter(b=>b?.[2]).map(b=>[b[0],b[0]])
   if(!scalarCell||exports.length!==1||!tuple(exports[0],2)||exports[0][1]!==scalarCell)return null
-  return {module:entry,awaitSites:[loopIndex],loopIndex,bodySite,array,arrayLength:arrayLen,bodyStatements:statements-cleanupStatements-innerStatements-catchStatements,...(hasCleanup?{cleanupStatements}:{}),...(awaitCleanup?{cleanupSite,reactionLimit:arrayLen*(awaitInner||awaitCatch?3:2)}:{}),...(nestedCleanup?{cleanupDepth:2,innerCleanupStatements:innerStatements}:{}),...(awaitInner?{innerCleanupSite}:{}),...(hasCatch?{catchStatements}:{}),...(awaitCatch?{catchSite}:{}),...(withErrors?{ownedErrorCells:[...errorCells]}:{}),...(mixed?{mixedCompletion:true}:{}),...(exact?{exactCompletion:true}:{}),steps:m.steps.length}
+  return {module:entry,awaitSites:[loopIndex],loopIndex,bodySite,array,arrayLength:arrayLen,bodyStatements:statements-cleanupStatements-innerStatements-catchStatements,...(hasCleanup?{cleanupStatements}:{}),...(awaitCleanup?{cleanupSite,reactionLimit:arrayLen*(awaitInner||awaitCatch?3:2)}:{}),...(nestedCleanup?{cleanupDepth:2,innerCleanupStatements:innerStatements}:{}),...(awaitInner?{innerCleanupSite}:{}),...(hasCatch?{catchStatements}:{}),...(awaitCatch?{catchSite}:{}),...(withErrors?{ownedErrorCells:[...errorCells]}:{}),...(mixed?{mixedCompletion:true}:{}),...(exact?{exactCompletion:exact}:{}),steps:m.steps.length}
 }
 
 // Ordinary loop fragments use the existing typed control reducer. The frame
@@ -157,7 +159,7 @@ export function advanceOwnedResumableForOf(frame,ports,body,limit,cleanup,reject
   function enterCatch(reason){
     const bodyThrow=c=>c.kind==='throw'&&c.origin?.region==='body'
     const bound=ports.errorStore?
-      selectCatchBinding(reason,bodyThrow,value=>ports.errorStore.has(value)||ports.mixedCompletion&&isBoundedCompletionPrimitive(value)):selectCatchValue(reason,bodyThrow)
+      selectCatchBinding(reason,bodyThrow,value=>ports.errorStore.has(value)||ports.mixedCompletion&&isBoundedCompletionPrimitive(value,ports.exactCompletion)):selectCatchValue(reason,bodyThrow)
     if(!bound)throw Error('Invalid lexical loop catch entry')
     ports.pushCatch?.(reason.origin,bound.value)
     frame.catcher={pc:0,bound:bound.value,origin:reason.origin}

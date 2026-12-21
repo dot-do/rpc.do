@@ -1891,3 +1891,14 @@ the matching sign. Negative-zero rethrow uses the same Scalar/4 tag after
 catch and awaited cleanup, never an untagged JSON number. Old /8, /9 and
 /10 encodings remain unchanged. No general SameValue dispatcher, BigInt,
 new host calls, or raw Error output is admitted.
+
+The /12 catch profile admits the remaining Scalar/4 Number tags:
+NaN and the two infinities. It recognizes only unshadowed `NaN`,
+`Infinity` and unary minus of `Infinity` at the existing bounded
+completion operand sites, and reserves those bindings in this profile.
+No intrinsic is called to produce them. Strict self-equality is false
+only for NaN in these controls; SameValue recognizes NaN and distinguishes
+opposite infinities. The already negotiated /11 still admits only the
+negative-zero special payload. Ordinals and owned Error identity remain
+independent of the exact Number tag. Neither profile admits raw
+non-finite numbers, new caller receipts or ambient execution.
