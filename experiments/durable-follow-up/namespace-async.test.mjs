@@ -7,7 +7,7 @@ import { RpcTarget, newHttpBatchRpcResponse } from 'capnweb'
 import { RPC } from '../../src/index.ts'
 import { http } from '../../src/transports.ts'
 import { compileStaticGraph, namespaceAsyncGraphFormat } from './static-esm-graph.mjs'
-import { lowerLinkedModuleEnvelope, createLinkedModuleStepper, runLinkedModuleEnvelope, requiredLinkedEnvelopeCapability,
+import { lowerLinkedModuleEnvelope, createLinkedModuleStepper, runLinkedModuleEnvelope, requiredLinkedEnvelopeCapability, describeLinkedModuleCapability, runLinkedModuleDispatch,
   replayLinkedModulePrefix, linkedReplayWitnessFormat, linkedNamespaceAsyncFormat, linkedQuotedNamespaceExportsFormat,
   linkedEnvelopeFormat } from './linked-module-envelope.mjs'
 
@@ -81,5 +81,75 @@ test('owned top-level async producer updates live namespace data before downstre
     await assert.rejects(async () => rpc.run(detached), /Expected one owned async producer/)
     assert.deepEqual(published, [])
     for (const { plan, port, expected } of comparisons) assert.deepEqual(await rpc.run(plan, port), expected)
+  } finally { globalThis.fetch = saved }
+})
+
+
+test('async namespace fanout reaches two distinct consumers and preserves native release order', async () => {
+  const root = new URL('./namespace-async-fixtures/', import.meta.url)
+  const shared = Object.fromEntries(['left', 'right', 'mirror', 'producer', 'barrel', 'side'].map((name) => [
+    './' + name + '.mjs', readFileSync(new URL('fanout/' + name + '.mjs', root), 'utf8'),
+  ]))
+  const results = []
+  for (const variant of ['fanout', 'reverse']) for (const fulfilled of [true, false]) {
+    const src = { ...shared, './entry.mjs': readFileSync(new URL(
+      'fanout/' + (variant === 'fanout' ? 'entry' : 'reverse') + '.mjs', root), 'utf8') }
+    if (!fulfilled) src['./producer.mjs'] = src['./producer.mjs'].replace('pause(1)', 'pause(0)')
+    const plan = lowerLinkedModuleEnvelope(compileStaticGraph(src, './entry.mjs', { namespaceAsync: true }))
+    const producer = './producer.mjs', cell = producer + ':count'
+    assert.deepEqual(describeLinkedModuleCapability(plan).namespaceConsumers, [
+      { consumer: './left.mjs', producer, cell }, { consumer: './right.mjs', producer, cell },
+    ])
+    const port = { exportRead: { module: './entry.mjs', export: 'latest', cell: './left.mjs:left', type: 'number' } }
+    const machine = createLinkedModuleStepper(plan, port), start = machine.step()
+    const readCell = (checkpoint, id) => checkpoint.after.cells.find((item) => item.id === id).contents
+    for (const consumer of ['./left.mjs:left', './right.mjs:right']) {
+      assert.deepEqual(readCell(start, consumer), { kind: 'uninitialized' })
+    }
+    assert.throws(() => machine.result(), /queued jobs/)
+    const finish = machine.step()
+    assert.deepEqual(replayLinkedModulePrefix(plan, { format: linkedReplayWitnessFormat, envelope: plan, prefix: [start] }, port).next, finish)
+    const pending = start.signals.filter(({ kind }) => kind === 'observe').map(({ value }) => value.value)
+    assert.deepEqual(pending, [1, 3])
+    const { output, status, trace } = machine.result()
+    const native = JSON.parse(execFileSync('node', ['--max-old-space-size=32',
+      fileURLToPath(new URL('native.mjs', root)), fulfilled ? 'resolve' : 'reject', variant],
+    { timeout: 2000, maxBuffer: 8192, env: { PATH: process.env.PATH } }))
+    assert.deepEqual({ pending, trace: trace.map(([, n]) => n),
+      ...(output ? { latest: output.value } : { reason: status === 'FixtureRejection' ? 'fixture' : status }) }, native)
+    if (fulfilled) {
+      assert.deepEqual(finish.signals.filter(({ kind }) => kind === 'init').map(({ cell }) => cell), variant === 'fanout' ?
+        ['./left.mjs:left', './right.mjs:right'] : ['./right.mjs:right', './left.mjs:left'])
+    } else {
+      assert(!finish.signals.some(({ kind }) => kind === 'init' || kind === 'observe'))
+      assert.equal(Object.hasOwn(machine.result(), 'output'), false)
+    }
+    for (const consumer of ['./left.mjs:left', './right.mjs:right']) {
+      assert.deepEqual(readCell(finish, consumer), fulfilled ? { kind: 'number', value: 8 } : { kind: 'uninitialized' })
+    }
+    results.push({ plan, port, expected: machine.result() })
+  }
+
+  const { plan: original, port } = results[0]
+  const descriptor = describeLinkedModuleCapability(original)
+  const detached = structuredClone(original)
+  const replaced = detached.modules.find(({ url }) => url === './right.mjs').steps.find(([op]) => op === 'init')
+  replaced[2] = ['number', 1]
+  assert.equal(describeLinkedModuleCapability(detached).namespaceConsumers.length, 1)
+  assert.throws(() => runLinkedModuleDispatch({ descriptor, envelope: detached }, port), /descriptor mismatch/)
+
+  class Endpoint extends RpcTarget {
+    capabilities() { return [linkedNamespaceAsyncFormat] }
+    run(data, opts) { return runLinkedModuleEnvelope(data, opts) }
+  }
+  const saved = globalThis.fetch, endpoint = new Endpoint()
+  globalThis.fetch = (url, init) => {
+    assert.equal(String(url), 'https://fixture.invalid/namespace-fanout')
+    return newHttpBatchRpcResponse(new Request(url, init), endpoint)
+  }
+  try {
+    const rpc = RPC(http('https://fixture.invalid/namespace-fanout'))
+    assert.deepEqual(await rpc.capabilities(), [linkedNamespaceAsyncFormat])
+    for (const { plan, port, expected } of results) assert.deepEqual(await rpc.run(plan, port), expected)
   } finally { globalThis.fetch = saved }
 })

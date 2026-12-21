@@ -576,15 +576,22 @@ function admit(envelope) {
   else if (asyncOpen) assert(pauses === 1 && imports === 0 && pausedModules.has(openAwaitOwner),
     'Async open SCC requires one await owned by the final DFS member')
   if (namespaceCallable) assert(namespaceCalls > 0, 'Expected actual linked namespace callable composition')
+  let namespaceConsumers
   if (namespaceAsync) {
-    assert(!root && pauses === 1 && !imports &&
-      namespaceReads.some(([observer, cell]) => {
-        const producer = cell.split(':')[0]
-        if (observer === producer || !pausedModules.has(producer) || !cells.get(cell).mutable) return false
-        const steps = modules.get(producer).m.steps
-        const pause = steps.findIndex(([tag]) => tag === 'pause')
-        return steps.slice(pause + 1).some(([tag, target]) => tag === 'write' && target === cell)
-      }), 'Expected one owned async producer with a downstream live namespace read after its write')
+    // This descriptor is evidence of a linked read route, not authority or
+    // a guarantee the consumer ran. Release order remains scheduler-owned.
+    const consumers = new Map(), rootScope = lineage(envelope.entry)
+    for (const [consumer, cell] of namespaceReads) {
+      const producer = cell.split(':')[0]
+      if (!rootScope.has(consumer) || consumer === producer || !pausedModules.has(producer) || !cells.get(cell).mutable) continue
+      const steps = modules.get(producer).m.steps
+      const pause = steps.findIndex(([tag]) => tag === 'pause')
+      if (!steps.slice(pause + 1).some(([tag, target]) => tag === 'write' && target === cell)) continue
+      consumers.set(consumer + ':' + cell, { consumer, producer, cell })
+    }
+    namespaceConsumers = [...consumers].sort(([a], [b]) => a < b ? -1 : a > b ? 1 : 0).map(([, edge]) => edge)
+    assert(!root && pauses === 1 && !imports && namespaceConsumers.length,
+      'Expected one owned async producer with a downstream live namespace read after its write')
   } else if (defaultCallable || namespaceExports) assert(pauses === 0 && imports === 0, 'Static namespace/callable profile is synchronous')
   if (syncOpen) assert(pauses === 0 && imports === 0, 'Open SCC profile requires synchronous evaluation')
   let awaitPlan = null
@@ -679,7 +686,7 @@ function admit(envelope) {
       assert(!m.requests.includes(envelope.entry), 'Deferred profile forbids static dependencies on entry')
     }
   }
-  return { modules, cells, scope: lineage(envelope.entry), namespaceRoute, joinTarget, jsonHost, imports, pauses, scheduled, chordTopology, awaitPlan, pendingPlan, pendingSites, pendingCount, pendingOwner: pendingGroups || pendingSequence || pendingBounded || pendingAllSettled || pendingAll || pendingAny || pendingRace ? [...pausedModules][0] : null, sccSize: ring.size, cycleRoot: new Map([...modules.keys()].map((url) => [url, ring.has(url) ? root : url])) }
+  return { modules, cells, scope: lineage(envelope.entry), namespaceConsumers, namespaceRoute, joinTarget, jsonHost, imports, pauses, scheduled, chordTopology, awaitPlan, pendingPlan, pendingSites, pendingCount, pendingOwner: pendingGroups || pendingSequence || pendingBounded || pendingAllSettled || pendingAll || pendingAny || pendingRace ? [...pausedModules][0] : null, sccSize: ring.size, cycleRoot: new Map([...modules.keys()].map((url) => [url, ring.has(url) ? root : url])) }
 }
 
 export function requiredLinkedEnvelopeCapability(envelope) {
@@ -1322,7 +1329,7 @@ export function runLinkedChordDispatch(request, options = undefined) {
 export const linkedModuleDispatchFormat = 'portable-linked-module-dispatch/1'
 export function describeLinkedModuleCapability(envelope) {
   const admission = admit(envelope)
-  const { imports, pauses, sccSize, chordTopology, awaitPlan, pendingPlan, pendingSites } = admission
+  const { imports, pauses, sccSize, chordTopology, awaitPlan, pendingPlan, pendingSites, namespaceConsumers } = admission
   const capability = capabilityFor(envelope.format, admission)
   const mode = Object.hasOwn(chordModes, capability) ? chordModes[capability] : null
   if (mode) assert((mode.awaits === null || pauses === mode.awaits) && (mode.topology === null || chordTopology === mode.topology), 'Chord matrix admission mismatch')
@@ -1336,6 +1343,7 @@ export function describeLinkedModuleCapability(envelope) {
     awaits: pauses,
     deferredImports: imports,
     sccWidth: sccSize,
+    ...(namespaceConsumers ? { namespaceConsumers } : {}),
     ...(awaitPlan ? { awaitPlan } : {}),
     ...(pendingPlan ? { pendingPlan } : {}),
     ...(pendingSites.length ? { pendingSites } : {}),
