@@ -2362,3 +2362,7 @@ Exact `43fcf54ee14146f36c5881b61ff58075f823296c` runs the /5 expression-tree bri
 ### Owned member references and bare extracted calls
 
 Exact `0f981dd1bd4a702f03c32451ab4bd2e071a4f2bb` preserves the member's owned receiver independently of the selected target. The same method sees two different receiver levels; replacing one member changes that call without replacing the extracted target or binding it to the old receiver. Native success [11,15,3,4,3]/16 and bare-error [11,3]/TypeError agree over actual local Cap’n Web. The failure leaves the export uninitialized. Forged receiver/arity, wrong registered owner, caller receiver override, and foreign or changed replay cannot publish. The exact /5 ordinary program still runs in the same batch.
+
+### Saved member before same-slot argument side effects
+
+Exact `9c74e56e9f826f9a79c3667f61e0d1aa4eea8bec` preserves the original member value and owned receiver before evaluating ordered arguments. The first call uses the old target despite same-slot installation in an argument; the next call selects the new target. A scalar-equal fixture still distinguishes target identity in the internal journal. The native noncallable control confirms the argument installation happens before TypeError, while the actual wire publishes no failed export. Forged receiver/argument operands, caller overrides, stale target evidence and foreign replay are refused. The previous /6 artifact stays byte-identical in the mixed Cap’n Web batch.
