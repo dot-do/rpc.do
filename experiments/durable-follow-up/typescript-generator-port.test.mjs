@@ -2592,3 +2592,53 @@ test('typed argument spread follows the awaited leading mutation and precedes tr
     assert.throws(() => lowerArgumentSpread(outside), /Outside/)
   }, 'portable-array-spread.mjs', ['portable-array-cursor.mjs'])
 })
+
+test('typed sparse arguments preserve ordered defaults and unmapped strict arguments after emit', async () => {
+  await withGenerator('a662ecb5de1c62fa94d4055b2cb75fdd97ecbf7a', ({
+    lowerDefaultsFromSpread, runDefaultsFromSpread,
+  }) => {
+    const typed = `
+      import type { Args, Slot } from "./types.js";
+      export function run(): unknown[][] {
+        function collect(a: Slot = 2, b: Slot = a as number + 3, ...tail: Slot[]): unknown[] {
+          const prior = arguments[0];
+          a = 8;
+          return [prior, arguments[0], b, tail.length, 0 in tail, tail[0] === undefined,
+            tail[1] === null, arguments.length, 0 in arguments, a];
+        }
+        const sparse: Args = [, , , null], nulls: Args = [null, null, , null];
+        return [collect(...sparse), collect(...nulls), collect()];
+      }`
+    const emit = source => {
+      const { entry, javascript } = clone(emitTypeScriptModuleArtifact({
+        './state.ts': 'export {};',
+        './types.ts': 'export type Slot = number | null | undefined; export type Args = [a?: Slot, b?: Slot, ...rest: Slot[]];',
+        './entry.ts': source,
+      }).moduleArtifact)
+      assert.deepEqual(Object.keys(javascript), ['./entry.js'])
+      assert.match(javascript[entry], /function collect\(a = 2, b = a \+ 3, \.\.\.tail\)/)
+      assert.doesNotMatch(javascript[entry], /import|Args|Slot| as /)
+      return javascript[entry]
+    }
+    const collect = function (a = 2, b = a + 3, ...tail) {
+      const prior = arguments[0]
+      a = 8
+      return [prior, arguments[0], b, tail.length, 0 in tail, tail[0] === undefined,
+        tail[1] === null, arguments.length, 0 in arguments, a]
+    }
+    const sparse = [, , , null], nulls = [null, null, , null]
+    const absent = { kind: 'undefined' }
+    const expected = [collect(...sparse), collect(...nulls), collect()]
+      .map(row => row.map(value => value === undefined ? absent : value))
+    const plan = clone(lowerDefaultsFromSpread(emit(typed)))
+    assert.deepEqual(runDefaultsFromSpread(plan), expected)
+    assert.deepEqual(expected, [
+      [absent, absent, 5, 2, true, true, true, 4, true, 8],
+      [null, null, null, 2, true, true, true, 4, true, 8],
+      [absent, absent, 5, 0, false, true, false, 0, false, 8],
+    ])
+    assert.throws(() => emit(typed.replace('a as number + 3', 'a + 3')),
+      error => error.phase === 'typecheck' && error.codes.includes(18047))
+    assert.throws(() => runDefaultsFromSpread({ ...plan, first: null }), /Outside/)
+  }, 'portable-array-spread.mjs', ['portable-array-cursor.mjs', 'portable-helper-location.mjs', 'portable-completion.mjs'])
+})
