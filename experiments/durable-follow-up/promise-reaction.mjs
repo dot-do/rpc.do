@@ -37,3 +37,22 @@ export const isTwoSettledScalarInputs = (inputs, allowBothReject = false) => Arr
   Array.from(inputs).every((input) => Array.isArray(input) && input.length === 2 &&
     typeof input[0] === 'boolean' && boundedPromiseInteger(input[1])) &&
   (allowBothReject || inputs.filter(([fulfilled]) => !fulfilled).length <= 1)
+
+// Pure internal job transition. The scheduler owns which job runs, its
+// parent/owner identity, FIFO placement, stage and binding; this reducer
+// supplies only the resulting settled signal and the next kind of work.
+export function transitionIntrinsicPromiseJob({ kind, fulfilled, scalar, handlers }) {
+  if (!['then', 'adopt', 'forward'].includes(kind) || typeof fulfilled !== 'boolean' ||
+      !Number.isSafeInteger(scalar) || scalar < 0) throw Error('Invalid bounded intrinsic reaction job')
+  if (kind === 'adopt' || kind === 'forward') {
+    if (handlers !== undefined) throw Error('Unexpected handlers on intrinsic adoption job')
+    return { next: kind === 'adopt' ? 'forward' : 'downstream', fulfilled, scalar }
+  }
+  if (!Array.isArray(handlers) || handlers.length !== 2 ||
+      !Array.from(handlers).every(h => isScalarReaction(h) || isAdoptRecipe(h, true)))
+    throw Error('Invalid bounded intrinsic handlers')
+  const [outcome, value, action] = runScalarReaction(fulfilled, scalar, handlers[0], handlers[1])
+  if (!Number.isSafeInteger(value) || value < 0) throw Error('Intrinsic reaction scalar overflow')
+  return { next: action === 'adopt-add' || action === 'adopt-reject-add' ? 'adopt' : 'downstream',
+    fulfilled: outcome, scalar: value, action }
+}

@@ -605,3 +605,22 @@ admission still independently owns that gate. Tests exercise both arms and
 rejection without publication, and reject substitutions of the source await,
 target fixture, branch, static site, or nominated owner. No existing witness,
 artifact format, or default enforcement changes.
+
+### Shared internal Promise reaction transition
+
+The scalar Promise reaction reducer is separate from queue mechanics: it
+selects an admitted handler (or passes through), returns a settled signal and
+the next internal kind, and never receives an owner, site or receipt. The
+existing reference SCC scheduler still does FIFO appends, stage tracking,
+await resumption and parent settlement. A local source adapter reuses the
+existing scalar-chain AST lowerer and accepts only bounded literal
+observations and one pristine intrinsic chained await per fixture module.
+It emits existing reference instructions and has no module resolver.
+
+Two local fixture siblings now interleave both the ordinary reaction and
+nested adoption/forwarding work in that same queue. The shorter right chain
+resumes first, the left resumes after its adoption and third reaction, and
+the parent runs last, matching native module observations. The runner's
+internal trace is separate evidence, not an introspection of native Promise
+internals. This does not generalize arbitrary callbacks, thenables, host
+deliveries, or any linked/transport capability.

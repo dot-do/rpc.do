@@ -1,5 +1,5 @@
 import { reduceSettledAggregate, reducePendingAggregate, pendingAggregateSpec, pendingGroupSites, settledAggregateMode } from './settled-aggregate.mjs'
-import { boundedPromiseInteger, isScalarReaction, isBoundedScalarChain, isAdoptingScalarChain, isScalarFinalizer, isTwoSettledScalarInputs, runScalarReaction } from './promise-reaction.mjs'
+import { boundedPromiseInteger, isScalarReaction, isBoundedScalarChain, isAdoptingScalarChain, isScalarFinalizer, isTwoSettledScalarInputs, transitionIntrinsicPromiseJob } from './promise-reaction.mjs'
 
 // Experimental scheduler oracle, not a wire admission/execution path.
 // Closed inert operations only: observe scalar, and at most one modeled await.
@@ -342,20 +342,14 @@ export function createSccTransitionStepper(entry, records, execute, splitReactio
         if (!completion) throw Error('Cleanup continuation not settled')
         delete m.cleanupCompletion
         jobs.push([m, completion.ok, 'forward', undefined, completion.scalar])
-      } else if (job.kind === 'then') {
-        // The admitted handler is pure integer addition. A rejection does
-        // not call the fulfillment handler; it preserves its original value.
-        const [fulfilled, value, action] = runScalarReaction(ok, scalar, handlers ? handlers[0] : ['add', increment],
-          handlers ? handlers[1] : null)
-        if (handlers) transitions.push(['select-handler', m.id, ok ? 'fulfill' : 'reject', action])
-        if (action === 'adopt-add' || action === 'adopt-reject-add') jobs.push([m, fulfilled, 'adopt', undefined, value, undefined, undefined, chain, stage, binding])
-        else downstream(fulfilled, value)
-      } else if (job.kind === 'adopt') {
-        // Enqueue the reaction to the returned, already-settled intrinsic
-        // Promise. The chained Promise is not settled by the adoption job.
-        jobs.push([m, ok, 'forward', undefined, scalar, undefined, undefined, chain, stage, binding])
-      } else if (job.kind === 'forward') {
-        downstream(ok, scalar)
+      } else if (['then', 'adopt', 'forward'].includes(job.kind)) {
+        const result = transitionIntrinsicPromiseJob({ kind: job.kind, fulfilled: ok, scalar,
+          ...(job.kind === 'then' ? { handlers: handlers ?? [['add', increment], null] } : {}) })
+        if (job.kind === 'then' && handlers) transitions.push(['select-handler', m.id, ok ? 'fulfill' : 'reject', result.action])
+        // All newly created jobs go to the tail, including the forwarding
+        // reaction from adopting a pristine already-settled promise.
+        if (result.next === 'downstream') downstream(result.fulfilled, result.scalar)
+        else jobs.push([m, result.fulfilled, result.next, undefined, result.scalar, undefined, undefined, chain, stage, binding])
       } else if (job.kind === 'resume') {
         if (ok === true) {
           if (increment !== undefined && execute(m.id, increment, scalar) === 'ReferenceError') jobs.push([m, 'ReferenceError', 'settle'])

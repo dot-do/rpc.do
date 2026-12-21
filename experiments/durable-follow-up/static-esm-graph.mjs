@@ -132,6 +132,31 @@ function boundIntrinsicChain(call, adoption = false) {
   check(adoption ? isAdoptingScalarChain(stages, true) : isBoundedScalarChain(stages), 'Expected bounded awaited binding reaction chain')
   return [...boundIntrinsic(call), stages]
 }
+// Local reference-lane adapter for experiments composing already admitted
+// reaction recipes. It reuses the AST lowerer above and emits reference
+// scheduler ops, not a new linked format, import loader, or receipt input.
+export function lowerReferenceIntrinsicBody(source, { adoption = false } = {}) {
+  check(typeof source === 'string' && source.length <= 4096 && typeof adoption === 'boolean',
+    'Invalid reference intrinsic source')
+  const file = ts.createSourceFile('fixture.mjs', source, ts.ScriptTarget.ESNext, true, ts.ScriptKind.JS)
+  check(file.parseDiagnostics.length === 0 && file.statements.length > 0 && file.statements.length <= 8,
+    'Invalid reference intrinsic body')
+  let awaits = 0
+  return file.statements.map(stmt => {
+    check(ts.isExpressionStatement(stmt), 'Unsupported reference intrinsic statement')
+    const expr = stmt.expression
+    if (ts.isAwaitExpression(expr)) {
+      check(++awaits === 1, 'Expected at most one reference intrinsic await per module')
+      const [fulfilled, seed, stages] = boundIntrinsicChain(expr.expression, adoption)
+      return ['promise-chain-await', fulfilled, seed, stages]
+    }
+    check(ts.isCallExpression(expr) && !expr.questionDotToken && !expr.typeArguments &&
+      ts.isIdentifier(expr.expression) && expr.expression.text === 'observe' && expr.arguments.length === 1 &&
+      ts.isNumericLiteral(expr.arguments[0]) && number(Number(expr.arguments[0].text)),
+    'Unsupported reference intrinsic observation')
+    return ['observe', Number(expr.arguments[0].text)]
+  })
+}
 function boundIntrinsic(call, nullOnly = false) {
   const callee = call.expression
   check(ts.isCallExpression(call) && !call.questionDotToken && !call.typeArguments &&
