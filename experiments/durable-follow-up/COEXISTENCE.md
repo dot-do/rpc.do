@@ -2478,3 +2478,6 @@ Exact `3826423837d54624a987f5eaf81513d7adfefa87` coexists with byte-identical th
 
 ### Nested owned thenable: two separate FIFO jobs
 Exact `fad46cdd9bfb3879f352880cea15bacf381ec4c8` coexists with byte-identical then-property v2 in one socketless Cap’n Web batch. Native and modeled chronology separates synchronous inner Get from the later inner invocation, and late outer reject/throw does not replace nested resolution. Inner callback rejection and inner getter throw leave different traces and job counts; a controlled same-reason variant still cannot substitute its replay. Malformed resolver, foreign prefix and raw object output are refused, leaving no resolver or object authority outside the fixture.
+
+### Computed intrinsic Promise.all
+Exact `972a56de55fb4533f3825f565d04f2248f2c4bb8` coexists with byte-identical nested thenable artifact, result and replay in one socketless Cap’n Web batch. Native computations and the reducer agree on actual arrival order [1,0] and input-ordered outputs 13/21. Rejection 42 from the first arrival persists despite already queued loser observation and later reason 43, with one owner resume and no output. Wrong descriptor and external receipt are denied, and a forged arrival index or foreign prefix fails diagnostic replay.
