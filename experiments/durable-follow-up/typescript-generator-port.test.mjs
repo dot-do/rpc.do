@@ -3035,3 +3035,55 @@ test('strict TS refuses unresolved and TDZ reads, while initialized typeof emits
     }
   }, 'portable-values.mjs', ['portable-eager-lowering.mjs', 'portable-completion.mjs', 'portable-function-port.mjs'])
 })
+
+test('typed Object.is, strict equality and Map key equality keep their distinct rules', async () => {
+  const revision = '04c64e93244bb33a4d6447cabfd273bfaee80e53'
+  const deps = ['portable-scalar-identity.mjs']
+  const emit = source => {
+    const { entry, javascript } = clone(emitTypeScriptModuleArtifact({
+      './state.ts': 'export {};', './types.ts': 'export type Result = boolean | unknown[];',
+      './entry.ts': `import type { Result } from "./types.js"; export function run(): Result { ${source} }`,
+    }).moduleArtifact)
+    assert.deepEqual(Object.keys(javascript), ['./entry.js'])
+    assert.doesNotMatch(javascript[entry], /import|Result|Map</)
+    return javascript[entry]
+  }
+  await withGenerator(revision, ({ lowerNumeric, runNumeric }) => {
+    for (const [expression, native, expected] of [
+      ['Object.is(0 / 0, 0 / 0)', Object.is(NaN, NaN), true],
+      ['(0 / 0) === (0 / 0)', NaN === NaN, false],
+      ['Object.is(0, -0)', Object.is(0, -0), false],
+      ['0 === -0', 0 === -0, true],
+      ['Object.is(-0, -0)', Object.is(-0, -0), true],
+      ['Object.is(0, 0n)', Object.is(0, 0n), false],
+      ['Object.is("0", 0)', Object.is('0', 0), false],
+      ['Object.is(null, undefined)', Object.is(null, undefined), false],
+    ]) {
+      const js = emit(`return ${expression};`)
+      assert.ok(js.includes(`return ${expression};`))
+      assert.equal(native, expected)
+      assert.deepEqual(runNumeric(clone(lowerNumeric(js))), { kind: 'normal', value: { type: 'boolean', value: native } })
+    }
+    assert.throws(() => lowerNumeric(emit('return Object.is({}, {});')), /Outside/)
+    assert.throws(() => lowerNumeric(emit('return Object.is?.(0, 0);')), /Outside/)
+    assert.throws(() => runNumeric({
+      format: 'portable-numeric/4', code: ['Object.is', ['number', '0'], ['number', '0']],
+    }), /Outside/)
+  }, 'portable-numeric.mjs', deps)
+  await withGenerator(revision, ({ lowerMap, runMap }) => {
+    const js = emit(`
+      const m = new Map<number | string, number>();
+      m.set(NaN, 1); m.set(-0, 2); m.set("0", 4);
+      m.set(NaN, 5); m.set(0, 6);
+      return [m.size, m.get(NaN), m.get(-0), m.get("0")];
+    `)
+    const m = new Map()
+    m.set(NaN, 1); m.set(-0, 2); m.set('0', 4)
+    m.set(NaN, 5); m.set(0, 6)
+    const native = [m.size, m.get(NaN), m.get(-0), m.get('0')]
+    assert.deepEqual(native, [3, 5, 6, 4])
+    assert.deepEqual(runMap(clone(lowerMap(js))), native)
+    const outside = emit('const m = new Map<bigint, number>(); m.set(0n, 3); return [m.size];')
+    assert.throws(() => lowerMap(outside), /Outside/)
+  }, 'portable-map.mjs', deps)
+})
