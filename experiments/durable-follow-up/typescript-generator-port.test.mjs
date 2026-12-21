@@ -2217,3 +2217,54 @@ test('typed byte views share one bounded ArrayBuffer after unchanged emit', asyn
     assert.throws(() => lowerByteView(emit(typed(257).replace('buffer, 1, 2', 'buffer, 3, 2'))), /Outside/)
   }, 'portable-byte-view.mjs')
 })
+
+test('typed DataView emits unchanged endian and bounds operations over shared bytes', async () => {
+  await withGenerator('914ec30e939bc90a56d282f7deefe1a77c4ab9fe', ({ lowerDataView, runDataView }) => {
+    const typed = (endian, offset) => `
+      import type { Reading } from "./types.js";
+      export function run(): Reading[] {
+        const buffer: ArrayBuffer = new ArrayBuffer(5),
+          whole: Uint8Array<ArrayBuffer> = new Uint8Array(buffer),
+          view: DataView<ArrayBuffer> = new DataView(buffer, 1, 3);
+        view.setUint16(0, 4660, ${endian});
+        const little: number = view.getUint16(0, true), big: number = view.getUint16(0, false);
+        let readFailed: boolean = false, writeFailed: boolean = false;
+        try { view.getUint16(${offset}, false); }
+        catch (error: unknown) { readFailed = error instanceof RangeError; }
+        try { view.setUint16(${offset}, 999, false); }
+        catch (error: unknown) { writeFailed = error instanceof RangeError; }
+        return [little, big, whole[1], whole[2], whole[5], readFailed, writeFailed, view.byteOffset, view.byteLength];
+      }`
+    const emit = source => {
+      const { entry, javascript } = clone(emitTypeScriptModuleArtifact({
+        './state.ts': 'export {};', './types.ts': 'export type Reading = number | boolean | undefined;',
+        './entry.ts': source,
+      }).moduleArtifact)
+      assert.deepEqual(Object.keys(javascript), ['./entry.js'])
+      assert.match(javascript[entry], /new DataView\(buffer, 1, 3\)/)
+      assert.doesNotMatch(javascript[entry], /import|Reading|DataView<|Uint8Array<|: unknown/)
+      return javascript[entry]
+    }
+    for (const [littleEndian, offset] of [[true, 2], [false, 2], [true, 1]]) {
+      const buffer = new ArrayBuffer(5), whole = new Uint8Array(buffer), view = new DataView(buffer, 1, 3)
+      view.setUint16(0, 4660, littleEndian)
+      const little = view.getUint16(0, true), big = view.getUint16(0, false)
+      let readFailed = false, writeFailed = false
+      try { view.getUint16(offset, false) } catch (error) { readFailed = error instanceof RangeError }
+      try { view.setUint16(offset, 999, false) } catch (error) { writeFailed = error instanceof RangeError }
+      const plan = clone(lowerDataView(emit(typed(littleEndian, offset))))
+      const actual = runDataView(plan)
+      assert.equal(whole[5], undefined)
+      assert.deepEqual(actual, { bytes: Array.from(whole), result: [little, big, whole[1], whole[2],
+        { kind: 'undefined' }, readFailed, writeFailed, view.byteOffset, view.byteLength] })
+      assert.deepEqual(actual.result.slice(0, 2), littleEndian ? [4660, 13330] : [13330, 4660])
+      assert.deepEqual(actual.result.slice(5, 7), [offset === 2, offset === 2])
+      assert.deepEqual(actual.bytes, offset === 1 ? [0, 52, 3, 231, 0]
+        : littleEndian ? [0, 52, 18, 0, 0] : [0, 18, 52, 0, 0])
+      assert.throws(() => runDataView({ ...plan, write: [0, 10, 1] }), /Outside/)
+    }
+    assert.throws(() => emit(typed(true, 2).replace('4660, true', '4660, 1')),
+      error => error.phase === 'typecheck' && error.codes.includes(2345))
+    assert.throws(() => lowerDataView(emit(typed(true, 2).replace('4660, true', '4660, Boolean(1)'))), /Outside/)
+  }, 'portable-byte-view.mjs')
+})
