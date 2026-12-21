@@ -52,3 +52,35 @@ changing a checkout. The test compares with the independent authored
 same admitted envelope in the local linked reference runner. Scope excludes
 external calls, arbitrary TypeScript, arbitrary linked graphs, signatures,
 new admission authority, and any protocol or package ownership decision.
+
+## Cross-repo typed Program cut
+
+With `ORDINARY_PROGRAM_CUT_ROOT` pointing to
+`experiments/inline-program` from primitives local commit
+`334474c3a0f793a3deec08b073a684606a07460b`, run
+`bun test experiments/durable-follow-up/ordinary-program-cut-adapter.test.mjs`
+using the same `INLINE_PROGRAM_YAML`. This is a local paired fixture.
+The original pinned Plan/1 vectors (primitives `c95dff31`, rpc.do compiler
+and `runPlan` unchanged from `571b9d1`) already admitted the same 389-byte
+serialized artifact across references and selected-effect histories. They
+did not furnish a reusable typed linked-expression contract.
+
+The new 891-byte specimen carries the exact existing GraphDL-originating
+linked envelope with one typed Number result, bounded observation menu,
+no external dependencies, and fixed limits. The authoring bridge
+independently certifies the linked payload before the translator packages
+it; the certificate stays out of the Program. The independent primitives
+reference and rpc.do adapter consume the same bytes. The adapter performs
+existing linked admission and runs the existing linked stepper, returning
+the typed semantic result and observation sequence. Its local test uses
+the existing in-process `run` batch and checks the received Uint8Array
+byte for byte. A second authored literal produces a different outcome
+through both readers, rather than a hardcoded reproduction of the first.
+
+The transport-neutral artifact/profile and independent semantics live on
+the Program/spec side for this experiment. The rpc.do adapter owns local
+compatibility negotiation and submission, not source translation proofs,
+definition identity, installation, registration, an authorization grant,
+or execution receipts. No new wire command, provider call, billing,
+durability, general linked-IR conformance, or production deployment is
+asserted.
