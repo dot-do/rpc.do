@@ -24701,3 +24701,65 @@ test('distinct deferred roots share intrinsic evaluation but not namespace ident
     assert.deepEqual(ran,[...lanes.keys()]);assert.deepEqual(verified,['failure'])
   }finally{globalThis.fetch=saved}
 })
+
+test('intrinsic adapter normalization preserves static deferred and shared full wire histories',async()=>{
+  const before=await load('intrinsic-shared35-wire/linked-module-envelope.mjs')
+  const after=await load('intrinsic-neutral36-wire/linked-module-envelope.mjs')
+  const {compileStaticGraph:compileBefore}=await load('intrinsic-shared35-wire/static-esm-graph.mjs')
+  const {compileStaticGraph:compileAfter}=await load('intrinsic-neutral36-wire/static-esm-graph.mjs')
+  const entry='./entry.mjs'
+  const port={exportRead:{module:entry,export:'latest',cell:entry+':latest',type:'number'}}
+  const importers=['entry','left','right','target','relay','leaf','unused']
+  const source=(prefix,names,name)=>Object.fromEntries(names.map(key=>['./'+key+'.mjs',
+    readFileSync(resolve(root,prefix,name,key+'.mjs'),'utf8')]))
+  const capture=(reader,compiler,source,entry,options,projection)=>{
+    const envelope=reader.lowerLinkedModuleEnvelope(compiler(source,entry,options))
+    const plan={descriptor:reader.describeLinkedModuleCapability(envelope),envelope}
+    const machine=reader.createLinkedModuleStepper(envelope,projection),prefix=[]
+    for(let step;(step=machine.step());)prefix.push(step)
+    return {plan,options:projection??{},witness:{format:reader.linkedReplayWitnessFormat,envelope,prefix:copy(prefix)},result:machine.result()}
+  }
+  const lanes=new Map()
+  for(const row of ['success','failure']){
+    const deferred=source('intrinsic-dag34-wire/dynamic-esm-fixtures/intrinsic-import-dag',importers,row)
+    const shared=source('intrinsic-shared35-wire/dynamic-esm-fixtures/shared-intrinsic-import-dag',[...importers,'other'],row)
+    const stencil=Object.fromEntries(Object.entries(deferred).filter(([id])=>['./leaf.mjs','./relay.mjs','./target.mjs'].includes(id)))
+    for(const [kind,src,id,options,output] of [
+      ['static',stencil,'./target.mjs',{asyncDag:'intrinsic-dependency-dag'},undefined],
+      ['deferred',deferred,entry,{dynamic:'intrinsic-dag-branches'},port],
+      ['shared',shared,entry,{dynamic:'shared-intrinsic-dag'},port],
+    ]){
+      const prior=capture(before,compileBefore,src,id,options,output)
+      const current=capture(after,compileAfter,src,id,options,output)
+      assert.equal(JSON.stringify(current),JSON.stringify(prior),kind+' full artifact/result/replay changed')
+      assert.deepEqual(after.replayLinkedModulePrefix(current.plan.envelope,prior.witness,output).result,prior.result)
+      lanes.set(kind+'-'+row,{prior,current})
+    }
+    const staticRun=lanes.get('static-'+row).current
+    const deferredRun=lanes.get('deferred-'+row).current
+    const members=deferredRun.plan.descriptor.deferredIntrinsicDag.members
+    const projection=deferredRun.witness.prefix.flatMap(record=>record.signals.filter(signal=>
+      signal.kind==='intrinsic-import-dag-step').map(({job,transitions})=>({job,transitions,
+      signals:record.signals.filter(signal=>['observe','init','write'].includes(signal.kind)&&members.includes(signal.module))})))
+    assert.deepEqual(projection,staticRun.witness.prefix.map(({job,transitions,signals})=>({job,transitions,signals})))
+  }
+  class Endpoint extends RpcTarget{
+    run(name,plan,options){
+      const [revision,...laneName]=name.split(':')
+      const run=lanes.get(laneName.join(':'))?.[revision]
+      assert(run&&['prior','current'].includes(revision),'unknown normalization lane')
+      assert.deepEqual(plan,run.plan)
+      assert.deepEqual(options,run.options)
+      return (revision==='prior'?before:after).runLinkedModuleDispatch(plan,options.exportRead?options:undefined)
+    }
+  }
+  const saved=globalThis.fetch,endpoint=new Endpoint();let requests=0
+  globalThis.fetch=(url,init)=>{requests++;return newHttpBatchRpcResponse(new Request(url,init),endpoint)}
+  try{
+    const rpc=RPC(http('https://fixture.invalid/intrinsic-normalization-compatibility'))
+    const results=await Promise.all([...lanes].flatMap(([name,lane])=>['prior','current'].map(revision=>
+      rpc.run(revision+':'+name,lane[revision].plan,lane[revision].options))))
+    assert.equal(requests,1)
+    assert.deepEqual(copy(results),[...lanes.values()].flatMap(lane=>[lane.prior.result,lane.current.result]))
+  }finally{globalThis.fetch=saved}
+})

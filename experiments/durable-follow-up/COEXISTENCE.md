@@ -2460,3 +2460,6 @@ Exact `c0511f391c6bb70d58a578d03ea369876b97e8c3` coexists with byte-identical pr
 
 ### Shared deferred intrinsic DAG: distinct import roots
 Exact `616175bc3ec277a303e34a920197c7b8dd8c5535` coexists with byte-identical prior `c0511f3` in one socketless Cap’n Web batch. Native Node and modeled observations agree: two independently started target modules share the parked leaf’s single evaluation, produce distinct successful namespaces, and a late import reuses only its target's namespace. On failure both roots preserve the same leaf-origin rejection and neither target publishes; the catching entry still yields 9. Wrong root/branch topology, forged host grant, modified import target and foreign replay are refused. This uses Node as native control, not cross-engine parity.
+
+### Intrinsic evaluation adapter: compatibility only
+Exact `0b1c4c252a38ba4b3d6cf60ad1ae78f986489edb` is a normalization, not a new reader or admission change. Compare static, deferred and shared-subtree success/failure against exact `616175bc`: serialized request descriptors/envelopes, complete replay witnesses and results remain byte-identical. Both readers execute all six combinations over one actual socketless Cap’n Web batch. The static subtree and deferred kernel also match on step jobs, transitions, and the projected init/write/observe signals for both outcomes.
