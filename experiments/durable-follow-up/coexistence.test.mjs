@@ -19477,3 +19477,85 @@ test('bounded Object.fromEntries preserves own data ordering over local wire',as
     assert.deepEqual(results,planEntries.map(([name])=>name))
   }finally{globalThis.fetch=saved}
 })
+
+test('hoisted var observes initialized undefined while lexical TDZ blocks the export on wire',async()=>{
+  const {compileNamespaceSourceMapping:compile,verifyNamespaceSourceMapping:verify}=await load('var-hoist-wire/linked-source-manifest.mjs')
+  const reader=await load('var-hoist-wire/linked-module-envelope.mjs')
+  const dir='var-hoist-wire/lexical-callable-fixtures/var-hoist'
+  const read=(path,names)=>Object.fromEntries(names.map(name=>[name,readFileSync(resolve(root,path,name),'utf8')]))
+  const lanes=new Map(),register=(name,entry,paired,fixtureReplies)=>lanes.set(name,
+    {entry,paired,options:{exportRead:{module:entry,export:'latest',type:'number',cell:entry+':latest'},...(fixtureReplies?{fixtureReplies}:{})}})
+  for(const mode of ['entry','lexical']){
+    const entry='./'+mode+'.mjs',source=read(dir,[entry,'./side.mjs']),pair=compile(source,entry)
+    assert.match(verify(source,entry,pair).capability,/\+bounded-declaration-observation\+/)
+    assert.throws(()=>compile({...source,[entry]:source[entry].replace('const g =','const undefined = 0\nconst g =')},entry),/shadow|undefined/i)
+    assert.throws(()=>compile({...source,[entry]:source[entry].replace('value === undefined','value === null')},entry),/bounded|unsupported|fresh|assign/i)
+    register(mode,entry,pair)
+  }
+  const entry='./entry.mjs',producer='./producer.mjs'
+  for(const [name,prefix,fixture] of [['var','iteration-var-wire','iteration-var-await'],['let','iteration-pair-wire','iteration-pair-await']]){
+    const {compileNamespaceSourceMapping:prior}=await load(prefix+'/linked-source-manifest.mjs')
+    const inputs=read(prefix+'/lexical-callable-fixtures/'+fixture,[entry,producer,'./barrel.mjs','./side.mjs'])
+    const old=prior(inputs,entry)
+    assert.equal(JSON.stringify(compile(inputs,entry)),JSON.stringify(old))
+    register(name,entry,old,[{owner:producer,site:1,occurrence:1,fulfilled:true,value:2}])
+  }
+  const owned=new Map(),published=[]
+  class Endpoint extends RpcTarget{
+    open(name,profile,artifact,...extra){
+      const lane=lanes.get(name)
+      assert.equal(extra.length,0,'no caller declaration, binding or initializer')
+      assert(lane&&!owned.has(name)&&reader.requiredLinkedEnvelopeCapability(lane.paired.envelope)===profile,'wrong declaration reader or owner')
+      assert.deepEqual(artifact,lane.paired.envelope,'wrong registered declaration artifact')
+      const machine=reader.createLinkedModuleStepper(artifact,lane.options)
+      assert.equal(machine.snapshot().cells.find(cell=>cell.id===lane.options.exportRead.cell).contents.kind,'uninitialized')
+      owned.set(name,machine)
+      return {name}
+    }
+    finish(name){
+      const machine=owned.get(name),lane=lanes.get(name),records=[]
+      assert(machine,'not owned')
+      for(let step;(step=machine.step());)records.push(step)
+      const result=machine.result()
+      if(name==='entry'||name==='lexical'){
+        const events=records.flatMap(record=>record.signals.filter(signal=>signal.kind==='bounded-ordinary-call')).flatMap(call=>call.events)
+        assert.deepEqual(events.filter(([kind])=>kind==='set-hoisted-cell'||kind==='throw-declaration-reference-error'),
+          name==='entry'?[7,10].map(value=>['set-hoisted-cell',lane.entry+':f','value',{kind:'undefined'},value]):
+            [['throw-declaration-reference-error',lane.entry+':f','value']])
+        assert.deepEqual(reader.replayLinkedModulePrefix(lane.paired.envelope,{format:reader.linkedReplayWitnessFormat,
+          envelope:lane.paired.envelope,prefix:copy(records)},lane.options).result,result)
+      }
+      owned.delete(name)
+      if(!result.output){
+        assert.equal(machine.snapshot().cells.find(cell=>cell.id===lane.options.exportRead.cell).contents.kind,'uninitialized')
+        return {trace:result.trace.map(([,value])=>value),error:result.status}
+      }
+      published.push(name)
+      return {trace:result.trace.map(([,value])=>value),latest:result.output.value}
+    }
+    peek(name){
+      const machine=owned.get(name)
+      assert(machine,'not owned')
+      return machine.result()
+    }
+  }
+  const {execFileSync}=await import('node:child_process')
+  const native=mode=>JSON.parse(execFileSync('node',['--max-old-space-size=32',resolve(root,dir,'native.mjs'),mode],
+    {timeout:2000,maxBuffer:8192,env:{PATH:process.env.PATH}}))
+  const saved=globalThis.fetch,endpoint=new Endpoint();let requests=0
+  globalThis.fetch=(url,init)=>{requests++;return newHttpBatchRpcResponse(new Request(url,init),endpoint)}
+  try{
+    const rpc=RPC(http('https://fixture.invalid/hoisted-declaration'))
+    const good=lanes.get('entry').paired,bad=lanes.get('lexical').paired
+    await assert.rejects(async()=>rpc.open('entry',good.manifest.capability,bad.envelope),/wrong registered declaration artifact/)
+    await assert.rejects(async()=>rpc.open('let',good.manifest.capability,good.envelope),/wrong declaration reader/)
+    const names=[...lanes.keys()],before=requests
+    await Promise.all(names.map(name=>{const {paired}=lanes.get(name);return rpc.open(name,paired.manifest.capability,paired.envelope)}))
+    assert.equal(requests-before,1)
+    await assert.rejects(async()=>rpc.peek('entry'),/queued jobs/)
+    const output=copy(await Promise.all(names.map(name=>rpc.finish(name))))
+    assert.deepEqual(output.slice(0,2),[native('entry'),native('lexical')])
+    assert.deepEqual(output.slice(0,2),[{trace:[9,1,2,13,4,5],latest:19},{trace:[9],error:'ReferenceError'}])
+    assert.deepEqual(published,['entry','var','let'])
+  }finally{globalThis.fetch=saved}
+})

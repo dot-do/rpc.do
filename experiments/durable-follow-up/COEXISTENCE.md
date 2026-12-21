@@ -2278,3 +2278,7 @@ The exact `ec2cc45d543c41be72828eb4d7437105f667e3c0` reader preserves the semant
 ### Bounded own entries from checked source
 
 The exact `ce79d9ea04ca7328f5cc6959e5b76adb3388583c` reader consumes unchanged TypeScript output from `362ee97da386b7f211506362497e9bc73d155979`. Ordinary keys, the numeric index, and a private symbol establish own-key ordering and duplicate string versus symbol overwrite behavior on fresh objects. Native expectations cover own properties and descriptor flags; absence is projected from an own descriptor, not a general inherited property read. The wire outputs only ground observations; no iterable, symbol, prototype or receiver crosses the boundary. Prior descriptor and spread artifacts remain byte-identical and run in the same batch. Wrong profile, alternate registered artifact and malformed input are refused.
+
+### Hoisted declaration initialization versus lexical TDZ
+
+The exact `80970872eeedaefb601c488f1e704ceb80de11ad` reader sees initialized undefined in a bounded `var` cell before the source declaration. The declaration updates the already initialized cell. The parallel lexical fixture instead throws ReferenceError before those effects and never initializes the exported result. Native trace, wire trace, internal events and replay agree. Pending output is unavailable, invalid alternate source/artifact is refused, and earlier `var` and `let` retained-callback artifacts remain byte-identical in the same batch.
