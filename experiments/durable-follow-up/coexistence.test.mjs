@@ -21439,3 +21439,119 @@ test('owned callable identity and byte-exact function namespace merge coexist on
     assert.deepEqual(published,names)
   }finally{globalThis.fetch=saved}
 })
+
+test('owned /5 ordinary numeric frames keep lazy field reads and private identity on mixed wire',async()=>{
+  const {compileStaticGraph:compile}=await load('owned-ordinary-wire/static-esm-graph.mjs')
+  const reader=await load('owned-ordinary-wire/linked-module-envelope.mjs')
+  const {emitTypeScriptModuleArtifact:emit,explicitEmitProfile}=await load('owned-ordinary-wire/portable-ts.mjs')
+  const oldCompiler=await load('owned-callable-wire/static-esm-graph.mjs')
+  const oldReader=await load('owned-callable-wire/linked-module-envelope.mjs')
+  const entry='./entry.mjs',state='./state.mjs',dir='owned-ordinary-wire/lexical-callable-fixtures/owned-record'
+  const earlier='owned-callable-wire/lexical-callable-fixtures/owned-record'
+  const read=(path,names)=>Object.fromEntries(names.map(name=>[name,readFileSync(resolve(root,path,name),'utf8')]))
+  const port={exportRead:{module:entry,export:'latest',cell:entry+':latest',type:'number'}}
+  const make=(source,ownedRecords='ordinary')=>reader.lowerLinkedModuleEnvelope(compile(source,entry,{ownedRecords}))
+  const asRequest=envelope=>({envelope,descriptor:reader.describeLinkedModuleCapability(envelope)})
+  const checked=emit(read(dir+'/ordinary-typed/typed',['./entry.mts','./state.mts']),{emitProfile:explicitEmitProfile})
+  assert.equal(checked.checkerGraph.compiler,'typescript@5.9.3')
+  assert.equal(checked.checkerGraph.emitProfile,'ts-5.9.3-program-emit/1')
+  assert.deepEqual(checked.moduleArtifact.javascript,read(dir+'/ordinary-typed/emitted',[entry,state]))
+  const handwritten=read(dir+'/ordinary',[entry])
+  const fixtures=[
+    ['ordinary',handwritten,'ordinary',[[entry+':gain','offset',7],[entry+':other','offset',11],[entry+':gain','offset',13]]],
+    ['typed',checked.moduleArtifact.javascript,'ordinary',[[state+':total','base',7],[state+':total','base',7]]],
+    ['legacy',read(earlier+'/callable',[entry]),'callable',null],
+  ]
+  const {execFileSync}=await import('node:child_process')
+  const node=args=>JSON.parse(execFileSync('node',['--max-old-space-size=32',...args],
+    {timeout:2000,maxBuffer:8192,env:{PATH:process.env.PATH}}))
+  const nativeTyped=()=>{
+    function total(a,b){return a<b?a+b+total.base:a}
+    total.base=7
+    return {observed:[total(3,1),total(1,3)],latest:total(2,3)}
+  }
+  const expected={
+    ordinary:node([resolve(root,dir,'native/ordinary.mjs')]),
+    typed:node(['--input-type=module','-e','console.log(JSON.stringify(('+nativeTyped.toString()+')()));']),
+  }
+  const routes=new Map(fixtures.map(([name,source,ownedRecords,reads])=>{
+    const request=asRequest(make(source,ownedRecords)),machine=reader.createLinkedModuleStepper(request.envelope,port),records=[]
+    if(reads)assert.equal(request.descriptor.capability,'portable-linked-module-owned-record/5')
+    else {
+      const old=oldReader.lowerLinkedModuleEnvelope(oldCompiler.compileStaticGraph(source,entry,{ownedRecords}))
+      assert.equal(JSON.stringify(request.envelope),JSON.stringify(old))
+    }
+    if(name==='ordinary'){
+      const [gain,other]=request.envelope.modules[0].steps.filter(op=>op[0]==='owned-record-def'&&op[2]==='ordinary')
+      assert.notEqual(gain[1],other[1])
+      assert.deepEqual(gain[3],other[3])
+    }
+    for(let step;(step=machine.step());)records.push(step)
+    const result=machine.result(),signals=records.flatMap(record=>record.signals)
+    const witness={format:reader.linkedReplayWitnessFormat,envelope:request.envelope,prefix:copy(records)}
+    assert.deepEqual(reader.replayLinkedModulePrefix(request.envelope,witness,port).result,result)
+    if(reads){
+      const frames=signals.filter(signal=>signal.kind==='owned-ordinary-frame').map(signal=>signal.event)
+      assert.deepEqual(frames.filter(([op])=>op==='owned-read').map(event=>event.slice(1)),reads)
+      const firstCall=signals.findIndex(signal=>signal.kind==='owned-call')
+      assert(!signals.slice(0,firstCall).some(signal=>signal.event?.[0]==='owned-read'))
+      assert.deepEqual(signals.filter(signal=>signal.kind==='owned-call').map(signal=>signal.argument),
+        name==='ordinary'?[[3,1],[1,3],[1,3],[2,3]]:[[3,1],[1,3],[2,3]])
+      assert.deepEqual({observed:result.trace.map(([,value])=>value),latest:result.output.value},expected[name])
+      if(name==='ordinary'){
+        const effects=signals.filter(signal=>['owned-call','owned-record-write'].includes(signal.kind))
+        assert.deepEqual(effects.map(signal=>signal.kind==='owned-call'?signal.result:signal.value.value),[3,7,11,11,15,13,18])
+      }
+    }
+    return [name,{request,result,witness}]
+  }))
+  const ordinary=routes.get('ordinary'),typed=routes.get('typed')
+  const invalidArity=copy(ordinary.request.envelope)
+  invalidArity.modules.find(module=>module.url===entry).steps.find(step=>step[0]==='init')[2][2].pop()
+  assert.throws(()=>reader.createLinkedModuleStepper(invalidArity,port),/Invalid linked owned call operand/)
+  const invalidSelector=copy(ordinary.witness)
+  invalidSelector.prefix.flatMap(record=>record.signals).find(signal=>signal.event?.[0]==='owned-read').event[1]=entry+':other'
+  assert.throws(()=>reader.replayLinkedModulePrefix(ordinary.request.envelope,invalidSelector,port),/prefix mismatch/)
+  assert.throws(()=>make({[entry]:'function f(a,b){return a+b;} observe(f(1));'}),/Invalid owned call operand/)
+  assert.throws(()=>make({[entry]:'function f(a,b){return a<b?0:other.base;}'}),/Expected bounded expression tree/)
+  const published=[],tested=[]
+  const bind=(name,request)=>{
+    const lane=routes.get(name)
+    assert(lane,'unknown owned ordinary artifact')
+    assert.deepEqual(request,lane.request,'wrong registered owned ordinary artifact')
+    return lane
+  }
+  class Endpoint extends RpcTarget{
+    run(name,request,options,...extra){
+      bind(name,request)
+      assert.deepEqual(options,port,'no raw record or caller argument rights')
+      assert.equal(extra.length,0,'no caller arguments or replay witness')
+      const result=reader.runLinkedModuleDispatch(request,options)
+      if(result.output)published.push(name)
+      return result
+    }
+    inspect(name,request,witness){
+      const lane=bind(name,request)
+      const result=reader.replayLinkedModulePrefix(request.envelope,witness,port).result
+      assert.deepEqual(result,lane.result)
+      tested.push(name)
+      return result.output.value
+    }
+  }
+  const saved=globalThis.fetch,endpoint=new Endpoint();let requests=0
+  globalThis.fetch=(url,init)=>{requests++;return newHttpBatchRpcResponse(new Request(url,init),endpoint)}
+  try{
+    const rpc=RPC(http('https://fixture.invalid/owned-ordinary-numeric'))
+    const jobs=[...routes].map(([name,lane])=>rpc.run(name,lane.request,port))
+    const denied=[
+      assert.rejects(async()=>rpc.run('ordinary',{...ordinary.request,envelope:invalidArity},port),/wrong registered owned ordinary artifact/),
+      assert.rejects(async()=>rpc.run('typed',typed.request,port,[9,9]),/no caller arguments/),
+      assert.rejects(async()=>rpc.inspect('ordinary',ordinary.request,invalidSelector),/prefix mismatch/),
+      assert.rejects(async()=>rpc.inspect('typed',typed.request,ordinary.witness),/envelope mismatch/)]
+    const [results]=await Promise.all([Promise.all(jobs),Promise.all(denied)])
+    assert.equal(requests,1)
+    assert.deepEqual(copy(results),[...routes.values()].map(lane=>lane.result))
+    assert.deepEqual(tested,[])
+    assert.deepEqual(published,[...routes.keys()])
+  }finally{globalThis.fetch=saved}
+})
