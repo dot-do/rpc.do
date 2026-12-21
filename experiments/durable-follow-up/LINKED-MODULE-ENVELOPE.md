@@ -580,3 +580,12 @@ out-of-scope or repeated index. A native three-input control delivers
 indexes 2, 0, then 1 and distinguishes array/aggregate-error input order
 from arrival order. All older pending readers retain their exact two-input
 admission and output. No generic iterable or real host authority is added.
+
+The bounded fixture pending-sequence profile admits exactly two two-input
+aggregate statements in one SCC module. The two sites have distinct
+occurrences even though each reuses indexes 0 and 1. The first scripted
+aggregate must fulfill so the second site is reachable; the resumed body
+keeps its actual PC, cells and single owned module evaluation. A first-site
+loser can arrive while the second site is pending but cannot fill its
+slots. Native controls compare the visible write between sites and after
+the loser, and final export appears only after the second settlement.

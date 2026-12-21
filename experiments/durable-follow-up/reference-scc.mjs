@@ -65,7 +65,8 @@ export function createSccTransitionStepper(entry, records, execute, splitReactio
       else if (!(execute && op[0] === 'step' && Number.isSafeInteger(op[1])) && !(op[0] === 'observe' && Number.isSafeInteger(op[1]))) throw Error('Invalid reference operation')
     }
     map.set(id, { id, requests: [...requests], body: structuredClone(body), hasTla: body.some(([op]) => op === 'promise-pending-bounded-await' || op === 'await' || op === 'promise-await' || op === 'promise-then-await' || op === 'promise-branch-await' || op === 'promise-chain-await' || op === 'promise-finally-await' || op === 'promise-all-await' || op === 'promise-race-await' || op === 'promise-all-settled-await' || op === 'promise-any-await' || op === 'promise-pending-race-await' || op === 'promise-pending-any-await' || op === 'promise-pending-all-await' || op === 'promise-pending-all-settled-await'),
-      phase: 'new', occurrences: 0, index: null, low: null, root: null, pending: 0, parents: [], order: null, pc: 0 })
+      phase: 'new', occurrences: 0,
+      ...(body.filter(pendingAggregateSpec).length === 2 ? { pendingSequence: [] } : {}), index: null, low: null, root: null, pending: 0, parents: [], order: null, pc: 0 })
   }
   if (awaits > 2 || !map.has(entry) || [...map.values()].some((m) => m.requests.some((id) => !map.has(id)))) {
     throw Error('Invalid reference graph')
@@ -79,9 +80,13 @@ export function createSccTransitionStepper(entry, records, execute, splitReactio
       if (op === 'observe') trace.push([m.id, value])
       else if (pendingAggregateSpec(instruction)) {
         const { mode, count } = pendingAggregateSpec(instruction)
-        m.pendingRace = { occurrence: ++m.occurrences, delivered: [], reactions: [],
-          ...(mode === 'race' ? {} : { mode }), ...(op === 'promise-pending-bounded-await' ? { count } : {}),
-          aggregate: reducePendingAggregate(mode, [], count).state }
+        const pending = { occurrence: m.pendingSequence ? m.pendingSequence.length + 1 : ++m.occurrences,
+          delivered: [], reactions: [], ...(mode === 'race' ? {} : { mode }),
+          ...(op === 'promise-pending-bounded-await' ? { count } : {}), aggregate: reducePendingAggregate(mode, [], count).state }
+        if (m.pendingSequence) {
+          if (resumed) transitions.push(['resuspend-pending', m.id, pending.occurrence, m.pc])
+          m.pendingSequence.push(pending)
+        } else m.pendingRace = pending
         return
       } else if (settledAggregateMode(op)) {
         m.aggregateDescriptor = { mode: settledAggregateMode(op), inputs: value }
@@ -188,6 +193,7 @@ export function createSccTransitionStepper(entry, records, execute, splitReactio
   const snapshotRecords = () => [...map.values()].map((m) => ({
     id: m.id, phase: m.phase, index: m.index, low: m.low, root: m.root?.id ?? null,
     pc: m.pc, order: m.order, pending: m.pending, parents: m.parents.map(({ id }) => id),
+    ...(m.pendingSequence ? { pendingSequence: structuredClone(m.pendingSequence) } : {}),
     ...(m.pendingRace ? { pendingRace: structuredClone(m.pendingRace) } : {}),
     ...(m.aggregate ? { aggregate: structuredClone(m.aggregate) } : {}),
     ...(m.cleanupCompletion ? { cleanupCompletion: { ...m.cleanupCompletion } } : {}),
@@ -207,7 +213,8 @@ export function createSccTransitionStepper(entry, records, execute, splitReactio
       queue: started ? jobs.map(describeJob) : [{ kind: 'start', url: entry }] }
   }
   function deliverPendingInput(reply) {
-    const owner = map.get(reply?.owner), race = owner?.pendingRace
+    const owner = map.get(reply?.owner)
+    const race = owner?.pendingSequence ? owner.pendingSequence.find(({ occurrence }) => occurrence === reply.occurrence) : owner?.pendingRace
     if (!started || jobs.length || !race) throw Error('Pending input targets an inactive or busy owner')
     if (reply.occurrence !== race.occurrence) throw Error('Pending input occurrence mismatch')
     if ((!Number.isInteger(reply.inputIndex) || reply.inputIndex < 0 || reply.inputIndex >= (race.count ?? 2)) || race.delivered.includes(reply.inputIndex) ||
@@ -251,7 +258,7 @@ export function createSccTransitionStepper(entry, records, execute, splitReactio
         } else jobs.push([m, fulfilled, 'resume', ++m.occurrences, value])
       }
       if (job.kind === 'pending-input-reaction') {
-        const race = m.pendingRace
+        const race = m.pendingSequence ? m.pendingSequence.find(({ occurrence }) => occurrence === job.occurrence) : m.pendingRace
         if (!race || job.occurrence !== race.occurrence || !race.delivered.includes(increment)) {
           throw Error('Pending input reaction lost owner')
         }
@@ -315,7 +322,7 @@ export function createSccTransitionStepper(entry, records, execute, splitReactio
     return { job, transitions: transitions.slice(before).map((row) => [...row]) }
   }
   function result() {
-    if (!started || jobs.length || [...map.values()].some((m) => m.pendingRace && m.pendingRace.reactions.length < (m.pendingRace.count ?? 2)))
+    if (!started || jobs.length || [...map.values()].some((m) => (m.pendingSequence ?? [m.pendingRace]).some((race) => race && race.reactions.length < (race.count ?? 2))))
       throw Error('Reference scheduler still has queued jobs or pending inputs')
     const status = map.get(entry).phase
     if (status !== 'ok' && status !== 'FixtureRejection' && status !== 'ReferenceError' && status !== 'PromiseRejection') throw Error('Stalled reference scheduler')

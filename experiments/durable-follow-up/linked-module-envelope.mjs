@@ -1,8 +1,9 @@
-import { pendingAggregateSpec } from './settled-aggregate.mjs'
+import { pendingAggregateSpec, reducePendingAggregate } from './settled-aggregate.mjs'
 import { isScalarReaction, isTwoStageScalarChain, isBoundedScalarChain, isAdoptingScalarChain, isScalarFinalizer, isTwoSettledScalarInputs } from './promise-reaction.mjs'
 import { createSccTransitionStepper } from './reference-scc.mjs'
-import { chordGraphFormat, parallelChordGraphFormat, twoChordGraphFormat, figureEightGraphFormat, structuralSccGraphFormat, intrinsicPromiseGraphFormat, intrinsicThenGraphFormat, intrinsicBranchGraphFormat, intrinsicChainGraphFormat, boundedChainGraphFormat, adoptingChainGraphFormat, adoptingOutcomeGraphFormat, intrinsicFinallyGraphFormat, intrinsicAllGraphFormat, intrinsicRaceGraphFormat, intrinsicAllSettledGraphFormat, intrinsicAnyGraphFormat, pendingRaceGraphFormat, pendingAnyGraphFormat, pendingAllGraphFormat, pendingAllSettledGraphFormat, pendingBoundedGraphFormat, describeLinkedModuleOverlap } from './static-esm-graph.mjs'
+import { chordGraphFormat, parallelChordGraphFormat, twoChordGraphFormat, figureEightGraphFormat, structuralSccGraphFormat, intrinsicPromiseGraphFormat, intrinsicThenGraphFormat, intrinsicBranchGraphFormat, intrinsicChainGraphFormat, boundedChainGraphFormat, adoptingChainGraphFormat, adoptingOutcomeGraphFormat, intrinsicFinallyGraphFormat, intrinsicAllGraphFormat, intrinsicRaceGraphFormat, intrinsicAllSettledGraphFormat, intrinsicAnyGraphFormat, pendingRaceGraphFormat, pendingAnyGraphFormat, pendingAllGraphFormat, pendingAllSettledGraphFormat, pendingBoundedGraphFormat, pendingSequenceGraphFormat, describeLinkedModuleOverlap } from './static-esm-graph.mjs'
 
+export const linkedPendingSequenceFormat = 'portable-linked-module-fixture-pending-sequence-scc/1'
 export const linkedPendingBoundedFormat = 'portable-linked-module-fixture-pending-bounded-scc/1'
 export const linkedPendingAllSettledFormat = 'portable-linked-module-fixture-pending-all-settled-scc/1'
 export const linkedPendingAllFormat = 'portable-linked-module-fixture-pending-all-scc/1'
@@ -50,7 +51,7 @@ const ordered = (list, key) => list.every((item, i) => i === 0 || key(list[i - 1
 export function lowerLinkedModuleEnvelope(plan) {
   const modules = describeLinkedModuleOverlap(plan)
   const awaits = modules.reduce((n, m) => n + m.steps.filter(([tag]) => tag === 'pause').length, 0)
-  const format = plan.format === pendingBoundedGraphFormat ? linkedPendingBoundedFormat : plan.format === pendingAllSettledGraphFormat ? linkedPendingAllSettledFormat : plan.format === pendingAllGraphFormat ? linkedPendingAllFormat : plan.format === pendingAnyGraphFormat ? linkedPendingAnyFormat : plan.format === pendingRaceGraphFormat ? linkedPendingRaceFormat : plan.format === intrinsicAnyGraphFormat ? linkedIntrinsicAnyFormat : plan.format === intrinsicAllSettledGraphFormat ? linkedIntrinsicAllSettledFormat : plan.format === intrinsicRaceGraphFormat ? linkedIntrinsicRaceFormat : plan.format === intrinsicAllGraphFormat ? linkedIntrinsicAllFormat : plan.format === intrinsicFinallyGraphFormat ? linkedIntrinsicFinallyFormat : plan.format === adoptingOutcomeGraphFormat ? linkedAdoptingOutcomeFormat : plan.format === adoptingChainGraphFormat ? linkedAdoptingChainFormat : plan.format === boundedChainGraphFormat ? linkedBoundedChainFormat : plan.format === intrinsicChainGraphFormat ? linkedIntrinsicChainFormat : plan.format === intrinsicBranchGraphFormat ? linkedIntrinsicBranchFormat : plan.format === intrinsicThenGraphFormat ? linkedIntrinsicThenFormat : plan.format === intrinsicPromiseGraphFormat ? linkedIntrinsicPromiseFormat : plan.format === structuralSccGraphFormat
+  const format = plan.format === pendingSequenceGraphFormat ? linkedPendingSequenceFormat : plan.format === pendingBoundedGraphFormat ? linkedPendingBoundedFormat : plan.format === pendingAllSettledGraphFormat ? linkedPendingAllSettledFormat : plan.format === pendingAllGraphFormat ? linkedPendingAllFormat : plan.format === pendingAnyGraphFormat ? linkedPendingAnyFormat : plan.format === pendingRaceGraphFormat ? linkedPendingRaceFormat : plan.format === intrinsicAnyGraphFormat ? linkedIntrinsicAnyFormat : plan.format === intrinsicAllSettledGraphFormat ? linkedIntrinsicAllSettledFormat : plan.format === intrinsicRaceGraphFormat ? linkedIntrinsicRaceFormat : plan.format === intrinsicAllGraphFormat ? linkedIntrinsicAllFormat : plan.format === intrinsicFinallyGraphFormat ? linkedIntrinsicFinallyFormat : plan.format === adoptingOutcomeGraphFormat ? linkedAdoptingOutcomeFormat : plan.format === adoptingChainGraphFormat ? linkedAdoptingChainFormat : plan.format === boundedChainGraphFormat ? linkedBoundedChainFormat : plan.format === intrinsicChainGraphFormat ? linkedIntrinsicChainFormat : plan.format === intrinsicBranchGraphFormat ? linkedIntrinsicBranchFormat : plan.format === intrinsicThenGraphFormat ? linkedIntrinsicThenFormat : plan.format === intrinsicPromiseGraphFormat ? linkedIntrinsicPromiseFormat : plan.format === structuralSccGraphFormat
     ? (awaits === 2 ? linkedStructuralTwoAwaitUnifiedFormat : linkedStructuralSccFormat) : plan.format === figureEightGraphFormat ? linkedFigureEightFormat : plan.format === twoChordGraphFormat ? linkedTwoChordFormat : plan.format === parallelChordGraphFormat ? linkedChordParallelFormat : plan.format !== chordGraphFormat ? linkedEnvelopeFormat :
     awaits === 2
       ? linkedChordTwoAwaitFormat : linkedChordFormat
@@ -84,8 +85,10 @@ function admit(envelope) {
   const pendingAll = envelope?.format === linkedPendingAllFormat
   const pendingAllSettled = envelope?.format === linkedPendingAllSettledFormat
   const pendingBounded = envelope?.format === linkedPendingBoundedFormat
+  const pendingSequence = envelope?.format === linkedPendingSequenceFormat
+  const pendingSites = []
   let pendingCount = 2, pendingPlan = null
-  const structural = pendingBounded || pendingAllSettled || pendingAll || pendingAny || pendingRace || intrinsicAny || intrinsicAllSettled || intrinsicRace || intrinsicAll || intrinsicFinally || adopting || boundedChain || intrinsicChain || intrinsicBranch || intrinsicThen || intrinsicPromise || unifiedTwo || sequential || structuralTwo || envelope?.format === linkedStructuralSccFormat
+  const structural = pendingSequence || pendingBounded || pendingAllSettled || pendingAll || pendingAny || pendingRace || intrinsicAny || intrinsicAllSettled || intrinsicRace || intrinsicAll || intrinsicFinally || adopting || boundedChain || intrinsicChain || intrinsicBranch || intrinsicThen || intrinsicPromise || unifiedTwo || sequential || structuralTwo || envelope?.format === linkedStructuralSccFormat
   const chord = structural || figureEight || twoChords || two || envelope?.format === linkedChordFormat
   assert(shape(envelope, 'entry,format,modules') && (envelope.format === linkedEnvelopeFormat || chord) &&
     moduleId(envelope.entry) && bounded(envelope.modules, 16) && envelope.modules.length, 'Invalid linked envelope')
@@ -253,9 +256,10 @@ function admit(envelope) {
       if (tag === 'deferred-import') continue // Validated in full before evaluation.
       if (tag === 'promise-pending-bounded-await') {
         const spec = pendingAggregateSpec(op)
-        assert(pendingBounded && spec && ++pauses === 1, 'Invalid linked bounded pending aggregate await')
-        pendingCount = spec.count
-        pendingPlan = { ...spec, owner: url, occurrence: 1 }
+        assert(spec && (pendingBounded ? ++pauses === 1 : pendingSequence && spec.count === 2 && ++pauses <= 2),
+          'Invalid linked bounded pending aggregate await')
+        if (pendingSequence) pendingSites.push({ ...spec, owner: url, occurrence: pendingSites.length + 1 })
+        else { pendingCount = spec.count; pendingPlan = { ...spec, owner: url, occurrence: 1 } }
         pausedModules.add(url)
       } else if (tag === 'promise-pending-race-await' || tag === 'promise-pending-any-await' || tag === 'promise-pending-all-await' || tag === 'promise-pending-all-settled-await') {
         assert((tag === 'promise-pending-all-settled-await' ? pendingAllSettled : tag === 'promise-pending-all-await' ? pendingAll : tag === 'promise-pending-any-await' ? pendingAny : pendingRace) && tuple(op, 1) && ++pauses === 1, 'Invalid linked pending race await')
@@ -288,7 +292,7 @@ function admit(envelope) {
           Number.isInteger(src) && src >= 0 && src <= 9999 && ++pauses === 1, 'Invalid linked intrinsic promise await')
         pausedModules.add(url)
       } else if (tag === 'pause') {
-        assert(!intrinsicPromise && !intrinsicThen && !intrinsicBranch && !intrinsicChain && !boundedChain && !adopting && !intrinsicFinally && !intrinsicAll && !intrinsicRace && !intrinsicAllSettled && !intrinsicAny && !pendingRace && !pendingAny && !pendingAll && !pendingAllSettled && !pendingBounded && tuple(op, 2) && (dest === 0 || dest === 1) && ++pauses <= 8, 'Linked v1 supports at most eight fixture awaits')
+        assert(!intrinsicPromise && !intrinsicThen && !intrinsicBranch && !intrinsicChain && !boundedChain && !adopting && !intrinsicFinally && !intrinsicAll && !intrinsicRace && !intrinsicAllSettled && !intrinsicAny && !pendingRace && !pendingAny && !pendingAll && !pendingAllSettled && !pendingBounded && !pendingSequence && tuple(op, 2) && (dest === 0 || dest === 1) && ++pauses <= 8, 'Linked v1 supports at most eight fixture awaits')
         pausedModules.add(url)
       }
       else if (tag === 'observe') {
@@ -306,11 +310,11 @@ function admit(envelope) {
     assert(initialization.size === own.size, 'Missing linked initialization')
   }
   let awaitPlan = null
-  let chordTopology = sequential ? 'bounded-closed-scc-single-await-owner' : pendingBounded ? 'bounded-closed-scc-fixture-pending-aggregate' : pendingAllSettled ? 'bounded-closed-scc-fixture-pending-all-settled' : pendingAll ? 'bounded-closed-scc-fixture-pending-all' : pendingAny ? 'bounded-closed-scc-fixture-pending-any' : pendingRace ? 'bounded-closed-scc-fixture-pending-race' : intrinsicAny ? 'bounded-closed-scc-intrinsic-any' : intrinsicAllSettled ? 'bounded-closed-scc-intrinsic-all-settled' : intrinsicRace ? 'bounded-closed-scc-intrinsic-race' : intrinsicAll ? 'bounded-closed-scc-intrinsic-all' : intrinsicFinally ? 'bounded-closed-scc-intrinsic-finally' : adopting ? 'bounded-closed-scc-intrinsic-adoption' : boundedChain ? 'bounded-closed-scc-intrinsic-bounded-chain' : intrinsicChain ? 'bounded-closed-scc-intrinsic-chain' : intrinsicBranch ? 'bounded-closed-scc-intrinsic-branch' : intrinsicThen ? 'bounded-closed-scc-intrinsic-then' : intrinsicPromise ? 'bounded-closed-scc-intrinsic-promise' : structural ? 'bounded-closed-scc' : figureEight ? 'figure-eight' : twoChords ? 'spanning-cycle-two-chords' : chord ? 'single-tla' : null
+  let chordTopology = sequential ? 'bounded-closed-scc-single-await-owner' : pendingSequence ? 'bounded-closed-scc-fixture-pending-sequence' : pendingBounded ? 'bounded-closed-scc-fixture-pending-aggregate' : pendingAllSettled ? 'bounded-closed-scc-fixture-pending-all-settled' : pendingAll ? 'bounded-closed-scc-fixture-pending-all' : pendingAny ? 'bounded-closed-scc-fixture-pending-any' : pendingRace ? 'bounded-closed-scc-fixture-pending-race' : intrinsicAny ? 'bounded-closed-scc-intrinsic-any' : intrinsicAllSettled ? 'bounded-closed-scc-intrinsic-all-settled' : intrinsicRace ? 'bounded-closed-scc-intrinsic-race' : intrinsicAll ? 'bounded-closed-scc-intrinsic-all' : intrinsicFinally ? 'bounded-closed-scc-intrinsic-finally' : adopting ? 'bounded-closed-scc-intrinsic-adoption' : boundedChain ? 'bounded-closed-scc-intrinsic-bounded-chain' : intrinsicChain ? 'bounded-closed-scc-intrinsic-chain' : intrinsicBranch ? 'bounded-closed-scc-intrinsic-branch' : intrinsicThen ? 'bounded-closed-scc-intrinsic-then' : intrinsicPromise ? 'bounded-closed-scc-intrinsic-promise' : structural ? 'bounded-closed-scc' : figureEight ? 'figure-eight' : twoChords ? 'spanning-cycle-two-chords' : chord ? 'single-tla' : null
   if (chord) assert(root && [...modules.values()].every(({ m }) => m.steps.length <= 16), 'Expected reachable bounded chord SCC')
   if (root) {
-    const required = two || structuralTwo || sequential || unifiedTwo ? 2 : 1
-    assert(!imports && pauses === required && (unifiedTwo ? pausedModules.size >= 1 && pausedModules.size <= 2 : pausedModules.size === (sequential ? 1 : required)) &&
+    const required = two || structuralTwo || sequential || unifiedTwo || pendingSequence ? 2 : 1
+    assert(!imports && pauses === required && (unifiedTwo ? pausedModules.size >= 1 && pausedModules.size <= 2 : pausedModules.size === (sequential || pendingSequence ? 1 : required)) &&
       [...pausedModules].every((url) => ring.has(url)), 'Linked SCC await profile mismatch')
     if (structuralTwo || unifiedTwo) {
       // This structural probe has no module bodies, cells or effects. It
@@ -366,7 +370,7 @@ function admit(envelope) {
       assert(!m.requests.includes(envelope.entry), 'Deferred profile forbids static dependencies on entry')
     }
   }
-  return { modules, cells, scope: lineage(envelope.entry), imports, pauses, scheduled, chordTopology, awaitPlan, pendingPlan, pendingCount, pendingOwner: pendingBounded || pendingAllSettled || pendingAll || pendingAny || pendingRace ? [...pausedModules][0] : null, sccSize: ring.size, cycleRoot: new Map([...modules.keys()].map((url) => [url, ring.has(url) ? root : url])) }
+  return { modules, cells, scope: lineage(envelope.entry), imports, pauses, scheduled, chordTopology, awaitPlan, pendingPlan, pendingSites, pendingCount, pendingOwner: pendingSequence || pendingBounded || pendingAllSettled || pendingAll || pendingAny || pendingRace ? [...pausedModules][0] : null, sccSize: ring.size, cycleRoot: new Map([...modules.keys()].map((url) => [url, ring.has(url) ? root : url])) }
 }
 
 export function requiredLinkedEnvelopeCapability(envelope) {
@@ -606,7 +610,7 @@ export function replayLinkedModulePrefix(envelope, witness, options = undefined)
 }
 
 function createChordStepper(envelope, options) {
-  const { modules, cells, scope, awaitPlan, pendingOwner, pendingCount } = admit(envelope)
+  const { modules, cells, scope, awaitPlan, pendingOwner, pendingCount, pendingSites } = admit(envelope)
   for (const record of modules.values()) record.m = structuredClone(record.m)
   let descriptor, fixtureReplies, pendingReplies
   if (options !== undefined) {
@@ -614,11 +618,22 @@ function createChordStepper(envelope, options) {
       shape(options, 'exportRead,fixtureReplies') || shape(options, 'pendingReplies') ||
       shape(options, 'exportRead,pendingReplies'), 'Invalid linked reader options')
     if (Object.hasOwn(options, 'pendingReplies')) {
-      assert(pendingOwner && tuple(options.pendingReplies, pendingCount) && Array.from(options.pendingReplies).every((reply) =>
-        shape(reply, 'fulfilled,inputIndex,occurrence,owner,value') && reply.owner === pendingOwner &&
-        reply.occurrence === 1 && Number.isInteger(reply.inputIndex) && reply.inputIndex >= 0 && reply.inputIndex < pendingCount && typeof reply.fulfilled === 'boolean' &&
-        Number.isInteger(reply.value) && reply.value >= 0 && reply.value <= 9999) &&
-        new Set(options.pendingReplies.map(({ inputIndex }) => inputIndex)).size === pendingCount, 'Invalid pending input reply sequence')
+      const sites = pendingSites.length ? pendingSites : [{ owner: pendingOwner, occurrence: 1, count: pendingCount }]
+      const count = sites.reduce((n, site) => n + site.count, 0)
+      assert(pendingOwner && tuple(options.pendingReplies, count) && Array.from(options.pendingReplies).every((reply) => {
+        if (!shape(reply, 'fulfilled,inputIndex,occurrence,owner,value')) return false
+        const site = sites.find((candidate) => candidate.owner === reply.owner && candidate.occurrence === reply.occurrence)
+        return site && Number.isInteger(reply.inputIndex) && reply.inputIndex >= 0 && reply.inputIndex < site.count &&
+          typeof reply.fulfilled === 'boolean' && Number.isInteger(reply.value) && reply.value >= 0 && reply.value <= 9999
+      }) && new Set(options.pendingReplies.map(({ occurrence, inputIndex }) => occurrence + ':' + inputIndex)).size === count,
+      'Invalid pending input reply sequence')
+      if (pendingSites.length) {
+        const first = options.pendingReplies.filter(({ occurrence }) => occurrence === 1)
+          .map(({ inputIndex, fulfilled, value }) => [inputIndex, fulfilled, value])
+        const completion = first.map((_, index) => reducePendingAggregate(pendingSites[0].mode, first.slice(0, index + 1), first.length).completion)
+          .find(Boolean)
+        assert(completion?.fulfilled, 'Pending sequence requires first aggregate fulfillment')
+      }
       pendingReplies = options.pendingReplies.map((reply) => ({ ...reply }))
     }
     if (Object.hasOwn(options, 'fixtureReplies')) {
@@ -714,6 +729,7 @@ function createChordStepper(envelope, options) {
 // and capability identifiers; the wrapper is opt-in and has no authority.
 export const linkedChordDispatchFormat = 'portable-linked-module-chord-dispatch/1'
 const chordModes = Object.freeze({
+  [linkedPendingSequenceFormat]: Object.freeze({ family: 'closed-scc', awaits: 2, topology: 'bounded-closed-scc-fixture-pending-sequence', reactions: 'split' }),
   [linkedPendingBoundedFormat]: Object.freeze({ family: 'closed-scc', awaits: 1, topology: 'bounded-closed-scc-fixture-pending-aggregate', reactions: 'split' }),
   [linkedPendingAllSettledFormat]: Object.freeze({ family: 'closed-scc', awaits: 1, topology: 'bounded-closed-scc-fixture-pending-all-settled', reactions: 'split' }),
   [linkedPendingAllFormat]: Object.freeze({ family: 'closed-scc', awaits: 1, topology: 'bounded-closed-scc-fixture-pending-all', reactions: 'split' }),
@@ -763,7 +779,7 @@ export function runLinkedChordDispatch(request, options = undefined) {
 export const linkedModuleDispatchFormat = 'portable-linked-module-dispatch/1'
 export function describeLinkedModuleCapability(envelope) {
   const admission = admit(envelope)
-  const { imports, pauses, sccSize, chordTopology, awaitPlan, pendingPlan } = admission
+  const { imports, pauses, sccSize, chordTopology, awaitPlan, pendingPlan, pendingSites } = admission
   const capability = capabilityFor(envelope.format, admission)
   const mode = Object.hasOwn(chordModes, capability) ? chordModes[capability] : null
   if (mode) assert(pauses === mode.awaits && (mode.topology === null || chordTopology === mode.topology), 'Chord matrix admission mismatch')
@@ -778,6 +794,7 @@ export function describeLinkedModuleCapability(envelope) {
     sccWidth: sccSize,
     ...(awaitPlan ? { awaitPlan } : {}),
     ...(pendingPlan ? { pendingPlan } : {}),
+    ...(pendingSites.length ? { pendingSites } : {}),
   }
 }
 
