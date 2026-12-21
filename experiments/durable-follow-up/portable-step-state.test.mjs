@@ -1770,3 +1770,34 @@ test('pending Promise.any keeps the other input live and orders total rejection 
   assert.equal(after.label,'cleanup')
   assert.deepEqual(after.checkpoint.requestRace.requests.map(({status})=>status),['detached','settled'])
 })
+
+test('pending all joins reverse fulfillments by slot and detaches on first rejection', async () => {
+  const {startSteppedPauseFunction,resumeSteppedPauseFunction}=await import('./portable-step-state.mjs')
+  const options={functionPort:true,settledAwait:true}
+  for(const [index,reject] of [[0,false],[1,false],[0,true]]){
+    const plan=lowerPause("export async function run(cell){try{return (await Promise.all([pause('a'),pause('b')]))["+index+
+      "];}finally{observe(await pause('cleanup'));}}",options)
+    let nativeA,nativeB
+    const a=new Promise(resolve=>{nativeA=resolve})
+    const b=new Promise((resolve,deny)=>{nativeB=reject?deny:resolve})
+    const expected=Promise.all([a,b]).then(values=>({kind:'return',value:values[index]}),value=>({kind:'throw',value}))
+    const first=startSteppedPauseFunction(plan,0)
+    const right={step:first.requests[1].step,kind:reject?'reject':'resolve',value:reject?'stop':6}
+    nativeB(right.value)
+    await Promise.resolve()
+    let edge=resumeSteppedPauseFunction(plan,clone(first.checkpoint),right)
+    if(!reject){
+      assert.deepEqual(edge.requests,[first.requests[0]])
+      assert.throws(()=>resumeSteppedPauseFunction(plan,clone(edge.checkpoint),right),/Outside/)
+      const last={step:edge.requests[0].step,kind:'resolve',value:3}
+      const forged=clone(edge.checkpoint)
+      forged.requestRace.received[0].value=999
+      assert.throws(()=>resumeSteppedPauseFunction(plan,forged,last),/Outside/)
+      edge=resumeSteppedPauseFunction(plan,clone(edge.checkpoint),last)
+    } else assert.deepEqual(edge.checkpoint.requestRace.requests.map(({status})=>status),['detached','settled'])
+    nativeA(3)
+    assert.equal(edge.label,'cleanup')
+    assert.deepEqual(resumeSteppedPauseFunction(plan,clone(edge.checkpoint),{step:edge.step,kind:'resolve',value:8}),
+      {result:await expected,observations:[8]})
+  }
+})

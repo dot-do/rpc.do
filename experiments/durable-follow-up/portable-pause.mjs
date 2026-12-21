@@ -178,6 +178,19 @@ export function lowerPause(source, { functionPort = false, sync = false, settled
     ts.isIdentifier(node.expression.expression) && node.expression.expression.text === 'Promise' &&
     names.includes(node.expression.name.text) && node.arguments.length === 1
 
+  function fixtureRequestLabels(call) {
+    const [array] = call.arguments
+    if (!ts.isArrayLiteralExpression(array) || !array.elements.some((n) =>
+        ts.isCallExpression(n) && ts.isIdentifier(n.expression) && n.expression.text === 'pause')) return null
+    need(array.elements.length === 2)
+    return array.elements.map((n) => {
+      need(ts.isCallExpression(n) && !n.questionDotToken && !n.typeArguments && ts.isIdentifier(n.expression) &&
+        n.expression.text === 'pause' && n.arguments.length === 1 && ts.isStringLiteral(n.arguments[0]) &&
+        validLabel(n.arguments[0].text))
+      return n.arguments[0].text
+    })
+  }
+
   function emitAggregate(instructions, call, depth, index = null, field = null) {
     const [array] = call.arguments
     need(ts.isArrayLiteralExpression(array) && array.elements.length === 2)
@@ -214,7 +227,10 @@ export function lowerPause(source, { functionPort = false, sync = false, settled
       const call = n.expression.expression.expression
       need(!n.questionDotToken && ts.isNumericLiteral(n.argumentExpression) && /^[01]$/.test(n.argumentExpression.getText()) &&
         settledIntrinsic(call, ['all']))
-      emitAggregate(instructions, call, depth, Number(n.argumentExpression.text))
+      const index = Number(n.argumentExpression.text)
+      const labels = fixtureRequestLabels(call)
+      if (labels) instructions.push(['awaitAllRequests', labels, index])
+      else emitAggregate(instructions, call, depth, index)
     } else if (ts.isPropertyAccessExpression(n) && isRestName(n.expression)) {
       need(!n.questionDotToken && n.name.text === 'length')
       instructions.push(['getRestLength'])
@@ -306,16 +322,8 @@ export function lowerPause(source, { functionPort = false, sync = false, settled
         return
       }
       if (settledAwait && settledIntrinsic(call, ['race','any'])) {
-        const [array] = call.arguments
-        if (ts.isArrayLiteralExpression(array) && array.elements.some((n) =>
-            ts.isCallExpression(n) && ts.isIdentifier(n.expression) && n.expression.text === 'pause')) {
-          need(array.elements.length === 2)
-          const labels = array.elements.map((n) => {
-            need(ts.isCallExpression(n) && !n.questionDotToken && !n.typeArguments && ts.isIdentifier(n.expression) &&
-              n.expression.text === 'pause' && n.arguments.length === 1 && ts.isStringLiteral(n.arguments[0]) &&
-              validLabel(n.arguments[0].text))
-            return n.arguments[0].text
-          })
+        const labels = fixtureRequestLabels(call)
+        if (labels) {
           instructions.push([call.expression.name.text === 'any' ? 'awaitAnyRequests' : 'awaitRaceRequests', labels])
           return
         }
@@ -560,7 +568,7 @@ function validatePlan(plan, functionPort = false, settledAwait = false) {
     }
     for (const [i, row] of rows.entries()) {
       if (i < prefix) continue
-      need(depths.has(i) && Array.isArray(row) && (row.length === 1 || row.length === 2 || row.length === 3 && ['loopFalse', 'loopBreak', 'loopContinue', 'callHelper', 'awaitThenSettled', 'awaitSettledChain', 'awaitAllIndex'].includes(row[0]) || row[0] === 'loopProtect' && (row.length === 4 || row.length === 5) || row[0] === 'callHelper' && (row.length === 4 || row.length === 5) || ['awaitThenSettled','awaitAllSettledField'].includes(row[0]) && row.length === 4))
+      need(depths.has(i) && Array.isArray(row) && (row.length === 1 || row.length === 2 || row.length === 3 && ['loopFalse', 'loopBreak', 'loopContinue', 'callHelper', 'awaitThenSettled', 'awaitSettledChain', 'awaitAllIndex', 'awaitAllRequests'].includes(row[0]) || row[0] === 'loopProtect' && (row.length === 4 || row.length === 5) || row[0] === 'callHelper' && (row.length === 4 || row.length === 5) || ['awaitThenSettled','awaitAllSettledField'].includes(row[0]) && row.length === 4))
       const depth = depths.get(i)
       const [op, arg] = row
       const next = (d) => edge(i + 1, d)
@@ -612,9 +620,9 @@ function validatePlan(plan, functionPort = false, settledAwait = false) {
       } else if (op === 'setCell') {
         need(row.length === 1 && (functionPort || plan.initial !== null) && depth >= 1)
         next(depth)
-      } else if ((op === 'awaitRaceRequests' || op === 'awaitAnyRequests')) {
-        need(functionPort && settledAwait && row.length === 2 && Array.isArray(arg) && arg.length === 2 &&
-          validLabel(arg[0]) && validLabel(arg[1]))
+      } else if (['awaitRaceRequests','awaitAnyRequests','awaitAllRequests'].includes(op)) {
+        need(functionPort && settledAwait && (op === 'awaitAllRequests' ? row.length === 3 && (row[2] === 0 || row[2] === 1) : row.length === 2) &&
+          Array.isArray(arg) && arg.length === 2 && validLabel(arg[0]) && validLabel(arg[1]))
         next(depth+1)
       } else if (['awaitAllIndex','awaitRace','awaitAny','awaitAllSettledField'].includes(op)) {
         need(functionPort && settledAwait && depth >= 2)

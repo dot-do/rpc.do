@@ -533,3 +533,9 @@ next edge offers only the still-active child. The first fulfillment
 queues internal resumption; total rejection emits AggregateError with
 reasons in original operand order, not arrival order. A previously
 settled child is not eligible for the detached loser drain.
+
+A pending two-request `Promise.all` can expose a literal scalar slot
+from the completed pair. The first fulfillment keeps the other request
+active, and projection uses operand order even for reverse replies.
+The first rejection resumes abruptly and detaches the unfulfilled
+request for the optional terminal diagnostic drain, not cancellation.
