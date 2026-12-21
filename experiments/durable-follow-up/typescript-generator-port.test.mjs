@@ -1036,3 +1036,48 @@ test('normal typed BigInt emit preserves exact bigint and tagged Number values',
     assert.throws(() => lowerNumeric(emit('1n ** 200n')), /Outside/)
   }, 'portable-numeric.mjs')
 })
+
+test('typed primitive comparisons retain exact cross-type semantics after union erasure', async () => {
+  await withGenerator('4dd0ef64c321ea231eadd1795950b94d99772b57', ({
+    lowerNumeric, runNumeric,
+  }) => {
+    const emit = expression => {
+      const { entry, javascript } = clone(emitTypeScriptModuleArtifact({
+        './state.ts': 'export {};', './types.ts': 'export type Numeric = bigint | number | string;',
+        './entry.ts': `import type { Numeric } from "./types.js";
+          export function run(): boolean { return ${expression}; }`,
+      }).moduleArtifact)
+      assert.deepEqual(Object.keys(javascript), ['./entry.js'])
+      assert.doesNotMatch(javascript[entry], /import|Numeric| as /)
+      return javascript[entry]
+    }
+    const cases = [
+      ['9007199254740993n', '==', '9007199254740993', false],
+      ['9007199254740993n', '>', '9007199254740993', true],
+      ['9007199254740993n', '==', '"9007199254740993"', true],
+      ['9007199254740993n', '<', '"9007199254740994"', true],
+      ['2n', '<', '"2.5"', false],
+      ['2', '<', '"2.5"', true],
+      ['"10"', '<', '"2"', true],
+    ]
+    const native = [
+      9007199254740993n == 9007199254740993,
+      9007199254740993n > 9007199254740993,
+      9007199254740993n == "9007199254740993",
+      9007199254740993n < "9007199254740994",
+      2n < "2.5",
+      2 < "2.5",
+      "10" < "2",
+    ]
+    for (const [i, [left, op, right, expected]] of cases.entries()) {
+      const expression = i === cases.length - 1 ? `${left} ${op} ${right}`
+        : op === '==' ? `(${left} as Numeric) ${op} (${right} as Numeric)`
+        : `(${left} as unknown as number) ${op} (${right} as unknown as number)`
+      const plan = clone(lowerNumeric(emit(expression)))
+      assert.equal(native[i], expected)
+      assert.deepEqual(runNumeric(plan), { kind: 'normal', value: { type: 'boolean', value: native[i] } })
+    }
+    assert.throws(() => emit('9007199254740993n == 9007199254740993'),
+      error => error.phase === 'typecheck' && error.codes.includes(2367))
+  }, 'portable-numeric.mjs')
+})
