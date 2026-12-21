@@ -2034,3 +2034,13 @@ control; no arguments object, executable handler or caller actuals pass
 the boundary. Prior rest length and indexed rest readers stay
 byte-identical. The arrow substitution and forged descriptor are outside
 this named-function profile.
+
+### Owned lexical rest forwarding
+
+Pin `08107dcb5ec982df44c43a33ff78016b0bb991e5`. Native ground
+observations match the local wire. Receiver audit distinguishes the
+caller's previous argument effect, the relay's fixed effect, the copied
+owned tail, and callee entry. Omitted slots stay absent, explicit
+undefined stays tagged. Local exact replay verifies evidence but cannot
+be submitted as authority. Earlier strict arguments and indexed rest
+readers remain byte-identical, and foreign/non-rest spread is refused.
