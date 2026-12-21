@@ -220,3 +220,29 @@ test('explicit descriptor composes with seal and freeze in one source and transi
   assert.throws(()=>runIntegrity({...compiled,enumerable:0}),/Outside/)
  }
 })
+
+test('freezing own accessors keeps setter callable but freezes ordinary data writes',async()=>{
+ const {lowerFrozenAccessor,runFrozenAccessor}=await import('./portable-accessor.mjs')
+ const source=`export function run(){
+   let captured=2;
+   const o={p:4,get q(){return captured;},set q(n){captured=n+this.p;}};
+   Object.freeze(o);
+   let blocked=false;
+   try{o.p=5;}catch(error){blocked=error instanceof TypeError;}
+   o.q=8;
+   const d=Object.getOwnPropertyDescriptor(o,'q');
+   return [blocked,o.p,o.q,d.configurable,typeof d.set,Object.isFrozen(o)];
+ }`
+ let captured=2
+ const o={p:4,get q(){return captured},set q(n){captured=n+this.p}}
+ Object.freeze(o)
+ let blocked=false
+ try{o.p=5}catch(error){blocked=error instanceof TypeError}
+ o.q=8
+ const d=Object.getOwnPropertyDescriptor(o,'q')
+ const plan=JSON.parse(JSON.stringify(lowerFrozenAccessor(source)))
+ assert.deepEqual(runFrozenAccessor(plan),[blocked,o.p,o.q,d.configurable,typeof d.set,Object.isFrozen(o)])
+ assert.deepEqual(runFrozenAccessor(lowerFrozenAccessor(source.replace('o.q=8','o.q=3'))),[true,4,7,false,'function',true])
+ assert.throws(()=>lowerFrozenAccessor(source.replace('captured=n+this.p','outside(n)')),/Outside/)
+ assert.throws(()=>runFrozenAccessor({...plan,ordinary:Infinity}),/Outside/)
+})

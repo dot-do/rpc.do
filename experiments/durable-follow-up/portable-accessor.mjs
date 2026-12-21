@@ -250,12 +250,14 @@ export function lowerDescriptor(source){
 const strictTypeError=Object.freeze({kind:'throw',name:'TypeError'})
 const normalCompletion=Object.freeze({kind:'normal'})
 const caughtTypeError=completion=>completion.kind==='throw'&&completion.name==='TypeError'
-function writeOwnData(object,key,value){
+function writeOwn(object,key,value){
   const descriptor=object.own.get(key)
   if(!descriptor){
     if(!object.extensible)return strictTypeError
     object.own.set(key,{kind:'data',value,writable:true,configurable:true,enumerable:true})
   }else{
+    if(descriptor.kind==='accessor')return descriptor.setter?
+      {kind:'invoke',recipe:descriptor.setter,receiver:object.id,arg:value}:strictTypeError
     need(descriptor.kind==='data')
     if(!descriptor.writable)return strictTypeError
     descriptor.value=value
@@ -278,7 +280,12 @@ function ownTransition(object,[op,key,value]){
     own.set(key,{...value})
     return normalCompletion
   }
-  if(op==='write')return writeOwnData(object,key,value)
+  if(op==='write')return writeOwn(object,key,value)
+  if(op==='read'){
+    const d=own.get(key)
+    if(d?.kind==='accessor'&&d.getter)return {kind:'invoke',recipe:d.getter,receiver:object.id}
+    return {kind:'normal',value:d?.value}
+  }
   if(op==='delete')return deleteOwn(object,key)
   if(op==='inspect')return own.has(key)?{...own.get(key)}:null
   if(op==='has')return own.has(key)
@@ -296,7 +303,7 @@ function ownTransition(object,[op,key,value]){
   return normalCompletion
 }
 const ownMachine=()=>{
-  const object={extensible:true,own:new Map()}
+  const object={id:0,extensible:true,own:new Map()}
   return (...op)=>ownTransition(object,op)
 }
 
@@ -385,4 +392,61 @@ export function runIntegrity(artifact){
   const status=step('status'),value=step('inspect','p').value
   const failedDrop=caughtTypeError(step('delete','p'))
   return [failedWrite,failedAdd,failedDrop,status,value,step('keys'),step('has','q')]
+}
+
+const frozenAccessorFormat='portable-frozen-accessor/1'
+const frozenAccessorGrammar=parse(`export function run(){
+  let captured=0;
+  const o={p:0,get q(){return captured;},set q(n){captured=n+this.p;}};
+  Object.freeze(o);
+  let blocked=false;
+  try{o.p=0;}catch(error){blocked=error instanceof TypeError;}
+  o.q=0;
+  const d=Object.getOwnPropertyDescriptor(o,'q');
+  return [blocked,o.p,o.q,d.configurable,typeof d.set,Object.isFrozen(o)];
+}`)
+
+export function lowerFrozenAccessor(source){
+  need(typeof source==='string'&&source.length<=700)
+  const file=parse(source),numbers=[]
+  function compare(want,got){
+    need(want.kind===got.kind)
+    if(ts.isNumericLiteral(want)){
+      need(/^(0|[1-9][0-9]{0,2})$/.test(got.getText()))
+      numbers.push(Number(got.text))
+      return
+    }
+    if(ts.isIdentifier(want))need(want.text===got.text)
+    const a=want.getChildren(frozenAccessorGrammar),b=got.getChildren(file)
+    need(a.length===b.length)
+    for(let i=0;i<a.length;i++)compare(a[i],b[i])
+  }
+  compare(frozenAccessorGrammar,file)
+  const [captured,ordinary,attempt,next]=numbers
+  return Object.freeze({format:frozenAccessorFormat,captured,ordinary,attempt,next})
+}
+
+export function runFrozenAccessor(artifact){
+  const p=copy(artifact)
+  need(exact(p,'attempt,captured,format,next,ordinary')&&p.format===frozenAccessorFormat&&
+    [p.captured,p.ordinary,p.attempt,p.next].every(v=>integer(v)&&v>=0&&v<=999))
+  const step=ownMachine(),cells=[p.captured]
+  const get={kind:'function',op:'read-cell',cell:0}
+  const set={kind:'function',op:'set-cell-with-own-data',cell:0,key:'p'}
+  step('define','p',{kind:'data',value:p.ordinary,writable:true,configurable:true,enumerable:true})
+  step('define','q',{kind:'accessor',getter:get,setter:set,configurable:true,enumerable:true})
+  step('integrity','freeze')
+  function invoke(effect){
+    need(effect.kind==='invoke'&&effect.receiver===0)
+    const {op,cell,key}=effect.recipe
+    if(op==='read-cell')return cells[cell]
+    need(op==='set-cell-with-own-data')
+    const prior=step('read',key)
+    need(prior.kind==='normal'&&typeof prior.value==='number')
+    cells[cell]=effect.arg+prior.value
+  }
+  const blocked=caughtTypeError(step('write','p',p.attempt))
+  invoke(step('write','q',p.next))
+  const d=step('inspect','q')
+  return [blocked,step('read','p').value,invoke(step('read','q')),d.configurable,d.setter.kind,step('status')[2]]
 }
