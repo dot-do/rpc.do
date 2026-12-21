@@ -2172,3 +2172,32 @@ test('a lexical rest count distinguishes missing actuals and explicit undefined 
   assert.throws(() => compileNamespaceSourceMapping({ ...sources,
     [entry]: sources[entry].replace('void 0, g(x + 1)', 'void 0, g(x + 1), 0') }, entry), /one to three bounded rest actuals/)
 })
+
+test('indexed rest read equates omission and undefined, but own-slot presence distinguishes them', () => {
+  const files = new URL('./lexical-callable-fixtures/rest-index/', import.meta.url), entry = './entry.mjs'
+  const sources = Object.fromEntries(['entry', 'side'].map(name => ['./' + name + '.mjs',
+    readFileSync(new URL(name + '.mjs', files), 'utf8')]))
+  const paired = compileNamespaceSourceMapping(sources, entry), { envelope } = paired
+  const manifest = verifyNamespaceSourceMapping(sources, entry, paired)
+  assert.match(manifest.capability, /\+bounded-rest-index\+bounded-rest-count\+bounded-typed-result\+/)
+  const options = { exportRead: { module: entry, export: 'latest', type: 'boolean', cell: entry + ':latest' } }
+  const machine = createLinkedModuleStepper(envelope, options), records = []
+  for (let r; (r = machine.step());) records.push(r)
+  const result = machine.result()
+  const native = JSON.parse(execFileSync('node', ['--max-old-space-size=32', fileURLToPath(new URL('native.mjs', files))],
+    { timeout: 2000, maxBuffer: 8192, env: { PATH: process.env.PATH } }))
+  assert.deepEqual({ trace: result.trace.map(([, v]) => v), latest: result.output.value }, native)
+  assert.deepEqual(native.trace, [9, 2, true, 3, true, 4, false, 5, false, 6])
+  assert.deepEqual(records.at(-1).after.cells.find(c => c.id === options.exportRead.cell).contents, { kind: 'boolean', value: true })
+  const calls = records.flatMap(r => r.signals.filter(s => s.kind === 'bounded-ordinary-call'))
+  assert.deepEqual(calls.map(c => c.events.find(([op]) => op === 'argument-rest')[2]),
+    [[2], [3, { kind: 'undefined' }], [4, 0], [5], [6, { kind: 'undefined' }]])
+  assert.deepEqual(replayLinkedModulePrefix(envelope, { format: linkedReplayWitnessFormat, envelope,
+    prefix: JSON.parse(JSON.stringify(records)) }, options).result, result)
+  const forged = structuredClone(envelope)
+  const tree = forged.modules.find(({ url }) => url === entry).steps.find(op => op[1] === entry + ':read')[2][1]
+  tree[2][1][1] = 2
+  assert.throws(() => createLinkedModuleStepper(forged), /linked defining callable declaration/)
+  assert.throws(() => compileNamespaceSourceMapping({ ...sources,
+    [entry]: sources[entry].replace('0 in rest', '2 in rest') }, entry), /bounded expression tree/)
+})

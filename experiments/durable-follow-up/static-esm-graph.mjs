@@ -409,6 +409,13 @@ function boundedCallTree(node, parameter, enclosing, depth = 0, localNames = new
   const parameters = Array.isArray(parameter) ? parameter : [parameter]
   if (ts.isIdentifier(node) && parameters.includes(node.text))
     return parameters.length === 1 ? ['argument'] : ['parameter', parameters.indexOf(node.text)]
+  const isRest = target => restName && ts.isIdentifier(target) && target.text === restName
+  if (ts.isElementAccessExpression(node) && !node.questionDotToken && isRest(node.expression) &&
+      ts.isNumericLiteral(node.argumentExpression) && [0, 1].includes(Number(node.argumentExpression.text)))
+    return ['rest-index', Number(node.argumentExpression.text)]
+  if (ts.isBinaryExpression(node) && node.operatorToken.kind === ts.SyntaxKind.InKeyword && isRest(node.right) &&
+      ts.isNumericLiteral(node.left) && [0, 1].includes(Number(node.left.text)))
+    return ['rest-has', Number(node.left.text)]
   if (restName && ts.isPropertyAccessExpression(node) && !node.questionDotToken &&
       ts.isIdentifier(node.expression) && node.expression.text === restName && node.name.text === 'length') return ['rest-length']
   if (ts.isIdentifier(node) && localNames.has(node.text)) return ['local', node.text]
@@ -436,9 +443,12 @@ function boundedCallTree(node, parameter, enclosing, depth = 0, localNames = new
       ![...parameters, enclosing, 'observe', 'pause'].includes(node.expression.text) && !localNames.has(node.expression.text)) {
     if (defaultTuples.has('rest:' + node.expression.text)) {
       check(node.arguments.length >= 1 && node.arguments.length <= 3, 'Expected one to three bounded rest actuals')
-      return ['call-rest', id(node.expression), node.arguments.map((actual, index) =>
-        index > 0 && ts.isVoidExpression(actual) && ts.isNumericLiteral(actual.expression) &&
-          Number(actual.expression.text) === 0 ? ['explicit-undefined-argument'] : recurse(actual))]
+      const callee = id(node.expression)
+      const actuals = node.arguments.map((actual, index) => index > 0 && ts.isVoidExpression(actual) &&
+        ts.isNumericLiteral(actual.expression) && Number(actual.expression.text) === 0 ?
+        ['explicit-undefined-argument'] : recurse(actual))
+      const result = typedResults.get(callee)
+      return ['call-rest', callee, actuals, ...(result ? [result] : [])]
     }
     const first = node.arguments[0]
     if (defaultTuples.has(node.expression.text) && node.arguments.length === 0) return ['call-tuple', id(node.expression), []]
@@ -464,7 +474,7 @@ function boundedCallTree(node, parameter, enclosing, depth = 0, localNames = new
 function lowerOrdinaryTree([op, a, b, c], map) {
   if (op === 'call') return [op, map(a), lowerOrdinaryTree(b, map)]
   if (op === 'typed-call') return [op, map(a), b, lowerOrdinaryTree(c, map)]
-  if (op === 'call-tuple' || op === 'call-rest') return [op, map(a), b.map(node => lowerOrdinaryTree(node, map))]
+  if (op === 'call-tuple' || op === 'call-rest') return [op, map(a), b.map(node => lowerOrdinaryTree(node, map)), ...(c ? [c] : [])]
   if (['let', 'let-mutable', 'let-shadow', 'set', 'catch-number'].includes(op)) return [op, a, lowerOrdinaryTree(b, map), lowerOrdinaryTree(c, map)]
   if (op === 'choose') return [op, lowerOrdinaryTree(a, map), lowerOrdinaryTree(b, map), lowerOrdinaryTree(c, map)]
   if (op === 'observe-value' || op === 'throw-number') return [op, lowerOrdinaryTree(a, map)]
@@ -818,8 +828,10 @@ export function compileStaticGraph(sources, entry, { asyncDag = false, reexports
                   ts.isReturnStatement(last) && last.expression, 'Expected bounded rest observation and scalar return')
                 tree = ['block', ['observe-value', lower(call.arguments[0])], lower(last.expression)]
               } else tree = lower(initializer.body)
-              const descriptor = ['bounded-ordinary-expression', tree, 'rest-count']
-              check(isBoundedExpressionBody(descriptor), 'Expected bounded scalar rest length')
+              const descriptor = ['rest-count', 'rest-boolean-result'].map(type => ['bounded-ordinary-expression', tree, type])
+                .find(isBoundedExpressionBody)
+              check(descriptor, 'Expected bounded rest scalar result')
+              if (ordinaryResultType(descriptor) === 'boolean') typedResults.set(n, 'boolean')
               defaultTuples.add('rest:' + n)
               bindings.push([n, false, modifiers.length !== 0])
               emit(['eval-default-callable', descriptor, n])
@@ -946,7 +958,7 @@ export function compileStaticGraph(sources, entry, { asyncDag = false, reexports
                     }
                     if (op === 'call') return [op, a, validate(b)]
                     if (op === 'typed-call') return [op, a, b, validate(c)]
-                    if (op === 'call-tuple' || op === 'call-rest') return [op, a, b.map(validate)]
+                    if (op === 'call-tuple' || op === 'call-rest') return [op, a, b.map(validate), ...(c ? [c] : [])]
                     if (op === 'add' || op === 'less' || op === 'strict-scalar-equal') return [op, validate(a), validate(b)]
                     if (op === 'choose') return [op, validate(a), validate(b), validate(c)]
                     return ['argument', 'omitted-parameter', 'undefined-global', 'undefined-value', 'rest-length', 'explicit-undefined-argument'].includes(op) ? [op] : [op, a]

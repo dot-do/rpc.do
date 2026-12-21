@@ -91,7 +91,7 @@ export function boundedScalarString(value) {
 }
 export function isBoundedExpressionBody(b) {
   if (!Array.isArray(b) || b[0] !== 'bounded-ordinary-expression') return false
-  const rest = b[2] === 'rest-count'
+  const rest = restResultHeader(b)
   const nullable = b[2] === 'nullable-second', resultType = expressionResultType(b)
   if (rest ? b.length !== 3 : nullable ? b.length !== 4 || !isTypedScalar(b[3]) || typeof b[3][1] !== 'boolean' :
     resultType !== 'number' ? b.length !== 3 :
@@ -105,6 +105,10 @@ export function isBoundedExpressionBody(b) {
     const child = n => check(n, depth + 1, locals, tdz, caught)
     if (op === 'argument' && node.length === 1 && arity === 1 || op === 'number' && node.length === 2 && closureNumber(a)) return 'number'
     if (op === 'rest-length' && node.length === 1 && rest) return 'number'
+    if (rest && node.length === 2 && (a === 0 || a === 1)) {
+      if (op === 'rest-index') return 'rest-scalar'
+      if (op === 'rest-has') return 'boolean'
+    }
     if (op === 'parameter' && node.length === 2 && arity === 2 && (a === 0 || a === 1)) return nullable && a === 1 ? 'nullable-scalar' : 'number'
     if (['undefined-value', 'undefined-global'].includes(op) && node.length === 1) return 'undefined'
     if (op === 'bigint' && node.length === 2 && boundedBigIntDecimal(a)) return 'bigint'
@@ -149,16 +153,18 @@ export function isBoundedExpressionBody(b) {
     if (node.length === 3 && op === 'call' && typeof a === 'string' && a.length > 0 && a.length <= 64 && child(c) === 'number') return 'number'
     if (node.length === 4 && op === 'typed-call' && typeof a === 'string' && a.length > 0 && a.length <= 64 &&
         ['boolean', 'null', 'string', 'undefined', 'bigint'].includes(c) && child(d) === 'number') return c
-    if (node.length === 3 && op === 'call-rest' && typeof a === 'string' && a.length > 0 && a.length <= 64 &&
+    if ((node.length === 3 || node.length === 4 && d === 'boolean') &&
+        op === 'call-rest' && typeof a === 'string' && a.length > 0 && a.length <= 64 &&
         Array.isArray(c) && c.length >= 1 && c.length <= 3 && child(c[0]) === 'number' &&
-        Array.from(c.slice(1)).every(node => explicitUndefinedArg(node) || child(node) === 'number')) return 'number'
+        Array.from(c.slice(1)).every(node => explicitUndefinedArg(node) || child(node) === 'number')) return d ?? 'number'
     if (node.length === 3 && op === 'call-tuple' && typeof a === 'string' && a.length > 0 && a.length <= 64 &&
         Array.isArray(c) && c.length <= 2 &&
         (c.length === 0 || (omittedParameter(c[0]) || child(c[0]) === 'number') &&
           (c.length === 1 || (child(c[1]) === 'number' || isTypedScalar(c[1]))))) return 'number'
     if (node.length === 3 && op === 'strict-scalar-equal') {
       const left = child(a), right = child(c)
-      if (left === 'nullable-scalar' && (right === 'number' || isTypedScalar(c)) ||
+      if (left === 'rest-scalar' && ['undefined', 'number'].includes(right) ||
+          left === 'nullable-scalar' && (right === 'number' || isTypedScalar(c)) ||
           ['boolean', 'null', 'string', 'undefined', 'bigint'].includes(left) && right === left) return 'boolean'
     }
     if (node.length === 3 && ['add', 'less'].includes(op) && child(a) === 'number' && child(c) === 'number') return op === 'less' ? 'boolean' : 'number'
@@ -178,7 +184,8 @@ const containsTdzRead = node => hasLocalOp(node, 'tdz-local')
 const isTypedScalar = node => Array.isArray(node) && node.length === 2 && node[0] === 'scalar' &&
   (node[1] === null || typeof node[1] === 'boolean')
 const nullableScalar = value => value === null || typeof value === 'boolean' || Number.isSafeInteger(value)
-const expressionResultType = body => body?.[2] === 'boolean-result' ? 'boolean' : body?.[2] === 'null-result' ? 'null' : body?.[2] === 'string-result' ? 'string' : body?.[2] === 'undefined-result' ? 'undefined' : body?.[2] === 'bigint-result' ? 'bigint' : 'number'
+const restResultHeader = body => ['rest-count', 'rest-boolean-result'].includes(body?.[2])
+const expressionResultType = body => ['boolean-result', 'rest-boolean-result'].includes(body?.[2]) ? 'boolean' : body?.[2] === 'null-result' ? 'null' : body?.[2] === 'string-result' ? 'string' : body?.[2] === 'undefined-result' ? 'undefined' : body?.[2] === 'bigint-result' ? 'bigint' : 'number'
 export const ordinaryResultType = body => isBoundedExpressionBody(body) ? expressionResultType(body) : 'number'
 export const usesUnshadowedUndefined = body => isBoundedExpressionBody(body) && hasLocalOp(body[1], 'undefined-global')
 export const usesTypedOrdinaryConsumer = body => isBoundedExpressionBody(body) && hasLocalOp(body[1], 'typed-call')
@@ -192,8 +199,10 @@ function isPriorParameterDefault(node) {
 const isLaterParameterRead = node => Array.isArray(node) && node.length === 2 && node[0] === 'parameter' && node[1] === 1
 const omittedParameter = node => Array.isArray(node) && node.length === 1 && node[0] === 'omitted-parameter'
 const explicitUndefinedArg = node => Array.isArray(node) && node.length === 1 && node[0] === 'explicit-undefined-argument'
-export const usesOrdinaryRest = body => isBoundedExpressionBody(body) && (body[2] === 'rest-count' || hasLocalOp(body[1], 'call-rest'))
-export const ordinaryRest = body => isBoundedExpressionBody(body) && body[2] === 'rest-count'
+export const usesOrdinaryRest = body => isBoundedExpressionBody(body) && (restResultHeader(body) || hasLocalOp(body[1], 'call-rest'))
+export const ordinaryRest = body => isBoundedExpressionBody(body) && restResultHeader(body)
+export const usesOrdinaryRestIndex = body => isBoundedExpressionBody(body) &&
+  (hasLocalOp(body[1], 'rest-index') || hasLocalOp(body[1], 'rest-has'))
 export const ordinaryHasFirstDefault = body => isBoundedExpressionBody(body) && body.length === 5
 export const ordinaryHasDefault = body => isBoundedExpressionBody(body) && body.length >= 4
 export const ordinarySiteMatches = (cell, arity, tuple, missingFirst, nullableArg, resultType = 'number', restCall = false) => cell && cell.ordinaryResult === resultType && Boolean(cell.ordinaryRest) === restCall &&
@@ -233,7 +242,7 @@ function ordinarySummary(tree, callWeight, choice) {
     return ordinarySummary(c, callWeight, choice) + weight
   }
   if (op === 'call-rest') {
-    const weight = callWeight(a, b.length, false, false, false, 'number', true)
+    const weight = callWeight(a, b.length, false, false, false, c ?? 'number', true)
     return b.reduce((sum, node) => sum + ordinarySummary(node, callWeight, choice), weight)
   }
   if (op === 'call-tuple') {
@@ -297,7 +306,7 @@ export function runBoundedOrdinaryCall(id, body, resolveEarlier, argument, deriv
     active.add(id)
     events.push(['enter', id, publicActual(argument)])
     const frame = { id, argument: arity === 2 ? [...argument] : rest ? argument[0] : argument,
-      actualCount: rest ? argument.length : null, locals: new Map(),
+      actualCount: rest ? argument.length : null, rest: rest ? argument : null, locals: new Map(),
       initializingParameters: arity === 2 && ordinaryHasFirstDefault(body) }
 
     const { locals } = frame
@@ -306,6 +315,11 @@ export function runBoundedOrdinaryCall(id, body, resolveEarlier, argument, deriv
       switch (op) {
         case 'argument': return frame.argument
         case 'rest-length': return frame.actualCount - 1
+        case 'rest-has': return a + 1 < frame.actualCount
+        case 'rest-index': {
+          const value = frame.rest[a + 1]
+          return value === explicitUndefined ? undefined : value
+        }
         case 'parameter':
           if (frame.initializingParameters && a === 1) {
             events.push(['throw-parameter-reference-error', id, a])
