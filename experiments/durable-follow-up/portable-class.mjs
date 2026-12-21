@@ -174,3 +174,65 @@ export function finishDerivedClass(artifact,delivery){
   f[p.derived]+=p.bodyOffset
   return {heap:[instance],result:[f[p.base],f[p.derived]],trace:['base-field','base-body','derived-field','derived-body']}
 }
+
+const privateFormat='portable-private-brand/1'
+const privateFixture=`export function run() {
+  class A { #x=0; static read(o){return o.#x;} }
+  class B { #x=0; static read(o){return o.#x;} }
+  const a=new A(), b=new B();
+  const out=[A.read(a),B.read(b)];
+  try { A.read(b); } catch(error) { out.push(error instanceof TypeError); }
+  return out;
+}`
+
+// This profile accepts one AST skeleton, with just the two numeric field
+// initializer leaves parameterized. No source code is kept in the artifact.
+function privateAst(source){
+  const file=ts.createSourceFile('portable-private.mjs',source,ts.ScriptTarget.ESNext,true,ts.ScriptKind.JS)
+  need(!file.parseDiagnostics.length)
+  return file
+}
+const expectedPrivateAst=privateAst(privateFixture)
+
+export function lowerPrivateClass(source){
+  need(typeof source==='string'&&source.length<=700)
+  const file=privateAst(source),initial=[]
+  function compare(expected,actual){
+    need(expected.kind===actual.kind)
+    if(ts.isNumericLiteral(expected)){
+      need(textNumber(actual))
+      initial.push(Number(actual.text))
+      return
+    }
+    const xs=expected.getChildren(expectedPrivateAst), ys=actual.getChildren(file)
+    need(xs.length===ys.length)
+    if(!xs.length){
+      if(ts.isIdentifier(expected)||ts.isPrivateIdentifier(expected))need(expected.text===actual.text)
+      return
+    }
+    for(let i=0;i<xs.length;i++)compare(xs[i],ys[i])
+  }
+  compare(expectedPrivateAst,file)
+  need(initial.length===2)
+  return Object.freeze({format:privateFormat,first:initial[0],second:initial[1]})
+}
+
+export function runPrivateClass(artifact){
+  const p=record(artifact,['format','first','second'])
+  need(p.format===privateFormat&&[p.first,p.second].every(v=>integer(v)&&v>=0&&v<=999))
+  const heap=[]
+  function allocate(brand,value){
+    const id=heap.length
+    heap.push({id,brand,value})
+    return id
+  }
+  function load(brand,id){
+    const instance=heap[id]
+    return instance.brand===brand?{kind:'normal',value:instance.value}:{kind:'throw',name:'TypeError'}
+  }
+  const a=allocate(0,p.first),b=allocate(1,p.second)
+  const first=load(0,a),second=load(1,b),wrong=load(0,b)
+  // Portable language completion is checked by the admitted catch; profile
+  // validation errors above never enter this catch path.
+  return {heap,result:[first.value,second.value,wrong.kind==='throw'&&wrong.name==='TypeError']}
+}

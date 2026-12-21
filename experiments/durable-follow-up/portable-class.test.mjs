@@ -72,3 +72,27 @@ test('super initializes base fields and runs base constructor before derived fie
   assert.throws(()=>lowerDerivedClass(input.replace('derived=this.base+7','base=this.base+7')),/Outside/)
   assert.throws(()=>finishDerivedClass(artifact,{id:1,value:0}),/Outside/)
 })
+
+test('private field same spelling on different classes has separate brand',async()=>{
+  const {lowerPrivateClass,runPrivateClass}=await import('./portable-class.mjs')
+  const source=`export function run() {
+    class A { #x=4; static read(o){return o.#x;} }
+    class B { #x=4; static read(o){return o.#x;} }
+    const a=new A(), b=new B();
+    const out=[A.read(a),B.read(b)];
+    try { A.read(b); } catch(error) { out.push(error instanceof TypeError); }
+    return out;
+  }`
+  class A { #x=4; static read(o){return o.#x} }
+  class B { #x=4; static read(o){return o.#x} }
+  const a=new A(), b=new B()
+  const expected=[A.read(a),B.read(b)]
+  try { A.read(b) } catch(error) { expected.push(error instanceof TypeError) }
+  const artifact=JSON.parse(JSON.stringify(lowerPrivateClass(source)))
+  const actual=runPrivateClass(artifact)
+  assert.deepEqual(actual.result,expected)
+  assert.deepEqual(actual.heap.map(x=>[x.id,x.brand,x.value]),[[0,0,4],[1,1,4]])
+  assert.deepEqual(runPrivateClass(lowerPrivateClass(source.replace('#x=4; static read(o){return o.#x;} }\n    class B { #x=4','#x=9; static read(o){return o.#x;} }\n    class B { #x=7'))).result,[9,7,true])
+  assert.throws(()=>lowerPrivateClass(source.replace('A.read(b);','A.read(a);')),/Outside/)
+  assert.throws(()=>runPrivateClass({...artifact,brands:[0,0]}),/Outside/)
+})
