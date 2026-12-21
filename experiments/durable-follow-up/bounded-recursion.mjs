@@ -107,6 +107,8 @@ export function isBoundedExpressionBody(b) {
     if (!Array.isArray(node) || depth > (loop ? 10 : 6) || ++count > maximum) return null
     const [op, a, c, d, e] = node
     const child = n => check(n, depth + 1, locals, tdz, caught, loop, caseScope)
+    if (op === 'local-function-hoist' && depth === 0 && arity === 1 && node.length === 5 &&
+        ['function', 'const'].includes(a) && closureArgumentName(c) && closureNumber(d) && typeof e === 'boolean') return 'number'
     if (op === 'declaration-observation' && depth === 0 && arity === 1 && node.length === 5 &&
         ['var', 'let'].includes(a) && closureArgumentName(c) && child(d) === 'number' && child(e) === 'number') return 'number'
     if (op === 'iteration-captures' && depth === 0 && arity === 1 && node.length === 5 &&
@@ -319,6 +321,7 @@ export const usesOrdinaryConstCatch = body => isBoundedExpressionBody(body) && h
 export const usesOrdinaryTdzCatch = body => isBoundedExpressionBody(body) && hasLocalOp(body[1], 'catch-tdz')
 export const usesOrdinaryShadow = body => isBoundedExpressionBody(body) && hasLocalOp(body[1], 'let-shadow')
 export const usesOrdinarySwitchScope = body => isBoundedExpressionBody(body) && (hasLocalOp(body[1], 'switch-case-scope') || hasLocalOp(body[1], 'switch-case-shadow'))
+export const usesOrdinaryLocalFunctionHoist = body => isBoundedExpressionBody(body) && hasLocalOp(body[1], 'local-function-hoist')
 export const usesOrdinaryDeclarationObservation = body => isBoundedExpressionBody(body) && hasLocalOp(body[1], 'declaration-observation')
 export const usesOrdinaryIterationCaptures = body => isBoundedExpressionBody(body) && hasLocalOp(body[1], 'iteration-captures')
 export const usesOrdinaryNestedLabels = body => isBoundedExpressionBody(body) && hasLocalOp(body[1], 'for-nested-label')
@@ -397,14 +400,14 @@ export const ordinaryCallees = body => ordinaryCallSites(body).map(([id]) => id)
 export const ordinaryCallDepth = (body, earlierDepths = []) => {
   if (!isBoundedOrdinaryBody(body) || earlierDepths.length !== ordinaryCallees(body).length ||
       !earlierDepths.every(d => Number.isInteger(d) && d > 0 && d < 4)) return null
-  return 1 + Math.max(0, ...earlierDepths)
+  return 1 + Math.max(usesOrdinaryLocalFunctionHoist(body) && body[1][1] === 'function' ? 1 : 0, ...earlierDepths)
 }
 
 export function ordinaryCallBudget(body, earlierBudgets = []) {
   if (!isBoundedOrdinaryBody(body) || earlierBudgets.length !== ordinaryCallees(body).length ||
       !earlierBudgets.every(n => Number.isInteger(n) && n > 0 && n < 15)) return null
   let index = 0
-  const budget = 1 + ordinarySummary(normalizeOrdinaryBody(body), () => earlierBudgets[index++], Math.max)
+  const budget = (usesOrdinaryLocalFunctionHoist(body) && body[1][1] === 'function' ? 2 : 1) + ordinarySummary(normalizeOrdinaryBody(body), () => earlierBudgets[index++], Math.max)
   return budget <= 15 ? budget : null
 }
 
@@ -681,6 +684,22 @@ export function runBoundedOrdinaryCall(id, body, resolveEarlier, argument, deriv
           return value
         }
         case 'loop-control': return controlCompletion(a)
+        case 'local-function-hoist': {
+          const cell = a === 'function' ? { activation: frame, body: ['bounded-ordinary-leaf', c, ...(d ? [true] : [])] } : null
+          locals.set(b, { callable: cell, uninitialized: a === 'const' })
+          try {
+            if (!cell) {
+              events.push(['throw-local-call-reference-error', id, b])
+              throw abrupt('reference', undefined, { kind: 'local-function-declaration', binding: b })
+            }
+            events.push(['instantiate-local-function', id, b])
+            // The internal call uses the existing bounded ordinary dispatcher;
+            // the argument comes only from the captured, initialized frame.
+            return invoke(id + '#' + b, cell.body, cell.activation.formals[0])
+          } finally {
+            locals.delete(b)
+          }
+        }
         case 'declaration-observation': {
           const cell = { mutable: true, value: undefined, uninitialized: a === 'let' }
           locals.set(b, cell)

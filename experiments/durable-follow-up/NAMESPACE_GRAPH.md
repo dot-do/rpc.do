@@ -524,3 +524,10 @@ later assignment. The lexical counterpart fails at the first read with a
 modeled ReferenceError. Initial undefined is explicit in the journal, not a
 TDZ or missing cell; the source and receiver disallow a shadowed global
 `undefined` for this admitted form. No general declaration grammar is implied.
+
+The bounded local function probe instantiates a nested declaration before the
+ordinary body calls it. Its frame captures the already initialized outer
+parameter and the existing ordinary dispatcher charges one internal call and
+stack frame. The equivalent lexical `const` function expression stays in
+TDZ at that read, so it cannot be invoked. The helper remains private and
+cannot become a transport capability.

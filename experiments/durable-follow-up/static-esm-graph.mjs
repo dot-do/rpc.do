@@ -585,6 +585,7 @@ function lowerOrdinaryTree([op, a, b, c, d, e], map) {
   if (op === 'switch-number' || op === 'switch-number-tests') return [op, a, lowerOrdinaryTree(b, map),
     c.map(([label, rhs, breaks]) => [op === 'switch-number-tests' && label !== null ? lowerOrdinaryTree(label, map) : label,
       lowerOrdinaryTree(rhs, map), breaks])]
+  if (op === 'local-function-hoist') return [op, a, b, c, d]
   if (op === 'declaration-observation') return [op, a, b, lowerOrdinaryTree(c, map), lowerOrdinaryTree(d, map)]
   if (op === 'iteration-captures') return [op, a, b, map(c), map(d)]
   if (op === 'loop-suffix') return [op, lowerOrdinaryTree(a, map), b, lowerOrdinaryTree(c, map)]
@@ -1117,6 +1118,43 @@ export function compileStaticGraph(sources, entry, { asyncDag = false, reexports
                   const descriptor = ['bounded-ordinary-expression', ['declaration-observation', flags ? 'let' : 'var', name,
                     lower(preview), lower(write)]]
                   check(isBoundedExpressionBody(descriptor), 'Expected typed declaration observation')
+                  bindings.push([n, false, modifiers.length !== 0])
+                  emit(['eval-default-callable', descriptor, n])
+                  continue
+                }
+              }
+              if (first && ts.isVariableStatement(first) && initializer.body.statements.length === 3) {
+                const [probe, declaration, finish] = initializer.body.statements
+                const localDecl = stmt => ts.isVariableStatement(stmt) && !stmt.modifiers?.length &&
+                  stmt.declarationList.flags & ts.NodeFlags.Const && stmt.declarationList.declarations.length === 1 &&
+                  stmt.declarationList.declarations[0]
+                const nestedDecl = ts.isFunctionDeclaration(declaration) ? declaration : localDecl(declaration)
+                const nestedName = nestedDecl?.name && ts.isIdentifier(nestedDecl.name) && nestedDecl.name.text
+                const firstDecl = localDecl(probe), call = firstDecl?.initializer
+                if (nestedName && call && ts.isCallExpression(call) && ts.isIdentifier(call.expression) && call.expression.text === nestedName) {
+                  const declarationForm = ts.isFunctionDeclaration(declaration)
+                  const fn = declarationForm ? declaration : nestedDecl.initializer
+                  const output = ts.isIdentifier(firstDecl.name) && firstDecl.name.text
+                  const formal = ts.isIdentifier(parameter.name) && parameter.name.text
+                  const named = (node, label) => node && ts.isIdentifier(node) && node.text === label
+                  const body = fn && (declarationForm || ts.isArrowFunction(fn)) && fn.body && ts.isBlock(fn.body) && fn.body.statements
+                  const observation = body?.length === 2 && ts.isExpressionStatement(body[0]) && body[0].expression
+                  const ret = body?.at(-1), result = ret && ts.isReturnStatement(ret) && ret.expression
+                  check([output, nestedName, formal].every(closureArgumentName) && new Set([output, nestedName, formal, n]).size === 4 &&
+                    !initializer.type && !initializer.typeParameters && !parameter.initializer && !parameter.dotDotDotToken &&
+                    !parameter.type && !parameter.questionToken && !parameter.modifiers?.length &&
+                    !firstDecl.type && !firstDecl.exclamationToken && !call.questionDotToken && !call.typeArguments && !call.arguments.length &&
+                    fn && !fn.modifiers?.length && !fn.type && !fn.typeParameters && !fn.asteriskToken && !fn.parameters.length &&
+                    (declarationForm || !nestedDecl.type && !nestedDecl.exclamationToken) && [1, 2].includes(body?.length) &&
+                    (body.length === 1 || observation && ts.isCallExpression(observation) && !observation.questionDotToken &&
+                      !observation.typeArguments && named(observation.expression, 'observe') && observation.arguments.length === 1 &&
+                      named(observation.arguments[0], formal)) &&
+                    result && ts.isBinaryExpression(result) && result.operatorToken.kind === ts.SyntaxKind.PlusToken &&
+                    named(result.left, formal) && ts.isNumericLiteral(result.right) &&
+                    ts.isReturnStatement(finish) && named(finish.expression, output), 'Expected bounded local function declaration probe')
+                  const descriptor = ['bounded-ordinary-expression', ['local-function-hoist', declarationForm ? 'function' : 'const',
+                    nestedName, value(result.right)[1], body.length === 2]]
+                  check(isBoundedExpressionBody(descriptor), 'Expected typed local function declaration probe')
                   bindings.push([n, false, modifiers.length !== 0])
                   emit(['eval-default-callable', descriptor, n])
                   continue
@@ -2333,7 +2371,7 @@ function link(plan) {
           check(depth && budget, 'Expected previously initialized ordinary callee within depth 4')
           Object.assign(local.get(target).cell, { ordinaryDepth: depth, ordinaryBudget: budget })
         } else if (isBoundedOrdinaryLeaf(op[1]) || isBoundedExpressionBody(op[1])) {
-          Object.assign(local.get(target).cell, { ordinaryDepth: ordinaryCallDepth(op[1]), ordinaryBudget: 1 })
+          Object.assign(local.get(target).cell, { ordinaryDepth: ordinaryCallDepth(op[1]), ordinaryBudget: ordinaryCallBudget(op[1]) })
         } else if (op[1]?.[0] === 'closure-choice') {
           const [_, selector, , ...arms] = op[1]
           check(local.get(selector)?.own && !local.get(selector).cell.mutable && init.has(selector) &&

@@ -3029,3 +3029,32 @@ test('var is initialized to undefined before its source declaration, unlike lexi
       /bounded|unsupported|fresh|assign/i)
   }
 })
+
+test('a function declaration is callable before its statement and captures the initialized parameter', () => {
+  const files = new URL('./lexical-callable-fixtures/function-hoist/', import.meta.url)
+  for (const mode of ['entry', 'lexical']) {
+    const entry = './' + mode + '.mjs'
+    const sources = Object.fromEntries([entry, './side.mjs'].map(name => [name, readFileSync(new URL(name, files), 'utf8')]))
+    const paired = compileNamespaceSourceMapping(sources, entry), { envelope } = paired
+    assert.match(verifyNamespaceSourceMapping(sources, entry, paired).capability, /\+bounded-local-function-hoist\+/)
+    const options = { exportRead: { module: entry, export: 'latest', type: 'number', cell: entry + ':latest' } }
+    const machine = createLinkedModuleStepper(envelope, options), records = []
+    for (let r; (r = machine.step());) records.push(r)
+    const result = machine.result()
+    const native = JSON.parse(execFileSync('node', ['--max-old-space-size=32',
+      fileURLToPath(new URL('native.mjs', files)), mode], { timeout: 2000, maxBuffer: 8192, env: { PATH: process.env.PATH } }))
+    assert.deepEqual(result.output ? { trace: result.trace.map(([, v]) => v), latest: result.output.value } :
+      { trace: result.trace.map(([, v]) => v), error: result.status }, native)
+    assert.deepEqual(native, mode === 'entry' ? { trace: [9, 0, 5, 3], latest: 8 } : { trace: [9], error: 'ReferenceError' })
+    const events = records.flatMap(r => r.signals.filter(s => s.kind === 'bounded-ordinary-call')).flatMap(c => c.events)
+    assert.deepEqual(events.filter(([kind]) => kind === 'instantiate-local-function' || kind === 'throw-local-call-reference-error'),
+      mode === 'entry' ? Array.from({ length: 2 }, () => ['instantiate-local-function', entry + ':f', 'helper']) :
+        [['throw-local-call-reference-error', entry + ':f', 'helper']])
+    assert.deepEqual(events.filter(([kind, id]) => kind === 'enter' && id.endsWith('#helper')).map(e => e[2]),
+      mode === 'entry' ? [0, 3] : [])
+    assert.deepEqual(replayLinkedModulePrefix(envelope, { format: linkedReplayWitnessFormat, envelope,
+      prefix: JSON.parse(JSON.stringify(records)) }, options).result, result)
+    assert.throws(() => compileNamespaceSourceMapping({ ...sources, [entry]: sources[entry].replace('return n + 5', 'return found + 5') }, entry),
+      /bounded local function declaration probe/)
+  }
+})
