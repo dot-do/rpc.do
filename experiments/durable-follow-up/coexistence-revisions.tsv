@@ -944,3 +944,6 @@ rpc	d33c1ab6e91e9308abdf54a8f6430b75f0bd6322	experiments/durable-follow-up/names
 rpc	d33c1ab6e91e9308abdf54a8f6430b75f0bd6322	experiments/durable-follow-up/namespace-async-fixtures/parallel/rated.mjs	parallel-ns/namespace-async-fixtures/parallel/rated.mjs
 rpc	d33c1ab6e91e9308abdf54a8f6430b75f0bd6322	experiments/durable-follow-up/namespace-async-fixtures/parallel/right.mjs	parallel-ns/namespace-async-fixtures/parallel/right.mjs
 rpc	d33c1ab6e91e9308abdf54a8f6430b75f0bd6322	experiments/durable-follow-up/namespace-async-fixtures/parallel/side.mjs	parallel-ns/namespace-async-fixtures/parallel/side.mjs
+rpc	1e9952762d53609ef82bbdac484c3f739cab9eb7	experiments/durable-follow-up/portable-class.mjs	private-wire/portable-class.mjs
+rpc	05a64b95181eea7f4089a8a5606d9a390260a419	experiments/durable-follow-up/portable-ts.mjs	private-wire/portable-ts.mjs
+rpc	05a64b95181eea7f4089a8a5606d9a390260a419	experiments/durable-follow-up/portable-esm.mjs	private-wire/portable-esm.mjs

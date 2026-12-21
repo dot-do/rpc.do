@@ -5732,6 +5732,37 @@ test('owned class argument must settle before allocation and only scalar receive
     return derived.lowerDerivedClass(emission[which])
   }
   const standard=compileDerived(typedDerived),shifted=compileDerived(typedDerived.replace('super(delta + 2)','super(delta + 4)'))
+  const privateReader=await load('private-wire/portable-class.mjs')
+  const {emitTypeScriptModuleArtifact:emitPrivate}=await load('private-wire/portable-ts.mjs')
+  const typedPrivate=(first,second)=>`
+    import type { Count } from "./types.js";
+    export function run(): (Count | boolean)[] {
+      class A { #x: Count = ${first}; static read(o: A): Count { return o.#x; } }
+      class B { #x: Count = ${second}; static read(o: B): Count { return o.#x; } }
+      const a = new A(), b = new B();
+      const out: (Count | boolean)[] = [A.read(a), B.read(b)];
+      try { A.read(b as unknown as A); } catch (error: unknown) { out.push(error instanceof TypeError); }
+      return out;
+    }`
+  const compilePrivate=(first,second)=>{
+    const {entry:which,javascript:emission}=emitPrivate({'./state.ts':'export {};',
+      './types.ts':'export type Count = number;','./entry.ts':typedPrivate(first,second)}).moduleArtifact
+    assert.match(emission[which],/A\.read\(b\);/)
+    return privateReader.lowerPrivateClass(emission[which])
+  }
+  const sameBrandValues=compilePrivate(4,4),changedBrandValues=compilePrivate(9,7)
+  const privateProfile=sameBrandValues.format,brandRuns=[]
+  const runBrand=(plan)=>{
+    const {heap,result}=privateReader.runPrivateClass(plan)
+    assert.equal(heap.length,2)
+    assert.notEqual(heap[0].brand,heap[1].brand)
+    brandRuns.push(result)
+    return {reads:result.slice(0,2),caughtBrandMismatch:result[2]}
+  }
+  const brandRegistration=createRegisteredArtifacts([
+    {owner:'private-same',profile:privateProfile,artifact:sameBrandValues,run:runBrand},
+    {owner:'private-alt',profile:privateProfile,artifact:changedBrandValues,run:runBrand},
+  ])
   const newer='portable-owned-derived-class-argument/1'
   const derivedPlans=new Map([['derived',standard],['shifted',shifted],['derived-reject',standard]])
   const owners=['different','same','reject',...derivedPlans.keys()]
@@ -5767,6 +5798,10 @@ test('owned class argument must settle before allocation and only scalar receive
       active.delete(owner)
       published.push(owner)
       return {status:'ok',observations:result,...(trace?{trace}:{})}
+    }
+    privateBrand(owner,reader,artifact,...extras){
+      assert.equal(extras.length,0,'no external private brand descriptor')
+      return brandRegistration.run(owner,reader,artifact)
     }
     earlier(){
       return earlier.stepGenerator(priorPlan,earlier.startGenerator(priorPlan,22),
@@ -5812,10 +5847,29 @@ test('owned class argument must settle before allocation and only scalar receive
     await assert.rejects(async()=>rpc.open('same','wrong',plan),/wrong constructor reader/)
     await assert.rejects(async()=>rpc.open('derived',newer,shifted),/unregistered class artifact/)
     await assert.rejects(async()=>rpc.open('derived',profile,standard),/wrong constructor reader/)
+    const forgedBrand={...sameBrandValues,brands:[0,0]}
+    assert.throws(()=>privateReader.runPrivateClass(forgedBrand),/Outside/)
+    await assert.rejects(async()=>rpc.privateBrand('private-same',privateProfile,forgedBrand),/artifact differs/)
+    await assert.rejects(async()=>rpc.privateBrand('private-same',privateProfile,changedBrandValues),/artifact differs/)
+    await assert.rejects(async()=>rpc.privateBrand('private-same',newer,sameBrandValues),/unregistered artifact owner or profile/)
+    await assert.rejects(async()=>rpc.privateBrand('private-same',privateProfile,sameBrandValues,{brands:[0,0]}),/no external private brand descriptor/)
+    assert.deepEqual(brandRuns,[])
     const startRequests=requests
-    const [a,b,c,d,e,f,p]=await Promise.all(owners.map((owner)=>rpc.open(owner,derivedPlans.has(owner)?newer:profile,
-      derivedPlans.get(owner)??plan)).concat(rpc.earlier()))
+    const [a,b,c,d,e,f,p,brandSame,brandAlt]=await Promise.all([...owners.map((owner)=>rpc.open(owner,derivedPlans.has(owner)?newer:profile,
+      derivedPlans.get(owner)??plan)),rpc.earlier(),rpc.privateBrand('private-same',privateProfile,sameBrandValues),
+      rpc.privateBrand('private-alt',privateProfile,changedBrandValues)])
     assert.equal(requests-startRequests,1)
+    function nativeBrand(first,second){
+      class A { #x=first; static read(o){return o.#x} }
+      class B { #x=second; static read(o){return o.#x} }
+      const a=new A(),b=new B()
+      let caughtBrandMismatch=false
+      try{A.read(b)}catch(error){caughtBrandMismatch=error instanceof TypeError}
+      return {reads:[A.read(a),B.read(b)],caughtBrandMismatch}
+    }
+    assert.deepEqual([brandSame,brandAlt],[nativeBrand(4,4),nativeBrand(9,7)])
+    assert.deepEqual([brandSame,brandAlt],[{reads:[4,4],caughtBrandMismatch:true},{reads:[9,7],caughtBrandMismatch:true}])
+    assert.deepEqual(brandRuns,[[4,4,true],[9,7,true]])
     assert.deepEqual(p,{done:false,value:22})
     assert([a,b,c,d,e,f].every((x)=>x.phase==='waiting'&&x.allocationCount===0))
     assert(refs.every(({tape})=>tape.length===0))

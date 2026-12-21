@@ -847,3 +847,12 @@ is published. The earlier one-await and zero-await descriptors remain
 identical, and the prior reader runs in the same batch. Fixture occurrence,
 descriptor, owner and step are scoped; no caller-supplied delivery order or
 general async topology is implied.
+
+Exact private-brand reader `1e99527` with unchanged typed emission from
+`05a64b9` shares the class batch. Both declarations spell the private
+field identically and can hold the same value, but a cross-brand read
+still catches TypeError. The wire exposes two scalar reads and the caught
+flag only. A separately registered alternate value pair works; substituting
+it, forging brand metadata, or switching the reader under the original
+registration fails before execution. This is a bounded private-field
+fixture, not a general object or reflective brand interface.
