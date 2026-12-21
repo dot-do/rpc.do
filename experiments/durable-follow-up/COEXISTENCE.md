@@ -556,3 +556,8 @@ The computed-key heap case resolves the target and increments the captured
 value before pausing its right-hand side. The wire snapshot retains that
 target and operand, and native replay gives 12. Unknown or forged targets
 are rejected without publication.
+
+Adoption and forwarding preserve the Module binding site without writing
+the cell. Only the owned resume writes; rejection leaves the prior cell
+and exposes no output. The adopted value 49 feeds the computed-heap
+Function through its declared port and yields the native result 57.

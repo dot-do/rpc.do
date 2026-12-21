@@ -3455,8 +3455,8 @@ test('pending race preserves arrival ownership across distinct Module and Functi
   }finally{globalThis.fetch=saved}
 })
 
-for(const mode of ['alias','reference','cycle','computed']) test(`bounded heap identity survives wire pause: ${mode}`,async()=>{
-  const cycle=mode==='cycle',reference=mode==='reference',computed=mode==='computed'
+for(const mode of ['alias','reference','cycle','computed','adopt-computed']) test(`bounded heap identity survives wire pause: ${mode}`,async()=>{
+  const cycle=mode==='cycle',reference=mode==='reference',adopt=mode==='adopt-computed',computed=mode==='computed'||adopt
   const {lowerPause}=await load('stepped-function/portable-pause.mjs')
   const {startSteppedPauseFunction:start,stepExplicitState:step}=await load('stepped-function/portable-step-state.mjs')
   const source=computed
@@ -3467,31 +3467,31 @@ for(const mode of ['alias','reference','cycle','computed']) test(`bounded heap i
     ? "export async function run(cell){try{const a={score:cell}, b={score:cell,link:a}, c=b; observe(a.score === b.score); observe(a === b); observe(c===b); observe(c.link===a); c.link.score = a.score + await pause('delta'); return a.score + b.score;}finally{observe(cell);}}"
     : "export async function run(cell){try{const a={score:cell}, b=a; observe(a === b); b.score = b.score + await pause('delta'); return a.score;}finally{observe(cell);}}"
   const options={functionPort:true,settledAwait:true}
-  const plan=lowerPause(source,options)
+  const plan=lowerPause(adopt?source.replace('< 10','< 60'):source,options)
   const cap='fixture-function-heap-alias/1'
   const {execFileSync}=await import('node:child_process')
   const {compileStaticGraph:compile}=await load('two-chord/static-esm-graph.mjs')
-  const {linkedIntrinsicBindFormat:bindCap,linkedIntrinsicBindChainFormat:chainCap,linkedIntrinsicPromiseFormat:oldCap,lowerLinkedModuleEnvelope:lower,
+  const {linkedIntrinsicBindFormat:bindCap,linkedIntrinsicBindChainFormat:chainCap,linkedIntrinsicBindAdoptionFormat:adoptCap,linkedIntrinsicPromiseFormat:oldCap,lowerLinkedModuleEnvelope:lower,
     createLinkedModuleStepper:stepper,describeLinkedModuleCapability:describe}=await load('two-chord/linked-module-envelope.mjs')
-  const names=cycle?['bind-chain-init','bind-chain-recover','bind-chain-throw']:
+  const names=adopt?['bind-adopt-init','bind-adopt-recover','bind-adopt-reject']:cycle?['bind-chain-init','bind-chain-recover','bind-chain-throw']:
     ['bind-init-ok','bind-init-reject','bind-write-ok','bind-write-reject']
-  const plans=reference||cycle?names.map((dir)=>lower(compile(Object.fromEntries(
+  const plans=reference||cycle||adopt?names.map((dir)=>lower(compile(Object.fromEntries(
     ['c','watch','sibling','m0','m1','m2','m3'].map((m)=>['./'+m+'.js',
       readFileSync(resolve(root,'two-chord/ring-esm-fixtures',dir,m+'.js'),'utf8')])),
-    './c.js',{asyncDag:cycle?'intrinsic-bind-chain-scc':'intrinsic-bind-scc',namespaces:true}))):[]
+    './c.js',{asyncDag:adopt?'intrinsic-bind-adoption-scc':cycle?'intrinsic-bind-chain-scc':'intrinsic-bind-scc',namespaces:true}))):[]
   const port={module:'./c.js',export:'latest',cell:'./m1.js:val',type:'number'}
   const published=[]
   for(const unsupported of [source.replace('score:cell','get score(){return cell;}'),
     computed?source.replace("a['score']","a['__proto__']"):cycle?source.replace('return a.score + c.score','return a'):reference?source.replace('link:a','link:b'):source.replace('return a.score','return a')])assert.throws(()=>lowerPause(unsupported,options),/Outside/)
   let owner, declaredInput
   class Endpoint extends RpcTarget{
-    capabilities(){return [cap,bindCap,chainCap]}
+    capabilities(){return [cap,bindCap,chainCap,adoptCap]}
     module(plan){
-      assert.equal(describe(plan).capability,cycle?chainCap:bindCap)
+      assert.equal(describe(plan).capability,adopt?adoptCap:cycle?chainCap:bindCap)
       const m=stepper(plan,{exportRead:port}),jobs=[]
       for(let job=m.step();job;job=m.step())jobs.push(job)
       const result=m.result()
-      if(cycle&&result.output?.value===49)declaredInput=result.output
+      if((cycle||adopt)&&result.output?.value===49)declaredInput=result.output
       published.push(result)
       return {jobs,result}
     }
@@ -3525,44 +3525,52 @@ for(const mode of ['alias','reference','cycle','computed']) test(`bounded heap i
   globalThis.fetch=(url,init)=>newHttpBatchRpcResponse(new Request(url,init),endpoint)
   try{
     const rpc=RPC(http('https://fixture.invalid/heap-alias'))
-    assert.deepEqual(await rpc.capabilities(),[cap,bindCap,chainCap])
+    assert.deepEqual(await rpc.capabilities(),[cap,bindCap,chainCap,adoptCap])
     await assert.rejects(async()=>rpc.start(cap,{score:4}),/Outside/)
-    if(computed)await assert.rejects(async()=>rpc.start(cap,10),/Outside/)
+    if(computed)await assert.rejects(async()=>rpc.start(cap,adopt?60:10),/Outside/)
     let chainResults=[]
-    if(cycle) {
+    if(cycle||adopt) {
       await assert.rejects(async()=>rpc.startDeclared(cap,4),/caller cannot supply/)
-      await assert.rejects(async()=>rpc.module({...plans[0],format:bindCap}),/Invalid linked intrinsic awaited binding/)
+      await assert.rejects(async()=>rpc.module({...plans[0],format:adopt?chainCap:bindCap}),/Invalid linked intrinsic awaited binding/)
       assert.deepEqual(published,[])
       chainResults=await Promise.all(plans.map((m)=>rpc.module(m)))
       for(const [i,{jobs,result}] of chainResults.entries()){
         const stages=i===0?2:1, before=i===0?{kind:'uninitialized'}:{kind:'number',value:1}
         const read=(j)=>j.after.cells.find(({id})=>id===port.cell).contents
-        assert.deepEqual(jobs.map(({job})=>job.kind),['start',...Array(stages).fill('then'),'resume','settle'])
+        assert.deepEqual(jobs.map(({job})=>job.kind),adopt?
+          ['start','then','adopt','forward',...(i===1?['then']:[]),'resume','settle']:
+          ['start',...Array(stages).fill('then'),'resume','settle'])
+        if(adopt) {
+          const sites=new Set(jobs.slice(1,-1).map(({job})=>job.bindingInstruction))
+          assert.equal(sites.size,1)
+          assert(Number.isInteger([...sites][0]))
+        }
         for(const j of jobs.slice(0,-2))assert.deepEqual(read(j),before)
         assert.deepEqual(read(jobs.at(-2)),i===2?before:{kind:'number',value:[49,47][i]})
         assert.equal(jobs.at(-2).after.records.find(({id})=>id==='./m0.js').pending,1)
         const native=JSON.parse(execFileSync('node',['--max-old-space-size=32',
-          resolve(root,'two-chord/ring-esm-fixtures/native-await-binding.mjs'),names[i]],
+          resolve(root,'two-chord/ring-esm-fixtures',adopt?'native-await-adoption-binding.mjs':'native-await-binding.mjs'),names[i]],
           {timeout:2000,maxBuffer:8192,env:{PATH:process.env.PATH}}))
         const {trace,output,...completion}=result
-        assert.deepEqual({...completion,observed:trace.map(([,n])=>n),...(output?{latest:output.value}:{})},native)
+        const {bodyAt,...expected}=native
+        assert.deepEqual({...completion,observed:trace.map(([,n])=>n),...(output?{latest:output.value}:{})},expected)
         if(i===2)assert.equal(output,undefined)
       }
     }
     const prior=chainResults.map(({result})=>result)
-    const input=cycle?49:4
-    const edge=cycle?await rpc.startDeclared(cap):await rpc.start(cap,input)
+    const input=cycle||adopt?49:4
+    const edge=cycle||adopt?await rpc.startDeclared(cap):await rpc.start(cap,input)
     assert.equal(edge.label,'delta')
     const heap=(value)=>reference||cycle ? {bindings:[0,1,1],objects:[
       {id:0,field:'score',value,...(cycle?{reference:{field:'link',target:1}}:{})},{id:1,field:'score',value:input,reference:{field:'link',target:0}},
     ]} : {bindings:[0,0],objects:[{id:0,field:'score',value}]}
     assert.deepEqual(edge.checkpoint.heap,heap(input))
-    assert.deepEqual(edge.checkpoint.frame.operands,cycle?[]:[computed?5:4])
+    assert.deepEqual(edge.checkpoint.frame.operands,cycle?[]:[computed?input+1:4])
     assert.deepEqual(edge.checkpoint.tape,computed?[]:cycle?[true,true]:reference?[true,false,true,true]:[true])
     const reply={kind:'resolve',value:cycle?9:reference?3:7,step:edge.step}
     if(computed){
       assert.deepEqual(edge.checkpoint.frame.heapTarget,{id:0,key:'score'})
-      assert.deepEqual(edge.checkpoint.cells,{entry:5})
+      assert.deepEqual(edge.checkpoint.cells,{entry:input+1})
       for(const target of [{id:1,key:'score'},{id:0,key:'missing'}]){
         const bad=copy(edge.checkpoint);bad.frame.heapTarget=target
         await assert.rejects(async()=>rpc.resume(cap,bad,reply),/Outside/)
@@ -3581,7 +3589,7 @@ for(const mode of ['alias','reference','cycle','computed']) test(`bounded heap i
       if(computed){
         try{
           const a={score:cell},b=a
-          b[(cell=cell+1)<10?'score':'missing']=cell+await Promise.resolve(7)
+          b[(cell=cell+1)<(adopt?60:10)?'score':'missing']=cell+await Promise.resolve(7)
           return a.score
         }finally{observations.push(cell)}
       }
@@ -3606,7 +3614,7 @@ for(const mode of ['alias','reference','cycle','computed']) test(`bounded heap i
     if(reference)await assert.rejects(async()=>rpc.module({...plans[0],format:oldCap}),/Invalid linked intrinsic awaited binding/)
     assert.deepEqual(published,prior)
     const [heapResult,...bindings]=await Promise.all([rpc.resume(cap,copy(edge.checkpoint),reply),...(reference?plans:[]).map((m)=>rpc.module(m))])
-    assert.deepEqual(heapResult,{heap:heap(computed?12:cycle?9:reference?7:11),outcome:expected})
+    assert.deepEqual(heapResult,{heap:heap(computed?input+8:cycle?9:reference?7:11),outcome:expected})
     for(const [i,{jobs,result}] of bindings.entries()){
       const before=i<2?{kind:'uninitialized'}:{kind:'number',value:1}
       const read=(j)=>j.after.cells.find(({id})=>id===port.cell).contents
