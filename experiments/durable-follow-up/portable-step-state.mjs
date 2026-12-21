@@ -64,6 +64,7 @@ function admit(plan) {
     const joinDepth = new Map()
     const depths = new Map()
     let optionalEnd = 0
+    let customFor = null
     let optionalClose
     const optionalRegions = rows.flatMap((row,index) => ['optionalComputedStart','optionalCallStart'].includes(row?.[0]) ? [[index,row[2]]] : [])
     if (admitLoops(rows, need)) { need(!helper); loops = true }
@@ -76,6 +77,25 @@ function admit(plan) {
       if (op === 'push' || op === 'await' || op === 'awaitBoolean' || op === 'awaitScalar') {
         need(row.length === 2 && (op === 'push' ? integer(arg) || typeof arg === 'boolean' : validLabel(arg)))
         depth++
+        continue
+      }
+      if (['customForNext','customForValue','customForBreak','customForBack','customForThrow','customForEnd'].includes(op)) {
+        need(rows === plan.instructions)
+        if (op === 'customForNext') {
+          need(customIterator === 0 && customFor === null && index===1 && row.length===2 && depth===0 &&
+            Number.isInteger(arg) && arg > index+1 && rows[arg]?.[0] === 'customForEnd' &&
+            ['customForBack','customForBreak','customForThrow'].includes(rows[arg-1]?.[0]))
+          customFor={start:index,end:arg}
+        } else {
+          need(customFor && index>customFor.start && index<=customFor.end)
+          if(op==='customForValue'){need(row.length===1 && index<customFor.end-1);depth++}
+          else if(op==='customForEnd'){need(index===customFor.end && row.length===1 && depth===0);customIterator=-2}
+          else {
+            need(index===customFor.end-1)
+            if(op==='customForThrow'){need(row.length===1 && depth===1);depth--}
+            else need(row.length===2 && depth===0 && arg===(op==='customForBack'?customFor.start:customFor.end))
+          }
+        }
         continue
       }
       if (['customIteratorInit','customIteratorNext','customIteratorClose'].includes(op)) {
@@ -359,6 +379,7 @@ function admit(plan) {
         continue
       }
       if (shortCircuit.has(op)) {
+        need(!customFor)
         need(optionalRegions.every(([start,end]) => (index > start && index < end) === (arg > start && arg < end)))
         need(row.length === 2 && depth >= 1 && Number.isInteger(arg) && arg > index + 1 && arg < rows.length &&
           (!joinDepth.has(arg) || joinDepth.get(arg) === depth))
@@ -675,7 +696,22 @@ function advance(plan, state, reply) {
       for(let i=0;i<depth;i++) id = state.heap.objects[id].reference.target
       return id
     }
-    if (op === 'customIteratorInit') {
+    if (op === 'customForNext') {
+      const iter=state.frame.customIterator
+      if (!iter.done && iter.index++ < iter.limit) iter.current=iter.scalar === null ? undefinedScalar : iter.scalar
+      else {iter.done=true;state.frame.pc=arg-1}
+    } else if (op === 'customForValue') operands.push(state.frame.customIterator.current)
+    else if (op === 'customForEnd') delete state.frame.customIterator
+    else if (op === 'customForBack') state.frame.pc=arg-1
+    else if (op === 'customForThrow') {
+      leave(plan,state,completion('throw',operands.pop()))
+      state.steps++
+      return null
+    } else if (op === 'customForBreak') {
+      const closed=closeCustomIterator(state,completion('break',null))
+      if(closed.kind==='throw'){leave(plan,state,closed);state.steps++;return null}
+      state.frame.pc=arg-1
+    } else if (op === 'customIteratorInit') {
       const [limit,scalar,observation,closeThrow]=arg
       state.frame.customIterator={index:0,done:false,closed:false,limit,scalar,observation,closeThrow}
     } else if (op === 'customIteratorNext') {

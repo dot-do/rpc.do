@@ -84,6 +84,7 @@ export function lowerPause(source, { functionPort = false, sync = false, settled
   let closureNames = []
   let iterationClosures = false
   let customIterator = false
+  let customForBinding = false
   let heapNames = []
   let heapField
   let lexicalActive = false
@@ -425,6 +426,7 @@ export function lowerPause(source, { functionPort = false, sync = false, settled
       instructions.push(['getRestIndex', restIndex(n)])
     } else if (functionPort && n.kind === ts.SyntaxKind.NullKeyword) instructions.push(['pushNull'])
     else if (ts.isIdentifier(n)) {
+      if (customForBinding && n.text === 'v') {instructions.push(['customForValue']);return}
       const index = loweringHelper ? helperParameters.indexOf(n.text) : -1
       if (index >= 0) instructions.push(['getHelperParam', index])
       else {
@@ -1088,6 +1090,30 @@ export function lowerPause(source, { functionPort = false, sync = false, settled
         overlapNames = pairs.map(([name]) => name)
         need(overlapNames[0] !== overlapNames[1])
         code.push(['initOverlap',pairs.map(([,labels]) => labels)])
+      } else if (customIterator && i === 2 && ts.isForOfStatement(stmt)) {
+        const list=stmt.initializer
+        need(!stmt.awaitModifier && named(stmt.expression,'iter') && ts.isVariableDeclarationList(list) &&
+          (list.flags & ts.NodeFlags.BlockScoped) === ts.NodeFlags.Const && list.declarations.length === 1 &&
+          named(list.declarations[0].name,'v') && !list.declarations[0].initializer && !list.declarations[0].type &&
+          ts.isBlock(stmt.statement) && stmt.statement.statements.length >= 1 && stmt.statement.statements.length <= 4)
+        const header=code.length
+        const next=['customForNext',-1]
+        code.push(next)
+        customForBinding=true
+        let end
+        for (const [index,inner] of stmt.statement.statements.entries()){
+          if(ts.isBreakStatement(inner) || ts.isContinueStatement(inner) || ts.isThrowStatement(inner)){
+            need(index === stmt.statement.statements.length-1)
+            if(ts.isThrowStatement(inner)){emit(code,inner.expression,0);end=['customForThrow']}
+            else {need(!inner.label);end=ts.isBreakStatement(inner)?['customForBreak',-1]:['customForBack',header]}
+          } else statementEffect(inner)
+        }
+        customForBinding=false
+        end ??= ['customForBack',header]
+        code.push(end)
+        next[1]=code.length
+        if(end[0]==='customForBreak')end[1]=code.length
+        code.push(['customForEnd'])
       } else if (iterationClosures && i === 1) {
         need(ts.isForStatement(stmt) && stmt.initializer && ts.isVariableDeclarationList(stmt.initializer) &&
           (stmt.initializer.flags & ts.NodeFlags.BlockScoped) === ts.NodeFlags.Let && stmt.initializer.declarations.length === 1)
@@ -1243,6 +1269,14 @@ function validatePlan(plan, functionPort = false, settledAwait = false) {
       } else if (op === 'setCell') {
         need(row.length === 1 && (functionPort || plan.initial !== null) && depth >= 1)
         next(depth)
+      } else if (['customForNext','customForValue','customForBreak','customForBack','customForThrow','customForEnd'].includes(op)) {
+        need(functionPort && settledAwait)
+        if (op === 'customForNext') { target(0); next(0) }
+        else if (op === 'customForValue') next(depth+1)
+        else if (op === 'customForEnd') next(0)
+        else if (op === 'customForBreak') {need(depth===0);edge(arg,0)}
+        else if (op === 'customForBack') need(depth===0 && depths.get(arg)===0)
+        else need(depth===1)
       } else if (['customIteratorInit','customIteratorNext','customIteratorClose'].includes(op)) {
         need(functionPort && settledAwait && row.length === (op === 'customIteratorInit' ? 2 : 1))
         next(depth + (op === 'customIteratorNext' ? 1 : 0))

@@ -2944,3 +2944,39 @@ test('authored custom iterator closes early, preserves abrupt initializer, and s
     assert.throws(()=>lowerPause(source.replace('observe(42)','pause(42)'),options),/Outside/)
   }
 })
+
+test('bounded for-of closes on break and throw but not continue to exhaustion', async () => {
+  const {startSteppedPauseFunction,resumeSteppedPauseFunction}=await import('./portable-step-state.mjs')
+  const options={functionPort:true,settledAwait:true}
+  for(const [jump,closeThrows] of [['break',false],['break',true],['continue',true],['throw',true]]){
+    const source="export async function run(cell){try{let i=0; const iter={ [Symbol.iterator](){return this;}, next(){return i++ < 2 ? {done:false,value:3} : {done:true};}, return(){observe(42);"+
+      (closeThrows?'throw 7;':'return {};')+"}}; for(const v of iter){observe(v);cell=await pause('body');"+jump+
+      (jump==='throw'?' cell;':';')+"}return cell;}finally{observe(cell);}}"
+    const plan=clone(lowerPause(source,options))
+    const tape=[],labels=[]
+    const observe=v=>tape.push(v)
+    const pause=async label=>{labels.push(label);return 8}
+    const native=async(cell)=>{
+      try{let i=0;const iter={ [Symbol.iterator](){return this}, next(){return i++<2?{done:false,value:3}:{done:true}},
+        return(){observe(42);if(closeThrows)throw 7;return {}}}
+        for(const v of iter){observe(v);cell=await pause('body');if(jump==='break')break;if(jump==='throw')throw cell;continue}
+        return cell
+      }finally{observe(cell)}
+    }
+    const expected=await native(4).then(value=>({kind:'return',value}),value=>({kind:'throw',value}))
+    let edge=startSteppedPauseFunction(plan,4)
+    let previous
+    for(const [i,label] of labels.entries()){
+      assert.equal(edge.label,label)
+      assert.deepEqual([edge.checkpoint.frame.customIterator.index,edge.checkpoint.frame.customIterator.done,
+        edge.checkpoint.frame.customIterator.closed],[i+1,false,false])
+      const reply={step:edge.step,kind:'resolve',value:8}
+      if(previous!==undefined)assert.throws(()=>resumeSteppedPauseFunction(plan,clone(edge.checkpoint),{...reply,step:previous}),/Outside/)
+      previous=edge.step
+      const bad=clone(edge.checkpoint);bad.frame.customIterator.closed=true
+      assert.throws(()=>resumeSteppedPauseFunction(plan,bad,reply),/Outside/)
+      edge=resumeSteppedPauseFunction(plan,clone(edge.checkpoint),reply)
+    }
+    assert.deepEqual(edge,{result:expected,observations:tape})
+  }
+})

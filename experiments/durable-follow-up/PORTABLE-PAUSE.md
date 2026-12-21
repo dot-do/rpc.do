@@ -789,3 +789,12 @@ no user callback executes. Early destructuring calls the modeled return,
 but an exhausted iterator does not. If a paused default rejects,
 IteratorClose preserves that original throw even if return throws.
 Generic protocol objects and arbitrary method bodies remain unsupported.
+
+The same authored iterator can drive one bounded `for (const v of
+iter)`. The body may observe the current value and suspend with
+an existing fixture pause. A terminal unlabeled break closes early;
+continue repeats without closing; exhaustion exits without a close.
+A body throw preserves its original value even when the close recipe
+throws. The iterator cursor, done/closed state, and repeated pause
+occurrences are replayed. General loop bindings, labels, and async
+iterator protocol are not modeled.
