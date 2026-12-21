@@ -11751,3 +11751,148 @@ test('registered own object spread reads the source getter once without invoking
     assert.deepEqual(observed,['spread','alternate'])
   }finally{globalThis.fetch=saved}
 })
+
+test('unified continuation graph keeps exact legacy nested and loop cleanup wire envelopes',async()=>{
+  const {execFileSync}=await import('node:child_process')
+  const {compileNamespaceSourceMapping:compile}=await load('handler-composition-wire/linked-source-manifest.mjs')
+  const {closureContinuationGraph,stepClosureContinuation,closureHandlerStack}=await load('handler-composition-wire/closure-transition.mjs')
+  const {createLinkedModuleStepper:stepper,requiredLinkedEnvelopeCapability:required,
+    replayLinkedModulePrefix:replay,linkedReplayWitnessFormat}=await load('handler-composition-wire/linked-module-envelope.mjs')
+  const entry='./entry.mjs',producer='./producer.mjs'
+  const dir='handler-composition-wire/lexical-callable-fixtures/handler-composition'
+  const sources=path=>Object.fromEntries([entry,producer,'./barrel.mjs','./side.mjs'].map(name=>[name,readFileSync(resolve(root,path,name),'utf8')]))
+  const artifact=compile(sources(dir),entry).envelope,profile=required(artifact)
+  const extract=plan=>plan.modules.find(({url})=>url===producer).steps.find(([, ,op])=>op?.[0]==='factory-create')[2][2]
+  const delta=extract(artifact)
+  assert.deepEqual(closureContinuationGraph(delta),{version:1,family:'nested-handlers',entry:1,budget:3,maximumHandlerDepth:2,
+    sites:[{id:1,successors:[2]},{id:2,successors:[3,null]},{id:3,successors:[null]}]})
+  const reversed=closureHandlerStack(delta).reverse()
+  assert.throws(()=>stepClosureContinuation(delta,{site:1,occurrence:1,argument:2,local:3,fulfilled:true,reply:4,stack:reversed}),
+    /handler graph state/)
+  const exportRead={module:entry,export:'latest',type:'number',cell:entry+':latest'}
+  const fixtures=mode=>[1,2,3].map(site=>{
+    const fulfilled=!(mode==='inner-reject'&&site===2||mode==='outer-reject'&&site===3)
+    return {owner:producer,occurrence:site,site,fulfilled,value:fulfilled?[4,5,2][site-1]:site===2?11:13}
+  })
+  const cases=['throw','inner-reject','outer-reject']
+  const olds=[]
+  for(const [path,fixture,variant,values,loop] of [
+    ['closure-stacked-wire','nested-finally','return',[4,5,2],false],
+    ['loop-finally-wire','loop-finally','continue',[2,3,1,4,5,6],true],
+  ]){
+    const compiler=await load(path+'/linked-source-manifest.mjs'),runner=await load(path+'/linked-module-envelope.mjs')
+    const oldDir=path+'/lexical-callable-fixtures/'+fixture
+    const source={...sources(oldDir),[producer]:readFileSync(resolve(root,oldDir,'producer-'+variant+'.mjs'),'utf8')}
+    const plan=compiler.compileNamespaceSourceMapping(source,entry).envelope
+    assert.equal(JSON.stringify(compile(source,entry).envelope),JSON.stringify(plan))
+    assert.equal(required(plan),runner.requiredLinkedEnvelopeCapability(plan))
+    const options={exportRead,fixtureReplies:values.map((value,i)=>({owner:producer,occurrence:i+1,site:loop?i%2+1:i+1,fulfilled:true,value}))}
+    assert(closureContinuationGraph(extract(plan)))
+    olds.push({plan,options,runner,profile:required(plan)})
+  }
+  let requests=0
+  const live=new Map(),published=[]
+  class Endpoint extends RpcTarget{
+    open(owner,reader,plan,...extra){
+      assert.equal(extra.length,0,'no caller graph state')
+      assert(cases.includes(owner)&&reader===profile&&!live.has(owner),'wrong unified handler reader')
+      assert.deepEqual(plan,artifact,'wrong unified handler artifact')
+      const options={exportRead,fixtureReplies:fixtures(owner)},receipt={owner,cursor:0,site:0}
+      live.set(owner,{options,receipt,machine:stepper(plan,options),prefix:[]})
+      return receipt
+    }
+    advance(owner,receipt,...extra){
+      assert.equal(extra.length,0,'no caller graph state')
+      const state=live.get(owner)
+      assert(state?.receipt,'no owned graph step')
+      assert.deepEqual(receipt,state.receipt,'wrong owned graph permit')
+      const record=state.machine.step()
+      if(!record){state.receipt=null;return {done:true}}
+      state.prefix.push(record)
+      const frame=record.after.asyncClosureFrames[0]
+      const hasWait=record.after.suspendedAwaits.length>0
+      state.receipt={owner,cursor:receipt.cursor+1,site:hasWait?frame?.site??0:0}
+      return {receipt:state.receipt,internal:frame?.bodyCompletion??null,job:record.job.kind,
+        port:record.after.cells.find(({id})=>id===exportRead.cell).contents.kind,
+        writes:record.signals.filter(s=>s.kind==='write-async-closure-result').length,
+        tape:record.signals.filter(s=>s.kind==='observe').map(s=>s.value.value)}
+    }
+    audit(owner){
+      const {options,prefix}=live.get(owner)
+      assert.equal(prefix.length,5)
+      const {next}=replay(artifact,{format:linkedReplayWitnessFormat,envelope:artifact,prefix},options)
+      return {kind:next.job.kind,occurrence:next.job.occurrence,site:next.job.site}
+    }
+    result(owner){
+      const outcome=live.get(owner).machine.result()
+      if(outcome.output)published.push(owner)
+      return outcome
+    }
+    previous(index,reader,artifact){
+      const old=olds[index]
+      assert.equal(old.profile,reader)
+      assert.deepEqual(old.plan,artifact)
+      const normalized=stepper(artifact,old.options)
+      while(normalized.step()){}
+      return {before:old.runner.runLinkedModuleEnvelope(artifact,old.options),after:normalized.result()}
+    }
+  }
+  const saved=globalThis.fetch,endpoint=new Endpoint()
+  globalThis.fetch=(url,init)=>{requests++;return newHttpBatchRpcResponse(new Request(url,init),endpoint)}
+  try{
+    const rpc=RPC(http('https://fixture.invalid/unified-owned-handler-graph'))
+    await assert.rejects(async()=>rpc.open('throw',profile,olds[0].plan),/wrong unified handler artifact/)
+    await assert.rejects(async()=>rpc.open('throw',olds[1].profile,artifact),/wrong unified handler reader/)
+    const before=requests
+    let edges=await Promise.all(cases.map(owner=>rpc.open(owner,profile,artifact))
+      .concat(olds.map(({profile,plan},i)=>rpc.previous(i,profile,plan))))
+    assert.equal(requests-before,1)
+    const previous=edges.splice(3)
+    for(const [i,old] of previous.entries()){
+      assert.deepEqual(copy(old.before),copy(old.after))
+      assert.equal(old.after.output.value,[10,30][i])
+    }
+    edges=edges.map(receipt=>({receipt}))
+    const histories=cases.map(()=>[])
+    for(let i=0;i<5;i++){
+      edges=await Promise.all(edges.map(({receipt})=>rpc.advance(receipt.owner,receipt)))
+      edges.forEach((e,n)=>histories[n].push(e))
+    }
+    assert.deepEqual(edges.map(edge=>copy(edge.internal)),
+      [{kind:'return',value:8},{kind:'fixture-rejection',site:2,value:11},{kind:'return',value:8}])
+    for(const [i,edge] of edges.entries()){
+      assert.equal(edge.receipt.site,3);assert.equal(edge.port,'uninitialized')
+      assert(histories[i].every(record=>record.writes===0))
+      const inspection=await rpc.audit(edge.receipt.owner)
+      assert.deepEqual(copy(inspection),{kind:'deliver-namespace-fixture',occurrence:3,site:3})
+      await assert.rejects(async()=>rpc.advance(edge.receipt.owner,inspection),/wrong owned graph permit/)
+      await assert.rejects(async()=>rpc.result(edge.receipt.owner),/queued jobs/)
+    }
+    await assert.rejects(async()=>rpc.advance('throw',histories[0][2].receipt),/wrong owned graph permit/)
+    await assert.rejects(async()=>rpc.advance('throw',edges[0].receipt,reversed),/no caller graph state/)
+    assert.deepEqual(published,[])
+    for(const [i,edge] of edges.entries()){
+      let next=edge
+      for(let count=0;count<8;count++){
+        next=await rpc.advance(cases[i],next.receipt)
+        if(next.done)break
+        histories[i].push(next)
+      }
+      assert.equal(next.done,true)
+    }
+    const terminals=await Promise.all(cases.map(owner=>rpc.result(owner)))
+    assert.deepEqual(terminals.map(out=>out.output?.value),[6,6,undefined])
+    assert.deepEqual(copy(terminals[2].completion),{kind:'fixture-rejection',site:3,value:13})
+    assert.deepEqual(published,['throw','inner-reject'])
+    for(const [i,mode] of cases.entries()){
+      const trace=[],checkpoints=[],result=terminals[i]
+      for(const edge of histories[i]){
+        if(edge.job==='deliver-namespace-fixture')checkpoints.push([...trace])
+        trace.push(...edge.tape)
+      }
+      const native=JSON.parse(execFileSync('node',['--max-old-space-size=32',resolve(root,dir,'native.mjs'),mode],
+        {timeout:2000,maxBuffer:8192,env:{PATH:process.env.PATH}}))
+      assert.deepEqual({trace,checkpoints,awaits:checkpoints.length,...(result.output?{latest:result.output.value}:{reason:result.completion.value})},native)
+    }
+  }finally{globalThis.fetch=saved}
+})

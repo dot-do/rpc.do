@@ -1499,3 +1499,17 @@ explicit z write wins. Only scalar values, flags and keys cross
 the wire; valid alternate receipts cannot substitute and no caller
 object or accessor is accepted. Earlier frozen and descriptor
 readers share the batch.
+
+### Unified continuation graph: nested handlers and loop cleanup
+
+Exact `ae501251` admits nested handlers and loop cleanup through
+one finite checked continuation contract. The older authored
+fixtures compile to byte-identical serialized artifacts and
+preserve their reader capabilities. Their exact old and new
+wire observations agree in the same batch. The new two-cleanup
+source can hold return 8 or inner rejection 11 before entering
+outer cleanup; an outer return supplies 6 in either case, while
+outer rejection 13 replaces the pending result. Strict Node traces
+agree. Invalid handler stack ordering, mismatched artifacts/readers,
+caller graph state, and replay as a permit refuse. The intermediate
+export stays uninitialized until the owned outer settle.
