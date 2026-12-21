@@ -6349,6 +6349,25 @@ test('transitive scoped JSON imports feed registered async namespace publication
   const descriptor=describe(good)
   assert.equal(descriptor.capability,profile)
   assert.equal(descriptor.hostPolicy,'closed-json-scalar-dependencies/1')
+  const {runJsonNamespaceReference:reference,checkJsonNamespaceTrace:verifyTrace}=await load('json-diagnostic/json-namespace-cut.mjs')
+  const encode=plan=>new TextEncoder().encode(JSON.stringify(plan))
+  const model=reference(encode(good))
+  const sameScalarPlan=build({...source,'./other.json':source['./settings.json'],
+    './rated.mjs':source['./rated.mjs'].replace('./settings.json','./other.json')})
+  const sameScalar=reference(encode(sameScalarPlan))
+  assert.equal(model.sharedRecord,true)
+  assert.equal(sameScalar.sharedRecord,false)
+  assert.equal(sameScalar.recordCount,2)
+  assert.notDeepEqual(encode(sameScalarPlan),encode(good))
+  assert.deepEqual(sameScalar.projected,model.projected)
+  const traceFor=plan=>{
+    const machine=stepper(plan,{exportRead:port}),records=[]
+    for(let step;(step=machine.step());)records.push(step)
+    return {records,result:machine.result()}
+  }
+  const evidence=traceFor(good),alternateEvidence=traceFor(sameScalarPlan),wrong=structuredClone(evidence)
+  wrong.records[0].signals.find(s=>s.kind==='init'&&s.module==='./rated.mjs').module='./priced.mjs'
+  assert.deepEqual(wrong.result,evidence.result)
   const saved=globalThis.fetch,endpoint=new Endpoint()
   globalThis.fetch=(url,init)=>{requests++;return newHttpBatchRpcResponse(new Request(url,init),endpoint)}
   try{
@@ -6357,13 +6376,21 @@ test('transitive scoped JSON imports feed registered async namespace publication
     assert.throws(()=>build({...source,'./settings.json':'{"count":4,"extra":1}'}),/Invalid JSON fixture bytes/)
     const forged=copy(good);forged.host.imports[0][0]='./entry.mjs'
     assert.throws(()=>stepper(forged),/Unbound scoped JSON alias/)
+    let submits=0
+    const checked=(plan,witness)=>{
+      verifyTrace(reference(encode(plan)),witness)
+      submits++;return rpc.open('resolve',profile,plan,descriptor)
+    }
+    assert.throws(()=>checked(good,wrong),/wrong scoped sidecar initialization/)
+    assert.equal(submits,0);assert.equal(requests,0)
+    await assert.rejects(async()=>checked(sameScalarPlan,alternateEvidence),/wrong registered JSON graph artifact/)
     await assert.rejects(async()=>rpc.open('resolve',profile,forged,descriptor),/wrong registered JSON graph artifact/)
     await assert.rejects(async()=>rpc.open('resolve',profile,alt,descriptor),/wrong registered JSON graph artifact/)
     await assert.rejects(async()=>rpc.open('resolve',plain,good,descriptor),/unregistered JSON graph/)
     await assert.rejects(async()=>rpc.open('resolve',profile,good,descriptor,'{"count":9}'),/cannot provide JSON bytes/)
     assert.deepEqual(published,[])
     const before=requests
-    const batch=await Promise.all([...plans].map(([owner,plan])=>rpc.open(owner,profile,plan,describe(plan)))
+    const batch=await Promise.all([...plans].map(([owner,plan])=>owner==='resolve'?checked(plan,evidence):rpc.open(owner,profile,plan,describe(plan)))
       .concat(rpc.standalone(old.jsonImportFormat,prior)))
     assert.equal(requests-before,1)
     assert.deepEqual(batch.pop().trace.map(([,v])=>v),[8,true,true,true,false,false])

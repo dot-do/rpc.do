@@ -8238,3 +8238,4 @@ cursor-primitives	3a7877033f1aa1278129b7fc6f90ae92a880ca94	experiments/inline-pr
 cursor-rpc	af9b5081c4e34f714e8a05452098d0e71b528b08	experiments/durable-follow-up/coercion-fixtures/compound.mts	compound-diagnostic/compound.mts
 cursor-primitives	9478c11412d80767b612ffa38249f1b9eb25a28e	experiments/inline-program/object-enumeration-cut.mjs	enumeration-diagnostic/object-enumeration-cut.mjs
 cursor-rpc	e6fdeab2bc3aae04bc3ca43d7c83a6fde06f86e3	experiments/durable-follow-up/enumeration-fixtures/entry.mts	enumeration-diagnostic/entry.mts
+cursor-primitives	38d2816f0d3683933968cbcbffe08e8aa7029f4f	experiments/inline-program/json-namespace-cut.mjs	json-diagnostic/json-namespace-cut.mjs
