@@ -552,3 +552,10 @@ the Function reply domain, while the Function boundary still validates
 the actual correlated replies separately. The adapter retains its
 own detachment, owner labels, terminal audit, and scalar projections;
 the shared reducer does not grant admission, custody, or cancellation.
+
+Pending request aggregates accept one to four literal fixture operands,
+using the generalized Modules prefix reducer pinned at `5d585ee1`.
+Two-request plan and reply IDs are unchanged; indexed projections must
+fall within the requested count. The optional terminal loser diagnostic
+still admits only the two-request shape. Multi-loser diagnostics and
+custody are not modeled.

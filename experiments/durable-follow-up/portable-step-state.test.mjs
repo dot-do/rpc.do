@@ -1844,11 +1844,45 @@ test('shared pending reducer matches native and both profiles across ordered pre
         deliveries[slot]()
         journal.push([slot,flags[slot],slot+1])
         const base=reducePendingAggregate(mode,journal)
-        assert.deepEqual(reducePendingAggregate(mode,journal,{functionReplies:true}),base)
+        assert.deepEqual(reducePendingAggregate(mode,journal,2,{functionReplies:true}),base)
         assert.deepEqual(base.state.arrived,journal.map(([index])=>index))
         if(base.completion) completions.push(base.completion)
         await Promise.resolve()
       }
       assert.deepEqual(completions,[await native])
     }
+})
+
+test('three pending inputs settle in reverse arrival while retaining original positions', async () => {
+  const {startSteppedPauseFunction,resumeSteppedPauseFunction}=await import('./portable-step-state.mjs')
+  const options={functionPort:true,settledAwait:true}
+  for(const mode of ['all','any']){
+    const expression="Promise."+mode+"([pause('a'),pause('b'),pause('c')])"
+    const source='export async function run(cell){return '+(mode==='all'?'(await '+expression+')[2]':'await '+expression)+';}'
+    const plan=clone(lowerPause(source,options))
+    const native=[]
+    const promises=Array.from({length:3},(_,index)=>new Promise((resolve,reject)=>{
+      native[index]=mode==='all'?()=>resolve(index+1):()=>reject('slot-'+index)
+    }))
+    const expected=Promise[mode](promises).then(value=>({kind:'return',value:value[2]}),
+      error=>({kind:'throw',value:null,error:error.name,errors:error.errors}))
+    let edge=startSteppedPauseFunction(plan,0)
+    const requests=edge.requests
+    for(const i of [2,1,0]){
+      const reply={step:requests[i].step,kind:mode==='all'?'resolve':'reject',value:mode==='all'?i+1:'slot-'+i}
+      assert.throws(()=>resumeSteppedPauseFunction(plan,clone(edge.checkpoint),{...reply,step:requests[2].step+1}),/Outside/)
+      native[i]()
+      edge=resumeSteppedPauseFunction(plan,clone(edge.checkpoint),reply)
+      if(i>0){
+        assert.deepEqual(edge.requests,requests.slice(0,i))
+        assert.throws(()=>resumeSteppedPauseFunction(plan,clone(edge.checkpoint),reply),/Outside/)
+        const wrongCount=clone(plan)
+        wrongCount.instructions.find(([op])=>op.endsWith('Requests'))[1].push('extra')
+        assert.throws(()=>resumeSteppedPauseFunction(wrongCount,clone(edge.checkpoint),
+          {...reply,step:requests[i-1].step}),/Outside/)
+      }
+    }
+    assert.deepEqual(edge,{result:await expected,observations:[]})
+    assert.throws(()=>lowerPause(source.replace("pause('c')","pause('c'),pause('d'),pause('e')"),options),/Outside/)
+  }
 })

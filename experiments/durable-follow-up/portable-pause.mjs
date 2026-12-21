@@ -182,7 +182,7 @@ export function lowerPause(source, { functionPort = false, sync = false, settled
     const [array] = call.arguments
     if (!ts.isArrayLiteralExpression(array) || !array.elements.some((n) =>
         ts.isCallExpression(n) && ts.isIdentifier(n.expression) && n.expression.text === 'pause')) return null
-    need(array.elements.length === 2)
+    need(array.elements.length >= 1 && array.elements.length <= 4)
     return array.elements.map((n) => {
       need(ts.isCallExpression(n) && !n.questionDotToken && !n.typeArguments && ts.isIdentifier(n.expression) &&
         n.expression.text === 'pause' && n.arguments.length === 1 && ts.isStringLiteral(n.arguments[0]) &&
@@ -219,7 +219,7 @@ export function lowerPause(source, { functionPort = false, sync = false, settled
       const item = n.expression
       const call = item.expression.expression.expression
       need(!n.questionDotToken && !item.questionDotToken && ts.isNumericLiteral(item.argumentExpression) &&
-        /^[01]$/.test(item.argumentExpression.getText()) && settledIntrinsic(call, ['allSettled']) &&
+        /^[0-3]$/.test(item.argumentExpression.getText()) && settledIntrinsic(call, ['allSettled']) &&
         ['status','value','reason'].includes(n.name.text))
       const index = Number(item.argumentExpression.text)
       const labels = fixtureRequestLabels(call)
@@ -230,7 +230,7 @@ export function lowerPause(source, { functionPort = false, sync = false, settled
     } else if (settledAwait && ts.isElementAccessExpression(n) &&
         ts.isParenthesizedExpression(n.expression) && ts.isAwaitExpression(n.expression.expression)) {
       const call = n.expression.expression.expression
-      need(!n.questionDotToken && ts.isNumericLiteral(n.argumentExpression) && /^[01]$/.test(n.argumentExpression.getText()) &&
+      need(!n.questionDotToken && ts.isNumericLiteral(n.argumentExpression) && /^[0-3]$/.test(n.argumentExpression.getText()) &&
         settledIntrinsic(call, ['all']))
       const index = Number(n.argumentExpression.text)
       const labels = fixtureRequestLabels(call)
@@ -626,8 +626,8 @@ function validatePlan(plan, functionPort = false, settledAwait = false) {
         need(row.length === 1 && (functionPort || plan.initial !== null) && depth >= 1)
         next(depth)
       } else if (['awaitRaceRequests','awaitAnyRequests','awaitAllRequests','awaitAllSettledRequests'].includes(op)) {
-        need(functionPort && settledAwait && ((op === 'awaitAllRequests' || op === 'awaitAllSettledRequests') ? row.length === 3 && (row[2] === 0 || row[2] === 1) : row.length === 2) &&
-          Array.isArray(arg) && arg.length === 2 && validLabel(arg[0]) && validLabel(arg[1]))
+        need(functionPort && settledAwait && ((op === 'awaitAllRequests' || op === 'awaitAllSettledRequests') ? row.length === 3 && Number.isInteger(row[2]) && row[2] >= 0 && row[2] < arg?.length : row.length === 2) &&
+          Array.isArray(arg) && arg.length >= 1 && arg.length <= 4 && Array.from(arg).every(validLabel))
         next(depth+1)
       } else if (['awaitAllIndex','awaitRace','awaitAny','awaitAllSettledField'].includes(op)) {
         need(functionPort && settledAwait && depth >= 2)

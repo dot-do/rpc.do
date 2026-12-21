@@ -56,23 +56,23 @@ export function reduceSettledAggregate(descriptor, completed, { functionScalars 
   return { state, completion }
 }
 // Pending inputs are a separate profile: arrival order can differ from
-// input order. Preserve both explicitly, and consume at most two reactions.
+// input order. Preserve both explicitly, and consume one to four reactions.
 export const reducePendingRace = (reactions) => reducePendingAggregate('race', reactions)
-export function reducePendingAggregate(mode, reactions, { functionReplies = false } = {}) {
+export function reducePendingAggregate(mode, reactions, count = 2, { functionReplies = false } = {}) {
   const validPayload = ([, fulfilled, payload]) => functionReplies ?
     (Number.isSafeInteger(payload) && Math.abs(payload) <= 1_000_000 && !Object.is(payload, -0) ||
       !fulfilled && typeof payload === 'string' && payload.length <= 80) :
     Number.isInteger(payload) && payload >= 0 && payload <= 9999
-  if (!['race', 'any', 'all', 'allSettled'].includes(mode) || !Array.isArray(reactions) || reactions.length > 2 ||
+  if (!['race', 'any', 'all', 'allSettled'].includes(mode) || !Number.isInteger(count) || count < 1 || count > 4 || !Array.isArray(reactions) || reactions.length > count ||
       !Array.from(reactions).every((record) => Array.isArray(record) && record.length === 3 &&
-        [0, 1].includes(record[0]) && typeof record[1] === 'boolean' &&
+        Number.isInteger(record[0]) && record[0] >= 0 && record[0] < count && typeof record[1] === 'boolean' &&
         validPayload(record)) ||
       new Set(reactions.map(([index]) => index)).size !== reactions.length) throw Error('Invalid pending race reaction prefix')
-  const slots = [null, null]
+  const slots = Array(count).fill(null)
   for (const [index, fulfilled, payload] of reactions) slots[index] = { fulfilled, payload }
   const winningIndex = reactions.findIndex(([, fulfilled]) => mode === 'race' || (mode === 'any' ? fulfilled : mode === 'all' && !fulfilled))
   const last = reactions.length - 1
-  const allConsumed = winningIndex < 0 && reactions.length === 2
+  const allConsumed = winningIndex < 0 && reactions.length === count
   const completion = winningIndex >= 0 && winningIndex === last ? { ...slots[reactions[last][0]] } :
     allConsumed ? (mode === 'allSettled' ? { fulfilled: true, payload: slots.map(({ fulfilled, payload }) =>
       fulfilled ? { status: 'fulfilled', value: payload } : { status: 'rejected', reason: payload }) } :

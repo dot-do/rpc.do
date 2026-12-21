@@ -48,8 +48,8 @@ function admit(plan) {
       }
       if (['awaitRaceRequests','awaitAnyRequests','awaitAllRequests','awaitAllSettledRequests'].includes(op)) {
         need(!helper && !cleanup && rows === plan.instructions && ++requestRaces === 1 &&
-          ((op === 'awaitAllRequests' || op === 'awaitAllSettledRequests') ? row.length === 3 && (row[2] === 0 || row[2] === 1) : row.length === 2) &&
-          Array.isArray(arg) && arg.length === 2 && validLabel(arg[0]) && validLabel(arg[1]))
+          ((op === 'awaitAllRequests' || op === 'awaitAllSettledRequests') ? row.length === 3 && Number.isInteger(row[2]) && row[2] >= 0 && row[2] < arg?.length : row.length === 2) &&
+          Array.isArray(arg) && arg.length >= 1 && arg.length <= 4 && Array.from(arg).every(validLabel))
         depth++
         continue
       }
@@ -224,7 +224,7 @@ function advance(plan, state, reply) {
     const received = [...(prior?.received ?? []), accepted]
     const mode = any ? 'any' : all ? 'all' : allSettled ? 'allSettled' : 'race'
     const {completion} = reducePendingAggregate(mode, received.map(({step,kind,value}) =>
-      [step-site, kind === 'resolve', value]), {functionReplies:true})
+      [step-site, kind === 'resolve', value]), requests.length, {functionReplies:true})
     const partial = completion === null
     const winner = !partial && (mode === 'race' || any && completion.fulfilled || all && !completion.fulfilled) ? reply.step : null
     state.requestRace = {winner, requests:requests.map((request) => ({
@@ -387,7 +387,7 @@ export function resumeSteppedPauseFunction(plan, checkpoint, reply) {
 export function startDetachedRaceDrain(plan, terminal) {
   admit(plan)
   const state = restore(plan, terminal)
-  need(state.outcome !== null && validRaceOwner(state.raceOwner) && state.requestRace)
+  need(state.outcome !== null && validRaceOwner(state.raceOwner) && state.requestRace?.requests.length === 2)
   const owner = state.raceOwner
   const loser = state.requestRace.requests.find(({status}) => status === 'detached')
   need(loser)
