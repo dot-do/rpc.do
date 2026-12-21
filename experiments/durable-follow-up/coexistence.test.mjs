@@ -5933,6 +5933,8 @@ test('parallel namespace owners settle in either order and preserve a sibling wr
   const build=(compiler,lowerer,src)=>lowerer(compiler(src,'./entry.mjs',{namespaceGraph:true}))
   const plan=build(compile,lower,fixture('parallel-ns/namespace-async-fixtures/parallel',['entry','priced','rated','left','right','side']))
   const descriptor=describe(plan)
+  const dependent=build(compile,lower,fixture('parallel-ns/namespace-async-fixtures/dependent',['entry','priced','rated','left','right','side']))
+  const dependentDescriptor=describe(dependent)
   const legacySrc=fixture('shared-ns/namespace-async-fixtures/typed',['entry','barrel','priced','rated','side'])
   for(const src of [legacySrc,{...legacySrc,'./priced.mjs':legacySrc['./priced.mjs'].replace('await pause(1);','')}])
     assert.deepEqual(describe(build(compile,lower,src)),priorReader.describeLinkedModuleCapability(
@@ -5941,21 +5943,31 @@ test('parallel namespace owners settle in either order and preserve a sibling wr
   const oldPort={module:'./entry.mjs',export:'latest-price',cell:'./priced.mjs:price',type:'number'}
   const port={module:'./entry.mjs',export:'latest-price',cell:'./left.mjs:price',type:'number'}
   const owners=['./priced.mjs','./rated.mjs'],scenarios=['forward','reverse','reject']
+  const dependents=['resolve','reject-first','reject-second']
+  const names=[...scenarios,...dependents]
+  assert.equal(dependentDescriptor.capability,profile)
+  assert.equal(dependentDescriptor.namespaceFeatures.suspension,'owned-dependent-awaits')
+  assert.deepEqual(dependentDescriptor.namespaceFeatures.dependency,{owner:owners[1],after:owners[0]})
   assert.deepEqual(descriptor.namespaceFeatures,{names:'utf16-well-formed',ownKeys:false,suspension:'owned-parallel-awaits',owners})
-  const options=(name)=>({exportRead:port,fixtureReplies:(name==='reverse'?[1,0]:[0,1]).map((i)=>({
-    owner:owners[i],occurrence:1,fulfilled:name!=='reject'||i!==0,
+  const options=(name)=>({exportRead:port,fixtureReplies:(name==='reverse'?[1,0]:name==='reject-first'?[0]:[0,1]).map((i)=>({
+    owner:owners[i],occurrence:1,fulfilled:!(i===0&&['reject','reject-first'].includes(name)||i===1&&name==='reject-second'),
   }))})
   const stale=options('forward');stale.fixtureReplies[0].occurrence=2
   assert.throws(()=>stepper(plan,stale),/Invalid owned namespace fixture replies/)
+  const early=options('resolve');early.fixtureReplies.reverse()
+  assert.throws(()=>stepper(dependent,early),/inactive or stale owner/)
+  const forbidden=options('reject-first');forbidden.fixtureReplies.push(options('resolve').fixtureReplies[1])
+  assert.throws(()=>stepper(dependent,forbidden),/inactive or stale owner/)
   const live=new Map(),published=[]
   let requests=0
   class Endpoint extends RpcTarget{
     open(name,reader,program,info,...extras){
       assert.equal(extras.length,0,'caller cannot select deliveries')
-      assert(reader===profile&&scenarios.includes(name)&&!live.has(name),'wrong parallel owner or profile')
-      assert.deepEqual(info,descriptor,'wrong parallel descriptor')
-      assert.deepEqual(program,plan,'wrong registered parallel graph')
-      live.set(name,{machine:stepper(plan,options(name)),cursor:0})
+      assert(reader===profile&&names.includes(name)&&!live.has(name),'wrong parallel owner or profile')
+      const expected=dependents.includes(name)?dependent:plan
+      assert.deepEqual(info,describe(expected),'wrong parallel descriptor')
+      assert.deepEqual(program,expected,'wrong registered parallel graph')
+      live.set(name,{machine:stepper(expected,options(name)),cursor:0})
       return {name,cursor:0}
     }
     advance(name,ticket){
@@ -5982,31 +5994,38 @@ test('parallel namespace owners settle in either order and preserve a sibling wr
     const rpc=RPC(http('https://fixture.invalid/parallel-namespace'))
     await assert.rejects(async()=>rpc.open('forward',profile,plan,descriptor,stale),/cannot select deliveries/)
     await assert.rejects(async()=>rpc.open('forward',profile,plan,priorReader.describeLinkedModuleCapability(legacy)),/wrong parallel descriptor/)
+    await assert.rejects(async()=>rpc.open('resolve',profile,dependent,dependentDescriptor,early),/cannot select deliveries/)
+    await assert.rejects(async()=>rpc.open('resolve',profile,dependent,descriptor),/wrong parallel descriptor/)
     const before=requests
-    const all=await Promise.all([...scenarios.map((n)=>rpc.open(n,profile,plan,descriptor)),rpc.previous()])
+    const all=await Promise.all([...names.map((n)=>rpc.open(n,profile,dependents.includes(n)?dependent:plan,
+      dependents.includes(n)?dependentDescriptor:descriptor)),rpc.previous()])
     assert.equal(requests-before,1)
     assert.deepEqual(all.pop().output,{...oldPort,value:8})
     let edges=await Promise.all(all.map((t)=>rpc.advance(t.name,t)))
     for(const e of edges){
-      assert.deepEqual(e.suspended,owners.map((owner)=>({owner,occurrence:1})))
+      assert.deepEqual(e.suspended,(dependents.includes(e.ticket.name)?owners.slice(0,1):owners).map((owner)=>({owner,occurrence:1})))
       assert.equal(e.pending,0)
       await assert.rejects(async()=>rpc.result(e.ticket.name),/suspended owners/)
     }
     await assert.rejects(async()=>rpc.advance('forward',edges[1].ticket),/wrong parallel cursor/)
     const history=edges.map((e)=>[e])
     for(let i=0;i<4;i++){
-      edges=await Promise.all(edges.map(({ticket})=>rpc.advance(ticket.name,ticket)))
-      for(const [j,e] of edges.entries())history[j].push(e)
+      edges=await Promise.all(edges.map((e)=>e.ticket.name==='reject-first'&&i>=2?e:rpc.advance(e.ticket.name,e.ticket)))
+      for(const [j,e] of edges.entries())if(e.ticket.name!=='reject-first'||i<2)history[j].push(e)
       if(i===1){
         assert.equal(edges[2].entry,'FixtureRejection')
         assert.deepEqual(edges[2].suspended,[{owner:owners[1],occurrence:1}])
         await assert.rejects(async()=>rpc.result('reject'),/suspended owners/)
+        for(const e of edges.slice(3)){
+          assert.deepEqual(e.suspended,e.ticket.name==='reject-first'?[]:[{owner:owners[1],occurrence:1}])
+          if(e.ticket.name!=='reject-first')await assert.rejects(async()=>rpc.result(e.ticket.name),/suspended owners/)
+        }
         assert.deepEqual(published,[])
       }
     }
-    const results=await Promise.all(scenarios.map((n)=>rpc.result(n)))
+    const results=await Promise.all(names.map((n)=>rpc.result(n)))
     const native=(name)=>JSON.parse(execFileSync('node',['--max-old-space-size=32',
-      resolve(root,'parallel-ns/namespace-async-fixtures/native-parallel.mjs'),name],
+      resolve(root,'parallel-ns/namespace-async-fixtures',dependents.includes(name)?'native-dependent.mjs':'native-parallel.mjs'),name],
       {timeout:2000,maxBuffer:8192,env:{PATH:process.env.PATH}}))
     for(const [i,steps] of history.entries()){
       const trace=[],checkpoints=[]
@@ -6015,9 +6034,9 @@ test('parallel namespace owners settle in either order and preserve a sibling wr
         trace.push(...observed)
       }
       assert.deepEqual(steps.filter(({job})=>job.kind==='pause').map(({job})=>job.url),
-        i===1?[...owners].reverse():owners)
+        i===1?[...owners].reverse():names[i]==='reject-first'?owners.slice(0,1):owners)
       const {output}=results[i]
-      assert.deepEqual({checkpoints,trace,...(output?{latest:output.value}:{reason:'fixture'})},native(scenarios[i]))
+      assert.deepEqual({checkpoints,trace,...(output?{latest:output.value}:{reason:'fixture'})},native(names[i]))
       assert.deepEqual(results[i].trace.map(([,v])=>v),trace)
     }
     assert.equal(results[2].status,'FixtureRejection')
@@ -6026,6 +6045,9 @@ test('parallel namespace owners settle in either order and preserve a sibling wr
     assert.equal(rejected.entry,'FixtureRejection')
     assert.deepEqual(rejected.cells.find(({id})=>id==='./right.mjs:rating').contents,{kind:'number',value:6})
     assert.deepEqual(rejected.cells.find(({id})=>id===port.cell).contents,{kind:'uninitialized'})
-    assert.deepEqual(published.sort(),['forward','reverse'])
+    assert.deepEqual(results.slice(3).map(({status})=>status),['ok','FixtureRejection','FixtureRejection'])
+    assert.deepEqual(results[3].output,{...port,value:8})
+    assert(results.slice(4).every((outcome)=>!Object.hasOwn(outcome,'output')))
+    assert.deepEqual(published.sort(),['forward','resolve','reverse'])
   }finally{globalThis.fetch=saved}
 })

@@ -864,3 +864,13 @@ derived receiver: reads return [5,22] and [11,34] with a derived-method,
 base-method trace after normal initialization. Native matches both.
 Under the wrong generation or owner no receiver is allocated; recursive
 replacement of the source super call is outside the bounded profile.
+
+Exact `12f9e245` keeps the shared reader and prior parallel scenarios while
+adding a dependency-derived await sequence. In dependent lanes only the
+predecessor is initially pending. Fulfillment opens the distinct second
+owner and the entry remains unpublished. Predecessor rejection never
+admits the second owner, and either failure yields no export. Native
+checkpoints match success and both rejection paths. An early or
+post-failure delivery for the inactive owner is invalid, and the receiver
+does not accept caller-authored schedules or a parallel descriptor for
+the dependent artifact.
