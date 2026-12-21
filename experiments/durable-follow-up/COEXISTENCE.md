@@ -1461,3 +1461,17 @@ only the tracking write lands. Regrowth zero-fills truncated bytes:
 99 does not reappear. The separately registered no-shrink fixture
 retains 99, but cannot substitute for the shrink artifact. Native
 Node verifies both, and earlier Uint8Array/DataView readers coexist.
+
+### Pending loop control crosses owned cleanup
+
+Exact `0447633e` holds break, continue, or a body rejection at
+cleanup site 2 / occurrence 4. The third iteration's site 1 permit
+does not exist until cleanup settles and the pending continue
+actually crosses the backedge. Successful break ends with 19;
+continue produces 30 after its third body and cleanup. Body
+rejection survives successful cleanup, while cleanup failure
+supersedes the pending break with a site-2 rejection. No output
+is exposed at the pending frontier, and read-only replay inspection
+or forged, stale and cross-lane permits cannot advance it. Four
+native Node traces match. The earlier no-cleanup loop-control
+reader remains available in the same batch.
