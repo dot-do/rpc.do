@@ -11527,3 +11527,126 @@ test('owned loop cleanup holds pending control before issuing the next iteration
     }
   }finally{globalThis.fetch=saved}
 })
+
+test('normalized closure control interoperates with exact predecessor plans without new wire fields',async()=>{
+  const {execFileSync}=await import('node:child_process')
+  const {compileNamespaceSourceMapping:compile}=await load('normalized-closure-wire/linked-source-manifest.mjs')
+  const {closureControlGraph,stepClosureControl}=await load('normalized-closure-wire/closure-transition.mjs')
+  const {createLinkedModuleStepper:stepper,requiredLinkedEnvelopeCapability:required,
+    replayLinkedModulePrefix:replay,linkedReplayWitnessFormat}=await load('normalized-closure-wire/linked-module-envelope.mjs')
+  const {compileNamespaceSourceMapping:oldCompile}=await load('loop-finally-wire/linked-source-manifest.mjs')
+  const old=await load('loop-finally-wire/linked-module-envelope.mjs')
+  const entry='./entry.mjs',producer='./producer.mjs'
+  const dir='normalized-closure-wire/lexical-callable-fixtures/normalized',priorDir='loop-finally-wire/lexical-callable-fixtures/loop-finally'
+  const sources=path=>Object.fromEntries([entry,producer,'./barrel.mjs','./side.mjs'].map(name=>[name,readFileSync(resolve(root,path,name),'utf8')]))
+  const oldSource={...sources(priorDir),[producer]:readFileSync(resolve(root,priorDir,'producer-continue.mjs'),'utf8')}
+  const artifact=compile(sources(dir),entry).envelope,pinned=oldCompile(oldSource,entry).envelope
+  assert.deepEqual(compile(oldSource,entry).envelope,pinned)
+  assert.equal(required(pinned),old.requiredLinkedEnvelopeCapability(pinned))
+  const delta=artifact.modules.find(({url})=>url===producer).steps.find(([, ,op])=>op?.[0]==='factory-create')[2][2]
+  const graph=closureControlGraph(delta)
+  assert.deepEqual({version:graph.version,entry:graph.entry,budget:graph.budget,edges:graph.sites.map(s=>[s.id,s.yes.target,s.no.target])},
+    {version:1,entry:1,budget:3,edges:[[1,1,1]]})
+  assert.throws(()=>stepClosureControl(delta,{site:1,occurrence:4,argument:2,local:12,fulfilled:true,reply:1}),/graph step/)
+  const exportRead={module:entry,export:'latest',type:'number',cell:entry+':latest'}
+  const options=(values,repeatSingle)=>({exportRead,fixtureReplies:values.map((value,i)=>({
+    owner:producer,occurrence:i+1,site:repeatSingle?1:i%2+1,fulfilled:true,value,
+  }))})
+  const make=(artifact,options)=>({artifact,reader:required(artifact),options})
+  const lanes=new Map([['normalized',make(artifact,options([2,1,5],true))],
+    ['older-shape',make(pinned,options([2,3,1,4,5,6],false))]])
+  const oldOptions=lanes.get('older-shape').options
+  const oracle=old.createLinkedModuleStepper(pinned,oldOptions),priorRecords=[]
+  for(let record;(record=oracle.step());)priorRecords.push(record)
+  const oldOutput=oracle.result()
+  const live=new Map(),published=[]
+  let requests=0
+  class Endpoint extends RpcTarget{
+    open(owner,reader,artifact){
+      const route=lanes.get(owner)
+      assert(route?.reader===reader&&!live.has(owner),'wrong control graph reader')
+      assert.deepEqual(artifact,route.artifact,'wrong registered control artifact')
+      const receipt={owner,cursor:0}
+      live.set(owner,{receipt,machine:stepper(route.artifact,route.options),route,prefix:[]})
+      return receipt
+    }
+    advance(owner,receipt,...extra){
+      assert.equal(extra.length,0,'caller graph state has no authority')
+      const held=live.get(owner)
+      assert(held?.receipt,'no owned control state')
+      assert.deepEqual(receipt,held.receipt,'wrong control graph receipt')
+      const record=held.machine.step()
+      if(!record){held.receipt=null;return {done:true}}
+      held.prefix.push(record)
+      held.receipt={...receipt,cursor:receipt.cursor+1}
+      return {receipt:held.receipt,job:record.job.kind,
+        controls:record.signals.filter(s=>s.kind==='closure-loop-control').map(s=>[s.action,s.before,s.after]),
+        tape:record.signals.filter(s=>s.kind==='observe').map(s=>s.value.value)}
+    }
+    audit(owner){
+      const {route,prefix}=live.get(owner)
+      const {next}=replay(route.artifact,{format:linkedReplayWitnessFormat,envelope:route.artifact,prefix},route.options)
+      return {job:next.job.kind,site:next.job.site,occurrence:next.job.occurrence}
+    }
+    result(owner){
+      const out=live.get(owner).machine.result()
+      if(out.output)published.push(owner)
+      return out
+    }
+    prior(reader,artifact){
+      assert.equal(reader,old.requiredLinkedEnvelopeCapability(pinned))
+      assert.deepEqual(artifact,pinned)
+      return old.runLinkedModuleEnvelope(pinned,oldOptions)
+    }
+  }
+  const saved=globalThis.fetch,endpoint=new Endpoint()
+  globalThis.fetch=(url,init)=>{requests++;return newHttpBatchRpcResponse(new Request(url,init),endpoint)}
+  try{
+    const rpc=RPC(http('https://fixture.invalid/normalized-closure-control'))
+    const newer=lanes.get('normalized'),older=lanes.get('older-shape')
+    await assert.rejects(async()=>rpc.open('normalized',older.reader,artifact),/wrong control graph reader/)
+    await assert.rejects(async()=>rpc.open('older-shape',older.reader,artifact),/wrong registered control artifact/)
+    const before=requests
+    const entries=await Promise.all([rpc.open('normalized',newer.reader,artifact),rpc.open('older-shape',older.reader,pinned),rpc.prior(older.reader,pinned)])
+    assert.equal(requests-before,1)
+    assert.deepEqual(copy(entries.pop()),copy(oldOutput))
+    const histories=[]
+    for(const [i,initial] of entries.entries()){
+      const owner=initial.owner,cut=i?7:5,history=[]
+      let receipt=initial
+      for(let step=0;step<cut;step++){
+        const edge=await rpc.advance(owner,receipt)
+        history.push(edge)
+        receipt=edge.receipt
+      }
+      const inspection=await rpc.audit(owner)
+      assert.deepEqual(copy(inspection),i?{job:'deliver-namespace-fixture',site:2,occurrence:4}:
+        {job:'deliver-namespace-fixture',site:1,occurrence:3})
+      if(i)assert.deepEqual(copy(inspection),{job:priorRecords[cut].job.kind,site:priorRecords[cut].job.site,occurrence:priorRecords[cut].job.occurrence})
+      await assert.rejects(async()=>rpc.advance(owner,inspection),/wrong control graph receipt/)
+      await assert.rejects(async()=>rpc.advance(owner,receipt,inspection),/caller graph state has no authority/)
+      await assert.rejects(async()=>rpc.result(owner),/queued jobs/)
+      let done=false
+      for(let step=0;step<10;step++){
+        const edge=await rpc.advance(owner,receipt)
+        if(edge.done){done=true;break}
+        if(step===0)assert.equal(edge.job,inspection.job)
+        history.push(edge)
+        receipt=edge.receipt
+      }
+      assert(done)
+      histories.push(history)
+    }
+    assert.deepEqual(published,[])
+    assert.deepEqual(histories[0].flatMap(edge=>edge.controls),[['set',3,7],['continue',7,7],['set',7,12]])
+    const [newOut,oldOut]=await Promise.all(entries.map(({owner})=>rpc.result(owner)))
+    assert.deepEqual(copy(oldOut),copy(oldOutput))
+    assert.deepEqual(published,['normalized','older-shape'])
+    for(const [i,out] of [newOut,oldOut].entries()){
+      const native=JSON.parse(execFileSync('node',['--max-old-space-size=32',resolve(root,i?priorDir:dir,'native.mjs'),'continue'],
+        {timeout:2000,maxBuffer:8192,env:{PATH:process.env.PATH}}))
+      assert.deepEqual({trace:histories[i].flatMap(edge=>edge.tape),latest:out.output.value},{trace:native.trace,latest:native.latest})
+    }
+    assert.deepEqual([newOut.output.value,oldOut.output.value],[19,30])
+  }finally{globalThis.fetch=saved}
+})

@@ -1475,3 +1475,15 @@ is exposed at the pending frontier, and read-only replay inspection
 or forged, stale and cross-lane permits cannot advance it. Four
 native Node traces match. The earlier no-cleanup loop-control
 reader remains available in the same batch.
+
+### Normalized closure continuation graph
+
+Exact `adc76281` uses the host-neutral continuation graph for a
+combined conditional update and guarded continue, yielding 19 with
+local actions set 3→7, continue 7→7, set 7→12. The earlier authored
+loop-finally artifact remains structurally identical and keeps its
+capability; the normalized runner reproduces the full predecessor
+wire result (30) and the same cleanup frontier as the old reader.
+Native fixture traces match both lanes. Replay is an inspection of the
+next owned step, not a reusable receipt. No graph fields or authority
+are added to the earlier public artifact shape.
