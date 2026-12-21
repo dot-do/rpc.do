@@ -1116,3 +1116,33 @@ Reflect returns false and can observe the partial array; Object.defineProperty
 throws without rolling back and suppresses publication. An independent
 native matrix and real sparse growth/shrink fixtures verify both the
 pure reduction and linked replays.
+
+### Owned array iteration and ordinary call composition
+
+The optional `ownedRecords: 'array-spread'` profile lowers literal arrays
+with spread and calls to admitted lexical functions into the same checked,
+linked Program (`portable-linked-module-owned-record/22`). It uses the
+Values cursor from `aa39d3b` through a trusted length/index Get port over
+the same private heap and index descriptors as /21. The old cursor ABI still
+uses its default own-slot reader. The Array is obtained from the checked
+source cell or its already initialized local alias, not from a receipt or
+a raw caller handle. Each visit reads length then its current index; holes
+produce undefined. Copy spread creates actual data slots for those values,
+whereas a literal's elisions remain absent. Trailing literal or checked owned
+property call arguments evaluate after spread, and abrupt argument evaluation
+occurs before any callee frame starts. No transport command or effect right
+was added.
+
+Admission is deliberately closed: no custom iterators, inherited indexed
+properties, proxies, arbitrary receivers, native callbacks or coercion;
+direct-call frames still accept only their pre-existing 1–2 bounded numeric
+arguments. Undefined produced by sparse spread is supported by the cursor and
+copy, not by this numeric invocation profile. Dense spread exceeding the
+private array capacity, or actuals outside that call frame, is a profile
+refusal, not a modeled JavaScript exception. The native controls distinguish
+hole vs own undefined, mutation and truncation through an alias, leading
+vs trailing argument position, and an abrupt later accessor effect. Replay
+and local Cap’n Web dispatch consume the same artifact. This is a bounded
+integration of ECMA-262 procedures, not proof of general iterator semantics.
+See [Array Iterator Objects](https://tc39.es/ecma262/2026/multipage/indexed-collections.html#sec-array-iterator-objects)
+and [ArgumentListEvaluation](https://tc39.es/ecma262/2026/multipage/ecmascript-language-expressions.html#sec-runtime-semantics-argumentlistevaluation).

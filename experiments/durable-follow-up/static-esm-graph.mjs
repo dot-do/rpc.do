@@ -1,5 +1,5 @@
 import { ownedSymbolBinding } from './owned-property-key.mjs'
-import { ownedRecordGraphFormat, ownedRecordAliasGraphFormat, ownedRecordNestedGraphFormat, ownedRecordCallableGraphFormat, ownedRecordOrdinaryGraphFormat, ownedRecordMethodGraphFormat, ownedRecordArgumentGraphFormat, ownedRecordPrototypeGraphFormat, ownedRecordAccessorGraphFormat, ownedRecordSetterGraphFormat, ownedRecordUpdateGraphFormat, ownedRecordClassGraphFormat, ownedRecordDerivedGraphFormat, ownedRecordSuperGraphFormat, ownedRecordPrivateGraphFormat, ownedRecordDerivedPrivateGraphFormat, ownedRecordKeyGraphFormat, ownedRecordOwnKeysGraphFormat, ownedRecordDescriptorGraphFormat, ownedRecordIntegrityGraphFormat, ownedRecordArrayGraphFormat, validOwnedArrayElements, ownedDataFlags, validOwnedDescriptor, ownedPrivateName, validOwnedPrivateClass, validOwnedDerived,  validOwnedClass, ownedClassPrototypeKey,  validOwnedSetter,  validOwnedGetter,  validOwnedArgumentTree, mapOwnedArgumentTree,  createOwnedMethodBindings, validOwnedOrdinary, validOwnedActuals, ownedArity, ownedRecordPath, ownedRecordName, ownedRecordKey, validOwnedProgram, validOwnedScalarLiteral, compileOwnedRecordGraph } from './owned-record.mjs'
+import { ownedRecordGraphFormat, ownedRecordAliasGraphFormat, ownedRecordNestedGraphFormat, ownedRecordCallableGraphFormat, ownedRecordOrdinaryGraphFormat, ownedRecordMethodGraphFormat, ownedRecordArgumentGraphFormat, ownedRecordPrototypeGraphFormat, ownedRecordAccessorGraphFormat, ownedRecordSetterGraphFormat, ownedRecordUpdateGraphFormat, ownedRecordClassGraphFormat, ownedRecordDerivedGraphFormat, ownedRecordSuperGraphFormat, ownedRecordPrivateGraphFormat, ownedRecordDerivedPrivateGraphFormat, ownedRecordKeyGraphFormat, ownedRecordOwnKeysGraphFormat, ownedRecordDescriptorGraphFormat, ownedRecordIntegrityGraphFormat, ownedRecordArrayGraphFormat, ownedRecordArraySpreadGraphFormat, validOwnedArrayElements, ownedDataFlags, validOwnedDescriptor, ownedPrivateName, validOwnedPrivateClass, validOwnedDerived,  validOwnedClass, ownedClassPrototypeKey,  validOwnedSetter,  validOwnedGetter,  validOwnedArgumentTree, mapOwnedArgumentTree,  createOwnedMethodBindings, validOwnedOrdinary, validOwnedActuals, ownedArity, ownedRecordPath, ownedRecordName, ownedRecordKey, validOwnedProgram, validOwnedScalarLiteral, compileOwnedRecordGraph } from './owned-record.mjs'
 import { isBoundedRecursiveBody, boundedRecursiveArgument, isBoundedOrdinaryLeaf, isBoundedOrdinaryCaller, boundedNumericCallable, ordinaryCallDepth, isBoundedOrdinaryPair, isBoundedOrdinaryChoice, isBoundedExpressionBody, ordinaryCallBudget, ordinaryCallees, ordinaryArity, ordinaryCallSites, ordinaryHasDefault, ordinaryHasFirstDefault, ordinaryNullable, ordinaryResultType, ordinarySiteMatches, boundedScalarString, usesUnshadowedUndefined, boundedBigIntDecimal, ordinaryRest, ordinaryStrictTuple } from './bounded-recursion.mjs'
 import { isClosureDelta, closureArgumentName, closureNumber, closureStageBindings } from './closure-transition.mjs'
 import { jsonModuleId, hasExactJsonAttribute, linkedJsonNamespacePolicy, prepareNamespaceJsonHost } from './json-import.mjs'
@@ -740,7 +740,7 @@ function namespaceWriteCatch(stmt) {
 
 export function compileStaticGraph(sources, entry, { asyncDag = false, reexports = false, namespaces = false, sourceRequests = false, dynamic = false, namespaceExports = false, quotedNamespaceExports = false, namespaceReflection = false, importMeta = false, defaultCallable = false, namespaceCallable = false, namespaceAsync = false, namespaceGraph = false, sourceSites = false, ownedRecords = false } = {}) {
   if (ownedRecords) {
-    check((ownedRecords === true || ownedRecords === 'aliases' || ownedRecords === 'nested' || ownedRecords === 'callable' || ownedRecords === 'ordinary' || ownedRecords === 'method' || ownedRecords === 'reference-arguments' || ownedRecords === 'prototype' || ownedRecords === 'accessor' || ownedRecords === 'setter' || ownedRecords === 'compound' || ownedRecords === 'class' || ownedRecords === 'derived-class' || ownedRecords === 'super-method' || ownedRecords === 'private-class' || ownedRecords === 'derived-private' || ownedRecords === 'property-key' || ownedRecords === 'own-keys' || ownedRecords === 'descriptor' || ownedRecords === 'integrity' || ownedRecords === 'array-exotic') && !asyncDag && !reexports && !namespaces && !sourceRequests && !dynamic && !namespaceExports &&
+    check((ownedRecords === true || ownedRecords === 'aliases' || ownedRecords === 'nested' || ownedRecords === 'callable' || ownedRecords === 'ordinary' || ownedRecords === 'method' || ownedRecords === 'reference-arguments' || ownedRecords === 'prototype' || ownedRecords === 'accessor' || ownedRecords === 'setter' || ownedRecords === 'compound' || ownedRecords === 'class' || ownedRecords === 'derived-class' || ownedRecords === 'super-method' || ownedRecords === 'private-class' || ownedRecords === 'derived-private' || ownedRecords === 'property-key' || ownedRecords === 'own-keys' || ownedRecords === 'descriptor' || ownedRecords === 'integrity' || ownedRecords === 'array-exotic' || ownedRecords === 'array-spread') && !asyncDag && !reexports && !namespaces && !sourceRequests && !dynamic && !namespaceExports &&
       !quotedNamespaceExports && !namespaceReflection && !importMeta && !defaultCallable && !namespaceCallable && !namespaceAsync &&
       !namespaceGraph && !sourceSites, 'Owned records use a separate bounded module profile')
     const plan = compileOwnedRecordGraph(sources, entry, ownedRecords, (node, params, fn, property) =>
@@ -2185,7 +2185,8 @@ function link(plan) {
   const ownedClasses = ownedPrivate || ownedDerived || plan?.format === ownedRecordClassGraphFormat
   const ownedUpdates = plan?.format === ownedRecordUpdateGraphFormat
   const ownedIntegrity = plan?.format === ownedRecordIntegrityGraphFormat
-  const ownedArrays = plan?.format === ownedRecordArrayGraphFormat
+  const ownedSpread = plan?.format === ownedRecordArraySpreadGraphFormat
+  const ownedArrays = ownedSpread || plan?.format === ownedRecordArrayGraphFormat
   const ownedDescriptors = ownedArrays || ownedIntegrity || plan?.format === ownedRecordDescriptorGraphFormat
   const ownedOwnKeys = ownedDescriptors || plan?.format === ownedRecordOwnKeysGraphFormat
   const ownedKeys = ownedOwnKeys || plan?.format === ownedRecordKeyGraphFormat
@@ -2251,7 +2252,7 @@ function link(plan) {
       if (op?.[0] === 'owned-array-def') {
         const cell = local.get(op[1])?.cell
         check(ownedArrays && tuple(op, 3) && cell && !cell.mutable && !cell.ownedRecord &&
-          validOwnedArrayElements(op[2]), 'Invalid owned array declaration')
+          validOwnedArrayElements(op[2], ref => ownedSpread && ownedRecordName(ref)), 'Invalid owned array declaration')
         cell.ownedRecord = 'array'
         continue
       }
@@ -2534,6 +2535,15 @@ function link(plan) {
             } })) : validOwnedActuals(args)), 'Invalid owned member call operand')
         return
       }
+      if (ownedSpread && v?.[0] === 'owned-spread-call') {
+        const target = local.get(v[1])?.cell, args = v[2]
+        check(tuple(v, 3) && target?.ownedCallable && Array.isArray(args) && args.length >= 1 && args.length <= 2 &&
+          args.some(a => a?.[0] === 'owned-array-spread') && Array.from(args).every(a =>
+            tuple(a, 2) && (a[0] === 'owned-array-spread' ? readyArrays.has(a[1]) : a[0] === 'number' && validOwnedScalarLiteral(a)) ||
+            tuple(a, 3) && a[0] === 'owned-property' && local.get(a[1])?.own && readyOwned.has(a[1]) && admittedKey(a[2])),
+          'Invalid owned spread call operand')
+        return
+      }
       if (ownedCallables && v?.[0] === 'owned-call') {
         const target = local.get(v[1])?.cell
         check(tuple(v, 3) && target?.ownedCallable && (ownedOrdinary ? validOwnedActuals(v[2]) && target.ownedArity === v[2].length
@@ -2607,6 +2617,7 @@ function link(plan) {
         (v[0] === 'binding' && bindingName(v[1]) && local.has(v[1]) && !local.get(v[1]).cell.ownedRecord && !local.get(v[1]).cell.namespace && !local.get(v[1]).cell.callable)), 'Invalid module operand')
     }
     const methodSlots = createOwnedMethodBindings(), accessorSlots = new Set(), classPlans = new Map(), derivedPlans = new Set()
+    const readyArrays = new Set()
     const init = new Set(), readyOwned = new Set([...local].filter(([, ref]) => ref.own && ['callable', 'ordinary'].includes(ref.cell.ownedRecord)).map(([key]) => key))
     const groups = pendingGroupSites(m.steps)
     check(!groups.length || (plan.format === pendingGroupsGraphFormat || plan.format === pendingOverlapRejectionGraphFormat) && groups.every(({ label }) => !local.has(label) &&
@@ -2620,7 +2631,9 @@ function link(plan) {
         continue
       }
       if (ownedArrays && op[0] === 'owned-array-def') {
-        check(!init.has(op[1]), 'Duplicate owned array declaration')
+        check(!init.has(op[1]) && validOwnedArrayElements(op[2], ref => ownedSpread && readyArrays.has(ref)),
+          'Invalid ready owned array operand')
+        readyArrays.add(op[1])
         init.add(op[1])
         readyOwned.add(op[1])
         continue
@@ -2718,6 +2731,7 @@ function link(plan) {
       if (ownedAliases && op[0] === 'owned-record-alias') {
         check(!init.has(op[1]) && local.get(op[2])?.own && readyOwned.has(op[2]), 'Invalid owned alias source')
         init.add(op[1])
+        if (readyArrays.has(op[2])) readyArrays.add(op[1])
         local.get(op[1]).cell.ownedCallable = local.get(op[2]).cell.ownedCallable
         local.get(op[1]).cell.ownedArity = local.get(op[2]).cell.ownedArity
         if (ownedPrototypes) methodSlots.alias(op[1], op[2])
@@ -3168,7 +3182,7 @@ export function runDynamicGraph(plan) {
 // exposing the mutable cells themselves. Only overlapping queued profiles
 // are admitted; non-overlapping profiles cannot silently change semantics.
 export function describeLinkedModuleOverlap(plan, { syncOpen = false } = {}) {
-  check((syncOpen && plan?.format === namespaceGraphFormat) || !syncOpen && ([ownedRecordGraphFormat, ownedRecordAliasGraphFormat, ownedRecordNestedGraphFormat, ownedRecordCallableGraphFormat, ownedRecordOrdinaryGraphFormat, ownedRecordMethodGraphFormat, ownedRecordArgumentGraphFormat, ownedRecordPrototypeGraphFormat, ownedRecordAccessorGraphFormat, ownedRecordSetterGraphFormat, ownedRecordUpdateGraphFormat, ownedRecordClassGraphFormat, ownedRecordDerivedGraphFormat, ownedRecordSuperGraphFormat, ownedRecordPrivateGraphFormat, ownedRecordDerivedPrivateGraphFormat, ownedRecordKeyGraphFormat, ownedRecordOwnKeysGraphFormat, ownedRecordDescriptorGraphFormat, ownedRecordIntegrityGraphFormat, ownedRecordArrayGraphFormat].includes(plan?.format) || plan?.format === intrinsicCondensationGraphFormat || plan?.format === intrinsicDependencyDagGraphFormat || plan?.format === intrinsicCompetingSiblingsGraphFormat || plan?.format === intrinsicSiblingsGraphFormat || plan?.format === namespaceGraphFormatV2 || plan?.format === namespaceAsyncGraphFormat || plan?.format === unicodeNamespaceExportsGraphFormat || plan?.format === quotedNamespaceExportsGraphFormat || plan?.format === namespaceExportsGraphFormat || isDefaultCallableFormat(plan?.format) || plan?.format === importMetaGraphFormat || plan?.format === asyncNamespaceGraphFormat || plan?.format === queuedGraphFormat || plan?.format === dynamicGraphFormat || plan?.format === dynamicCatchGraphFormat || plan?.format === dynamicJoinGraphFormat || plan?.format === dynamicBranchGraphFormat || plan?.format === dynamicBlockedGraphFormat || plan?.format === pairedCycleGraphFormat || plan?.format === ringCycleGraphFormat || plan?.format === chordGraphFormat || plan?.format === parallelChordGraphFormat || plan?.format === twoChordGraphFormat || plan?.format === figureEightGraphFormat || plan?.format === structuralSccGraphFormat || plan?.format === asyncOpenSccGraphFormat || plan?.format === asyncOpenTwoSccGraphFormat || plan?.format === asyncOpenSiblingSccGraphFormat || plan?.format === asyncOpenDagSccGraphFormat || plan?.format === asyncOpenDependentSccGraphFormat || plan?.format === intrinsicPromiseGraphFormat || plan?.format === intrinsicBindNullGraphFormat || plan?.format === intrinsicBindGraphFormat || plan?.format === intrinsicBindChainGraphFormat || plan?.format === intrinsicBindAdoptionGraphFormat || plan?.format === intrinsicBindStatusGraphFormat || plan?.format === intrinsicBindProjectionGraphFormat || plan?.format === intrinsicThenGraphFormat || plan?.format === intrinsicBranchGraphFormat || plan?.format === intrinsicChainGraphFormat || plan?.format === boundedChainGraphFormat || plan?.format === adoptingChainGraphFormat || plan?.format === adoptingOutcomeGraphFormat || plan?.format === intrinsicFinallyGraphFormat || plan?.format === intrinsicAllGraphFormat || plan?.format === intrinsicRaceGraphFormat || plan?.format === intrinsicAllSettledGraphFormat || plan?.format === intrinsicAnyGraphFormat || plan?.format === pendingRaceGraphFormat || plan?.format === pendingAnyGraphFormat || plan?.format === pendingAllGraphFormat || plan?.format === pendingAllSettledGraphFormat || plan?.format === pendingBoundedGraphFormat || plan?.format === pendingSequenceGraphFormat || plan?.format === pendingGroupsGraphFormat || plan?.format === pendingOverlapRejectionGraphFormat), 'No linked successor adapter for this source profile')
+  check((syncOpen && plan?.format === namespaceGraphFormat) || !syncOpen && ([ownedRecordGraphFormat, ownedRecordAliasGraphFormat, ownedRecordNestedGraphFormat, ownedRecordCallableGraphFormat, ownedRecordOrdinaryGraphFormat, ownedRecordMethodGraphFormat, ownedRecordArgumentGraphFormat, ownedRecordPrototypeGraphFormat, ownedRecordAccessorGraphFormat, ownedRecordSetterGraphFormat, ownedRecordUpdateGraphFormat, ownedRecordClassGraphFormat, ownedRecordDerivedGraphFormat, ownedRecordSuperGraphFormat, ownedRecordPrivateGraphFormat, ownedRecordDerivedPrivateGraphFormat, ownedRecordKeyGraphFormat, ownedRecordOwnKeysGraphFormat, ownedRecordDescriptorGraphFormat, ownedRecordIntegrityGraphFormat, ownedRecordArrayGraphFormat, ownedRecordArraySpreadGraphFormat].includes(plan?.format) || plan?.format === intrinsicCondensationGraphFormat || plan?.format === intrinsicDependencyDagGraphFormat || plan?.format === intrinsicCompetingSiblingsGraphFormat || plan?.format === intrinsicSiblingsGraphFormat || plan?.format === namespaceGraphFormatV2 || plan?.format === namespaceAsyncGraphFormat || plan?.format === unicodeNamespaceExportsGraphFormat || plan?.format === quotedNamespaceExportsGraphFormat || plan?.format === namespaceExportsGraphFormat || isDefaultCallableFormat(plan?.format) || plan?.format === importMetaGraphFormat || plan?.format === asyncNamespaceGraphFormat || plan?.format === queuedGraphFormat || plan?.format === dynamicGraphFormat || plan?.format === dynamicCatchGraphFormat || plan?.format === dynamicJoinGraphFormat || plan?.format === dynamicBranchGraphFormat || plan?.format === dynamicBlockedGraphFormat || plan?.format === pairedCycleGraphFormat || plan?.format === ringCycleGraphFormat || plan?.format === chordGraphFormat || plan?.format === parallelChordGraphFormat || plan?.format === twoChordGraphFormat || plan?.format === figureEightGraphFormat || plan?.format === structuralSccGraphFormat || plan?.format === asyncOpenSccGraphFormat || plan?.format === asyncOpenTwoSccGraphFormat || plan?.format === asyncOpenSiblingSccGraphFormat || plan?.format === asyncOpenDagSccGraphFormat || plan?.format === asyncOpenDependentSccGraphFormat || plan?.format === intrinsicPromiseGraphFormat || plan?.format === intrinsicBindNullGraphFormat || plan?.format === intrinsicBindGraphFormat || plan?.format === intrinsicBindChainGraphFormat || plan?.format === intrinsicBindAdoptionGraphFormat || plan?.format === intrinsicBindStatusGraphFormat || plan?.format === intrinsicBindProjectionGraphFormat || plan?.format === intrinsicThenGraphFormat || plan?.format === intrinsicBranchGraphFormat || plan?.format === intrinsicChainGraphFormat || plan?.format === boundedChainGraphFormat || plan?.format === adoptingChainGraphFormat || plan?.format === adoptingOutcomeGraphFormat || plan?.format === intrinsicFinallyGraphFormat || plan?.format === intrinsicAllGraphFormat || plan?.format === intrinsicRaceGraphFormat || plan?.format === intrinsicAllSettledGraphFormat || plan?.format === intrinsicAnyGraphFormat || plan?.format === pendingRaceGraphFormat || plan?.format === pendingAnyGraphFormat || plan?.format === pendingAllGraphFormat || plan?.format === pendingAllSettledGraphFormat || plan?.format === pendingBoundedGraphFormat || plan?.format === pendingSequenceGraphFormat || plan?.format === pendingGroupsGraphFormat || plan?.format === pendingOverlapRejectionGraphFormat), 'No linked successor adapter for this source profile')
   const { graph, namespaceBindings } = link(plan)
   const ids = new Map()
   for (const [url, { local }] of graph) {
@@ -3187,6 +3201,7 @@ export function describeLinkedModuleOverlap(plan, { syncOpen = false } = {}) {
     namespaces: [...nsSources].sort(),
     exports: names(namespaceBindings(url)),
     steps: m.steps.map(([tag, a, b, d, e, f]) => {
+      const lowerSpreadElements = values => values.map(([kind, value]) => kind === 'owned-array-spread' ? [kind, ids.get(local.get(value).cell)] : value === undefined ? [kind] : [kind, value])
       const lowerKey = key => ownedSymbolBinding(key) ? ['owned-symbol-key', ids.get(local.get(key[1]).cell)] : key
       const lowerValue = ([kind, x, member, args]) => {
         if (kind === 'owned-reflect-define-data') return [kind, ids.get(local.get(x).cell), lowerKey(member), structuredClone(args)]
@@ -3195,8 +3210,9 @@ export function describeLinkedModuleOverlap(plan, { syncOpen = false } = {}) {
         if (kind === 'owned-key-at-is') return [kind, ids.get(local.get(x).cell), member, lowerKey(args)]
         if (kind === 'owned-set' || kind === 'owned-update-add') return [kind, ids.get(local.get(x).cell), lowerKey(member), lowerValue(args)]
         if (kind === 'owned-member-call') return [kind, ids.get(local.get(x).cell), lowerKey(member),
-          [ownedRecordArgumentGraphFormat, ownedRecordPrototypeGraphFormat, ownedRecordAccessorGraphFormat, ownedRecordSetterGraphFormat, ownedRecordUpdateGraphFormat, ownedRecordClassGraphFormat, ownedRecordDerivedGraphFormat, ownedRecordSuperGraphFormat, ownedRecordPrivateGraphFormat, ownedRecordDerivedPrivateGraphFormat, ownedRecordKeyGraphFormat, ownedRecordOwnKeysGraphFormat, ownedRecordDescriptorGraphFormat, ownedRecordIntegrityGraphFormat, ownedRecordArrayGraphFormat].includes(plan.format) ? args.map(tree => mapOwnedArgumentTree(tree, ref => ids.get(local.get(ref).cell))) : [...args]]
+          [ownedRecordArgumentGraphFormat, ownedRecordPrototypeGraphFormat, ownedRecordAccessorGraphFormat, ownedRecordSetterGraphFormat, ownedRecordUpdateGraphFormat, ownedRecordClassGraphFormat, ownedRecordDerivedGraphFormat, ownedRecordSuperGraphFormat, ownedRecordPrivateGraphFormat, ownedRecordDerivedPrivateGraphFormat, ownedRecordKeyGraphFormat, ownedRecordOwnKeysGraphFormat, ownedRecordDescriptorGraphFormat, ownedRecordIntegrityGraphFormat, ownedRecordArrayGraphFormat, ownedRecordArraySpreadGraphFormat].includes(plan.format) ? args.map(tree => mapOwnedArgumentTree(tree, ref => ids.get(local.get(ref).cell))) : [...args]]
         if (kind === 'owned-path') return [kind, ids.get(local.get(x).cell), [...member]]
+        if (kind === 'owned-spread-call') return [kind, ids.get(local.get(x).cell), member.map(a => a[0] === 'owned-property' ? lowerValue(a) : lowerSpreadElements([a])[0])]
         if (kind === 'owned-call' && Array.isArray(member)) return [kind, ids.get(local.get(x).cell), [...member]]
         if (kind === 'owned-call' || kind === 'owned-property') return [kind, ids.get(local.get(x).cell), lowerKey(member)]
         if (kind === 'owned-string') return [kind, x]
@@ -3234,7 +3250,7 @@ export function describeLinkedModuleOverlap(plan, { syncOpen = false } = {}) {
       if (tag === 'owned-private-class-def') return [tag, ids.get(local.get(a).cell), structuredClone(b), structuredClone(d), e]
       if (tag === 'owned-class-def') return [tag, ids.get(local.get(a).cell), structuredClone(b), structuredClone(d)]
       if (tag === 'owned-class-construct') return [tag, ids.get(local.get(a).cell), ids.get(local.get(b).cell), d]
-      if (tag === 'owned-array-def') return [tag, ids.get(local.get(a).cell), structuredClone(b)]
+      if (tag === 'owned-array-def') return [tag, ids.get(local.get(a).cell), plan.format === ownedRecordArraySpreadGraphFormat ? lowerSpreadElements(b) : structuredClone(b)]
       if (tag === 'owned-integrity') return [tag, ids.get(local.get(a).cell), b]
       if (tag === 'owned-define-data') return [tag, ids.get(local.get(a).cell), lowerKey(b), structuredClone(d)]
       if (tag === 'owned-delete-data') return [tag, ids.get(local.get(a).cell), lowerKey(b)]

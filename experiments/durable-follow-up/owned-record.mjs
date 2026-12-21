@@ -1,3 +1,4 @@
+import { drainArrayCursor } from './portable-array-cursor.mjs'
 import { reduceOwnedArrayLength } from './owned-array-length.mjs'
 import { validateAndApplyOwnedDataDescriptor } from './owned-data-descriptor.mjs'
 import { createOwnedPropertyKeys, ownedSymbolBinding, propertyKeyIndex, ordinaryOwnPropertyKeys, ownArrayIndex } from './owned-property-key.mjs'
@@ -6,6 +7,7 @@ import { ownedExpressionValue, reduceOwnedMemberCall } from './owned-member-call
 import { addOrdinaryNumbers, isBoundedExpressionBody, runBoundedOrdinaryCall } from './bounded-recursion.mjs'
 
 export const ownedRecordGraphFormat = 'portable-esm-owned-record/1'
+export const ownedRecordArraySpreadGraphFormat = 'portable-esm-owned-record/22'
 export const ownedRecordArrayGraphFormat = 'portable-esm-owned-record/21'
 export const ownedRecordIntegrityGraphFormat = 'portable-esm-owned-record/20'
 export const ownedRecordDescriptorGraphFormat = 'portable-esm-owned-record/19'
@@ -221,9 +223,9 @@ const check = (ok, reason = 'Unsupported owned record syntax') => { if (!ok) thr
 const tuple = (a, n) => Array.isArray(a) && a.length === n &&
   Array.from({ length: n }, (_, i) => i).every(i => Object.hasOwn(a, i))
 export const ownedArrayBound = 16
-export function validOwnedArrayElements(elements) {
+export function validOwnedArrayElements(elements, allowSpread = () => false) {
   return Array.isArray(elements) && elements.length <= ownedArrayBound && Array.from(elements).every(el =>
-    validOwnedScalarLiteral(el) || tuple(el, 1) && ['hole', 'owned-undefined'].includes(el[0]))
+    validOwnedScalarLiteral(el) || tuple(el, 2) && el[0] === 'owned-array-spread' && allowSpread(el[1]) || tuple(el, 1) && ['hole', 'owned-undefined'].includes(el[0]))
 }
 export const ownedDataFlags = ['configurable', 'enumerable', 'writable']
 export function validOwnedDescriptor(entries) {
@@ -471,6 +473,16 @@ function projection(node, nested = false, callable = false, ordinary = false, me
   if (callable && plainCall(node)) {
     if (ordinary) {
       const ref = method && literalMember(node.expression, keys)
+      if (arrays === 'spread' && node.arguments.some(ts.isSpreadElement)) {
+        check(!ref && node.arguments.length <= 2, 'Expected bounded lexical call spread')
+        return ['owned-spread-call', identifier(node.expression), node.arguments.map(arg => {
+          if (ts.isSpreadElement(arg)) return ['owned-array-spread', identifier(arg.expression)]
+          if (numeric(arg)) return ['number', Number(arg.text)]
+          const ref = literalMember(arg, keys)
+          check(ref, 'Expected numeric literal or owned read alongside spread')
+          return ['owned-property', ...ref]
+        })]
+      }
       if (ref && argumentTree) {
         check(node.arguments.length >= 1 && node.arguments.length <= 2, 'Expected bounded owned argument tuple')
         return ['owned-member-call', ...ref, node.arguments.map(n => ownedArgument(n, 0, keys))]
@@ -610,7 +622,7 @@ function lowerOwnedClass(node, name, lowerOrdinary, derived = false, superTarget
 }
 
 export function compileOwnedRecordGraph(sources, entry, mode = false, lowerOrdinary = null) {
-  const arrays = mode === 'array-exotic', integrity = mode === 'integrity', descriptors = arrays || integrity || mode === 'descriptor', ownKeys = descriptors || mode === 'own-keys', keyed = ownKeys || mode === 'property-key', derivedPrivate = mode === 'derived-private', privateClasses = derivedPrivate || mode === 'private-class', superMethods = derivedPrivate || mode === 'super-method', derivedClasses = superMethods || mode === 'derived-class', classes = privateClasses || derivedClasses || mode === 'class', updates = mode === 'compound', setters = keyed || classes || updates || mode === 'setter', accessors = setters || mode === 'accessor', prototypes = accessors || mode === 'prototype', argumentTree = prototypes || mode === 'reference-arguments', method = argumentTree || mode === 'method', ordinary = method || mode === 'ordinary', callable = ordinary || mode === 'callable', nested = callable || mode === 'nested', aliases = nested || mode === 'aliases'
+  const spread = mode === 'array-spread', arrays = spread ? 'spread' : mode === 'array-exotic', integrity = mode === 'integrity', descriptors = arrays || integrity || mode === 'descriptor', ownKeys = descriptors || mode === 'own-keys', keyed = ownKeys || mode === 'property-key', derivedPrivate = mode === 'derived-private', privateClasses = derivedPrivate || mode === 'private-class', superMethods = derivedPrivate || mode === 'super-method', derivedClasses = superMethods || mode === 'derived-class', classes = privateClasses || derivedClasses || mode === 'class', updates = mode === 'compound', setters = keyed || classes || updates || mode === 'setter', accessors = setters || mode === 'accessor', prototypes = accessors || mode === 'prototype', argumentTree = prototypes || mode === 'reference-arguments', method = argumentTree || mode === 'method', ordinary = method || mode === 'ordinary', callable = ordinary || mode === 'callable', nested = callable || mode === 'nested', aliases = nested || mode === 'aliases'
   const entries = Object.entries(sources)
   check(path(entry) && entries.length > 0 && entries.length <= 8, 'Invalid owned record modules')
   const modules = entries.map(([url, source]) => {
@@ -717,6 +729,7 @@ export function compileOwnedRecordGraph(sources, entry, mode = false, lowerOrdin
           } else if (arrays && init && ts.isArrayLiteralExpression(init)) {
             check(flags === ts.NodeFlags.Const && init.elements.length <= ownedArrayBound, 'Expected bounded local array')
             const elements = init.elements.map(el => {
+              if (spread && ts.isSpreadElement(el)) return ['owned-array-spread', identifier(el.expression)]
               if (ts.isOmittedExpression(el)) return ['hole']
               const value = literal(el)
               if (value) return value[0] === 'string' ? ['owned-string', value[1]] : value
@@ -832,7 +845,7 @@ export function compileOwnedRecordGraph(sources, entry, mode = false, lowerOrdin
     }
     return { url, imports, bindings, steps, exports, requests, namespaceImports, effectImports }
   })
-  return { format: arrays ? ownedRecordArrayGraphFormat : integrity ? ownedRecordIntegrityGraphFormat : descriptors ? ownedRecordDescriptorGraphFormat : ownKeys ? ownedRecordOwnKeysGraphFormat : keyed ? ownedRecordKeyGraphFormat : derivedPrivate ? ownedRecordDerivedPrivateGraphFormat : privateClasses ? ownedRecordPrivateGraphFormat : superMethods ? ownedRecordSuperGraphFormat : derivedClasses ? ownedRecordDerivedGraphFormat : classes ? ownedRecordClassGraphFormat : updates ? ownedRecordUpdateGraphFormat : setters ? ownedRecordSetterGraphFormat : accessors ? ownedRecordAccessorGraphFormat : prototypes ? ownedRecordPrototypeGraphFormat : argumentTree ? ownedRecordArgumentGraphFormat : method ? ownedRecordMethodGraphFormat : ordinary ? ownedRecordOrdinaryGraphFormat : callable ? ownedRecordCallableGraphFormat : nested ? ownedRecordNestedGraphFormat : aliases ? ownedRecordAliasGraphFormat : ownedRecordGraphFormat, entry, modules }
+  return { format: spread ? ownedRecordArraySpreadGraphFormat : arrays ? ownedRecordArrayGraphFormat : integrity ? ownedRecordIntegrityGraphFormat : descriptors ? ownedRecordDescriptorGraphFormat : ownKeys ? ownedRecordOwnKeysGraphFormat : keyed ? ownedRecordKeyGraphFormat : derivedPrivate ? ownedRecordDerivedPrivateGraphFormat : privateClasses ? ownedRecordPrivateGraphFormat : superMethods ? ownedRecordSuperGraphFormat : derivedClasses ? ownedRecordDerivedGraphFormat : classes ? ownedRecordClassGraphFormat : updates ? ownedRecordUpdateGraphFormat : setters ? ownedRecordSetterGraphFormat : accessors ? ownedRecordAccessorGraphFormat : prototypes ? ownedRecordPrototypeGraphFormat : argumentTree ? ownedRecordArgumentGraphFormat : method ? ownedRecordMethodGraphFormat : ordinary ? ownedRecordOrdinaryGraphFormat : callable ? ownedRecordCallableGraphFormat : nested ? ownedRecordNestedGraphFormat : aliases ? ownedRecordAliasGraphFormat : ownedRecordGraphFormat, entry, modules }
 }
 
 export function createOwnedRecordHeap(invokeGetter = null, invokeSetter = null, journalPrivate = null, propertyKeys = createOwnedPropertyKeys()) {
@@ -944,6 +957,12 @@ export function createOwnedRecordHeap(invokeGetter = null, invokeSetter = null, 
     const index = ownArrayIndex(name)
     if (index === null || index >= ownedArrayBound) throw Error('Array key outside bounded admitted index domain')
     return { kind: 'index', index }
+  }
+  function arrayValues(ref) {
+    if (!arrays.has(ref)) throw Error('Not an admitted owned array')
+    const port = { get length() { return read(ref, 'length') } }
+    return drainArrayCursor(port, { index: 0, done: false }, undefined,
+      (_port, index) => read(ref, String(index)))
   }
   function makeArray(elements) {
     if (!validOwnedArrayElements(elements)) throw Error('Invalid owned array elements')
@@ -1194,7 +1213,7 @@ export function createOwnedRecordHeap(invokeGetter = null, invokeSetter = null, 
       return [propertyKeys.journal(key), own ? { ...result, attributes: { ...own } } : result]
     })
   }
-  return { make, makeArray, isArray: value => arrays.has(value), makeCallable, createBrand, installPrivate, writePrivate, isHandle, read, path, call, ownDataKeys, ownDataDescriptor, defineData, deleteOwnData, isExtensible, setIntegrity, installGetter: (ref, key, body) => installAccessor(ref, key, 'getter', body),
+  return { make, makeArray, arrayValues, isArray: value => arrays.has(value), makeCallable, createBrand, installPrivate, writePrivate, isHandle, read, path, call, ownDataKeys, ownDataDescriptor, defineData, deleteOwnData, isExtensible, setIntegrity, installGetter: (ref, key, body) => installAccessor(ref, key, 'getter', body),
     installSetter: (ref, key, body) => installAccessor(ref, key, 'setter', body), assignScalar, installMethod, methodRef, idOf,
     memberValue: lookup, prototype: ref => prototypes.get(ref), isCallable: ref => callTargets.has(ref), execute, inspect }
 }

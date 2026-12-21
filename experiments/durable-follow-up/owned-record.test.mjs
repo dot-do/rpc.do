@@ -1293,3 +1293,61 @@ test('owned arrays reuse bounded data descriptors and commit partial ArraySetLen
     assert.throws(() => compile('const a=[1];const b=[...a];'), /Expected bounded array element/)
   } finally { globalThis.fetch = saved }
 })
+
+test('one owned Array cursor serves dense literal spread and ordered lexical call expansion', async () => {
+  const base = new URL('./lexical-callable-fixtures/owned-record/', import.meta.url), entry = './entry.mjs'
+  const port = { exportRead: { module: entry, export: 'latest', type: 'number', cell: entry + ':latest' } }
+  const compile = source => lowerLinkedModuleEnvelope(compileStaticGraph({ [entry]: source }, entry, { ownedRecords: 'array-spread' }))
+  const source = readFileSync(new URL('array-spread/entry.mjs', base), 'utf8')
+  const envelope = compile(source), descriptor = describeLinkedModuleCapability(envelope)
+  assert.equal(descriptor.capability, 'portable-linked-module-owned-record/22')
+  const stepper = createLinkedModuleStepper(envelope, port), records = []
+  for (let step; (step = stepper.step());) records.push(step)
+  const actual = stepper.result(), u = { kind: 'undefined' }
+  const native = JSON.parse(execFileSync('node', ['--max-old-space-size=32', fileURLToPath(new URL('native/array-spread.mjs', base))],
+    { timeout: 2000, maxBuffer: 8192, env: { PATH: process.env.PATH } }))
+  assert.deepEqual(native, { trace: [u,true,true,23,u,15], latest: 22 })
+  assert.deepEqual({ trace: actual.trace.map(([,value]) => value), latest: actual.output.value }, native)
+  assert.deepEqual(records.flatMap(r => r.signals).filter(s => s.kind === 'owned-array-spread').map(s =>
+    s.values.map(v => v.kind === 'undefined' ? u : v.value)), [[u,5],[9,5],[9],[9]])
+  assert.deepEqual(replayLinkedModulePrefix(envelope, { format: linkedReplayWitnessFormat, envelope,
+    prefix: JSON.parse(JSON.stringify(records)) }, port).result, actual)
+  assert.throws(() => compile('const b=[...a];const a=[1];'), /Invalid ready owned array operand/)
+  assert.throws(() => compile('const a={};const b=[...a];'), /Invalid ready owned array operand/)
+  const wrong = structuredClone(envelope)
+  wrong.format = 'portable-linked-module-owned-record/21'
+  assert.throws(() => createLinkedModuleStepper(wrong, port), /Invalid linked owned array declaration/)
+  const wrongSource = structuredClone(envelope)
+  wrongSource.modules[0].steps.find(s => s[0] === 'owned-array-def' && s[2][0][0] === 'owned-array-spread')[2][0][1] = entry + ':pair'
+  assert.throws(() => createLinkedModuleStepper(wrongSource, port), /Invalid linked ready owned array operand/)
+
+  const abortEnvelope = compile(readFileSync(new URL('array-spread/abrupt.mjs', base), 'utf8'))
+  const abortStepper = createLinkedModuleStepper(abortEnvelope, port), abortRecords = []
+  for (let step; (step = abortStepper.step());) abortRecords.push(step)
+  const abortSignals = abortRecords.flatMap(r => r.signals)
+  const nativeAbort = JSON.parse(execFileSync('node', ['--max-old-space-size=32', fileURLToPath(new URL('native/array-spread.mjs', base)), 'abrupt'],
+    { timeout: 2000, maxBuffer: 8192, env: { PATH: process.env.PATH } }))
+  assert.deepEqual(nativeAbort, { trace: [7,8], reason: 42 })
+  assert.deepEqual(abortStepper.result().trace.map(([,value]) => value), nativeAbort.trace)
+  assert.deepEqual(abortSignals.filter(s => s.kind.startsWith('owned-getter') || s.kind === 'owned-array-spread').map(s => s.kind),
+    ['owned-getter-install','owned-array-spread','owned-getter-enter','owned-getter-observe','owned-getter-throw'])
+  assert.equal(abortSignals.find(s => s.kind === 'owned-getter-observe').value.value, nativeAbort.trace[1])
+  assert.equal(abortSignals.find(s => s.kind === 'owned-getter-throw').completion.value, nativeAbort.reason)
+  assert(!abortSignals.some(s => s.kind === 'owned-ordinary-frame'))
+  assert(!abortStepper.result().output)
+  assert.deepEqual(replayLinkedModulePrefix(abortEnvelope, { format: linkedReplayWitnessFormat, envelope: abortEnvelope,
+    prefix: JSON.parse(JSON.stringify(abortRecords)) }, port).result, abortStepper.result())
+
+  class Endpoint extends RpcTarget { run(request, options) { return runLinkedModuleDispatch(request, options) } }
+  const saved = globalThis.fetch
+  globalThis.fetch = (url, init) => {
+    assert.equal(String(url), 'https://fixture.invalid/owned-record')
+    return newHttpBatchRpcResponse(new Request(url, init), new Endpoint())
+  }
+  try {
+    assert.deepEqual(await RPC(http('https://fixture.invalid/owned-record')).run({ descriptor, envelope }, port), actual)
+    assert.deepEqual(await RPC(http('https://fixture.invalid/owned-record')).run({
+      descriptor: describeLinkedModuleCapability(abortEnvelope), envelope: abortEnvelope,
+    }, port), abortStepper.result())
+  } finally { globalThis.fetch = saved }
+})
