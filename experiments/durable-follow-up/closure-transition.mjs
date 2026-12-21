@@ -4,6 +4,10 @@ export const closureArgumentName = (value) => typeof value === 'string' &&
   /^[a-z][a-z0-9]{0,23}$/.test(value) && !['pause', 'observe', 'eval', 'arguments'].includes(value)
 export const closureNumber = (value) => Number.isInteger(value) && value >= 0 && value <= 9999
 
+export function closureStageBindings(delta) {
+  if (delta?.[0] !== 'staged-local-program' || !Array.isArray(delta[6])) return []
+  return typeof delta[6][0] === 'string' ? [delta[6]] : delta[6]
+}
 export function normalizeClosureDelta(value) {
   if (closureNumber(value)) return { tree: ['number', value], argument: false, reply: false }
   if (!Array.isArray(value) || !closureArgumentName(value[1])) return null
@@ -17,10 +21,11 @@ export function normalizeClosureDelta(value) {
   const local = preAwait || value[0] === 'local-program'
   if (local ? value.length !== (staged ? 7 : 6) || !closureArgumentName(value[3]) || [value[1], value[2]].includes(value[3]) ||
       !Array.isArray(value[4]) || value[4].length !== 2 : value.length !== 4 || value[0] !== 'numeric-expression') return null
+  const stages = closureStageBindings(value)
   let nodes = 0, conditional = false
   const reads = new Set()
   function walk(node, depth, localReady = false) {
-    if (depth > 4 || ++nodes > 15 || !Array.isArray(node)) return null
+    if (depth > 4 || ++nodes > (stages.length === 2 ? 23 : 15) || !Array.isArray(node)) return null
     if (node.length === 2 && node[0] === 'number') return closureNumber(node[1]) ? 'number' : null
     if (node.length === 2 && node[0] === 'read' && node[1] === 'local') return localReady ? 'number' : null
     if (node.length === 2 && node[0] === 'read' && (node[1] === 'argument' || node[1] === 'reply')) {
@@ -50,13 +55,17 @@ export function normalizeClosureDelta(value) {
     } else return null
   }
   if (staged) {
-    const stage = value[6]
-    if (!Array.isArray(stage) || stage.length !== 2 || !closureArgumentName(stage[0]) ||
-        [value[1], value[2], value[3]].includes(stage[0]) || walk(stage[1], 0, true) !== 'number') return null
+    if (stages.length < 1 || stages.length > 2 || stages.length === 1 && stages[0] !== value[6]) return null
+    const names = new Set([value[1], value[2], value[3]])
+    for (const stage of stages) {
+      if (!Array.isArray(stage) || stage.length !== 2 || !closureArgumentName(stage[0]) ||
+          names.has(stage[0]) || walk(stage[1], 0, true) !== 'number') return null
+      names.add(stage[0])
+    }
   }
   const tree = local ? value[5] : value[3]
   return walk(tree, 0, local) === 'number' && reads.size === 2 ?
-    { tree, argument: true, reply: true, ...(local ? { local: value[4], ...(preAwait ? { preAwait: true } : {}) } : {}), ...(conditional ? { conditional: true } : {}), ...(staged ? { staged: value[6][1] } : {}) } : null
+    { tree, argument: true, reply: true, ...(local ? { local: value[4], ...(preAwait ? { preAwait: true } : {}) } : {}), ...(conditional ? { conditional: true } : {}), ...(staged ? { stages: stages.map(([, expression]) => expression) } : {}) } : null
 }
 export const isClosureDelta = (value) => normalizeClosureDelta(value) !== null
 
@@ -81,12 +90,13 @@ export function initializeClosureLocal(delta, argument) {
   return closureEvaluator(argument, undefined, () => undefined, null)(model.local[0][1])
 }
 
-export function advanceClosureLocal(delta, argument, retained, reply) {
+export function advanceClosureLocal(delta, argument, retained, reply, occurrence = 1) {
   const model = normalizeClosureDelta(delta)
-  if (!model?.staged || !closureNumber(argument) || !Number.isSafeInteger(retained) || !closureNumber(reply)) {
+  const stage = Number.isInteger(occurrence) && occurrence > 0 && model?.stages?.[occurrence - 1]
+  if (!stage || !closureNumber(argument) || !Number.isSafeInteger(retained) || !closureNumber(reply)) {
     throw Error('Invalid intermediate closure stage')
   }
-  return closureEvaluator(argument, reply, () => retained, null)(model.staged)
+  return closureEvaluator(argument, reply, () => retained, null)(stage)
 }
 
 export function stepClosureAddition(delta, captured, argument, completion, reply, retained) {

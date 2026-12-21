@@ -196,3 +196,13 @@ are private and no caller reaction is queued until the final outcome.
 Native success and rejection at each stage agree. Other combinations
 of multiple invocations, general resume code, and lexical access to the
 first reply after the second await remain unsupported.
+
+The sequential closure normalizer treats the original two-await wire
+record as a one-element intermediate instruction list. The three-await
+form uses two admitted list entries, advancing the same local expression
+machine by live occurrence rather than by source binding name. The
+first rejected stage terminates the invocation and prevents later
+activation; neither stage writes the capture before final success.
+One-, two- and three-await admitted routes retain separate explicit
+capability negotiation; no arbitrary number of awaits or arbitrary
+source execution.

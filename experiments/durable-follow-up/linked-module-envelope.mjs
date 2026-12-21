@@ -1,4 +1,4 @@
-import { isClosureDelta, closureNumber, stepClosureAddition, normalizeClosureDelta, initializeClosureLocal, advanceClosureLocal } from './closure-transition.mjs'
+import { isClosureDelta, closureNumber, stepClosureAddition, normalizeClosureDelta, initializeClosureLocal, advanceClosureLocal, closureStageBindings } from './closure-transition.mjs'
 import { jsonImportFormat, prepareJsonImportHost, linkedJsonNamespacePolicy, prepareNamespaceJsonHost } from './json-import.mjs'
 import { createImportMetaRegistry } from './import-meta.mjs'
 import { moduleScalarType, describeModuleScalar } from './module-scalar.mjs'
@@ -205,7 +205,7 @@ function admit(envelope) {
       const factory = namespaceGraph && op[0] === 'eval-default-callable' &&
         ((tuple(op[2], 2) || (tuple(op[2], 3) && closureNumber(op[2][2]) || tuple(op[2], 4) && !['pause', 'eval', 'arguments'].includes(op[2][1]) &&
           [0, 1].includes(op[2][3]) && isClosureDelta(op[2][2]) && op[2][2]?.[1] !== op[2][1] && op[2][2]?.[2] !== op[2][1] && (!['local-program', 'suspended-local-program', 'staged-local-program'].includes(op[2][2]?.[0]) || op[2][2][3] !== op[2][1]) && (op[2][2]?.[0] !== 'staged-local-program' ||
-          op[2][3] === 1 && op[2][2][6][0] !== op[2][1]))) &&
+          op[2][3] === 1 && closureStageBindings(op[2][2]).every(([binding]) => binding !== op[2][1])))) &&
           op[2][0] === 'factory-create' && name(op[2][1]) ||
          tuple(op[2], 3) && op[2][0] === 'factory-call' && own.has(op[2][1]) &&
          Number.isInteger(op[2][2]) && op[2][2] >= 0 && op[2][2] <= 9999)
@@ -647,7 +647,9 @@ function admit(envelope) {
   const parallelAsyncClosures = asyncClosureSites.length === 2
   const scalarReplyOwners = new Set(asyncClosureSites.filter(({ closure }) => cells.get(closure).replyClosure).map(({ owner }) => owner))
   const stagedSites = asyncClosureSites.filter(({ closure }) => cells.get(closure).stagedClosure)
-  const stagedClosure = stagedSites.length ? stagedSites[0] : null
+  const stagedClosure = stagedSites.length ? {
+    ...stagedSites[0], stages: closureStageBindings(cells.get(cells.get(stagedSites[0].closure).literal[1]).literal[2]).length + 1,
+  } : null
   assert(!stagedClosure || asyncClosureSites.length === 1 && lineage(envelope.entry).has(stagedClosure.owner),
     'Sequential closure requires one reachable owned invocation')
   assert(!scalarReplyOwners.size || parallelAsyncClosures || stagedClosure, 'Scalar fixture reply requires an independently owned async closure pair')
@@ -801,7 +803,7 @@ export function requiredLinkedEnvelopeCapability(envelope) {
 
 function capabilityFor(format, { imports, pauses, sccSize, namespaceJson, namespaceCallableUsed, namespaceCaptureUsed, namespaceFactoryUsed, namespaceMutableFactoryUsed, namespaceAsyncClosureUsed, parallelAsyncClosures, namespaceClosureArgumentUsed, scalarReplyOwners, namespaceExpressionUsed, namespaceConditionalUsed, namespaceLocalProgramUsed, namespaceSuspendedLocalUsed, stagedClosure }) {
   if (format === linkedNamespaceGraphFormat && (namespaceJson || namespaceCallableUsed)) {
-    return format + (namespaceJson ? '+closed-json' : '') + (namespaceMutableFactoryUsed ? '+mutable-parameter-factory' + (pauses ? '+capture-checkpoint' : '') + (namespaceAsyncClosureUsed ? '+async-closure' + (parallelAsyncClosures ? '+parallel-owned' : '') + (namespaceClosureArgumentUsed ? '+scalar-call-frame' : '') + (scalarReplyOwners.size ? '+scalar-fixture-reply' : '') + (namespaceExpressionUsed ? '+numeric-expression' : '') + (namespaceConditionalUsed ? '+conditional-expression' : '') + (namespaceLocalProgramUsed ? '+scoped-local-program' : '') + (namespaceSuspendedLocalUsed ? '+retained-local' : '') + (stagedClosure ? '+sequential-closure' : '') : '') : namespaceFactoryUsed ? '+parameter-factory' : namespaceCaptureUsed ? '+lexical-callable' : namespaceCallableUsed ? '+literal-callable' : '')
+    return format + (namespaceJson ? '+closed-json' : '') + (namespaceMutableFactoryUsed ? '+mutable-parameter-factory' + (pauses ? '+capture-checkpoint' : '') + (namespaceAsyncClosureUsed ? '+async-closure' + (parallelAsyncClosures ? '+parallel-owned' : '') + (namespaceClosureArgumentUsed ? '+scalar-call-frame' : '') + (scalarReplyOwners.size ? '+scalar-fixture-reply' : '') + (namespaceExpressionUsed ? '+numeric-expression' : '') + (namespaceConditionalUsed ? '+conditional-expression' : '') + (namespaceLocalProgramUsed ? '+scoped-local-program' : '') + (namespaceSuspendedLocalUsed ? '+retained-local' : '') + (stagedClosure ? '+sequential-closure' + (stagedClosure.stages > 2 ? '+three-stages' : '') : '') : '') : namespaceFactoryUsed ? '+parameter-factory' : namespaceCaptureUsed ? '+lexical-callable' : namespaceCallableUsed ? '+literal-callable' : '')
   }
   if (format === linkedNamespaceGraphFormat || format === linkedNamespaceAsyncFormat || format === linkedNamespaceCallableFormat || format === linkedUnicodeNamespaceExportsFormat || format === linkedQuotedNamespaceExportsFormat || format === linkedNamespaceExportsFormat || format === linkedDefaultCallableFormat || format === linkedDynamicBlockedFormat || format === linkedJsonHostFormat || format === linkedImportMetaFormat || format === linkedDynamicBranchFormat || format === linkedDynamicJoinFormat || format === linkedDynamicCatchFormat || format === linkedSyncOpenFormat || Object.hasOwn(chordModes, format)) return format
   if (sccSize >= 4) return linkedEnvelopeBoundedRingCapability
@@ -828,7 +830,7 @@ export function createLinkedModuleStepper(envelope, options = undefined) {
   if (namespaceAwaitOwners) {
     const replies = options?.[replyKey]
     assert((shape(options, replyKey) || shape(options, 'exportRead,' + replyKey)) &&
-      bounded(replies, 2) && replies.length >= (sameFixtureTurn ? 2 : 1),
+      bounded(replies, stagedClosure?.stages ?? 2) && replies.length >= (sameFixtureTurn ? 2 : 1),
     'Invalid owned namespace fixture replies')
     // Preflight the script against graph-derived eligibility. Actual
     // delivery also checks the machine's live suspension occurrence.
@@ -842,7 +844,7 @@ export function createLinkedModuleStepper(envelope, options = undefined) {
           reply.occurrence === 1 && eligible.delete(reply.owner)),
       'Invalid owned namespace fixture replies: inactive or stale owner')
       if (stagedClosure) {
-        stageEligible = reply.fulfilled && stageEligible === 1 ? 2 : null
+        stageEligible = reply.fulfilled && stageEligible < stagedClosure.stages ? stageEligible + 1 : null
         eligible.delete(reply.owner)
       }
       if (reply.owner === namespaceAwaitDependency?.after && reply.fulfilled) eligible.add(namespaceAwaitDependency.owner)
@@ -1218,9 +1220,9 @@ export function createLinkedModuleStepper(envelope, options = undefined) {
       assert(frame?.phase === 'waiting-body' && states.get(url).phase === 'paused' &&
         (!(parallelAsyncClosures || stagedClosure) || job.closure === frame.cell &&
           job.occurrence === (frame.occurrence ?? 1)), 'Inactive async closure frame')
-      if (stagedClosure && job.occurrence === 1 && job.fulfilled) {
+      if (stagedClosure && job.occurrence < stagedClosure.stages && job.fulfilled) {
         const body = callableBodies.get(frame.callable), before = frame.retained
-        frame.retained = advanceClosureLocal(body.delta, frame.argument, before, job.value)
+        frame.retained = advanceClosureLocal(body.delta, frame.argument, before, job.value, job.occurrence)
         frame.occurrence++
         suspendedNamespace.set(url, frame.occurrence)
         signals.push({ kind: 'resuspended-async-closure', module: url, closure: frame.cell,

@@ -549,3 +549,47 @@ test('one async closure owns sequential reply occurrences without losing its loc
   }
   assert.throws(() => createLinkedModuleStepper(envelope, { exportRead, fixtureReplyBatch: [goodFirst, goodSecond] }), /independent async closure/)
 })
+
+test('ordered stage list supports a third occurrence; intermediate rejection prevents later activation', () => {
+  const files = new URL('./lexical-callable-fixtures/three/', import.meta.url)
+  const sources = Object.fromEntries(['entry', 'producer', 'barrel', 'side'].map(name => ['./' + name + '.mjs',
+    readFileSync(new URL(name + '.mjs', files), 'utf8')]))
+  const entry = './entry.mjs', owner = './producer.mjs', paired = compileNamespaceSourceMapping(sources, entry), { envelope } = paired
+  assert.match(requiredLinkedEnvelopeCapability(envelope), /\+sequential-closure\+three-stages$/)
+  const site = verifyNamespaceSourceMapping(sources, entry, paired).sites.find(({ kind }) => kind === 'factory-create')
+  assert.deepEqual(site.captureWrite.intermediate.map(([name]) => name), ['first', 'second'])
+  assert.equal(site.captureWrite.occurrences, 3)
+  const exportRead = { module: entry, export: 'latest', type: 'number', cell: entry + ':latest' }
+  const payloads = [4, 2, 5]
+  for (const reject of [0, 2]) {
+    const fixtureReplies = payloads.slice(0, reject || 3).map((value, index) => ({
+      owner, occurrence: index + 1, fulfilled: index + 1 !== reject, ...(index + 1 !== reject ? { value } : {}),
+    }))
+    const options = { exportRead, fixtureReplies }, machine = createLinkedModuleStepper(envelope, options), records = []
+    for (let r; (r = machine.step());) records.push(r)
+    const result = machine.result(), observations = [], checkpoints = []
+    for (const { job, signals } of records) {
+      if (job.kind === 'deliver-namespace-fixture') checkpoints.push([...observations])
+      observations.push(...signals.filter(({ kind }) => kind === 'observe').map(({ value }) => value.value))
+    }
+    const native = JSON.parse(execFileSync('node', ['--max-old-space-size=32',
+      fileURLToPath(new URL('native.mjs', files)), String(reject)],
+    { timeout: 2000, maxBuffer: 8192, env: { PATH: process.env.PATH } }))
+    assert.deepEqual({ checkpoints, trace: result.trace.map(([, value]) => value),
+      ...(result.output ? { latest: result.output.value } : { reason: 'fixture' }) }, native)
+    const suspended = records.flatMap(({ signals }) => signals.filter(({ kind }) => kind === 'resuspended-async-closure'))
+    assert.deepEqual(suspended.map(({ occurrence, before, after }) => [occurrence, before, after]),
+      reject ? [[2, 3, 7]] : [[2, 3, 7], [3, 7, 10]])
+    assert.equal(records.at(-1).after.capturedParameters[0].value, reject ? 7 : 22)
+    assert.equal(records.filter(({ job }) => job.kind === 'resume-async-closure-caller').length, 1)
+    assert.throws(() => createLinkedModuleStepper(envelope, { exportRead, fixtureReplies: [
+      fixtureReplies[0], { ...fixtureReplies[1], occurrence: 3 }, ...fixtureReplies.slice(2),
+    ] }), /fixture replies/)
+    const witness = { format: linkedReplayWitnessFormat, envelope, prefix: records.slice(0, 5) }
+    assert.deepEqual(replayLinkedModulePrefix(envelope, witness, options).next, records[5])
+  }
+  const forged = structuredClone(envelope), factory = forged.modules.find(({ url }) => url === owner)
+    .steps.find(([, , op]) => op?.[0] === 'factory-create')
+  factory[2][2][6][1][0] = factory[2][2][6][0][0]
+  assert.throws(() => createLinkedModuleStepper(forged), /defining callable/)
+})

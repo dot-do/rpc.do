@@ -1,4 +1,4 @@
-import { isClosureDelta, closureArgumentName, closureNumber } from './closure-transition.mjs'
+import { isClosureDelta, closureArgumentName, closureNumber, closureStageBindings } from './closure-transition.mjs'
 import { jsonModuleId, hasExactJsonAttribute, linkedJsonNamespacePolicy, prepareNamespaceJsonHost } from './json-import.mjs'
 import { createImportMetaRegistry } from './import-meta.mjs'
 import ts from 'typescript'
@@ -210,8 +210,19 @@ function closureNumericTree(node, argument, reply, local, depth = 0) {
   }
   return null
 }
+function boundIntermediateAwait(stmt) {
+  const decl = ts.isVariableStatement(stmt) && !stmt.modifiers?.length &&
+    (stmt.declarationList.flags & ts.NodeFlags.Const) && stmt.declarationList.declarations.length === 1 &&
+    stmt.declarationList.declarations[0]
+  const call = decl?.initializer && ts.isAwaitExpression(decl.initializer) && decl.initializer.expression
+  return decl && ts.isIdentifier(decl.name) && !decl.type && !decl.exclamationToken &&
+    closureArgumentName(decl.name.text) && call && ts.isCallExpression(call) &&
+    !call.questionDotToken && !call.typeArguments && ts.isIdentifier(call.expression) &&
+    call.expression.text === 'pause' && call.arguments.length === 1 && ts.isNumericLiteral(call.arguments[0]) &&
+    Number(call.arguments[0].text) === 1 ? decl.name.text : null
+}
 function closureLocalProgram(statements, argument, reply, capture, result, preAwait, staged) {
-  const declaration = statements[preAwait ? 0 : 1], control = statements[staged ? 4 : 2]
+  const declaration = statements[preAwait ? 0 : 1], control = statements[staged.length ? statements.length - 2 : 2]
   const list = ts.isVariableStatement(declaration) && !declaration.modifiers?.length && declaration.declarationList
   const binding = list && (list.flags & ts.NodeFlags.Let) && list.declarations.length === 1 && list.declarations[0]
   const local = binding && ts.isIdentifier(binding.name) && !binding.type && !binding.exclamationToken && binding.name.text
@@ -226,10 +237,12 @@ function closureLocalProgram(statements, argument, reply, capture, result, preAw
   const assigned = ts.isIfStatement(control) ? !control.elseStatement && assignment(control.thenStatement) : assignment(control)
   if (!assigned) return null
   const effect = ts.isIfStatement(control) ? ['if-set', tree(control.expression), assigned] : ['set', assigned]
-  const assignedBetween = staged && assignment(statements[2], node => closureNumericTree(node, argument, staged, local))
-  if (staged && (staged === capture || !assignedBetween)) return null
-  return [staged ? 'staged-local-program' : preAwait ? 'suspended-local-program' : 'local-program',
-    argument, reply, local, [['let', tree(binding.initializer)], effect], tree(result), ...(staged ? [[staged, assignedBetween]] : [])]
+  const between = staged.map((binding, index) => [binding,
+    assignment(statements[2 + index * 2], node => closureNumericTree(node, argument, binding, local))])
+  if (between.some(([binding, expression]) => binding === capture || !expression)) return null
+  return [staged.length ? 'staged-local-program' : preAwait ? 'suspended-local-program' : 'local-program',
+    argument, reply, local, [['let', tree(binding.initializer)], effect], tree(result),
+    ...(between.length ? [between.length === 1 ? between[0] : between] : [])]
 }
 function namespacePath(node, quoted = false) {
   const reversed = []
@@ -559,13 +572,13 @@ export function compileStaticGraph(sources, entry, { asyncDag = false, reexports
               const inner = initializer.body, parameter = initializer.parameters[0]
               const asyncBody = ts.isArrowFunction(inner) && inner.modifiers?.length === 1 &&
                 inner.modifiers[0].kind === ts.SyntaxKind.AsyncKeyword && ts.isBlock(inner.body) &&
-                [2, 4, 6].includes(inner.body.statements.length)
+                [2, 4, 6, 8].includes(inner.body.statements.length)
               const statements = asyncBody ? inner.body.statements : []
-              const stagedBody = statements.length === 6
+              const stagedBody = statements.length >= 6
               const localBody = stagedBody || statements.length === 4
               const preAwait = localBody && ts.isVariableStatement(statements[0]) &&
                 Boolean(statements[0].declarationList.flags & ts.NodeFlags.Let)
-              const awaitStatement = statements[stagedBody ? 3 : preAwait ? 1 : 0], returnStatement = statements[statements.length - 1]
+              const awaitStatement = statements[stagedBody ? statements.length - 3 : preAwait ? 1 : 0], returnStatement = statements[statements.length - 1]
               const decl = awaitStatement && ts.isVariableStatement(awaitStatement) && !awaitStatement.modifiers?.length &&
                 awaitStatement.declarationList.flags & ts.NodeFlags.Const && awaitStatement.declarationList.declarations.length === 1 &&
                 awaitStatement.declarationList.declarations[0]
@@ -578,15 +591,8 @@ export function compileStaticGraph(sources, entry, { asyncDag = false, reexports
                 ts.isIdentifier(pause.expression) && pause.expression.text === 'pause' && pause.arguments.length === 1 &&
                 ts.isNumericLiteral(pause.arguments[0]) && [0, 1].includes(Number(pause.arguments[0].text)) ?
                 Number(pause.arguments[0].text) : null
-              const first = stagedBody && ts.isVariableStatement(statements[1]) && !statements[1].modifiers?.length &&
-                (statements[1].declarationList.flags & ts.NodeFlags.Const) && statements[1].declarationList.declarations.length === 1 &&
-                statements[1].declarationList.declarations[0]
-              const firstPause = first?.initializer && ts.isAwaitExpression(first.initializer) && first.initializer.expression
-              const firstReply = first && ts.isIdentifier(first.name) && !first.type && !first.exclamationToken &&
-                closureArgumentName(first.name.text) && firstPause && ts.isCallExpression(firstPause) &&
-                !firstPause.questionDotToken && !firstPause.typeArguments && ts.isIdentifier(firstPause.expression) &&
-                firstPause.expression.text === 'pause' && firstPause.arguments.length === 1 && ts.isNumericLiteral(firstPause.arguments[0]) &&
-                Number(firstPause.arguments[0].text) === 1 && first.name.text
+              const stages = stagedBody ? Array.from({ length: (statements.length - 4) / 2 },
+                (_, index) => boundIntermediateAwait(statements[index * 2 + 1])) : []
               const result = asyncBody ? ts.isReturnStatement(returnStatement) && returnStatement.expression : inner?.body
               const formal = ts.isArrowFunction(inner) && inner.parameters[0]
               const hasFormal = asyncBody && formal && ts.isIdentifier(formal.name) && closureArgumentName(formal.name.text) &&
@@ -598,8 +604,8 @@ export function compileStaticGraph(sources, entry, { asyncDag = false, reexports
                   result.right.operatorToken.kind === ts.SyntaxKind.PlusToken &&
                   ts.isIdentifier(result.right.left) && result.right.left.text === formal.name.text &&
                   ts.isIdentifier(result.right.right) && result.right.right.text === replyName)
-              const candidate = hasFormal && (!stagedBody || firstReply && preAwait && outcome === 1) && replyName && replyName !== formal.name.text && replyName !== parameter.name.text &&
-                (localBody ? closureLocalProgram(statements, formal.name.text, replyName, parameter.name.text, result.right, preAwait, firstReply) :
+              const candidate = hasFormal && (!stagedBody || stages.every(Boolean) && preAwait && outcome === 1) && replyName && replyName !== formal.name.text && replyName !== parameter.name.text &&
+                (localBody ? closureLocalProgram(statements, formal.name.text, replyName, parameter.name.text, result.right, preAwait, stages) :
                   ['numeric-expression', formal.name.text, replyName, closureNumericTree(result.right, formal.name.text, replyName)])
               const expressionDelta = candidate && isClosureDelta(candidate) ? candidate : null
               const argumentDelta = legacyDelta || expressionDelta
@@ -853,7 +859,7 @@ function link(plan) {
       const factory = namespaceGraph && step[0] === 'eval-default-callable' && tuple(step, 3) && name(target) &&
         ((tuple(step[1], 2) || (tuple(step[1], 3) && number(step[1][2]) || tuple(step[1], 4) && !['pause', 'eval', 'arguments'].includes(step[1][1]) &&
           [0, 1].includes(step[1][3]) && isClosureDelta(step[1][2]) && step[1][2]?.[1] !== step[1][1] && step[1][2]?.[2] !== step[1][1] && (!['local-program', 'suspended-local-program', 'staged-local-program'].includes(step[1][2]?.[0]) || step[1][2][3] !== step[1][1]) && (step[1][2]?.[0] !== 'staged-local-program' ||
-          step[1][3] === 1 && step[1][2][6][0] !== step[1][1]))) && step[1][0] === 'factory-create' && name(step[1][1]) ||
+          step[1][3] === 1 && closureStageBindings(step[1][2]).every(([binding]) => binding !== step[1][1])))) && step[1][0] === 'factory-create' && name(step[1][1]) ||
          tuple(step[1], 3) && step[1][0] === 'factory-call' && name(step[1][1]) && number(step[1][2]))
       check((factory || (named || tuple(step, 2)) && (number(step[1]) || capture)) && def && !def.callable &&
         (factory ? !def.mutable && (step[1][0] !== 'factory-create' || !def.exported) : named ? !def.exported && bounded(m.exports) && m.exports.some((item) =>
