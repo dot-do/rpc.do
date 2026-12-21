@@ -3455,16 +3455,18 @@ test('pending race preserves arrival ownership across distinct Module and Functi
   }finally{globalThis.fetch=saved}
 })
 
-test('bounded alias identity survives wire pause without admitting host objects',async()=>{
+for(const reference of [false,true]) test(`bounded heap identity survives wire pause: ${reference?'own reference':'direct alias'}`,async()=>{
   const {lowerPause}=await load('stepped-function/portable-pause.mjs')
   const {startSteppedPauseFunction:start,stepExplicitState:step}=await load('stepped-function/portable-step-state.mjs')
-  const source="export async function run(cell){try{const a={score:cell}, b=a; observe(a === b); b.score = b.score + await pause('delta'); return a.score;}finally{observe(cell);}}"
+  const source=reference
+    ? "export async function run(cell){try{const a={score:cell}, b={score:cell,link:a}, c=b; observe(a.score === b.score); observe(a === b); observe(c===b); observe(c.link===a); c.link.score = a.score + await pause('delta'); return a.score + b.score;}finally{observe(cell);}}"
+    : "export async function run(cell){try{const a={score:cell}, b=a; observe(a === b); b.score = b.score + await pause('delta'); return a.score;}finally{observe(cell);}}"
   const options={functionPort:true,settledAwait:true}
   const plan=lowerPause(source,options)
   const cap='fixture-function-heap-alias/1'
   const published=[]
   for(const unsupported of [source.replace('score:cell','get score(){return cell;}'),
-    source.replace('return a.score','return a')])assert.throws(()=>lowerPause(unsupported,options),/Outside/)
+    reference?source.replace('link:a','link:b'):source.replace('return a.score','return a')])assert.throws(()=>lowerPause(unsupported,options),/Outside/)
   let owner
   class Endpoint extends RpcTarget{
     capabilities(){return [cap]}
@@ -3494,12 +3496,16 @@ test('bounded alias identity survives wire pause without admitting host objects'
     await assert.rejects(async()=>rpc.start(cap,{score:4}),/Outside/)
     const edge=await rpc.start(cap,4)
     assert.equal(edge.label,'delta')
-    const heap=(value)=>({bindings:[0,0],objects:[{id:0,field:'score',value}]})
+    const heap=(value)=>reference ? {bindings:[0,1,1],objects:[
+      {id:0,field:'score',value},{id:1,field:'score',value:4,reference:{field:'link',target:0}},
+    ]} : {bindings:[0,0],objects:[{id:0,field:'score',value}]}
     assert.deepEqual(edge.checkpoint.heap,heap(4))
     assert.deepEqual(edge.checkpoint.frame.operands,[4])
-    assert.deepEqual(edge.checkpoint.tape,[true])
-    const reply={kind:'resolve',value:7,step:edge.step}
-    for(const mutate of [(h)=>{h.bindings[1]=1},(h)=>{h.objects[0].id=1},(h)=>{h.objects[0].value=99}]){
+    assert.deepEqual(edge.checkpoint.tape,reference?[true,false,true,true]:[true])
+    const reply={kind:'resolve',value:reference?3:7,step:edge.step}
+    const mutations=reference?[(h)=>{h.objects[1].reference.target=1},(h)=>{h.bindings[2]=0}]:
+      [(h)=>{h.bindings[1]=1},(h)=>{h.objects[0].id=1},(h)=>{h.objects[0].value=99}]
+    for(const mutate of mutations){
       const forged=copy(edge.checkpoint)
       mutate(forged.heap)
       await assert.rejects(async()=>rpc.resume(cap,forged,reply),/Outside/)
@@ -3507,11 +3513,18 @@ test('bounded alias identity survives wire pause without admitting host objects'
     }
     const observations=[]
     const native=async(cell)=>{
+      if(reference) {
+        try{const a={score:cell},b={score:cell,link:a},c=b
+          observations.push(a.score===b.score,a===b,c===b,c.link===a)
+          c.link.score=a.score+await Promise.resolve(3)
+          return a.score+b.score
+        }finally{observations.push(cell)}
+      }
       try{const a={score:cell},b=a;observations.push(a===b);b.score=b.score+await Promise.resolve(7);return a.score}
       finally{observations.push(cell)}
     }
     const expected={result:{kind:'return',value:await native(4)},observations}
-    assert.deepEqual(await rpc.resume(cap,copy(edge.checkpoint),reply),{heap:heap(11),outcome:expected})
+    assert.deepEqual(await rpc.resume(cap,copy(edge.checkpoint),reply),{heap:heap(reference?7:11),outcome:expected})
     await assert.rejects(async()=>rpc.resume(cap,copy(edge.checkpoint),reply),/no active owner/)
     assert.deepEqual(published,[expected])
   }finally{globalThis.fetch=saved}

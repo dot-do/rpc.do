@@ -532,3 +532,8 @@ A bounded plain-heap Function keeps two aliases pointing at the same ID
 across a portable wire snapshot. Resume updates that record and matches
 the authored native result. Forged bindings, ID and field contents or host
 objects fail before publication; this is not a general heap model.
+
+The own-reference profile preserves two IDs even when both hold 4.
+Mutation through the link updates only the target to 7, retaining the
+other field at 4 and matching native observations. A forged equal-valued
+alternate target cannot resume or publish.
