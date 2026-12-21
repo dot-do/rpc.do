@@ -1,5 +1,5 @@
 import { reducePendingAggregate } from './settled-aggregate.mjs'
-import { isDeepStrictEqual } from 'node:util'
+import { isDeepStrictEqual, types } from 'node:util'
 import { admitLoops, executionStepLimit, makeLoopPending, pauseOccurrence, reservedRaceStep } from './portable-loop-shape.mjs'
 import { admitRestRead, bindHelperParameters, helperCallShape, helperDefaultPrefix, helperOffset, isRestRead, readRest } from './portable-helper-location.mjs'
 import { afterCleanup, completion } from './portable-completion.mjs'
@@ -9,6 +9,7 @@ import { isOwnHeapField, pauseFunctionFormat } from './portable-pause.mjs'
 import { admitAggregate, admitSettledAwait, isSettledAwait, makeAggregateReaction, makeAwaitReaction, runAggregateReaction, runThenReaction } from './portable-promise-reaction.mjs'
 
 const tag = 'explicit-stack-state/4'
+export const booleanReplyFormat = 'portable-boolean-reply/1'
 const need = (ok) => { if (!ok) throw Error('Outside the explicit stack-state profile') }
 const exact = (v, keys) => v && typeof v === 'object' && Object.keys(v).sort().join() === keys
 const integer = (v) => Number.isSafeInteger(v) && Math.abs(v) <= 1_000_000 && !Object.is(v, -0)
@@ -54,7 +55,7 @@ function admit(plan) {
       need((!joinDepth.has(index) || joinDepth.get(index) === depth) && Array.isArray(row))
       depths.set(index, depth)
       const [op, arg] = row
-      if (op === 'push' || op === 'await') {
+      if (op === 'push' || op === 'await' || op === 'awaitBoolean') {
         need(row.length === 2 && (op === 'push' ? integer(arg) || typeof arg === 'boolean' : validLabel(arg)))
         depth++
         continue
@@ -270,6 +271,17 @@ function resizeArray(array,length) {
   array.length=length
 }
 
+function admitBooleanReply(reply, step) {
+  need(reply && typeof reply === 'object' && !types.isProxy(reply) &&
+    (Object.getPrototypeOf(reply) === Object.prototype || Object.getPrototypeOf(reply) === null))
+  const fields=Object.getOwnPropertyDescriptors(reply)
+  need(Reflect.ownKeys(fields).length === 4 && ['format','kind','step','value'].every((key) =>
+    Object.hasOwn(fields,key) && Object.hasOwn(fields[key],'value') && fields[key].enumerable))
+  const {format,kind,step:received,value}=Object.fromEntries(Object.entries(fields).map(([key,descriptor])=>[key,descriptor.value]))
+  need(format === booleanReplyFormat && kind === 'resolve' && received === step && typeof value === 'boolean')
+  return Object.freeze({format,kind,step,value})
+}
+
 function advance(plan, state, reply) {
   need(state.outcome === null && state.steps < executionStepLimit)
   const { phase, pc, operands, reaction } = state.frame
@@ -373,8 +385,17 @@ function advance(plan, state, reply) {
     state.steps++
     return null
   }
-  if (op === 'await') {
+  if (op === 'await' || op === 'awaitBoolean') {
     const step = pauseOccurrence(offset + pc, state.replies)
+    if (op === 'awaitBoolean') {
+      if (reply === undefined) return {kind:'pause',label:arg,step,replyFormat:booleanReplyFormat}
+      const accepted=admitBooleanReply(reply,step)
+      state.replies.push(accepted)
+      operands.push(accepted.value)
+      state.frame.pc++
+      state.steps++
+      return null
+    }
     if (reply === undefined) return { kind: 'pause', label: arg, step }
     need(exact(reply, 'kind,step,value') && reply.step === step &&
       (reply.kind === 'resolve' ? integer(reply.value) :

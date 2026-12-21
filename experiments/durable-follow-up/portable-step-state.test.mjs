@@ -2319,3 +2319,50 @@ test('array length converts boolean and null without changing the assignment res
       {result:{kind:'return',value:nativeA.length},observations:[...tape,4]})
   }
 })
+
+test('versioned Boolean reply enters array length directly and replays without coercion', async () => {
+  const {booleanReplyFormat,startSteppedPauseFunction,resumeSteppedPauseFunction}=await import('./portable-step-state.mjs')
+  const source="export async function run(cell){try{const a=[cell,null,8], b=a; cell = (b.length = await pauseBoolean('rhs')); observe(b.length); await pause('check'); return cell;}finally{observe(cell);}}"
+  const plan=clone(lowerPause(source,{functionPort:true,settledAwait:true}))
+  assert.throws(()=>lowerPause(source,{functionPort:true}),/Outside/)
+  assert.throws(()=>startPauseFunction(plan,4),/Outside/)
+  for(const value of [false,true]){
+    const edge=startSteppedPauseFunction(plan,4)
+    assert.equal(edge.replyFormat,booleanReplyFormat)
+    assert.equal(edge.checkpoint.heap.objects[0].length,3)
+    const reply={format:booleanReplyFormat,kind:'resolve',step:edge.step,value}
+    for(const invalid of [{kind:'resolve',step:edge.step,value:1},{...reply,value:1},{...reply,value:'false'},
+      {...reply,format:'portable-boolean-reply/2'},{...reply,step:edge.step+1},{...reply,extra:true}]){
+      assert.throws(()=>resumeSteppedPauseFunction(plan,clone(edge.checkpoint),invalid),/Outside/)
+      assert.equal(edge.checkpoint.heap.objects[0].length,3)
+    }
+    let reads=0
+    const accessor={...reply}
+    Object.defineProperty(accessor,'value',{enumerable:true,get(){reads++;return value}})
+    const proxy=new Proxy(reply,{ownKeys(){reads++;return Reflect.ownKeys(reply)}})
+    for(const invalid of [accessor,proxy])
+      assert.throws(()=>resumeSteppedPauseFunction(plan,clone(edge.checkpoint),invalid),/Outside/)
+    assert.equal(reads,0)
+    const stepped=stepExplicitState(plan,clone(edge.checkpoint),reply)
+    assert(Object.isFrozen(stepped.state.replies[0]))
+    const after=resumeSteppedPauseFunction(plan,clone(edge.checkpoint),reply)
+    assert.equal(after.label,'check')
+    assert.deepEqual(after.checkpoint.replies,[reply])
+    const observed=[]
+    const native=async(cell)=>{
+      const a=[cell,null,8],b=a
+      cell=(b.length=await Promise.resolve(value))
+      observed.push(a.length,cell)
+      return cell
+    }
+    const expected={result:{kind:'return',value:await native(4)},observations:observed}
+    const done={kind:'resolve',step:after.step,value:8}
+    assert.throws(()=>resumeSteppedPauseFunction(plan,clone(after.checkpoint),{...done,format:booleanReplyFormat,value}),/Outside/)
+    for(const altered of [!value,value?1:0]){
+      const forged=clone(after.checkpoint)
+      forged.replies[0].value=altered
+      assert.throws(()=>resumeSteppedPauseFunction(plan,forged,done),/Outside/)
+    }
+    assert.deepEqual(resumeSteppedPauseFunction(plan,clone(after.checkpoint),done),expected)
+  }
+})

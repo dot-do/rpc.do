@@ -647,3 +647,12 @@ length above the profile cap is instead an out-of-profile abort.
 The accepted primitive domain also converts true to one and false or
 null to zero. Assignment expressions still return the original RHS.
 String, undefined, and object coercions are not modeled.
+
+The opt-in stepped fixture `await pauseBoolean('label')` advertises
+`replyFormat: 'portable-boolean-reply/1'`. The matching reply is a
+plain data record with that `format`, `kind: 'resolve'`, the exact
+step, and a raw Boolean `value`. It is copied and frozen at admission,
+then replayed without number/string coercion. Wrong formats, legacy
+integer-shaped replies, accessor/proxy inputs, and typed replies to
+ordinary pauses are rejected. This is the local controlled step
+boundary; no RPC reader or typed rejection was added.
