@@ -910,3 +910,16 @@ preserves the earlier own write and suppresses the assignment result.
 A setter body cannot dispatch another setter through its write port.
 No generic descriptor mutation, writable flags, arbitrary setter
 callbacks, primitive host receivers or new transport commands.
+
+The /11 profile adds numeric `+=` over a literal owned member Reference.
+The update reduction saves the receiver/key once, performs one modeled
+GetValue, evaluates the scoped RHS, adds bounded numbers via the shared
+ordinary numeric operator, then performs one modeled Set on the saved
+receiver/key. It propagates the first owned abrupt completion and
+returns the computed sum rather than a setter return value or a reread.
+The native fixture distinguishes the sum from the setter-transformed
+stored value and checks both receiver identities. Separate controls
+throw from the left getter, RHS getter, or setter, exposing which
+preceding effects survive and which stages must be skipped. No computed
+key execution, JavaScript coercion, arbitrary host RHS calls, or new
+transport commands.

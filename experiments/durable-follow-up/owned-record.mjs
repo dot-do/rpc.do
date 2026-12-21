@@ -1,8 +1,9 @@
 import ts from 'typescript'
 import { ownedExpressionValue } from './owned-member-call.mjs'
-import { isBoundedExpressionBody, runBoundedOrdinaryCall } from './bounded-recursion.mjs'
+import { addOrdinaryNumbers, isBoundedExpressionBody, runBoundedOrdinaryCall } from './bounded-recursion.mjs'
 
 export const ownedRecordGraphFormat = 'portable-esm-owned-record/1'
+export const ownedRecordUpdateGraphFormat = 'portable-esm-owned-record/11'
 export const ownedRecordSetterGraphFormat = 'portable-esm-owned-record/10'
 export const ownedRecordAccessorGraphFormat = 'portable-esm-owned-record/9'
 export const ownedRecordPrototypeGraphFormat = 'portable-esm-owned-record/8'
@@ -19,6 +20,12 @@ const dangerous = new Set(['__proto__', 'prototype', 'constructor', 'toString', 
 const validString = value => typeof value === 'string' && /^[A-Za-z0-9_]{1,24}$/.test(value) && !dangerous.has(value)
 const validNumber = value => Number.isInteger(value) && value >= 0 && value <= 9999 && !Object.is(value, -0)
 export const ownedRecordKey = value => validNumber(value) || validString(value)
+export function addOwnedNumbers(left, right) {
+  if (!validNumber(left) || !validNumber(right)) throw TypeError('Owned compound operands must be bounded numbers')
+  const value = addOrdinaryNumbers(left, right)
+  if (!validNumber(value)) throw RangeError('Owned compound result exceeds numeric profile')
+  return value
+}
 export const validOwnedActuals = args => Array.isArray(args) && args.length >= 1 && args.length <= 2 &&
   Array.from(args).every(validNumber)
 export function validOwnedOrdinary(body, method = false) {
@@ -314,13 +321,15 @@ function ownedArgument(node, depth = 0) {
   check(ref, 'Expected bounded owned argument expression')
   return ['argument-read', ...ref]
 }
-function projection(node, nested = false, callable = false, ordinary = false, method = false, argumentTree = false, setters = false) {
+function projection(node, nested = false, callable = false, ordinary = false, method = false, argumentTree = false, setters = false, updates = false) {
   if (setters && node) {
     const expression = unwrap(node)
-    if (ts.isBinaryExpression(expression) && expression.operatorToken.kind === ts.SyntaxKind.EqualsToken) {
+    if (ts.isBinaryExpression(expression) && (expression.operatorToken.kind === ts.SyntaxKind.EqualsToken ||
+      updates && expression.operatorToken.kind === ts.SyntaxKind.PlusEqualsToken)) {
       const ref = literalMember(expression.left)
       check(ref, 'Expected literal owned setter target')
-      return ['owned-set', ...ref, projection(expression.right, nested, callable, ordinary, method, argumentTree, false)]
+      return [expression.operatorToken.kind === ts.SyntaxKind.PlusEqualsToken ? 'owned-update-add' : 'owned-set',
+        ...ref, projection(expression.right, nested, callable, ordinary, method, argumentTree, false)]
     }
   }
   if (callable && plainCall(node)) {
@@ -362,7 +371,7 @@ function projection(node, nested = false, callable = false, ordinary = false, me
 // AST-only front end. This consumes ordinary emitted JS as-is. The subset
 // is an owned-record capability, not a recognizer for enum names or maps.
 export function compileOwnedRecordGraph(sources, entry, mode = false, lowerOrdinary = null) {
-  const setters = mode === 'setter', accessors = setters || mode === 'accessor', prototypes = accessors || mode === 'prototype', argumentTree = prototypes || mode === 'reference-arguments', method = argumentTree || mode === 'method', ordinary = method || mode === 'ordinary', callable = ordinary || mode === 'callable', nested = callable || mode === 'nested', aliases = nested || mode === 'aliases'
+  const updates = mode === 'compound', setters = updates || mode === 'setter', accessors = setters || mode === 'accessor', prototypes = accessors || mode === 'prototype', argumentTree = prototypes || mode === 'reference-arguments', method = argumentTree || mode === 'method', ordinary = method || mode === 'ordinary', callable = ordinary || mode === 'callable', nested = callable || mode === 'nested', aliases = nested || mode === 'aliases'
   const entries = Object.entries(sources)
   check(path(entry) && entries.length > 0 && entries.length <= 8, 'Invalid owned record modules')
   const modules = entries.map(([url, source]) => {
@@ -503,7 +512,7 @@ export function compileOwnedRecordGraph(sources, entry, mode = false, lowerOrdin
             if (ref && methods.arity(...ref)) {
               recordNames.add(name)
               steps.push(['owned-method-extract', name, ...ref])
-            } else steps.push(['init', name, projection(init, nested, callable, ordinary, method, argumentTree, setters)])
+            } else steps.push(['init', name, projection(init, nested, callable, ordinary, method, argumentTree, setters, updates)])
           }
         }
       } else {
@@ -512,21 +521,22 @@ export function compileOwnedRecordGraph(sources, entry, mode = false, lowerOrdin
         const iife = lowerIife(expr, nested)
         if (iife) steps.push(iife)
         else if (plainCall(expr) && named(expr.expression, 'observe') && expr.arguments.length === 1)
-          steps.push(['observe', projection(expr.arguments[0], nested, callable, ordinary, method, argumentTree, setters)])
+          steps.push(['observe', projection(expr.arguments[0], nested, callable, ordinary, method, argumentTree, setters, updates)])
         else {
-          check(ts.isBinaryExpression(expr) && expr.operatorToken.kind === ts.SyntaxKind.EqualsToken)
+          check(ts.isBinaryExpression(expr) && (expr.operatorToken.kind === ts.SyntaxKind.EqualsToken ||
+            updates && expr.operatorToken.kind === ts.SyntaxKind.PlusEqualsToken))
           const ref = method && literalMember(expr.left)
-          if (ref && ts.isIdentifier(expr.right) && functions.has(expr.right.text)) {
+          if (ref && expr.operatorToken.kind === ts.SyntaxKind.EqualsToken && ts.isIdentifier(expr.right) && functions.has(expr.right.text)) {
             methods.install(...ref, 1)
             steps.push(['owned-method-install', ...ref, identifier(expr.right)])
-          } else if (setters && ref) steps.push(['owned-set-effect', projection(expr, nested, callable, ordinary, method, argumentTree, setters)])
+          } else if (setters && ref) steps.push(['owned-set-effect', projection(expr, nested, callable, ordinary, method, argumentTree, setters, updates)])
           else steps.push(['write', identifier(expr.left), projection(expr.right, nested, callable, ordinary, method, argumentTree)])
         }
       }
     }
     return { url, imports, bindings, steps, exports, requests, namespaceImports, effectImports }
   })
-  return { format: setters ? ownedRecordSetterGraphFormat : accessors ? ownedRecordAccessorGraphFormat : prototypes ? ownedRecordPrototypeGraphFormat : argumentTree ? ownedRecordArgumentGraphFormat : method ? ownedRecordMethodGraphFormat : ordinary ? ownedRecordOrdinaryGraphFormat : callable ? ownedRecordCallableGraphFormat : nested ? ownedRecordNestedGraphFormat : aliases ? ownedRecordAliasGraphFormat : ownedRecordGraphFormat, entry, modules }
+  return { format: updates ? ownedRecordUpdateGraphFormat : setters ? ownedRecordSetterGraphFormat : accessors ? ownedRecordAccessorGraphFormat : prototypes ? ownedRecordPrototypeGraphFormat : argumentTree ? ownedRecordArgumentGraphFormat : method ? ownedRecordMethodGraphFormat : ordinary ? ownedRecordOrdinaryGraphFormat : callable ? ownedRecordCallableGraphFormat : nested ? ownedRecordNestedGraphFormat : aliases ? ownedRecordAliasGraphFormat : ownedRecordGraphFormat, entry, modules }
 }
 
 export function createOwnedRecordHeap(invokeGetter = null, invokeSetter = null) {

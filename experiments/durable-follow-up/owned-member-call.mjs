@@ -19,3 +19,19 @@ export function reduceOwnedMemberCall({ reference, argument, isCallable, invoke 
   if (!isCallable(target)) return ownedMemberError('Owned member is not callable', 'IsCallable')
   return returnCompletion(invoke(target, values, receiver))
 }
+
+// Compound update uses the same Reference snapshot and abrupt completion
+// discipline. Get and Set use the receiver captured before RHS evaluation.
+export function reduceOwnedMemberUpdate({ reference, get, rhs, apply, set }) {
+  const saved = reference()
+  if (saved.kind === 'throw') return saved
+  const left = get(saved.value)
+  if (left.kind === 'throw') return left
+  const right = rhs()
+  if (right.kind === 'throw') return right
+  const updated = apply(left.value, right.value)
+  if (updated.kind === 'throw') return updated
+  const write = set(saved.value, updated.value)
+  if (write.kind === 'throw') return write
+  return returnCompletion(updated.value)
+}

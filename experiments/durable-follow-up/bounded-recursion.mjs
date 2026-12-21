@@ -427,6 +427,11 @@ function ordinaryParameterProfile(body) {
     strictTuple: ordinaryStrictTuple(body), firstDefault: ordinaryHasFirstDefault(body), secondDefault: ordinaryHasDefault(body),
   }
 }
+export function addOrdinaryNumbers(left, right) {
+  const result = left + right
+  if (!Number.isSafeInteger(result)) throw Error('Bounded numeric expression overflow')
+  return result
+}
 export function runBoundedOrdinaryCall(id, body, resolveEarlier, argument, derivedBudget, owned = null) {
   if (!(owned ? owned.validActuals(argument) : boundedRecursiveArgument(argument)) || !Number.isInteger(derivedBudget) || derivedBudget < 1 || derivedBudget > 15)
     throw Error('Invalid bounded ordinary call')
@@ -840,11 +845,7 @@ export function runBoundedOrdinaryCall(id, body, resolveEarlier, argument, deriv
         case 'number': return a
         case 'literal': events.push(['literal', id, a]); return a
         case 'sequence': events.push(['observe', id, evaluate(a)]); return evaluate(b)
-        case 'add': {
-          const sum = evaluate(a) + evaluate(b)
-          if (!Number.isSafeInteger(sum)) throw Error('Bounded numeric expression overflow')
-          return sum
-        }
+        case 'add': return addOrdinaryNumbers(evaluate(a), evaluate(b))
         case 'less': return evaluate(a) < evaluate(b)
         case 'strict-scalar-equal': return evaluate(a) === evaluate(b)
         case 'choose': {
