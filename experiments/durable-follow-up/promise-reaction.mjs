@@ -32,3 +32,8 @@ export const isAdoptingScalarChain = (stages, allowReject = false) => Array.isAr
 
 export const isScalarFinalizer = (recipe) => Array.isArray(recipe) && recipe.length === 2 &&
   ['cleanup', 'throw'].includes(recipe[0]) && boundedPromiseInteger(recipe[1])
+
+export const isScalarAllInputs = (inputs) => Array.isArray(inputs) && inputs.length === 2 &&
+  Array.from(inputs).every((input) => Array.isArray(input) && input.length === 2 &&
+    typeof input[0] === 'boolean' && boundedPromiseInteger(input[1])) &&
+  inputs.filter(([fulfilled]) => !fulfilled).length <= 1

@@ -1,9 +1,10 @@
 import ts from 'typescript'
-import { isScalarReaction, isTwoStageScalarChain, isBoundedScalarChain, isAdoptingScalarChain, isScalarFinalizer, maxIntrinsicReactionStages } from './promise-reaction.mjs'
+import { isScalarReaction, isTwoStageScalarChain, isBoundedScalarChain, isAdoptingScalarChain, isScalarFinalizer, isScalarAllInputs, maxIntrinsicReactionStages } from './promise-reaction.mjs'
 
 export const namespaceExportsGraphFormat = 'portable-esm-namespace-export/1'
 export const dynamicGraphFormat = 'portable-esm-bundle-dynamic-import/1'
 export const explicitRequestsGraphFormat = 'portable-esm-static-source-requests/1'
+export const intrinsicAllGraphFormat = 'portable-esm-intrinsic-all-scc/1'
 export const intrinsicFinallyGraphFormat = 'portable-esm-intrinsic-finally-scc/1'
 export const adoptingOutcomeGraphFormat = 'portable-esm-intrinsic-adoption-scc/2'
 export const adoptingChainGraphFormat = 'portable-esm-intrinsic-adoption-scc/1'
@@ -78,11 +79,11 @@ export function compileStaticGraph(sources, entry, { asyncDag = false, reexports
   if (dynamic) sourceRequests = true
   check(typeof sourceRequests === 'boolean' && (!sourceRequests || !asyncDag), 'Explicit source requests require synchronous profile')
   if (sourceRequests) namespaces = true
-  check(typeof namespaces === 'boolean' && (!namespaces || !asyncDag || asyncDag === 'queued' || asyncDag === 'paired-cycle' || asyncDag === 'ring-cycle' || asyncDag === 'chord-cycle' || asyncDag === 'parallel-chord-cycle' || asyncDag === 'two-chord-cycle' || asyncDag === 'figure-eight-cycle' || asyncDag === 'closed-scc' || asyncDag === 'intrinsic-promise-scc' || asyncDag === 'intrinsic-then-scc' || asyncDag === 'intrinsic-branch-scc' || asyncDag === 'intrinsic-chain-scc' || asyncDag === 'intrinsic-bounded-chain-scc' || asyncDag === 'intrinsic-adoption-scc' || asyncDag === 'intrinsic-adoption-outcome-scc' || asyncDag === 'intrinsic-finally-scc'), 'Unknown namespace profile')
+  check(typeof namespaces === 'boolean' && (!namespaces || !asyncDag || asyncDag === 'queued' || asyncDag === 'paired-cycle' || asyncDag === 'ring-cycle' || asyncDag === 'chord-cycle' || asyncDag === 'parallel-chord-cycle' || asyncDag === 'two-chord-cycle' || asyncDag === 'figure-eight-cycle' || asyncDag === 'closed-scc' || asyncDag === 'intrinsic-promise-scc' || asyncDag === 'intrinsic-then-scc' || asyncDag === 'intrinsic-branch-scc' || asyncDag === 'intrinsic-chain-scc' || asyncDag === 'intrinsic-bounded-chain-scc' || asyncDag === 'intrinsic-adoption-scc' || asyncDag === 'intrinsic-adoption-outcome-scc' || asyncDag === 'intrinsic-finally-scc' || asyncDag === 'intrinsic-all-scc'), 'Unknown namespace profile')
   if (namespaces) reexports = true
   check(typeof reexports === 'boolean' && (!reexports || !asyncDag || namespaces), 'Async re-exports require the queued namespace profile')
   const entries = Object.entries(sources)
-  check(asyncDag === false || asyncDag === true || asyncDag === 'queued' || ((asyncDag === 'paired-cycle' || asyncDag === 'ring-cycle' || asyncDag === 'chord-cycle' || asyncDag === 'parallel-chord-cycle' || asyncDag === 'two-chord-cycle' || asyncDag === 'figure-eight-cycle' || asyncDag === 'closed-scc' || asyncDag === 'intrinsic-promise-scc' || asyncDag === 'intrinsic-then-scc' || asyncDag === 'intrinsic-branch-scc' || asyncDag === 'intrinsic-chain-scc' || asyncDag === 'intrinsic-bounded-chain-scc' || asyncDag === 'intrinsic-adoption-scc' || asyncDag === 'intrinsic-adoption-outcome-scc' || asyncDag === 'intrinsic-finally-scc') && namespaces), 'Unknown async profile')
+  check(asyncDag === false || asyncDag === true || asyncDag === 'queued' || ((asyncDag === 'paired-cycle' || asyncDag === 'ring-cycle' || asyncDag === 'chord-cycle' || asyncDag === 'parallel-chord-cycle' || asyncDag === 'two-chord-cycle' || asyncDag === 'figure-eight-cycle' || asyncDag === 'closed-scc' || asyncDag === 'intrinsic-promise-scc' || asyncDag === 'intrinsic-then-scc' || asyncDag === 'intrinsic-branch-scc' || asyncDag === 'intrinsic-chain-scc' || asyncDag === 'intrinsic-bounded-chain-scc' || asyncDag === 'intrinsic-adoption-scc' || asyncDag === 'intrinsic-adoption-outcome-scc' || asyncDag === 'intrinsic-finally-scc' || asyncDag === 'intrinsic-all-scc') && namespaces), 'Unknown async profile')
   check(entries.length > 0 && entries.length <= 16 && path(entry), 'Invalid module graph')
   const modules = entries.map(([url, source]) => {
     check(path(url) && typeof source === 'string' && source.length <= 4096, 'Invalid module source')
@@ -170,6 +171,29 @@ export function compileStaticGraph(sources, entry, { asyncDag = false, reexports
         const e = stmt.expression
         if ((asyncDag || dynamic === 'queued') && ts.isAwaitExpression(e)) {
           let call = e.expression
+          if (asyncDag === 'intrinsic-all-scc') {
+            function intrinsicCall(node, methods) {
+              const callee = node.expression
+              check(ts.isCallExpression(node) && !node.questionDotToken && !node.typeArguments &&
+                ts.isPropertyAccessExpression(callee) && !callee.questionDotToken &&
+                ts.isIdentifier(callee.expression) && callee.expression.text === 'Promise' &&
+                methods.includes(callee.name.text) && node.arguments.length === 1,
+              'Expected bounded pristine intrinsic Promise call')
+              return callee.name.text
+            }
+            intrinsicCall(call, ['all'])
+            const values = call.arguments[0]
+            check(ts.isArrayLiteralExpression(values) && values.elements.length === 2, 'Expected exactly two Promise.all inputs')
+            const inputs = values.elements.map((element) => {
+              const method = intrinsicCall(element, ['resolve', 'reject'])
+              const value = element.arguments[0]
+              check(ts.isNumericLiteral(value) && number(Number(value.text)), 'Expected bounded integer Promise.all input')
+              return [method === 'resolve', Number(value.text)]
+            })
+            check(isScalarAllInputs(inputs), 'At most one Promise.all input may reject')
+            steps.push(['promise-all-await', inputs])
+            continue
+          }
           let increment, handlers, stages, finalizer
           if (asyncDag === 'intrinsic-finally-scc') {
             const member = call.expression
@@ -272,7 +296,7 @@ export function compileStaticGraph(sources, entry, { asyncDag = false, reexports
     return { url, imports, bindings, steps, ...(reexports ? { exports, requests } : {}), ...(namespaces ? { namespaceImports } : {}), ...(sourceRequests ? { effectImports } : {}) }
   })
   const format = namespaceExports ? namespaceExportsGraphFormat : dynamic ? dynamicGraphFormat : sourceRequests ? explicitRequestsGraphFormat : namespaces
-    ? (asyncDag === 'intrinsic-finally-scc' ? intrinsicFinallyGraphFormat : asyncDag === 'intrinsic-adoption-outcome-scc' ? adoptingOutcomeGraphFormat : asyncDag === 'intrinsic-adoption-scc' ? adoptingChainGraphFormat : asyncDag === 'intrinsic-bounded-chain-scc' ? boundedChainGraphFormat : asyncDag === 'intrinsic-chain-scc' ? intrinsicChainGraphFormat : asyncDag === 'intrinsic-branch-scc' ? intrinsicBranchGraphFormat : asyncDag === 'intrinsic-then-scc' ? intrinsicThenGraphFormat : asyncDag === 'intrinsic-promise-scc' ? intrinsicPromiseGraphFormat : asyncDag === 'closed-scc' ? structuralSccGraphFormat : asyncDag === 'figure-eight-cycle' ? figureEightGraphFormat : asyncDag === 'two-chord-cycle' ? twoChordGraphFormat : asyncDag === 'parallel-chord-cycle' ? parallelChordGraphFormat : asyncDag === 'chord-cycle' ? chordGraphFormat : asyncDag === 'ring-cycle' ? ringCycleGraphFormat : asyncDag === 'paired-cycle' ? pairedCycleGraphFormat : asyncDag ? asyncNamespaceGraphFormat : namespaceGraphFormat)
+    ? (asyncDag === 'intrinsic-all-scc' ? intrinsicAllGraphFormat : asyncDag === 'intrinsic-finally-scc' ? intrinsicFinallyGraphFormat : asyncDag === 'intrinsic-adoption-outcome-scc' ? adoptingOutcomeGraphFormat : asyncDag === 'intrinsic-adoption-scc' ? adoptingChainGraphFormat : asyncDag === 'intrinsic-bounded-chain-scc' ? boundedChainGraphFormat : asyncDag === 'intrinsic-chain-scc' ? intrinsicChainGraphFormat : asyncDag === 'intrinsic-branch-scc' ? intrinsicBranchGraphFormat : asyncDag === 'intrinsic-then-scc' ? intrinsicThenGraphFormat : asyncDag === 'intrinsic-promise-scc' ? intrinsicPromiseGraphFormat : asyncDag === 'closed-scc' ? structuralSccGraphFormat : asyncDag === 'figure-eight-cycle' ? figureEightGraphFormat : asyncDag === 'two-chord-cycle' ? twoChordGraphFormat : asyncDag === 'parallel-chord-cycle' ? parallelChordGraphFormat : asyncDag === 'chord-cycle' ? chordGraphFormat : asyncDag === 'ring-cycle' ? ringCycleGraphFormat : asyncDag === 'paired-cycle' ? pairedCycleGraphFormat : asyncDag ? asyncNamespaceGraphFormat : namespaceGraphFormat)
     : reexports ? reexportGraphFormat
       : asyncDag === 'queued' ? queuedGraphFormat
         : asyncDag ? asyncGraphFormat : staticGraphFormat
@@ -289,7 +313,7 @@ function link(plan) {
   const sourceRequests = namespaceExports || dynamic || plan?.format === explicitRequestsGraphFormat
   const paired = plan?.format === pairedCycleGraphFormat
   const ring = plan?.format === ringCycleGraphFormat
-  const chord = [chordGraphFormat, parallelChordGraphFormat, twoChordGraphFormat, figureEightGraphFormat, structuralSccGraphFormat, intrinsicPromiseGraphFormat, intrinsicThenGraphFormat, intrinsicBranchGraphFormat, intrinsicChainGraphFormat, boundedChainGraphFormat, adoptingChainGraphFormat, adoptingOutcomeGraphFormat, intrinsicFinallyGraphFormat].includes(plan?.format)
+  const chord = [chordGraphFormat, parallelChordGraphFormat, twoChordGraphFormat, figureEightGraphFormat, structuralSccGraphFormat, intrinsicPromiseGraphFormat, intrinsicThenGraphFormat, intrinsicBranchGraphFormat, intrinsicChainGraphFormat, boundedChainGraphFormat, adoptingChainGraphFormat, adoptingOutcomeGraphFormat, intrinsicFinallyGraphFormat, intrinsicAllGraphFormat].includes(plan?.format)
   const asyncNamespace = paired || ring || chord || plan?.format === asyncNamespaceGraphFormat
   const namespaces = sourceRequests || plan?.format === namespaceGraphFormat || asyncNamespace
   const reexports = namespaces || plan?.format === reexportGraphFormat
@@ -486,7 +510,10 @@ function link(plan) {
     for (const op of m.steps) {
       check(Array.isArray(op) && op.length > 0, 'Invalid instruction')
       if (op[0] === 'dynamic-import') continue // Entire instruction validated above.
-      if (op[0] === 'promise-finally-await') {
+      if (op[0] === 'promise-all-await') {
+        check(plan.format === intrinsicAllGraphFormat && tuple(op, 2) && isScalarAllInputs(op[1]) &&
+          ++pauses === 1, 'Invalid intrinsic all await')
+      } else if (op[0] === 'promise-finally-await') {
         check(plan.format === intrinsicFinallyGraphFormat && tuple(op, 4) && typeof op[1] === 'boolean' &&
           number(op[2]) && isScalarFinalizer(op[3]) && ++pauses === 1, 'Invalid intrinsic finally await')
       } else if (op[0] === 'promise-chain-await') {
@@ -506,7 +533,7 @@ function link(plan) {
         check(plan.format === intrinsicPromiseGraphFormat && tuple(op, 3) &&
           typeof op[1] === 'boolean' && number(op[2]) && ++pauses === 1, 'Invalid intrinsic promise await')
       } else if (op[0] === 'pause') {
-        check(plan.format !== intrinsicPromiseGraphFormat && plan.format !== intrinsicThenGraphFormat && plan.format !== intrinsicBranchGraphFormat && plan.format !== intrinsicChainGraphFormat && plan.format !== boundedChainGraphFormat && plan.format !== adoptingChainGraphFormat && plan.format !== adoptingOutcomeGraphFormat && plan.format !== intrinsicFinallyGraphFormat && (asynchronous || dynamic) && tuple(op, 2) && (op[1] === 0 || op[1] === 1) && ++pauses <= (queued && !paired && !ring ? 8 : 1),
+        check(plan.format !== intrinsicPromiseGraphFormat && plan.format !== intrinsicThenGraphFormat && plan.format !== intrinsicBranchGraphFormat && plan.format !== intrinsicChainGraphFormat && plan.format !== boundedChainGraphFormat && plan.format !== adoptingChainGraphFormat && plan.format !== adoptingOutcomeGraphFormat && plan.format !== intrinsicFinallyGraphFormat && plan.format !== intrinsicAllGraphFormat && (asynchronous || dynamic) && tuple(op, 2) && (op[1] === 0 || op[1] === 1) && ++pauses <= (queued && !paired && !ring ? 8 : 1),
           'Exceeded bounded awaits for this async profile')
       } else if (op[0] === 'observe') {
         check(tuple(op, 2))
@@ -797,7 +824,7 @@ export function runDynamicGraph(plan) {
 // exposing the mutable cells themselves. Only overlapping queued profiles
 // are admitted; non-overlapping profiles cannot silently change semantics.
 export function describeLinkedModuleOverlap(plan) {
-  check(plan?.format === asyncNamespaceGraphFormat || plan?.format === queuedGraphFormat || plan?.format === dynamicGraphFormat || plan?.format === pairedCycleGraphFormat || plan?.format === ringCycleGraphFormat || plan?.format === chordGraphFormat || plan?.format === parallelChordGraphFormat || plan?.format === twoChordGraphFormat || plan?.format === figureEightGraphFormat || plan?.format === structuralSccGraphFormat || plan?.format === intrinsicPromiseGraphFormat || plan?.format === intrinsicThenGraphFormat || plan?.format === intrinsicBranchGraphFormat || plan?.format === intrinsicChainGraphFormat || plan?.format === boundedChainGraphFormat || plan?.format === adoptingChainGraphFormat || plan?.format === adoptingOutcomeGraphFormat || plan?.format === intrinsicFinallyGraphFormat, 'No linked successor adapter for this source profile')
+  check(plan?.format === asyncNamespaceGraphFormat || plan?.format === queuedGraphFormat || plan?.format === dynamicGraphFormat || plan?.format === pairedCycleGraphFormat || plan?.format === ringCycleGraphFormat || plan?.format === chordGraphFormat || plan?.format === parallelChordGraphFormat || plan?.format === twoChordGraphFormat || plan?.format === figureEightGraphFormat || plan?.format === structuralSccGraphFormat || plan?.format === intrinsicPromiseGraphFormat || plan?.format === intrinsicThenGraphFormat || plan?.format === intrinsicBranchGraphFormat || plan?.format === intrinsicChainGraphFormat || plan?.format === boundedChainGraphFormat || plan?.format === adoptingChainGraphFormat || plan?.format === adoptingOutcomeGraphFormat || plan?.format === intrinsicFinallyGraphFormat || plan?.format === intrinsicAllGraphFormat, 'No linked successor adapter for this source profile')
   const { graph, namespaceBindings } = link(plan)
   const ids = new Map()
   for (const [url, { local }] of graph) {
@@ -827,6 +854,7 @@ export function describeLinkedModuleOverlap(plan) {
       if (tag === 'pause') return [tag, a]
       if (tag === 'promise-await') return [tag, a, b]
       if (tag === 'promise-then-await') return [tag, a, b, d]
+      if (tag === 'promise-all-await') return [tag, a]
       if (tag === 'promise-finally-await') return [tag, a, b, d]
       if (tag === 'promise-chain-await') return [tag, a, b, d]
       if (tag === 'promise-branch-await') return [tag, a, b, d, e]

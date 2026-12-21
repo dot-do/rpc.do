@@ -489,3 +489,15 @@ scalar-return `.then`: thunk and adoption share an initial queue frontier,
 so three cleanup-related jobs produce two extra recurring marker turns.
 Fulfillment and rejection carry their original scalar, while a synchronous
 cleanup throw skips these jobs and replaces the reason outright.
+
+`portable-linked-module-intrinsic-all-scc/1` admits one direct pristine
+`await Promise.all([Promise.resolve(a), Promise.resolve(b)])` statement
+with exactly two integer literals; either one input may instead reject.
+DFS enqueues two indexed, owned input reactions, and the aggregate queues
+one await reaction. Fulfillment carries an ordered detached array payload;
+a rejected first input enqueues resume behind the already queued second
+input, whose reaction cannot replace completion. The expression statement
+discards the fulfilled array, so no general array cells, mutable array
+operations, iterables, thenables or host promises are enabled. Native
+success/early rejection/late rejection compare sibling and parent order;
+checked replay records both reactions and the once-only completion.
