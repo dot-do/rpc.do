@@ -107,6 +107,8 @@ export function isBoundedExpressionBody(b) {
     if (!Array.isArray(node) || depth > (loop ? 10 : 6) || ++count > maximum) return null
     const [op, a, c, d, e] = node
     const child = n => check(n, depth + 1, locals, tdz, caught, loop, caseScope)
+    if (op === 'declaration-observation' && depth === 0 && arity === 1 && node.length === 5 &&
+        ['var', 'let'].includes(a) && closureArgumentName(c) && child(d) === 'number' && child(e) === 'number') return 'number'
     if (op === 'iteration-captures' && depth === 0 && arity === 1 && node.length === 5 &&
         closureArgumentName(a) && Array.isArray(c) && c.length === 2 && Array.from(c).every(closureArgumentName) &&
         new Set([a, ...c]).size === 3 && typeof d === 'string' && typeof e === 'string') return 'number'
@@ -276,7 +278,7 @@ const nullableScalar = value => value === null || typeof value === 'boolean' || 
 const restResultHeader = body => ['rest-count', 'rest-boolean-result'].includes(body?.[2])
 const expressionResultType = body => ['boolean-result', 'rest-boolean-result'].includes(body?.[2]) ? 'boolean' : body?.[2] === 'null-result' ? 'null' : body?.[2] === 'string-result' ? 'string' : body?.[2] === 'undefined-result' ? 'undefined' : body?.[2] === 'bigint-result' ? 'bigint' : 'number'
 export const ordinaryResultType = body => isBoundedExpressionBody(body) ? expressionResultType(body) : 'number'
-export const usesUnshadowedUndefined = body => isBoundedExpressionBody(body) && hasLocalOp(body[1], 'undefined-global')
+export const usesUnshadowedUndefined = body => isBoundedExpressionBody(body) && (hasLocalOp(body[1], 'undefined-global') || hasLocalOp(body[1], 'declaration-observation'))
 export const usesTypedOrdinaryConsumer = body => isBoundedExpressionBody(body) && hasLocalOp(body[1], 'typed-call')
 export const ordinaryNullable = body => isBoundedExpressionBody(body) && body[2] === 'nullable-second'
 const isParamZero = node => Array.isArray(node) && node.length === 2 && node[0] === 'parameter' && node[1] === 0
@@ -317,6 +319,7 @@ export const usesOrdinaryConstCatch = body => isBoundedExpressionBody(body) && h
 export const usesOrdinaryTdzCatch = body => isBoundedExpressionBody(body) && hasLocalOp(body[1], 'catch-tdz')
 export const usesOrdinaryShadow = body => isBoundedExpressionBody(body) && hasLocalOp(body[1], 'let-shadow')
 export const usesOrdinarySwitchScope = body => isBoundedExpressionBody(body) && (hasLocalOp(body[1], 'switch-case-scope') || hasLocalOp(body[1], 'switch-case-shadow'))
+export const usesOrdinaryDeclarationObservation = body => isBoundedExpressionBody(body) && hasLocalOp(body[1], 'declaration-observation')
 export const usesOrdinaryIterationCaptures = body => isBoundedExpressionBody(body) && hasLocalOp(body[1], 'iteration-captures')
 export const usesOrdinaryNestedLabels = body => isBoundedExpressionBody(body) && hasLocalOp(body[1], 'for-nested-label')
 export const usesOrdinaryLoopTargets = body => isBoundedExpressionBody(body) && hasLocalOp(body[1], 'switch-loop-targets')
@@ -372,6 +375,7 @@ function ordinarySummary(tree, callWeight, choice) {
       ordinarySummary(arm[1], callWeight, choice), 0)
   }
   if (op === 'while-count' || op === 'do-while-count') return b * ordinarySummary(c, callWeight, choice)
+  if (op === 'declaration-observation') return ordinarySummary(c, callWeight, choice) + ordinarySummary(tree[4], callWeight, choice)
   if (op === 'iteration-captures') return callWeight(c, 1, false, false, false, 'number') +
     callWeight(tree[4], 1, false, false, false, 'number')
   if (op === 'loop-suffix') return ordinarySummary(a, callWeight, choice) + ordinarySummary(c, callWeight, choice)
@@ -677,6 +681,25 @@ export function runBoundedOrdinaryCall(id, body, resolveEarlier, argument, deriv
           return value
         }
         case 'loop-control': return controlCompletion(a)
+        case 'declaration-observation': {
+          const cell = { mutable: true, value: undefined, uninitialized: a === 'let' }
+          locals.set(b, cell)
+          try {
+            if (cell.uninitialized) {
+              events.push(['throw-declaration-reference-error', id, b])
+              throw abrupt('reference', undefined, { kind: 'block-declaration', binding: b })
+            }
+            events.push(['read-hoisted-undefined', id, b])
+            const preview = cell.value === undefined ? evaluate(c) : 0
+            cell.value = evaluate(d)
+            events.push(['set-hoisted-cell', id, b, { kind: 'undefined' }, cell.value])
+            const value = preview + cell.value
+            if (!Number.isSafeInteger(value)) throw Error('Bounded declaration result overflow')
+            return value
+          } finally {
+            locals.delete(b)
+          }
+        }
         case 'iteration-captures': {
           const retained = new Map()
           runCountedLoop({ mode: 'for', counter: a, limit: 2, cap: 2, visit(index, cell) {

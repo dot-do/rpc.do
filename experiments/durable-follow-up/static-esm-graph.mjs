@@ -585,6 +585,7 @@ function lowerOrdinaryTree([op, a, b, c, d, e], map) {
   if (op === 'switch-number' || op === 'switch-number-tests') return [op, a, lowerOrdinaryTree(b, map),
     c.map(([label, rhs, breaks]) => [op === 'switch-number-tests' && label !== null ? lowerOrdinaryTree(label, map) : label,
       lowerOrdinaryTree(rhs, map), breaks])]
+  if (op === 'declaration-observation') return [op, a, b, lowerOrdinaryTree(c, map), lowerOrdinaryTree(d, map)]
   if (op === 'iteration-captures') return [op, a, b, map(c), map(d)]
   if (op === 'loop-suffix') return [op, lowerOrdinaryTree(a, map), b, lowerOrdinaryTree(c, map)]
   if (op === 'for-label' || op === 'for-nested-label') return [op, a, lowerOrdinaryTree(b, map), c, lowerOrdinaryTree(d, map), e]
@@ -1080,6 +1081,46 @@ export function compileStaticGraph(sources, entry, { asyncDag = false, reexports
                 bindings.push([n, false, modifiers.length !== 0])
                 emit(['eval-default-callable', descriptor, n])
                 continue
+              }
+              if (first && ts.isVariableStatement(first) && initializer.body.statements.length === 3 &&
+                  ts.isBlock(initializer.body.statements[1]) && initializer.body.statements[1].statements.length === 4) {
+                const [setup, block, finish] = initializer.body.statements
+                const [guard, declare, assign, combine] = block.statements
+                const binding = ts.isVariableStatement(declare) && !declare.modifiers?.length &&
+                  declare.declarationList.declarations.length === 1 && declare.declarationList.declarations[0]
+                const name = binding && ts.isIdentifier(binding.name) && binding.name.text
+                const condition = ts.isIfStatement(guard) && guard.expression
+                const named = (node, label) => node && ts.isIdentifier(node) && node.text === label
+                if (name && !binding.initializer && condition && ts.isBinaryExpression(condition) &&
+                    condition.operatorToken.kind === ts.SyntaxKind.EqualsEqualsEqualsToken &&
+                    named(condition.left, name) && named(condition.right, 'undefined')) {
+                  const before = !setup.modifiers?.length && setup.declarationList.flags & ts.NodeFlags.Let &&
+                    setup.declarationList.declarations.length === 1 && setup.declarationList.declarations[0]
+                  const acc = before && ts.isIdentifier(before.name) && before.name.text
+                  const flags = declare.declarationList.flags & ts.NodeFlags.BlockScoped
+                  const assignment = (stmt, target) => {
+                    const expr = stmt && ts.isExpressionStatement(stmt) && stmt.expression
+                    return expr && ts.isBinaryExpression(expr) && expr.operatorToken.kind === ts.SyntaxKind.EqualsToken &&
+                      named(expr.left, target) && expr.right
+                  }
+                  const preview = assignment(guard.thenStatement, acc), write = assignment(assign, name), joined = assignment(combine, acc)
+                  check(!initializer.type && !initializer.typeParameters && ts.isIdentifier(parameter.name) && !parameter.initializer &&
+                    !parameter.dotDotDotToken && !parameter.type && !parameter.questionToken && !parameter.modifiers?.length &&
+                    [acc, name].every(closureArgumentName) && !before.type && !before.exclamationToken && !binding.type && !binding.exclamationToken &&
+                    new Set([acc, name, parameter.name.text, n, 'undefined']).size === 5 &&
+                    (!flags || flags === ts.NodeFlags.Let) && before.initializer &&
+                    ts.isNumericLiteral(before.initializer) && Number(before.initializer.text) === 0 && !guard.elseStatement &&
+                    preview && write && joined && ts.isBinaryExpression(joined) && joined.operatorToken.kind === ts.SyntaxKind.PlusToken &&
+                    named(joined.left, acc) && named(joined.right, name) && ts.isReturnStatement(finish) && named(finish.expression, acc),
+                  'Expected bounded declaration observation')
+                  const lower = expr => boundedCallTree(expr, parameter.name.text, n, 0, new Set(), defaultTuples, typedResults)
+                  const descriptor = ['bounded-ordinary-expression', ['declaration-observation', flags ? 'let' : 'var', name,
+                    lower(preview), lower(write)]]
+                  check(isBoundedExpressionBody(descriptor), 'Expected typed declaration observation')
+                  bindings.push([n, false, modifiers.length !== 0])
+                  emit(['eval-default-callable', descriptor, n])
+                  continue
+                }
               }
               if (first && ts.isVariableStatement(first)) {
                 const [setup, loop, returned] = initializer.body.statements

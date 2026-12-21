@@ -517,3 +517,10 @@ counter cell. The loop increments that cell to the final bound before the
 owned await, so both late reads see the final value rather than a per-iteration
 snapshot. Rejection retires the handles without invoking them. This is not
 general `var` support or arbitrary function hoisting.
+
+The bounded declaration probe places a `var` declaration within a block but
+uses its initialized function binding for a read before declaration and its
+later assignment. The lexical counterpart fails at the first read with a
+modeled ReferenceError. Initial undefined is explicit in the journal, not a
+TDZ or missing cell; the source and receiver disallow a shadowed global
+`undefined` for this admitted form. No general declaration grammar is implied.

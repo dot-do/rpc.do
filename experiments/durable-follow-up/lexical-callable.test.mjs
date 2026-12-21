@@ -3000,3 +3000,32 @@ test('var iteration closures read one shared final counter across an owned suspe
   assert.throws(() => compileNamespaceSourceMapping({ ...sources, [owner]: sources[owner].replace('second = () => i', 'second = () => delta') }, entry),
     /bounded lexical factory/)
 })
+
+test('var is initialized to undefined before its source declaration, unlike lexical TDZ', () => {
+  const files = new URL('./lexical-callable-fixtures/var-hoist/', import.meta.url)
+  for (const mode of ['entry', 'lexical']) {
+    const entry = './' + mode + '.mjs'
+    const sources = Object.fromEntries([entry, './side.mjs'].map(name => [name, readFileSync(new URL(name, files), 'utf8')]))
+    const paired = compileNamespaceSourceMapping(sources, entry), { envelope } = paired
+    assert.match(verifyNamespaceSourceMapping(sources, entry, paired).capability, /\+bounded-declaration-observation\+/)
+    const options = { exportRead: { module: entry, export: 'latest', type: 'number', cell: entry + ':latest' } }
+    const machine = createLinkedModuleStepper(envelope, options), records = []
+    for (let r; (r = machine.step());) records.push(r)
+    const result = machine.result()
+    const native = JSON.parse(execFileSync('node', ['--max-old-space-size=32',
+      fileURLToPath(new URL('native.mjs', files)), mode], { timeout: 2000, maxBuffer: 8192, env: { PATH: process.env.PATH } }))
+    assert.deepEqual(result.output ? { trace: result.trace.map(([, v]) => v), latest: result.output.value } :
+      { trace: result.trace.map(([, v]) => v), error: result.status }, native)
+    assert.deepEqual(native, mode === 'entry' ? { trace: [9, 1, 2, 13, 4, 5], latest: 19 } : { trace: [9], error: 'ReferenceError' })
+    const events = records.flatMap(r => r.signals.filter(s => s.kind === 'bounded-ordinary-call')).flatMap(c => c.events)
+    assert.deepEqual(events.filter(([kind]) => kind === 'set-hoisted-cell' || kind === 'throw-declaration-reference-error'),
+      mode === 'entry' ? [7, 10].map(value => ['set-hoisted-cell', entry + ':f', 'value', { kind: 'undefined' }, value]) :
+        [['throw-declaration-reference-error', entry + ':f', 'value']])
+    assert.deepEqual(replayLinkedModulePrefix(envelope, { format: linkedReplayWitnessFormat, envelope,
+      prefix: JSON.parse(JSON.stringify(records)) }, options).result, result)
+    assert.throws(() => compileNamespaceSourceMapping({ ...sources, [entry]: sources[entry].replace('const g =', 'const undefined = 0\nconst g =') }, entry),
+      /shadow|undefined/i)
+    assert.throws(() => compileNamespaceSourceMapping({ ...sources, [entry]: sources[entry].replace('value === undefined', 'value === null') }, entry),
+      /bounded|unsupported|fresh|assign/i)
+  }
+})
