@@ -1006,3 +1006,11 @@ publishes before the separate caller job, and rejection never exports.
 The earlier capture checkpoint runs in the same batch. Native traces
 match both outcomes; a shadowed pause marker, foreign cursor, and
 caller-supplied continuation cannot dispatch the owned body.
+
+Exact `c814cc7` logical accessor reader takes unchanged typed output
+from `b90ce87` in the same mixed batch as the prior += lane. Nullish
+assignment bypasses false and zero with one getter and no RHS grant;
+actual null admits one owned RHS and a setter. OR and AND controls
+likewise preserve actual Boolean and null values. A genuine prior grant
+cannot be sent to a bypassed lane, and the old reader cannot admit a
+logical artifact. Native observations match all seven cases.

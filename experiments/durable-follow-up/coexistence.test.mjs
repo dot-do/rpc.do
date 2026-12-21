@@ -6922,17 +6922,34 @@ test('owned accessor wire orders getter, RHS, and success-only setter without ex
   const alternate=lower(emit(typed.replace('v: 4','v: 8')))
   const fixtures=new Map([['success',{fail:false,reply:{id:0,value:5}}],
     ['rhs-rejection',{fail:false,reply:{id:0,reject:42}}],['getter-throw',{fail:true}]])
-  const active=new Map(),writes=[]
+  const logical=await load('logical-accessor/portable-accessor.mjs')
+  const {emitTypeScriptModuleArtifact:emitLogical}=await load('logical-accessor/portable-ts.mjs')
+  const logicalCases=[
+    ['nullish-false','??=',false,7,false],['nullish-zero','??=',0,7,false],['nullish-null','??=',null,false,true],
+    ['or-false','||=',false,null,true],['or-seven','||=',7,false,false],['and-false','&&=',false,null,false],
+    ['and-seven','&&=',7,null,true],
+  ]
+  for(const [owner,op,value,replacement] of logicalCases){
+    const input=typed.replace('v: 4',`v: ${value} as Count`).replace('+=',op)
+    const {entry,javascript}=emitLogical({'./state.ts':'export {};',
+      './types.ts':'export type Count = number | boolean | null;','./entry.ts':input}).moduleArtifact
+    const artifact=logical.lowerAccessor(javascript[entry])
+    fixtures.set(owner,{artifact,engine:logical,fail:false,reply:{id:0,value:replacement}})
+  }
+  const active=new Map(),writes=[],grants=[]
   let requests=0
   const project=(frame)=>({result:frame.result,trace:frame.trace,stored:frame.heap[0].v})
   class Endpoint extends RpcTarget{
     open(owner,reader,submitted,...extras){
       const fixture=fixtures.get(owner)
       assert.equal(extras.length,0,'no caller getter or RHS selector')
-      assert(fixture&&reader===profile&&!active.has(owner),'unregistered accessor owner or reader')
-      assert.deepEqual(submitted,plan,'wrong registered accessor artifact')
-      const frame=begin(plan,fixture.fail)
-      active.set(owner,{frame,receipt:frame.request?{owner,...frame.request}:null})
+      const artifact=fixture?.artifact??plan
+      assert(fixture&&reader===artifact.format&&!active.has(owner),'unregistered accessor owner or reader')
+      assert.deepEqual(submitted,artifact,'wrong registered accessor artifact')
+      const engine=fixture.engine??{beginAccessor:begin,finishAccessor:finish}
+      const frame=engine.beginAccessor(artifact,fixture.fail)
+      active.set(owner,{engine,artifact,frame,receipt:frame.request?{owner,...frame.request}:null})
+      if(frame.request)grants.push(owner)
       return {...project(frame),receipt:active.get(owner).receipt}
     }
     resume(owner,receipt,...extras){
@@ -6940,7 +6957,7 @@ test('owned accessor wire orders getter, RHS, and success-only setter without ex
       const owned=active.get(owner)
       assert(owned?.receipt,'no owned RHS grant')
       assert.deepEqual(receipt,owned.receipt,'foreign RHS grant')
-      const result=finish(plan,owned.frame,fixtures.get(owner).reply)
+      const result=owned.engine.finishAccessor(owned.artifact,owned.frame,fixtures.get(owner).reply)
       owned.receipt=null
       if(result.trace.includes('set'))writes.push(owner)
       return project(result)
@@ -6965,14 +6982,27 @@ test('owned accessor wire orders getter, RHS, and success-only setter without ex
     await assert.rejects(async()=>rpc.open('success',profile,alternate),/wrong registered accessor artifact/)
     await assert.rejects(async()=>rpc.open('success',old.format,plan),/unregistered accessor owner or reader/)
     await assert.rejects(async()=>rpc.open('getter-throw',profile,plan,false),/no caller getter or RHS selector/)
+    await assert.rejects(async()=>rpc.open('nullish-null',profile,fixtures.get('nullish-null').artifact),/unregistered accessor owner or reader/)
     assert.equal(active.size,0)
     const before=requests
-    const [a,b,c,p]=await Promise.all([...fixtures.keys()].map((owner)=>rpc.open(owner,profile,plan)).concat(rpc.previous()))
+    const all=await Promise.all([...fixtures].map(([owner,fixture])=>rpc.open(owner,(fixture.artifact??plan).format,fixture.artifact??plan))
+      .concat(rpc.previous()))
+    const p=all.pop(),[a,b,c,...openLogical]=all
     assert.equal(requests-before,1)
     assert.deepEqual(copy(p),{kind:'normal',value:{type:'number',value:9}})
     for(const [i,outcome] of [a,b,c].entries())assert.deepEqual({trace:outcome.trace,stored:outcome.stored},refs[i].reference())
     assert.deepEqual([a.receipt,b.receipt,c.receipt],[{owner:'success',id:0,label:'rhs'},{owner:'rhs-rejection',id:0,label:'rhs'},null])
     assert.equal(c.result,12)
+    assert.deepEqual(grants,['success','rhs-rejection','nullish-null','or-false','and-seven'])
+    for(const [i,[owner, ,value, ,shouldRequest]] of logicalCases.entries()){
+      const opened=openLogical[i]
+      assert.equal(opened.stored,value)
+      assert.deepEqual(opened.trace,shouldRequest?['get','rhs']:['get'])
+      assert.deepEqual(opened.receipt,shouldRequest?{owner,id:0,label:'rhs'}:null)
+    }
+    await assert.rejects(async()=>rpc.resume('nullish-false',a.receipt),/no owned RHS grant/)
+    await assert.rejects(async()=>rpc.resume('nullish-zero',openLogical[2].receipt),/no owned RHS grant/)
+    await assert.rejects(async()=>rpc.resume('nullish-null',a.receipt),/foreign RHS grant/)
     await assert.rejects(async()=>rpc.resume('getter-throw',a.receipt),/no owned RHS grant/)
     await assert.rejects(async()=>rpc.resume('success',b.receipt),/foreign RHS grant/)
     const forged=copy(active.get('success').frame);forged.prior=8
@@ -6985,6 +7015,20 @@ test('owned accessor wire orders getter, RHS, and success-only setter without ex
     assert.equal(c.result,await refs[2].result)
     assert.deepEqual(outputs,[{result:9,trace:['get','rhs','set'],stored:9},{result:42,trace:['get','rhs'],stored:4}])
     assert.deepEqual(writes,['success'])
+    const logicalFinished=await Promise.all(openLogical.map((opened,i)=>opened.receipt?
+      rpc.resume(logicalCases[i][0],opened.receipt):{result:opened.result,trace:opened.trace,stored:opened.stored}))
+    async function nativeLogical(op,value,replacement){
+      const trace=[]
+      const target={v:value,get p(){trace.push('get');return this.v},set p(n){trace.push('set');this.v=n}}
+      const pause=async()=>{trace.push('rhs');return replacement}
+      if(op==='??=')target.p??=await pause()
+      if(op==='||=')target.p||=await pause()
+      if(op==='&&=')target.p&&=await pause()
+      return {result:target.v,trace,stored:target.v}
+    }
+    assert.deepEqual(logicalFinished,await Promise.all(logicalCases.map(([,op,value,replacement])=>nativeLogical(op,value,replacement))))
+    assert.deepEqual(logicalFinished.map(({result})=>result),[false,0,false,null,7,false,null])
+    assert.deepEqual(writes,['success','nullish-null','or-false','and-seven'])
     await assert.rejects(async()=>rpc.resume('success',a.receipt),/no owned RHS grant/)
   }finally{globalThis.fetch=saved}
 })
