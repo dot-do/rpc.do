@@ -26053,3 +26053,99 @@ test('checked class and array composition passes one whole emitted program throu
     assert.equal(status,latest.result.status);assert.deepEqual(ran,[...lanes.keys()])
   }finally{globalThis.fetch=saved}
 })
+
+test('checked local class and array composition preserves direct class-field actuals over mixed wire',async()=>{
+  const reader=await load('owned-local51-wire/linked-module-envelope.mjs')
+  const {compileStaticGraph:compile}=await load('owned-local51-wire/static-esm-graph.mjs')
+  const {default:ts}=await import('typescript')
+  const oldReader=await load('owned-compose50-wire/linked-module-envelope.mjs')
+  const {compileStaticGraph:compileOld}=await load('owned-compose50-wire/static-esm-graph.mjs')
+  const entry='./entry.mjs',dir='owned-local51-wire/lexical-callable-fixtures/owned-record/class-array-local-composition'
+  const read=(path,names)=>Object.fromEntries(names.map(name=>[name,readFileSync(resolve(root,path,name),'utf8')]))
+  const port=name=>({exportRead:{module:entry,export:name,cell:entry+':'+name,type:'number'}})
+  const options={ownedRecords:'class-array-local-composition'}
+  const capture=(runtime,compiler,source,options,selected)=>{
+    const envelope=runtime.lowerLinkedModuleEnvelope(compiler(source,entry,options))
+    const machine=runtime.createLinkedModuleStepper(envelope,selected),prefix=[]
+    for(let step;(step=machine.step());)prefix.push(step)
+    return {plan:{descriptor:runtime.describeLinkedModuleCapability(envelope),envelope},result:machine.result(),selected,
+      witness:{format:runtime.linkedReplayWitnessFormat,envelope,prefix:copy(prefix)}}
+  }
+  const priorSource=read('owned-compose50-wire/lexical-callable-fixtures/owned-record/class-array-composition/emitted',[entry,'./state.mjs'])
+  const previous={ownedRecords:'class-array-composition'}
+  const prior=capture(reader,compile,priorSource,previous,port('latest'))
+  assert.equal(JSON.stringify(prior),JSON.stringify(capture(oldReader,compileOld,priorSource,previous,port('latest'))))
+  assert.equal(ts.version,'5.9.3')
+  const tsOptions={strict:true,types:[],lib:['lib.es2022.d.ts'],libReplacement:false,target:ts.ScriptTarget.ES2022,
+    module:ts.ModuleKind.ESNext,moduleResolution:ts.ModuleResolutionKind.Bundler,verbatimModuleSyntax:true,erasableSyntaxOnly:true,
+    isolatedModules:true,sourceMap:true,inlineSources:true,noEmitOnError:true}
+  const program=ts.createProgram([resolve(root,dir,'typed/entry.mts')],tsOptions)
+  assert.deepEqual(ts.getPreEmitDiagnostics(program),[])
+  const emitted=[]
+  assert.equal(program.emit(undefined,(file,data)=>{if(file.endsWith('.mjs'))emitted.push(data)}).emitSkipped,false)
+  const source={[entry]:emitted[0]}
+  assert.equal(emitted.length,1)
+  assert.deepEqual(source,read(dir+'/emitted',[entry]))
+  const {execFileSync}=await import('node:child_process')
+  const native=JSON.parse(execFileSync('node',['--max-old-space-size=32',resolve(root,dir,'native.mjs')],
+    {timeout:2000,maxBuffer:8192,env:{PATH:process.env.PATH}}))
+  assert.deepEqual(native,{trace:[10,25],ports:{copied:18,latest:25,withHole:26},copyHasFirst:true})
+  const lanes=new Map()
+  for(const [name,value] of Object.entries(native.ports)){
+    const lane=capture(reader,compile,source,options,port(name))
+    assert.equal(lane.plan.descriptor.capability,'portable-linked-module-owned-class-array-composition/2')
+    assert.deepEqual(lane.plan.descriptor.ownedComposition,{module:entry,classes:1,instances:1,arrays:4,arraySlots:5,
+      classCalls:1,spreadCalls:3,classArgumentReads:2,steps:13})
+    assert.equal(lane.result.output.value,value)
+    assert.deepEqual(lane.result.trace.map(([,v])=>v),native.trace)
+    const signals=lane.witness.prefix.flatMap(step=>step.signals)
+    assert.equal(signals.filter(signal=>signal.kind==='owned-constructor-bind').length,1)
+    assert.deepEqual(signals.filter(signal=>signal.kind==='owned-call').map(signal=>signal.argument),
+      [[{kind:'undefined'},8],[7],[7,{kind:'undefined'}]])
+    lanes.set(name,lane)
+  }
+  lanes.set('prior',prior)
+  const latest=lanes.get('latest'),explicit=lanes.get('copied'),sparse=lanes.get('withHole')
+  function invalid(edit){
+    const plan=copy(latest.plan);edit(plan.envelope.modules[0])
+    assert.throws(()=>reader.createLinkedModuleStepper(plan.envelope),/Invalid linked bounded owned class\/array composition/)
+    return plan
+  }
+  const forged=invalid(module=>module.steps.find(op=>op[0]==='init'&&op[1]===entry+':latest')[2][2][0]=['owned-property',entry+':sparse','0'])
+  invalid(module=>module.exports.push(['point',entry+':point']))
+  invalid(module=>module.steps.find(op=>op[0]==='owned-array-def'&&op[1]===entry+':copy')[2]=[['owned-array-spread',entry+':point']])
+  const over=copy(latest.plan);over.descriptor.ownedComposition.arraySlots=4
+  assert.throws(()=>reader.runLinkedModuleDispatch(over),/descriptor mismatch/)
+  assert.throws(()=>compile({[entry]:'await Promise.resolve(0);\n'+source[entry]},entry,options),/Unsupported owned record syntax/)
+  const ran=[]
+  function bind(name,plan){
+    const lane=lanes.get(name);assert(lane)
+    assert.deepEqual(plan,lane.plan,'wrong registered composed artifact');return lane
+  }
+  class Endpoint extends RpcTarget{
+    run(name,plan,selected){
+      const lane=bind(name,plan);assert.deepEqual(selected,lane.selected,'wrong scalar composition port')
+      const value=reader.runLinkedModuleDispatch(plan,selected);ran.push(name);return value
+    }
+    inspect(name,plan,witness){
+      const lane=bind(name,plan),accepted=reader.replayLinkedModulePrefix(plan.envelope,witness,lane.selected)
+      assert.deepEqual(accepted.result,lane.result);return accepted.result.status
+    }
+  }
+  const saved=globalThis.fetch,endpoint=new Endpoint();let requests=0
+  globalThis.fetch=(url,init)=>{requests++;return newHttpBatchRpcResponse(new Request(url,init),endpoint)}
+  try{
+    const rpc=RPC(http('https://fixture.invalid/owned-class-array-local-mixed'))
+    const [results,status]=await Promise.all([
+      Promise.all([...lanes].map(([name,lane])=>rpc.run(name,lane.plan,lane.selected))),
+      rpc.inspect('latest',latest.plan,latest.witness),
+      assert.rejects(async()=>rpc.inspect('latest',latest.plan,prior.witness),/envelope mismatch/),
+      assert.rejects(async()=>rpc.run('latest',forged,latest.selected),/wrong registered composed artifact/),
+      assert.rejects(async()=>rpc.run('copied',explicit.plan,sparse.selected),/wrong scalar composition port/),
+      assert.rejects(async()=>rpc.run('latest',latest.plan,{exportRead:{module:entry,export:'point',cell:entry+':point',type:'object'}}),
+        /wrong scalar composition port/),
+    ])
+    assert.equal(requests,1);assert.deepEqual(copy(results),[...lanes.values()].map(lane=>lane.result))
+    assert.equal(status,latest.result.status);assert.deepEqual(ran,[...lanes.keys()])
+  }finally{globalThis.fetch=saved}
+})
