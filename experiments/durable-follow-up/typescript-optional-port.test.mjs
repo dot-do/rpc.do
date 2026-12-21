@@ -619,3 +619,57 @@ test('typed object rest copies after a paused default and retains only the shall
     assert.throws(() => emit(typed(true, 'r.score')), error => error.phase === 'typecheck' && error.codes.includes(2339))
   })
 })
+
+test('typed bounded array iteration preserves elisions, holes, and paused later reads', async () => {
+  await withBackend('c079c0efcd0eca874b7bbf47be8883c27f9ee485', async ({
+    lowerPause, startSteppedPauseFunction, resumeSteppedPauseFunction,
+  }) => {
+    const typed = (remove, pattern, rhs = 'b') => `
+      import type { Cell } from "./types.js";
+      declare function observe(value: Cell): void;
+      declare function pause(label: "first" | "second" | "skip"): Promise<number>;
+      export async function run(cell: Cell): Promise<Cell> {
+        try {
+          const a: Cell[] = [null, cell], b: Cell[] = a;
+          ${remove}
+          (${pattern} = ${rhs});
+          return cell;
+        } finally { observe(cell); }
+      }`;
+    const emit = (source) => {
+      const { entry, javascript } = clone(emitTypeScriptModuleArtifact({
+        ...fixture, './entry.ts': source,
+        './types.ts': 'export type Cell = number | null;',
+      }).moduleArtifact)
+      assert.deepEqual(Object.keys(javascript), ['./entry.js'])
+      assert.doesNotMatch(javascript[entry], /import|declare|Cell/)
+      return javascript[entry]
+    }
+    const options = { functionPort: true, settledAwait: true }
+    for (const [remove, pattern, label, cursor, expected] of [
+      ['delete a[0];', '[cell = (b[1] = await pause("first")), cell = await pause("skip")]', 'first', 1, 8],
+      ['delete a[1];', '[, cell = await pause("second")]', 'second', 2, 8],
+      ['', '[cell = await pause("skip")]', null, null, null],
+    ]) {
+      const js = emit(typed(remove, pattern))
+      assert.ok(js.includes(`(${pattern} = b);`))
+      const plan = clone(lowerPause(js, options))
+      let edge = startSteppedPauseFunction(plan, 4)
+      if (label !== null) {
+        assert.equal(edge.label, label)
+        assert.deepEqual(edge.checkpoint.frame.arrayIterator, { id: 0, index: cursor, done: false })
+        const bad = clone(edge.checkpoint)
+        bad.frame.arrayIterator.index = 0
+        const reply = { kind: 'resolve', step: edge.step, value: 8 }
+        assert.throws(() => resumeSteppedPauseFunction(plan, bad, reply), /Outside/)
+        edge = resumeSteppedPauseFunction(plan, clone(edge.checkpoint), reply)
+      }
+      assert.deepEqual(edge, { result: { kind: 'return', value: expected }, observations: [expected] })
+    }
+    const iterator = emit(typed('', '[cell = await pause("skip")]', 'b.values()'))
+    assert.match(iterator, /= b\.values\(\)/)
+    assert.throws(() => lowerPause(iterator, options), /Outside/)
+    assert.throws(() => emit(typed('', '[cell = await pause("skip")]', '42')),
+      error => error.phase === 'typecheck' && error.codes.includes(2488))
+  })
+})
