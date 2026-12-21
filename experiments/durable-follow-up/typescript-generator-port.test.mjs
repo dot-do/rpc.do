@@ -9,10 +9,10 @@ import { emitTypeScriptModuleArtifact, resizableBufferLibProfile } from './porta
 const root = fileURLToPath(new URL('../../', import.meta.url))
 const clone = value => JSON.parse(JSON.stringify(value))
 
-async function withGenerator(backend, check, implementation = 'portable-generator.mjs') {
+async function withGenerator(backend, check, implementation = 'portable-generator.mjs', dependencies = []) {
   const scratch = mkdtempSync(join(root, '.typed-generator-'))
   try {
-    for (const name of [implementation, 'portable-operators.mjs']) {
+    for (const name of [implementation, 'portable-operators.mjs', ...dependencies]) {
       const bytes = execFileSync('git', ['--no-replace-objects', 'show', backend + ':experiments/durable-follow-up/' + name],
         { cwd: root, timeout: 2000, maxBuffer: 131072 })
       writeFileSync(join(scratch, name), bytes, { flag: 'wx' })
@@ -2369,4 +2369,49 @@ test('typed object spread creates own data without running the overwritten sette
     const outside = emit(typed.replace('...source, z: 8', '...source, extra: 10, z: 8'))
     assert.throws(() => lowerObjectSpread(outside), /Outside/)
   }, 'portable-accessor.mjs')
+})
+
+test('typed sparse array spread densifies holes while preserving shallow aliases', async () => {
+  await withGenerator('2452b83a1d82b2f019573194abe048ce635983ca', ({
+    lowerArraySpread, runArraySpread,
+  }) => {
+    const typed = `
+      import type { Child, Slot } from "./types.js";
+      export function run(): unknown[] {
+        const child: Child = { n: 3 };
+        const source: Slot[] = [, null, child], alias: Slot[] = source;
+        alias.push(child);
+        const copy = [...source];
+        child.n = 7;
+        source[1] = 8 as unknown as null;
+        return [0 in source, 0 in copy, copy[0] === undefined, copy[1] === null, source.length, copy.length,
+          copy[2] === copy[3], copy[2] === child, copy[2]!.n, source === copy, source[1], copy[1]];
+      }`
+    const emit = code => {
+      const { entry, javascript } = clone(emitTypeScriptModuleArtifact({
+        './state.ts': 'export {};',
+        './types.ts': 'export interface Child { n: number } export type Slot = Child | null | undefined;',
+        './entry.ts': code,
+      }).moduleArtifact)
+      assert.deepEqual(Object.keys(javascript), ['./entry.js'])
+      assert.match(javascript[entry], /source = \[, null, child\], alias = source;/)
+      assert.doesNotMatch(javascript[entry], /import|Child|Slot| as |!/)
+      return javascript[entry]
+    }
+    const child = { n: 3 }, source = [, null, child], alias = source
+    alias.push(child)
+    const copy = [...source]
+    child.n = 7; source[1] = 8
+    const expected = [0 in source, 0 in copy, copy[0] === undefined, copy[1] === null, source.length, copy.length,
+      copy[2] === copy[3], copy[2] === child, copy[2].n, source === copy, source[1], copy[1]]
+    const js = emit(typed)
+    assert.match(js, /\[\.\.\.source\]/)
+    assert.match(js, /source\[1\] = 8;/)
+    const plan = clone(lowerArraySpread(js))
+    assert.deepEqual(runArraySpread(plan), expected)
+    assert.deepEqual(expected, [false, true, true, true, 4, 4, true, true, 7, false, 8, null])
+    assert.throws(() => emit(typed.replace('copy[2]!.n', 'copy[2].n')),
+      error => error.phase === 'typecheck' && error.codes.includes(2533))
+    assert.throws(() => lowerArraySpread(emit(typed.replace('[...source]', '[...source.values()]'))), /Outside/)
+  }, 'portable-array-spread.mjs', ['portable-array-cursor.mjs'])
 })
