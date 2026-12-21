@@ -262,7 +262,9 @@ export function createSccTransitionStepper(entry, records, execute, splitReactio
           if(onRejected===true){
             if(!['body','cleanup'].includes(result.phase)||!Number.isSafeInteger(result.bodySite)||result.bodySite<0||result.bodySite>=8)
               throw Error('Invalid private body await subsite')
-            subsite={phase:result.phase,bodySite:result.bodySite}
+            if(result.region!==undefined&&result.region!==(result.phase==='body'?'body':'outer-cleanup'))
+              throw Error('Invalid nested private body region')
+            subsite={phase:result.phase,bodySite:result.bodySite,...(result.region?{region:result.region}:{})}
           }
           jobs.push([m,result.fulfilled,'resume',++m.occurrences,result.scalar,undefined,undefined,undefined,undefined,undefined,m.pc,subsite])
           return

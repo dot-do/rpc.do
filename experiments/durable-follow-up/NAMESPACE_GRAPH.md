@@ -1762,3 +1762,14 @@ suffix and replaces the prior completion, preserving its own origin in
 the journal. The validated array length bounds both sites cumulatively,
 and no next item is read during cleanup. No catch, nested scopes, host
 receipt, public frame handle, or general Promise claim.
+
+The /5 reader admits two explicitly nested cleanup regions in one loop
+iteration: a synchronous inner finally and an outer finally with one
+intrinsic await. The shared cleanup stack pops the inner region and passes
+its selected typed completion to the outer region; its PC remains private
+until that region's reaction. A normal inner cleanup preserves the body
+outcome; inner break can replace a rejection, and a rejecting outer await
+can replace that break again. The journal distinguishes inner, outer, and
+body ownership, one live cursor and ordered cleanup. No awaited inner
+cleanup, arbitrary nesting, separate host effect authority or new wire
+command is admitted.
