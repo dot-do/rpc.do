@@ -10,6 +10,21 @@ Access your Durable Object's SQL, storage, and collections remotely -- same API 
 npm install rpc.do
 ```
 
+## Select operations for a composed context
+
+Use the optional `rpc.do/context` adapter to select top-level RPC names from a trusted service definition. Keep existing clients unchanged. The server still checks each operation.
+
+```ts
+import { RPC } from 'rpc.do'
+import { rpcContext } from 'rpc.do/context'
+
+const client = RPC<{ orders: { get(id: string): string } }>('https://shop.example/')
+const extension = rpcContext(client, ['orders'])
+const order = await extension.members.orders.get('O4')
+```
+
+Pass the descriptor to `createContext` from `digital-objects/context` when composing it with other capabilities. Selecting a namespace retains its nested RPC paths. Use narrower methods when exposing a subset. Selected callable paths reserve `toJSON` so serializing the binding cannot dispatch an RPC method. The server remains responsible for authorization.
+
 ## The Idea
 
 Inside a Durable Object you write `this.sql`, `this.storage`, `this.collection('users')`. With rpc.do, the exact same API works remotely:

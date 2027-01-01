@@ -5,6 +5,7 @@ export default defineConfig([
   {
     entry: [
       'src/index.ts',
+      'src/context.ts',
       'src/transports.ts',
       'src/auth.ts',
       'src/errors.ts',
