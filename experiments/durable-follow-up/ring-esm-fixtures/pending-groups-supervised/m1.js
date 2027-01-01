@@ -1,1 +1,0 @@
-import { val as hub } from './m0.js'; export let val = 1; observe(val); const a = Promise.all([pending(0), pending(1)]); const b = Promise.all([pending(0), pending(1)]); supervise(b); await a; val = 8; observe(val); await b; val = 10; observe(val);
